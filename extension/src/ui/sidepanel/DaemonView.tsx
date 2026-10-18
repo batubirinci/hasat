@@ -1,0 +1,59 @@
+import { useEffect, useState } from "react";
+
+const TEXT: Record<string, string> = {
+  connected: "Connected to the local daemon",
+  connecting: "Daemon not reachable — retrying",
+  unauthorized: "Token rejected — paste the current token",
+  unpaired: "Not paired",
+};
+const COLOR: Record<string, string> = { connected: "var(--accent)", unauthorized: "var(--danger)" };
+
+export function DaemonView() {
+  const [status, setStatus] = useState("unpaired");
+  const [token, setToken] = useState("");
+  const [port, setPort] = useState("");
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    const tick = () =>
+      chrome.runtime
+        .sendMessage({ type: "bridgeStatus" })
+        .then((r: { status?: string } | undefined) => setStatus(r?.status ?? "unpaired"))
+        .catch(() => {});
+    tick();
+    const i = setInterval(tick, 1500);
+    void chrome.storage.local.get("daemonPort").then((s) => setPort(s.daemonPort ? String(s.daemonPort) : ""));
+    return () => clearInterval(i);
+  }, []);
+
+  async function save() {
+    const t = token.trim();
+    if (!/^[a-f0-9]{64}$/.test(t)) return setErr("The token is 64 hex characters — run `npx scraper61 token`.");
+    const p = port.trim() ? Number(port) : undefined;
+    if (p !== undefined && !(Number.isInteger(p) && p > 0 && p < 65536)) return setErr("Port must be 1–65535.");
+    setErr("");
+    setToken("");
+    await chrome.storage.local.set({ daemonToken: t, daemonPort: p, instance: "chrome" });
+  }
+
+  return (
+    <div className="card">
+      <h3>Daemon</h3>
+      <div className="row">
+        <span style={{ width: 8, height: 8, borderRadius: "50%", display: "inline-block", background: COLOR[status] ?? "var(--muted)" }} />
+        {TEXT[status] ?? status}
+      </div>
+      <p className="muted">
+        The daemon lets AI agents (MCP) drive scraper61 in this browser. 1 · Start it with <code>npx scraper61 daemon</code> (MCP clients start it
+        automatically). 2 · Run <code>npx scraper61 token</code> and paste the token here.
+      </p>
+      <input type="password" placeholder="Pairing token" value={token} onChange={(e) => setToken(e.target.value)} />
+      <input type="number" placeholder="Port (default 7878)" value={port} onChange={(e) => setPort(e.target.value)} />
+      {err && <div className="error">{err}</div>}
+      <button className="primary" onClick={() => void save()}>
+        Pair
+      </button>
+      {status !== "unpaired" && <button onClick={() => void chrome.storage.local.remove(["daemonToken"])}>Unpair</button>}
+    </div>
+  );
+}
