@@ -23,6 +23,21 @@ describe("automaticExtract", () => {
     expect(automaticExtract(doc)).toEqual({ type: "Product", name: "Packard 255 G2", description: '15.6", AMD E2', price: "416.99", currency: "USD", review_count: "2" });
   });
 
+  it("prefers the Product over WebPage subtypes in a Yoast-style graph", () => {
+    const doc = parse(`<head><script type="application/ld+json">{"@graph":[{"@type":["WebPage","ItemPage"],"name":"Page"},{"@type":"Product","name":"Prod","offers":{"price":"5"}}]}</script></head><body></body>`);
+    expect(automaticExtract(doc)).toMatchObject({ type: "Product", name: "Prod", price: "5" });
+  });
+
+  it("without a preferred type, skips *Page entities and boilerplate", () => {
+    const doc = parse(`<head><script type="application/ld+json">[{"@type":"CollectionPage","name":"C"},{"@type":"WebSite"},{"@type":"Thing","name":"T"}]</script></head><body></body>`);
+    expect(automaticExtract(doc)).toMatchObject({ name: "T" });
+  });
+
+  it("makes microdata href/src absolute", () => {
+    const doc = parse(`<body><div itemscope itemtype="https://schema.org/Product"><img itemprop="image" src="/a.png"><a itemprop="url" href="/p/1">x</a></div></body>`);
+    expect(automaticExtract(doc)).toEqual({ type: "Product", image: "https://shop.test/a.png", url: "https://shop.test/p/1" });
+  });
+
   it("returns {} with no structured data", () => {
     expect(automaticExtract(parse("<body><p>x</p></body>"))).toEqual({});
   });
@@ -44,9 +59,21 @@ describe("pageMetadata", () => {
   });
 });
 
+describe("pageMetadata urls", () => {
+  it("makes canonical and og:image absolute", () => {
+    const doc = parse('<head><link rel="canonical" href="/x"><meta property="og:image" content="/i.png"></head><body></body>');
+    expect(pageMetadata(doc)).toMatchObject({ canonical_url: "https://shop.test/x", image: "https://shop.test/i.png" });
+  });
+});
+
 describe("phones", () => {
   it("collects tel: links and text numbers, skipping dates and short numbers", () => {
     const doc = parse('<body><p>Call +90 212 555 12 34 or (212) 555-1234.</p><p>Updated 2026-10-19, order 12345.</p><a href="tel:+905321112233">Mobile</a></body>');
     expect(phones(doc)).toEqual({ phones: "+905321112233; +90 212 555 12 34; (212) 555-1234" });
+  });
+
+  it("ignores script text, timestamps, thousand-grouped prices and numbers glued across cells", () => {
+    const doc = parse('<body><script>var t=1729350000000, sku="40123456";</script><table><tr><td>12.500.000</td><td>x</td></tr><tr><td>1234</td><td>5678</td></tr></table><p>Call +90 212 555 12 34</p></body>');
+    expect(phones(doc)).toEqual({ phones: "+90 212 555 12 34" });
   });
 });

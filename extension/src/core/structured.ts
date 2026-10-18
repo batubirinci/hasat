@@ -41,15 +41,23 @@ function allLd(doc: Document): Obj[] {
   return out;
 }
 
+const PREFERRED = new Set(["Product", "Article", "NewsArticle", "BlogPosting", "Recipe", "Event", "LocalBusiness", "Restaurant", "JobPosting", "Book", "Movie", "Course", "SoftwareApplication", "Place", "Person"]);
+
 export function jsonLdEntity(doc: Document): Obj | null {
-  return allLd(doc).find((o) => types(o).some((t) => !SKIP.has(t))) ?? null;
+  const all = allLd(doc);
+  return all.find((o) => types(o).some((t) => PREFERRED.has(t))) ?? all.find((o) => types(o).length > 0 && types(o).every((t) => !SKIP.has(t) && !t.endsWith("Page"))) ?? null;
 }
+
+const link = (e: Element, attr: string) => {
+  const v = e.getAttribute(attr);
+  return v ? abs(e.ownerDocument, v) : null;
+};
 
 function itempropValue(e: Element): string {
   const tag = e.tagName;
   const v =
     e.getAttribute("content") ??
-    (tag === "A" || tag === "LINK" ? e.getAttribute("href") : tag === "IMG" ? e.getAttribute("src") : tag === "TIME" ? e.getAttribute("datetime") : null);
+    (tag === "A" || tag === "LINK" ? link(e, "href") : tag === "IMG" ? link(e, "src") : tag === "TIME" ? e.getAttribute("datetime") : null);
   return norm(v ?? e.textContent);
 }
 
@@ -101,41 +109,55 @@ function meta(doc: Document, ...names: string[]): string {
   return "";
 }
 
+const absUrl = (doc: Document, v: string | null | undefined) => (v ? abs(doc, v) : "");
+
 export function pageMetadata(doc: Document): Row {
   const ld = jsonLdEntity(doc);
   const icon = doc.querySelector('link[rel~="icon"]')?.getAttribute("href");
   return {
     title: meta(doc, "og:title", "twitter:title") || norm(doc.title),
     description: meta(doc, "description", "og:description", "twitter:description"),
-    image: meta(doc, "og:image", "twitter:image"),
+    image: absUrl(doc, meta(doc, "og:image", "twitter:image")),
     site_name: meta(doc, "og:site_name"),
     page_type: meta(doc, "og:type"),
     author: meta(doc, "author", "article:author") || (ld ? str(ld.author) : ""),
     published_date: meta(doc, "article:published_time", "datePublished") || (ld ? str(ld.datePublished) : ""),
     modified_date: meta(doc, "article:modified_time", "dateModified") || (ld ? str(ld.dateModified) : ""),
     keywords: meta(doc, "keywords"),
-    canonical_url: doc.querySelector('link[rel="canonical"]')?.getAttribute("href") ?? "",
+    canonical_url: absUrl(doc, doc.querySelector('link[rel="canonical"]')?.getAttribute("href")),
     language: doc.documentElement.getAttribute("lang") ?? "",
     title_tag: norm(doc.title),
     h1: norm(doc.querySelector("h1")?.textContent),
-    favicon: icon ? abs(doc, icon) : "",
+    favicon: absUrl(doc, icon),
     robots: meta(doc, "robots"),
     twitter_card: meta(doc, "twitter:card"),
     schema_types: [...new Set(allLd(doc).flatMap(types))].join(", "),
   };
 }
 
-const PHONE_RE = /\+?\(?\d[\d\s().-]{6,18}\d/g;
+// no \s in the body class: numbers on separate lines/cells must not glue together
+const PHONE_RE = /\+?\(?\d[\d \u00a0().-]{6,18}\d/g;
+// ponytail: dot-grouped digits (12.500.000) read as prices, so a 3-3-3 dotted phone is missed
+const GROUPED_PRICE = /^\d{1,3}(\.\d{3}){2,}$/;
+const NON_TEXT = "script,style,noscript,template";
+
+/** Visible text nodes only, one per line. */
+function visibleText(doc: Document): string {
+  const out: string[] = [];
+  const w = doc.createTreeWalker(doc.body ?? doc, NodeFilter.SHOW_TEXT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) if (!n.parentElement?.closest(NON_TEXT)) out.push(n.textContent ?? "");
+  return out.join("\n");
+}
 const DATE_LIKE = /^\d{4}[-./]\d{1,2}[-./]\d{1,2}$|^\d{1,2}[-./]\d{1,2}[-./]\d{2,4}$/;
 
 /** ponytail: regex heuristic — international formats only loosely; swap for libphonenumber if precision matters. */
 export function phones(doc: Document): Row {
   const found = new Set<string>();
   for (const a of doc.querySelectorAll('a[href^="tel:"]')) found.add(decodeURIComponent(a.getAttribute("href")!.slice(4)).trim());
-  for (const m of (doc.body?.textContent ?? "").matchAll(PHONE_RE)) {
+  for (const m of visibleText(doc).matchAll(PHONE_RE)) {
     const s = m[0].trim();
     const digits = s.replace(/\D/g, "").length;
-    if (digits >= 7 && digits <= 15 && !DATE_LIKE.test(s)) found.add(s);
+    if (digits >= 7 && digits <= 15 && !DATE_LIKE.test(s) && !GROUPED_PRICE.test(s)) found.add(s);
   }
   return { phones: [...found].join("; ") };
 }
