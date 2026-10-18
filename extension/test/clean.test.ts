@@ -2,13 +2,18 @@ import { describe, expect, it } from "vitest";
 import { clean } from "../src/core/clean";
 
 describe("clean", () => {
-  it("applies the original defaults", () => {
+  it("drops empty, sparse, repeating and duplicate columns when enabled", () => {
     const rows = Array.from({ length: 6 }, (_, i) => ({ name: `n${i}`, price: `${i}`, empty: "", sparse: i === 0 ? "x" : "", same: "USD", dup: `n${i}`, _url: `u${i}` }));
     rows.push({ name: "", price: "", empty: "", sparse: "", same: "", dup: "", _url: "" });
-    const out = clean(rows);
+    const out = clean(rows, { ...clean.defaults, removeSparseColumns: true, removeRepeatingColumns: true });
     expect(out.columns).toEqual(["name", "price", "_url"]);
     expect(out.rows).toHaveLength(6);
     expect(out.rows[0]).toEqual({ name: "n0", price: "0", _url: "u0" });
+  });
+
+  it("keeps constant and sparse columns by default", () => {
+    const rows = Array.from({ length: 6 }, (_, i) => ({ name: `n${i}`, cur: "USD", opt: i === 0 ? "x" : "" }));
+    expect(clean(rows).columns.sort()).toEqual(["cur", "name", "opt"]);
   });
 
   it("never drops underscore columns and keeps error rows", () => {

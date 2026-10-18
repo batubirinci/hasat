@@ -17,8 +17,9 @@ const defaults: CleanOptions = {
   removeEmptyRows: true,
   removeEmptyColumns: true,
   removeDuplicateColumns: true,
-  removeSparseColumns: true,
-  removeRepeatingColumns: true,
+  // opt-in: a constant column (currency, type) or a rarely-filled optional field is real data
+  removeSparseColumns: false,
+  removeRepeatingColumns: false,
   sortColumnsByDensity: true,
   sparseThreshold: 0.7,
   repeatingThreshold: 0.999,
