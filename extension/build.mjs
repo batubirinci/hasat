@@ -17,7 +17,7 @@ const common = {
   define: { "process.env.NODE_ENV": watch ? '"development"' : '"production"' },
 };
 const builds = [
-  { ...common, format: "esm", entryPoints: { sw: "src/sw/index.ts", sidepanel: "src/ui/sidepanel/main.tsx", table: "src/ui/table/main.tsx" } },
+  { ...common, format: "esm", entryPoints: { sw: "src/sw/index.ts", sidepanel: "src/ui/sidepanel/main.tsx", table: "src/ui/table/main.tsx", pair: "src/ui/pair.ts" } },
   // executeScript({files}) needs a classic script
   { ...common, format: "iife", entryPoints: { content: "src/content/index.ts" } },
 ];

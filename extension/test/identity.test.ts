@@ -1,0 +1,21 @@
+/// <reference types="node" />
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { EXTENSION_ID } from "@scraper61/shared";
+
+const manifest = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../static/manifest.json"), "utf8"));
+
+describe("extension identity", () => {
+  it("manifest key produces EXTENSION_ID", () => {
+    const hex = createHash("sha256").update(Buffer.from(manifest.key, "base64")).digest("hex").slice(0, 32);
+    const id = [...hex].map((h) => String.fromCharCode(97 + parseInt(h, 16))).join("");
+    expect(id).toBe(EXTENSION_ID);
+  });
+  it("asks for alarms (keep-alive) and does not expose pair.html to the web", () => {
+    expect(manifest.permissions).toContain("alarms");
+    expect(manifest.web_accessible_resources).toBeUndefined();
+  });
+});
