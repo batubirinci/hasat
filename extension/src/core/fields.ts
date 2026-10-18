@@ -1,0 +1,101 @@
+import type { Field, FieldType } from "@scraper61/shared";
+import { readValue } from "./dom";
+import { relSelector, selectorSetFor } from "./selectors";
+import { columnType, valueType } from "./valuetype";
+
+const VOCAB = ["price", "title", "name", "rating", "review", "reviews", "description", "date", "time", "author", "category", "brand", "image", "link", "url", "sku", "stock", "discount", "address", "phone", "email", "location", "company", "tag", "status", "count", "id"];
+const TYPE_NAMES: Partial<Record<FieldType, string>> = { price: "price", date: "date", email: "email", phone: "phone", number: "number", link: "url", image: "image" };
+const SKIP = "script,style,noscript,template,svg";
+
+export const snake = (s: string) => s.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase();
+const tokens = (s: string) => s.toLowerCase().split(/[-_]/);
+
+function baseName(el: Element): string | null {
+  const prop = el.getAttribute("itemprop");
+  if (prop) return snake(prop);
+  for (const c of el.classList) {
+    const t = tokens(c);
+    const i = t.findIndex((x) => VOCAB.includes(x));
+    if (i >= 0) return t.slice(i).join("_");
+  }
+  return null;
+}
+
+export function nameFor(el: Element, attr: string, type: FieldType): string {
+  if (attr.startsWith("data-")) return snake(attr.slice(5));
+  const base = baseName(el);
+  if (attr === "href") return base && base !== "url" ? `${base}_url` : "url";
+  if (attr === "src") return base ?? "image";
+  return base ?? TYPE_NAMES[type] ?? el.tagName.toLowerCase();
+}
+
+export function unique(name: string, used: Set<string>): string {
+  let n = name;
+  for (let i = 2; used.has(n); i++) n = `${name}_${i}`;
+  used.add(n);
+  return n;
+}
+
+function dataAttr(el: Element): string | null {
+  for (const a of el.attributes) {
+    if (a.name.startsWith("data-") && a.value.trim() && tokens(a.name.slice(5)).some((t) => VOCAB.includes(t))) return a.name;
+  }
+  return null;
+}
+
+const ownText = (el: Element) => [...el.childNodes].some((n) => n.nodeType === 3 && (n.textContent ?? "").trim() !== "");
+
+type Leaf = { key: string; el: Element; attr: string };
+
+function leaves(item: Element): Leaf[] {
+  const out: Leaf[] = [];
+  for (const el of [item, ...item.querySelectorAll("*")]) {
+    if (el.closest(SKIP)) continue;
+    const rel = el === item ? "" : relSelector(el, item);
+    const add = (attr: string) => out.push({ key: `${rel}|${attr}`, el, attr });
+    const d = dataAttr(el);
+    if (d) add(d);
+    if (ownText(el)) add("text");
+    if (el.tagName === "A" && el.getAttribute("href")) add("href");
+    if (el.tagName === "IMG") add("src");
+  }
+  return out;
+}
+
+/** Fields present in ≥20% of (up to 50) items, in first-seen order. */
+export function autoFields(items: Element[]): Field[] {
+  const sample = items.slice(0, 50);
+  const order: string[] = [];
+  const hits = new Map<string, Leaf[]>();
+  for (const it of sample) {
+    for (const l of leaves(it)) {
+      if (!hits.has(l.key)) {
+        hits.set(l.key, []);
+        order.push(l.key);
+      }
+      hits.get(l.key)!.push(l);
+    }
+  }
+  const minHits = Math.max(1, Math.ceil(sample.length * 0.2));
+  const used = new Set<string>();
+  const fields: Field[] = [];
+  for (const key of order) {
+    const ls = hits.get(key)!;
+    if (ls.length < minHits) continue;
+    const { el, attr } = ls[0];
+    const rel = key.slice(0, key.lastIndexOf("|"));
+    const type: FieldType = attr === "src" ? "image" : attr === "href" ? "link" : columnType(ls.map((l) => readValue(l.el, l.attr)));
+    fields.push({ name: unique(nameFor(el, attr, type), used), selector: rel ? { candidates: [{ type: "css", value: rel }] } : null, attr, type });
+  }
+  return fields;
+}
+
+/** Fields for one element picked on a detail page (absolute selectors). A link yields text + url. */
+export function fieldsForElement(el: Element): Field[] {
+  if (el.tagName === "IMG") return [{ name: nameFor(el, "src", "image"), selector: selectorSetFor(el), attr: "src", type: "image" }];
+  const type = valueType(readValue(el, "text")) ?? "text";
+  const out: Field[] = [{ name: nameFor(el, "text", type), selector: selectorSetFor(el), attr: "text", type }];
+  const a = el.closest("a[href]");
+  if (a) out.push({ name: nameFor(a, "href", "link"), selector: selectorSetFor(a), attr: "href", type: "link" });
+  return out;
+}
