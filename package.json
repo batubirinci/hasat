@@ -2,17 +2,23 @@
   "name": "scraper61",
   "private": true,
   "type": "module",
-  "workspaces": ["shared", "extension"],
+  "workspaces": [
+    "shared",
+    "extension",
+    "daemon"
+  ],
   "scripts": {
     "test": "vitest run --passWithNoTests",
-    "typecheck": "tsc -p extension/tsconfig.json",
-    "build": "npm run build -w @scraper61/extension"
+    "test:e2e": "npm run build && vitest run -c vitest.e2e.config.ts",
+    "typecheck": "tsc -p extension/tsconfig.json && tsc -p daemon/tsconfig.json",
+    "build": "npm run build -w @scraper61/extension && npm run build -w @scraper61/daemon"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.287",
     "@types/node": "^22.10.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
+    "@types/ws": "^8.5.13",
     "esbuild": "^0.24.0",
     "fake-indexeddb": "^6.0.0",
     "jsdom": "^25.0.1",
