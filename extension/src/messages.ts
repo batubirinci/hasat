@@ -1,0 +1,17 @@
+import type { DetailsStep, Field, Row, SelectorSet } from "@scraper61/shared";
+import type { ConcreteList } from "./core/extract";
+
+export type PickKind = "list" | "button" | "field";
+
+export type ContentMsg =
+  | { cmd: "pick"; kind: PickKind }
+  | { cmd: "extractList"; list: ConcreteList }
+  | { cmd: "scrollBottom" }
+  | { cmd: "click"; target: SelectorSet }
+  | { cmd: "extractPage"; steps: DetailsStep[] };
+
+export type PickedList = { type: "picked"; kind: "list"; list: ConcreteList; count: number; sample: Row[] };
+export type PickedButton = { type: "picked"; kind: "button"; selector: SelectorSet; text: string };
+export type PickedField = { type: "picked"; kind: "field"; fields: Field[] };
+export type PickCancelled = { type: "picked"; kind: PickKind; cancelled: true; error?: string };
+export type Picked = PickedList | PickedButton | PickedField;

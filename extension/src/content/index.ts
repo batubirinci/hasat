@@ -1,0 +1,94 @@
+import type { DetailsStep, Row } from "@scraper61/shared";
+import { findList } from "../core/detect";
+import { norm } from "../core/dom";
+import { extractList, extractRow } from "../core/extract";
+import { autoFields, fieldsForElement } from "../core/fields";
+import { resolve, selectorSetFor } from "../core/selectors";
+import { automaticExtract, pageMetadata, phones } from "../core/structured";
+import { waitForContent } from "../core/wait";
+import type { ContentMsg, PickCancelled, Picked, PickKind } from "../messages";
+import { clickableOf, startPick } from "./picker";
+
+declare global {
+  interface Window {
+    __scraper61?: boolean;
+  }
+}
+
+let stopPick: (() => void) | null = null;
+const isDisabled = (el: Element) => !!el.closest('[disabled],[aria-disabled="true"],.disabled');
+const notify = (m: Picked | PickCancelled) => void chrome.runtime.sendMessage(m).catch(() => {});
+
+function picked(kind: PickKind, el: Element): Picked | PickCancelled {
+  if (kind === "button") {
+    const b = clickableOf(el);
+    return { type: "picked", kind, selector: selectorSetFor(b, { button: true }), text: norm(b.textContent) };
+  }
+  if (kind === "field") return { type: "picked", kind, fields: fieldsForElement(el) };
+  const l = findList(el);
+  if (!l) return { type: "picked", kind, cancelled: true, error: "No repeating list found here — click a different item." };
+  const fields = autoFields(l.items);
+  return {
+    type: "picked",
+    kind,
+    list: { container: selectorSetFor(l.container), item: l.item, fields },
+    count: l.items.length,
+    sample: l.items.slice(0, 3).map((i) => extractRow(i, fields)),
+  };
+}
+
+async function extractPage(steps: DetailsStep[]): Promise<Row> {
+  await waitForContent(document);
+  const row: Row = {};
+  for (const s of steps) {
+    if (s.kind === "elements") Object.assign(row, extractRow(document, s.fields));
+    else if (s.action === "json_ld") Object.assign(row, automaticExtract(document));
+    else if (s.action === "page_metadata") Object.assign(row, pageMetadata(document));
+    else Object.assign(row, phones(document));
+  }
+  return row;
+}
+
+async function handle(m: ContentMsg): Promise<unknown> {
+  switch (m.cmd) {
+    case "pick": {
+      const kind = m.kind;
+      stopPick?.();
+      stopPick = startPick(
+        kind,
+        (el) => {
+          stopPick = null;
+          notify(picked(kind, el));
+        },
+        () => {
+          stopPick = null;
+          notify({ type: "picked", kind, cancelled: true });
+        },
+      );
+      return { ok: true };
+    }
+    case "extractList":
+      return { rows: extractList(document, m.list) };
+    case "scrollBottom":
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      return { ok: true };
+    case "click": {
+      const el = resolve(document, m.target, { strict: true });
+      if (!(el instanceof HTMLElement) || isDisabled(el)) return { ok: false };
+      el.scrollIntoView({ block: "center" });
+      el.click();
+      return { ok: true };
+    }
+    case "extractPage":
+      return { row: await extractPage(m.steps) };
+  }
+}
+
+// executeScript re-injects this file before every command; register the listener once per page
+if (!window.__scraper61) {
+  window.__scraper61 = true;
+  chrome.runtime.onMessage.addListener((m: ContentMsg, _sender, reply) => {
+    handle(m).then(reply, (e: unknown) => reply({ error: e instanceof Error ? e.message : String(e) }));
+    return true;
+  });
+}
