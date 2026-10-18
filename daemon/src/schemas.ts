@@ -1,0 +1,38 @@
+import { z } from "zod";
+
+const browser = z.enum(["auto", "chrome", "headless"]).optional().describe('"chrome" = the user\'s Chrome (logged-in sessions), "headless" = background Chromium, "auto" (default) prefers chrome');
+const field = z.object({ name: z.string().min(1), css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
+
+export const detectShape = { url: z.string().url(), browser };
+export const scrapeShape = {
+  mode: z.enum(["list", "details"]).default("list"),
+  url: z.string().url().optional().describe("list mode: the page with the list"),
+  urls: z.array(z.string().url()).max(5000).optional().describe("details mode: pages to visit"),
+  candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best)"),
+  fields: z.array(field).optional().describe("override auto fields: CSS relative to each list item (list) or to the page (details)"),
+  pagination: z
+    .object({
+      method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]),
+      next_css: z.string().optional().describe("CSS of the next/load-more control (navigate, click_button)"),
+      max_pages: z.number().int().positive().optional(),
+    })
+    .optional(),
+  actions: z.array(z.enum(["json_ld", "page_metadata", "phone"])).optional().describe("details mode extractors (default json_ld when no fields)"),
+  max_items: z.number().int().positive().optional(),
+  concurrency: z.number().int().min(1).max(10).optional().describe("details mode: parallel tabs (default 3)"),
+  browser,
+  clean: z.boolean().optional().describe("drop empty and duplicate columns (default true)"),
+  wait_seconds: z.number().int().min(0).max(600).optional().describe("how long to wait before returning (default 120); the run continues"),
+};
+export const getRunShape = { run_id: z.string().uuid(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(500).default(100) };
+export const exportShape = {
+  run_id: z.string().uuid(),
+  format: z.enum(["csv", "json", "jsonl", "xlsx"]).default("csv"),
+  path: z.string().optional().describe("absolute file path (default ~/.scraper61/exports/<run_id>.<format>)"),
+};
+
+export const detectArgs = z.object(detectShape);
+export const scrapeArgs = z.object(scrapeShape);
+export const getRunArgs = z.object(getRunShape);
+export const exportArgs = z.object(exportShape);
+export type ScrapeArgs = z.infer<typeof scrapeArgs>;
