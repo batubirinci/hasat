@@ -78,6 +78,7 @@ Commit trailer for every commit in this plan: add `-m "Co-Authored-By: Claude Op
   },
   "devDependencies": {
     "@types/chrome": "^0.0.287",
+    "@types/node": "^22.10.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "esbuild": "^0.24.0",
@@ -307,10 +308,16 @@ git commit -m "chore: scaffold scraper61 monorepo (shared + extension)" -m "Co-A
 
 `extension/test/load.ts`:
 ```ts
+/// <reference types="node" />
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// not `new URL(template, import.meta.url)`: Vite rewrites that pattern into an asset path
+const here = dirname(fileURLToPath(import.meta.url));
 
 export function load(name: string): Document {
-  document.documentElement.innerHTML = readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
+  document.documentElement.innerHTML = readFileSync(join(here, "fixtures", name), "utf8");
   return document;
 }
 ```
