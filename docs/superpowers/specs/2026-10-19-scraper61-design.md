@@ -119,8 +119,8 @@ The categories and defaults mirror the original. Each category is set to one of 
 ## 4. Recipe (shared contract)
 
 ```ts
-type SelectorSet = { type: "css" | "xpath"; value: string }[] & { byteSize?: number };
-// ordered fallbacks; byteSize = outerHTML length used to verify the match
+type SelectorSet = { candidates: { type: "css" | "xpath"; value: string }[]; byteSize?: number; text?: string };
+// ordered fallbacks; byteSize = outerHTML length used to verify the match; text = normalised button text (buttons only)
 
 type Field = { name: string; selector: SelectorSet | null; attr?: "text" | "href" | "src" | string;
                type: "text" | "number" | "price" | "link" | "image" | "date" | "email" | "phone" };
@@ -147,14 +147,14 @@ type Recipe = {
 
 ### 4.1 Selector generation
 
-The picker always emits these candidates, in this order:
+The picker emits candidates in this order:
 
-1. semantic CSS (ids or stable classes, minus hashed classes)
-2. positional XPath
-3. `nth-of-type` CSS
-4. for buttons only: a text XPath (`//a[contains(string(),"›")]`), `aria-label` and `rel=next`
+1. buttons only: a text XPath (`//a[normalize-space(string())="›"]`), `aria-label`, `rel=next`
+2. semantic CSS (ids or stable classes, minus hashed classes), included only when its first match is the element
+3. positional XPath
+4. `nth-of-type` CSS (`:scope >`-anchored when relative to a list item)
 
-At run time, the first candidate whose match count and `byteSize` (±25%) agree with the recorded value wins.
+At run time, the first candidate whose `byteSize` (±25%) and, for buttons, `text` agree with the recorded values wins. Lenient mode (list containers, fields) falls back to the first candidate that matches anything. Strict mode (pagination buttons) does not fall back, so a missing "next" ends pagination instead of clicking the wrong link.
 
 ### 4.2 Legacy import mapping
 
