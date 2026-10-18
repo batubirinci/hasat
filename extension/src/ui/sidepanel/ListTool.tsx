@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { DEFAULT_OPTIONS, type PaginationMethod, type Row, type SelectorSet } from "@scraper61/shared";
+import { DEFAULT_OPTIONS, type Field, type PaginationMethod, type Row, type SelectorSet } from "@scraper61/shared";
+import { reshapeRows } from "../../core/arrange";
 import type { ListJob } from "../../jobs";
 import type { PickedButton, PickedList } from "../../messages";
+import { FieldChips } from "../edit";
 import { activeTab, cancelPick, errMsg, pick, type ActiveTab } from "../shared";
+
+/** A picked field plus the name it had when picked (the key of the sample rows). */
+type Edited = Field & { from: string };
 
 const METHODS: { id: PaginationMethod; label: string; hint: string }[] = [
   { id: "none", label: "Single page", hint: "only the items visible now" },
@@ -11,8 +16,7 @@ const METHODS: { id: PaginationMethod; label: string; hint: string }[] = [
   { id: "click_button", label: "Load more", hint: "clicks a 'Load more' button on the same page" },
 ];
 
-export function Sample({ rows }: { rows: Row[] }) {
-  const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+export function Sample({ rows, cols = [...new Set(rows.flatMap((r) => Object.keys(r)))] }: { rows: Row[]; cols?: string[] }) {
   return (
     <div className="sample">
       <table>
@@ -32,6 +36,7 @@ export function Sample({ rows }: { rows: Row[] }) {
 export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
   const [tab, setTab] = useState<ActiveTab | null>(null);
   const [list, setList] = useState<PickedList | null>(null);
+  const [fields, setFields] = useState<Edited[]>([]); // editable copy of list.list.fields; reset on every pick
   const [method, setMethod] = useState<PaginationMethod>("none");
   const [next, setNext] = useState<PickedButton | null>(null);
   const [maxItems, setMaxItems] = useState("");
@@ -50,7 +55,9 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
       setTab(t);
       setPending(t.id);
       setHint("Hover the list on the page and click one item. Esc cancels.");
-      setList(await pick<PickedList>(t.id, "list"));
+      const p = await pick<PickedList>(t.id, "list");
+      setList(p);
+      setFields(p.list.fields.map((f) => ({ ...f, from: f.name })));
       setNext(null);
     } catch (e) {
       setErr(errMsg(e));
@@ -76,7 +83,7 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
   }
 
   const needsNext = method === "navigate" || method === "click_button";
-  const ready = !!list && !!tab && (!needsNext || !!next);
+  const ready = !!list && !!tab && fields.length > 0 && (!needsNext || !!next);
 
   function start() {
     if (!list || !tab) return;
@@ -86,7 +93,7 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
       title: tab.title || "List",
       url: tab.url ?? "",
       tabId: tab.id,
-      list: list.list,
+      list: { ...list.list, fields: fields.map(({ from: _, ...f }) => f) },
       pagination: { method, next: nextSel },
       options: { ...DEFAULT_OPTIONS, maxItems: Number(maxItems) > 0 ? Math.floor(Number(maxItems)) || undefined : undefined },
       clean,
@@ -100,14 +107,10 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
       {list && (
         <>
           <div className="muted">
-            {list.count} items · {list.list.fields.length} fields
+            {list.count} items · {fields.length} fields · drag to reorder, double-click to rename
           </div>
-          <div className="chips">
-            {list.list.fields.map((f) => (
-              <span className="chip" key={f.name}>{f.name}</span>
-            ))}
-          </div>
-          <Sample rows={list.sample} />
+          <FieldChips items={fields} onChange={setFields} />
+          <Sample rows={reshapeRows(list.sample, fields.map((f) => [f.from, f.name]))} cols={fields.map((f) => f.name)} />
         </>
       )}
       <div>2 · More items</div>

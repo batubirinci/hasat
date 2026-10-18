@@ -4,6 +4,7 @@ import { unique } from "../../core/fields";
 import { getRows, listTables, type TableMeta } from "../../db";
 import type { DetailsJob } from "../../jobs";
 import type { PickedField } from "../../messages";
+import { FieldChips } from "../edit";
 import { activeTab, cancelPick, errMsg, pick } from "../shared";
 
 const URL_RE = /https?:\/\/[^\s"'<>,]+/g;
@@ -143,14 +144,7 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
       </label>
       <button disabled={pending !== null} onClick={selectField}>+ Select element on current page</button>
       {fields.length > 0 && (
-        <div className="chips">
-          {fields.map((f) => (
-            <span className="chip" key={f.name}>
-              {f.name}{" "}
-              <a href="#" onClick={(e) => (e.preventDefault(), setFields(fields.filter((x) => x !== f)))}>×</a>
-            </span>
-          ))}
-        </div>
+        <FieldChips items={fields} onChange={setFields} />
       )}
       <div>3 · Speed</div>
       <label className="row">
