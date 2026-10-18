@@ -13,6 +13,14 @@ describe("readValue src", () => {
 
   it("falls back to the first srcset URL and keeps plain src", () => {
     expect(readValue(img('<img src="data:image/gif;base64,R0lG" data-srcset="/a.jpg 1x, /b.jpg 2x">'), "src")).toBe("https://shop.test/a.jpg");
-    expect(readValue(img('<img src="/x.png" data-src="/y.png">'), "src")).toBe("https://shop.test/x.png");
+    expect(readValue(img('<img src="/x.png">'), "src")).toBe("https://shop.test/x.png");
+  });
+
+  it("prefers lazy-load attributes over a placeholder src", () => {
+    expect(readValue(img('<img src="/blank.gif" data-src="/real.jpg">'), "src")).toBe("https://shop.test/real.jpg");
+    expect(readValue(img('<img src="/a.jpg" data-original="/b.jpg">'), "src")).toBe("https://shop.test/b.jpg");
+    expect(readValue(img('<img src="/img/placeholder.png" srcset="/r.jpg 1x">'), "src")).toBe("https://shop.test/r.jpg");
+    expect(readValue(img('<img src="/a.jpg" data-srcset="/c.jpg 1x, /d.jpg 2x">'), "src")).toBe("https://shop.test/c.jpg");
+    expect(readValue(img('<img src="/blank.gif">'), "src")).toBe("https://shop.test/blank.gif");
   });
 });

@@ -3,9 +3,9 @@ import { norm } from "./dom";
 
 const IDENT = /^[a-zA-Z][\w-]*$/;
 // hashed / generated names: long digit runs, CSS-in-JS prefixes, long upper/digit runs,
-// styled-components hashes (5-8 letters, mixed case) and CSS-module suffixes (__ + hash with a digit or capital; plain BEM __element stays)
-// ponytail: a real camelCase class of 5-8 letters ("mainNav") is dropped too — acceptable, the stable classes around it still match
-const UNSTABLE = /\d{3,}|^css-|^sc-|^jsx-|[A-Z0-9]{6,}|^(?=[a-zA-Z]{5,8}$)(?=.*[a-z])(?=.*[A-Z])|__(?=\w*[\dA-Z])\w{4,}/;
+// styled-components hashes (5-8 letters, 2+ capitals and a lowercase; Price/isActive stay) and CSS-module suffixes (__ + hash with a digit or capital; plain BEM __element stays)
+// ponytail: a hash with a single capital slips through; a real two-capital name ("getURLs") is dropped — acceptable
+const UNSTABLE = /\d{3,}|^css-|^sc-|^jsx-|[A-Z0-9]{6,}|^(?=(?:.*[A-Z]){2})(?=.*[a-z])[a-zA-Z]{5,8}$|__(?=\w*[\dA-Z])\w{4,}/;
 
 export function stableClasses(el: Element): string[] {
   return [...el.classList].filter((c) => IDENT.test(c) && !UNSTABLE.test(c)).sort();

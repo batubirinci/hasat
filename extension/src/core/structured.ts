@@ -53,10 +53,14 @@ const link = (e: Element, attr: string) => {
   return v ? abs(e.ownerDocument, v) : null;
 };
 
+const URL_PROP = /^(?:url|image|logo|sameAs)$/i;
+
 function itempropValue(e: Element): string {
   const tag = e.tagName;
+  const content = e.getAttribute("content");
+  const urlLike = URL_PROP.test(e.getAttribute("itemprop") ?? "") || tag === "A" || tag === "LINK" || tag === "IMG";
   const v =
-    e.getAttribute("content") ??
+    (content != null && urlLike && content.trim() ? link(e, "content") : content) ??
     (tag === "A" || tag === "LINK" ? link(e, "href") : tag === "IMG" ? link(e, "src") : tag === "TIME" ? e.getAttribute("datetime") : null);
   return norm(v ?? e.textContent);
 }
@@ -74,7 +78,9 @@ export function microdataEntity(doc: Document): Obj | null {
   return o;
 }
 
-export function productColumns(o: Obj): Row {
+const absUrl = (doc: Document, v: string | null | undefined) => (v ? abs(doc, v) : "");
+
+export function productColumns(o: Obj, doc: Document): Row {
   const offers = (firstOf(o.offers) as Obj | undefined) ?? {};
   const rating = (o.aggregateRating as Obj | undefined) ?? {};
   const row: Row = {
@@ -86,19 +92,19 @@ export function productColumns(o: Obj): Row {
     availability: str(offers.availability ?? o.availability).replace(/^https?:\/\/schema\.org\//, ""),
     rating: str(rating.ratingValue ?? o.ratingValue),
     review_count: str(rating.reviewCount ?? rating.ratingCount ?? o.reviewCount ?? o.ratingCount),
-    image: str(o.image),
+    image: absUrl(doc, str(o.image)),
     sku: str(o.sku),
     brand: str(o.brand),
     author: str(o.author),
     date_published: str(o.datePublished),
-    url: str(o.url),
+    url: absUrl(doc, str(o.url)),
   };
   return Object.fromEntries(Object.entries(row).filter(([, v]) => v !== ""));
 }
 
 export function automaticExtract(doc: Document): Row {
   const o = jsonLdEntity(doc) ?? microdataEntity(doc);
-  return o ? productColumns(o) : {};
+  return o ? productColumns(o, doc) : {};
 }
 
 function meta(doc: Document, ...names: string[]): string {
@@ -108,8 +114,6 @@ function meta(doc: Document, ...names: string[]): string {
   }
   return "";
 }
-
-const absUrl = (doc: Document, v: string | null | undefined) => (v ? abs(doc, v) : "");
 
 export function pageMetadata(doc: Document): Row {
   const ld = jsonLdEntity(doc);
@@ -141,12 +145,27 @@ const PHONE_RE = /\+?\(?\d[\d \u00a0().-]{6,18}\d/g;
 const GROUPED_PRICE = /^\d{1,3}(\.\d{3}){2,}$/;
 const NON_TEXT = "script,style,noscript,template";
 
-/** Visible text nodes only, one per line. */
+const BLOCK = "p,div,li,ul,ol,tr,td,th,table,section,article,header,footer,nav,aside,main,form,blockquote,pre,address,dl,dt,dd,h1,h2,h3,h4,h5,h6";
+
+/** Visible text; a newline only at block / cell / <br> boundaries, so inline pieces ("+90" + " 212 555") stay together. */
 function visibleText(doc: Document): string {
-  const out: string[] = [];
-  const w = doc.createTreeWalker(doc.body ?? doc, NodeFilter.SHOW_TEXT);
-  for (let n = w.nextNode(); n; n = w.nextNode()) if (!n.parentElement?.closest(NON_TEXT)) out.push(n.textContent ?? "");
-  return out.join("\n");
+  const root = doc.body ?? doc;
+  let out = "";
+  let prev: Element | null = null;
+  const w = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    if (n instanceof Element) {
+      if (n.tagName === "BR") out += "\n";
+      continue;
+    }
+    const el = n.parentElement;
+    if (!el || el.closest(NON_TEXT)) continue;
+    const block = el.closest(BLOCK) ?? root;
+    if (prev && block !== prev) out += "\n";
+    prev = block as Element;
+    out += n.textContent ?? "";
+  }
+  return out;
 }
 const DATE_LIKE = /^\d{4}[-./]\d{1,2}[-./]\d{1,2}$|^\d{1,2}[-./]\d{1,2}[-./]\d{2,4}$/;
 

@@ -67,20 +67,28 @@ export async function deleteTable(id: number): Promise<void> {
   await run("rows", "readwrite", (s) => s.delete(range(id)));
 }
 
-export function addRows(tableId: number, startIdx: number, rows: Row[]): Promise<void> {
-  return run<void>("rows", "readwrite", (s) => {
-    rows.forEach((data, k) => s.put({ tableId, idx: startIdx + k, data }));
+/** Writes rows only while the table record exists, so a deleted table can't be refilled with orphan rows. */
+async function writeRows(tableId: number, rows: Row[], startIdx: number, clear: boolean): Promise<void> {
+  const t = (await db()).transaction(["tables", "rows"], "readwrite");
+  const done = new Promise<void>((resolve, reject) => {
+    t.oncomplete = () => resolve();
+    t.onerror = t.onabort = () => reject(t.error);
   });
+  const g = t.objectStore("tables").get(tableId);
+  g.onsuccess = () => {
+    if (!g.result) return;
+    const s = t.objectStore("rows");
+    if (clear) s.delete(range(tableId));
+    rows.forEach((data, k) => s.put({ tableId, idx: startIdx + k, data }));
+  };
+  return done;
 }
+
+export const addRows = (tableId: number, startIdx: number, rows: Row[]) => writeRows(tableId, rows, startIdx, false);
 
 export async function getRows(tableId: number): Promise<Row[]> {
   const all = await run<{ data: Row }[]>("rows", "readonly", (s) => s.getAll(range(tableId)));
   return all.map((r) => r.data);
 }
 
-export function replaceRows(tableId: number, rows: Row[]): Promise<void> {
-  return run<void>("rows", "readwrite", (s) => {
-    s.delete(range(tableId));
-    rows.forEach((data, idx) => s.put({ tableId, idx, data }));
-  });
-}
+export const replaceRows = (tableId: number, rows: Row[]) => writeRows(tableId, rows, 0, true);

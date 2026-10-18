@@ -26,6 +26,14 @@ describe("db", () => {
     expect(await getTable(9999)).toBeUndefined();
   });
 
+  it("addRows and replaceRows do nothing once the table was deleted", async () => {
+    const id = await createTable({ name: "g", url: "", kind: "list", createdAt: 1, columns: [], rowCount: 0, status: "running" });
+    await deleteTable(id);
+    await addRows(id, 0, [{ a: "1" }]);
+    await replaceRows(id, [{ a: "2" }]);
+    expect(await getRows(id)).toEqual([]);
+  });
+
   it("keeps rows of different tables apart", async () => {
     const a = await createTable({ name: "a", url: "", kind: "list", createdAt: 1, columns: [], rowCount: 0, status: "running" });
     const b = await createTable({ name: "b", url: "", kind: "list", createdAt: 1, columns: [], rowCount: 0, status: "running" });

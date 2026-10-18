@@ -16,6 +16,12 @@ describe("selectors", () => {
     expect(stableClasses(el)).toEqual(["card__title", "product"]);
   });
 
+  it("keeps ordinary 5-8 letter names with one capital", () => {
+    const el = document.createElement("div");
+    el.className = "Price Product isActive btnLink kTFhJh kGqVpZ";
+    expect(stableClasses(el)).toEqual(["Price", "Product", "btnLink", "isActive"]);
+  });
+
   it("does not use ids in selectors relative to an item", () => {
     document.body.innerHTML = '<div class="card"><h3 id="title-1">A</h3></div>';
     const item = document.querySelector(".card")!;

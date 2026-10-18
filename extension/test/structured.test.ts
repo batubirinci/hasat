@@ -38,6 +38,17 @@ describe("automaticExtract", () => {
     expect(automaticExtract(doc)).toEqual({ type: "Product", image: "https://shop.test/a.png", url: "https://shop.test/p/1" });
   });
 
+  it("makes JSON-LD image and url absolute", () => {
+    const doc = parse(`<head><script type="application/ld+json">{"@type":"Product","name":"P","image":["/i.png"],"url":"/p/1"}</script></head><body></body>`);
+    expect(automaticExtract(doc)).toMatchObject({ image: "https://shop.test/i.png", url: "https://shop.test/p/1" });
+  });
+
+  it("makes url-like microdata content absolute but leaves other content alone", () => {
+    const doc = parse(`<body><div itemscope itemtype="https://schema.org/Product"><meta itemprop="image" content="/a.png"><meta itemprop="url" content="/p/1">
+      <meta itemprop="sku" content="/x/1"><meta itemprop="priceCurrency" content="USD"></div></body>`);
+    expect(automaticExtract(doc)).toEqual({ type: "Product", image: "https://shop.test/a.png", url: "https://shop.test/p/1", sku: "/x/1", currency: "USD" });
+  });
+
   it("returns {} with no structured data", () => {
     expect(automaticExtract(parse("<body><p>x</p></body>"))).toEqual({});
   });
@@ -67,6 +78,10 @@ describe("pageMetadata urls", () => {
 });
 
 describe("phones", () => {
+  it("keeps a country code in its own inline element attached to the number", () => {
+    expect(phones(parse("<body><p><span>+90</span><span> 212 555 1234</span></p></body>"))).toEqual({ phones: "+90 212 555 1234" });
+  });
+
   it("collects tel: links and text numbers, skipping dates and short numbers", () => {
     const doc = parse('<body><p>Call +90 212 555 12 34 or (212) 555-1234.</p><p>Updated 2026-10-19, order 12345.</p><a href="tel:+905321112233">Mobile</a></body>');
     expect(phones(doc)).toEqual({ phones: "+905321112233; +90 212 555 12 34; (212) 555-1234" });
