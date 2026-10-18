@@ -4,10 +4,10 @@ import { unique } from "../../core/fields";
 import { getRows, listTables, type TableMeta } from "../../db";
 import type { DetailsJob } from "../../jobs";
 import type { PickedField } from "../../messages";
-import { activeTab, errMsg, pick } from "../shared";
+import { activeTab, cancelPick, errMsg, pick } from "../shared";
 
 const URL_RE = /https?:\/\/[^\s"'<>,]+/g;
-const parseUrls = (s: string) => [...new Set(s.match(URL_RE) ?? [])];
+const parseUrls = (s: string) => [...new Set((s.match(URL_RE) ?? []).map((u) => u.replace(/[).,;:'"]+$/, "")))];
 
 export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
   const [text, setText] = useState("");
@@ -21,6 +21,7 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
   const [delayMs, setDelayMs] = useState(DEFAULT_OPTIONS.delayMs);
   const [clean, setClean] = useState(true);
   const [hint, setHint] = useState("");
+  const [pending, setPending] = useState<number | null>(null); // tab id of a pick in progress
   const [err, setErr] = useState("");
 
   useEffect(() => {
@@ -47,6 +48,7 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
     setErr("");
     try {
       const t = await activeTab();
+      setPending(t.id);
       setHint("Click a field on this page (one of the pages you will extract). Esc cancels.");
       const p = await pick<PickedField>(t.id, "field");
       setFields((cur) => {
@@ -56,6 +58,7 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
     } catch (e) {
       setErr(errMsg(e));
     } finally {
+      setPending(null);
       setHint("");
     }
   }
@@ -68,9 +71,15 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
   const ready = urls.length > 0 && steps.length > 0;
 
   function start() {
+    let host = "";
+    try {
+      host = new URL(urls[0]).hostname;
+    } catch {
+      // unparsable first URL: fall back to a generic title
+    }
     onRun({
       kind: "details",
-      title: `Pages · ${new URL(urls[0]).hostname}`,
+      title: host ? `Pages · ${host}` : "Pages",
       url: urls[0],
       urls,
       steps,
@@ -101,7 +110,7 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
         </label>
       </div>
       {source && source.columns.length > 1 && (
-        <select defaultValue="" onChange={(e) => e.target.value && void useColumn(source.id, e.target.value)}>
+        <select key={source.id} defaultValue="" onChange={(e) => e.target.value && void useColumn(source.id, e.target.value)}>
           <option value="">URL column…</option>
           {source.columns.map((c) => (
             <option key={c}>{c}</option>
@@ -119,7 +128,7 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
       <label className="row">
         <input type="checkbox" style={{ width: "auto" }} checked={phone} onChange={(e) => setPhone(e.target.checked)} /> Phone numbers
       </label>
-      <button onClick={selectField}>+ Select element on current page</button>
+      <button disabled={pending !== null} onClick={selectField}>+ Select element on current page</button>
       {fields.length > 0 && (
         <div className="chips">
           {fields.map((f) => (
@@ -137,12 +146,13 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
       </label>
       <label className="row">
         <span style={{ whiteSpace: "nowrap" }}>Delay (ms)</span>
-        <input type="number" min={0} step={100} value={delayMs} onChange={(e) => setDelayMs(Math.max(0, Number(e.target.value) || 0))} />
+        <input type="number" min={0} max={10000} step={100} value={delayMs} onChange={(e) => setDelayMs(Math.min(10000, Math.max(0, Number(e.target.value) || 0)))} />
       </label>
       <label className="row">
-        <input type="checkbox" style={{ width: "auto" }} checked={clean} onChange={(e) => setClean(e.target.checked)} /> Clean data
+        <input type="checkbox" style={{ width: "auto" }} checked={clean} onChange={(e) => setClean(e.target.checked)} /> Clean data (drop empty and duplicate columns)
       </label>
       {hint && <div className="muted">{hint}</div>}
+      {pending !== null && <button onClick={() => void cancelPick(pending)}>Cancel selection</button>}
       {err && <div className="error">{err}</div>}
       <button className="primary" disabled={!ready} onClick={start}>
         Start extraction · {urls.length} URLs

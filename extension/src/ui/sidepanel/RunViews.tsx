@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getRows } from "../../db";
+import { getRows, type TableStatus } from "../../db";
 import type { JobProgress, JobResult } from "../../jobs";
 import { fmt, IMG, openTable } from "../shared";
 
@@ -36,6 +36,14 @@ export function Progress({ p, t0, onStop }: { p: JobProgress; t0: number; onStop
   );
 }
 
+const TITLES: Record<TableStatus, [string, string]> = {
+  completed: ["✓", "Extraction complete"],
+  partial: ["!", "Extraction partial"],
+  cancelled: ["■", "Extraction cancelled"],
+  failed: ["✕", "Extraction failed"],
+  running: ["…", "Extraction running"],
+};
+
 export function Result({ r, onDone }: { r: JobResult; onDone: () => void }) {
   const [thumbs, setThumbs] = useState<string[]>([]);
   useEffect(() => {
@@ -43,10 +51,11 @@ export function Result({ r, onDone }: { r: JobResult; onDone: () => void }) {
       .then((rows) => setThumbs([...new Set(rows.flatMap((x) => Object.values(x)).filter((v) => IMG.test(v)))].slice(0, 8)))
       .catch(() => {});
   }, [r.tableId]);
+  const bad = r.status === "failed" || r.status === "cancelled";
   return (
     <div className="card">
-      <div style={{ textAlign: "center", fontSize: 40, color: "var(--accent)" }}>✓</div>
-      <h3 style={{ textAlign: "center" }}>{r.status === "completed" ? "Extraction complete" : `Extraction ${r.status}`}</h3>
+      <div style={{ textAlign: "center", fontSize: 40, color: bad ? "var(--danger)" : "var(--accent)" }}>{TITLES[r.status][0]}</div>
+      <h3 style={{ textAlign: "center" }}>{TITLES[r.status][1]}</h3>
       <div className="big">{r.count}</div>
       <div className="muted" style={{ textAlign: "center" }}>ITEMS EXTRACTED</div>
       {thumbs.length > 0 && (

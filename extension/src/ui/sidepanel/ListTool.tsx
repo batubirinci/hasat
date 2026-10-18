@@ -2,7 +2,7 @@ import { useState } from "react";
 import { DEFAULT_OPTIONS, type PaginationMethod, type Row, type SelectorSet } from "@scraper61/shared";
 import type { ListJob } from "../../jobs";
 import type { PickedButton, PickedList } from "../../messages";
-import { activeTab, errMsg, pick, type ActiveTab } from "../shared";
+import { activeTab, cancelPick, errMsg, pick, type ActiveTab } from "../shared";
 
 const METHODS: { id: PaginationMethod; label: string; hint: string }[] = [
   { id: "none", label: "Single page", hint: "only the items visible now" },
@@ -37,6 +37,7 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
   const [maxItems, setMaxItems] = useState("");
   const [clean, setClean] = useState(true);
   const [hint, setHint] = useState("");
+  const [pending, setPending] = useState<number | null>(null); // tab id of a pick in progress
   const [err, setErr] = useState("");
 
   async function selectList() {
@@ -44,12 +45,14 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
     try {
       const t = await activeTab();
       setTab(t);
+      setPending(t.id);
       setHint("Hover the list on the page and click one item. Esc cancels.");
       setList(await pick<PickedList>(t.id, "list"));
       setNext(null);
     } catch (e) {
       setErr(errMsg(e));
     } finally {
+      setPending(null);
       setHint("");
     }
   }
@@ -58,11 +61,13 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
     setErr("");
     try {
       const t = tab ?? (await activeTab());
+      setPending(t.id);
       setHint("Click the next-page / load-more button on the page. Esc cancels.");
       setNext(await pick<PickedButton>(t.id, "button"));
     } catch (e) {
       setErr(errMsg(e));
     } finally {
+      setPending(null);
       setHint("");
     }
   }
@@ -80,7 +85,7 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
       tabId: tab.id,
       list: list.list,
       pagination: { method, next: nextSel },
-      options: { ...DEFAULT_OPTIONS, maxItems: maxItems ? Number(maxItems) : undefined },
+      options: { ...DEFAULT_OPTIONS, maxItems: Number(maxItems) > 0 ? Math.floor(Number(maxItems)) || undefined : undefined },
       clean,
     });
   }
@@ -88,7 +93,7 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
   return (
     <div className="card">
       <h3>List extractor</h3>
-      <button onClick={selectList}>{list ? "Re-select list" : "1 · Select list on page"}</button>
+      <button disabled={pending !== null} onClick={selectList}>{list ? "Re-select list" : "1 · Select list on page"}</button>
       {list && (
         <>
           <div className="muted">
@@ -111,16 +116,17 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
           </span>
         </label>
       ))}
-      {needsNext && <button onClick={selectNext}>{next ? `Button: “${next.text}” — re-select` : "Select the button on page"}</button>}
+      {needsNext && <button disabled={pending !== null} onClick={selectNext}>{next ? `Button: “${next.text}” — re-select` : "Select the button on page"}</button>}
       <label className="row">
         <span style={{ whiteSpace: "nowrap" }}>Max items</span>
         <input type="number" min={1} placeholder="no limit" value={maxItems} onChange={(e) => setMaxItems(e.target.value)} />
       </label>
       <label className="row">
         <input type="checkbox" style={{ width: "auto" }} checked={clean} onChange={(e) => setClean(e.target.checked)} />
-        Clean data (drop empty, duplicate and constant columns)
+        Clean data (drop empty and duplicate columns)
       </label>
       {hint && <div className="muted">{hint}</div>}
+      {pending !== null && <button onClick={() => void cancelPick(pending)}>Cancel selection</button>}
       {err && <div className="error">{err}</div>}
       <button className="primary" disabled={!ready} onClick={start}>
         Start extraction

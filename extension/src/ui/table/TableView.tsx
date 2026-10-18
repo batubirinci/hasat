@@ -4,7 +4,7 @@ import * as XLSX from "xlsx";
 import type { Row } from "@scraper61/shared";
 import { toCSV, toJSON, toTSV } from "../../core/export";
 import { getRows, getTable, replaceRows, updateTable, type TableMeta } from "../../db";
-import { IMG } from "../shared";
+import { errMsg, IMG } from "../shared";
 
 function download(name: string, data: string, type: string) {
   const a = document.createElement("a");
@@ -45,12 +45,20 @@ export function TableView({ id }: { id: number }) {
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<{ col: string; dir: 1 | -1 } | null>(null);
   const [note, setNote] = useState("");
+  const [missing, setMissing] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void (async () => {
-      setMeta((await getTable(id)) ?? null);
-      setRows(await getRows(id));
+      try {
+        const m = await getTable(id);
+        if (!m) return setMissing(true);
+        setMeta(m);
+        setRows(await getRows(id));
+      } catch (e) {
+        setNote(errMsg(e));
+        setMissing(true);
+      }
     })();
   }, [id]);
 
@@ -64,10 +72,23 @@ export function TableView({ id }: { id: number }) {
   const grid = { gridTemplateColumns: `56px repeat(${columns.length}, minmax(160px, 1fr))` };
 
   async function save(cols: string[], data: Row[]) {
-    await replaceRows(id, data);
-    await updateTable(id, { columns: cols, rowCount: data.length });
-    setMeta((m) => (m ? { ...m, columns: cols, rowCount: data.length } : m));
-    setRows(data);
+    try {
+      await replaceRows(id, data);
+      await updateTable(id, { columns: cols, rowCount: data.length });
+      setMeta((m) => (m ? { ...m, columns: cols, rowCount: data.length } : m));
+      setRows(data);
+    } catch (e) {
+      setNote(errMsg(e));
+    }
+  }
+  /** Runs an export/copy action and shows its failure in the toolbar note instead of swallowing it. */
+  async function attempt(f: () => unknown) {
+    setNote("");
+    try {
+      await f();
+    } catch (e) {
+      setNote(errMsg(e));
+    }
   }
   function rename(c: string) {
     const n = prompt("Rename column", c)?.trim();
@@ -92,7 +113,13 @@ export function TableView({ id }: { id: number }) {
     setNote(`Copied ${shown.length} rows`);
   }
 
-  if (!meta) return <div className="app muted">Loading…</div>;
+  if (!meta)
+    return (
+      <div className="app">
+        <a href="table.html">← All data</a>
+        <p className={missing ? "error" : "muted"}>{missing ? note || "Table not found" : "Loading…"}</p>
+      </div>
+    );
   return (
     <div className="app">
       <div className="toolbar">
@@ -102,10 +129,10 @@ export function TableView({ id }: { id: number }) {
           {shown.length}/{rows.length} rows · {meta.status}
         </span>
         <input placeholder="Search…" value={q} onChange={(e) => setQ(e.target.value)} />
-        <button onClick={() => download(`${base}.csv`, toCSV(columns, shown), "text/csv;charset=utf-8")}>CSV</button>
-        <button onClick={exportXlsx}>Excel</button>
-        <button onClick={() => download(`${base}.json`, toJSON(columns, shown), "application/json")}>JSON</button>
-        <button onClick={() => void copy()}>Copy</button>
+        <button onClick={() => void attempt(() => download(`${base}.csv`, toCSV(columns, shown), "text/csv;charset=utf-8"))}>CSV</button>
+        <button onClick={() => void attempt(exportXlsx)}>Excel</button>
+        <button onClick={() => void attempt(() => download(`${base}.json`, toJSON(columns, shown), "application/json"))}>JSON</button>
+        <button onClick={() => void attempt(copy)}>Copy</button>
         {note && <span className="muted">{note}</span>}
       </div>
       <div className="tbl" ref={scroller}>

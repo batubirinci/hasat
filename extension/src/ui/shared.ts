@@ -20,10 +20,10 @@ export async function toContent<T>(tabId: number, msg: ContentMsg): Promise<T> {
 
 /** Starts the on-page picker and resolves with what the user clicked (rejects on Esc or when nothing usable was found). */
 export async function pick<T extends Picked>(tabId: number, kind: PickKind): Promise<T> {
-  let listener!: (m: Picked | PickCancelled) => void;
+  let listener!: (m: Picked | PickCancelled, sender: chrome.runtime.MessageSender) => void;
   const result = new Promise<T>((resolve, reject) => {
-    listener = (m) => {
-      if (m?.type !== "picked" || m.kind !== kind) return;
+    listener = (m, sender) => {
+      if (sender.tab?.id !== tabId || m?.type !== "picked" || m.kind !== kind) return;
       chrome.runtime.onMessage.removeListener(listener);
       if ("cancelled" in m) reject(new Error(m.error ?? "Selection cancelled."));
       else resolve(m as T);
@@ -39,11 +39,28 @@ export async function pick<T extends Picked>(tabId: number, kind: PickKind): Pro
   return result;
 }
 
+/** Stops the on-page picker (the panel can't receive the page's Esc key); the pending pick() then rejects. */
+export const cancelPick = (tabId: number): Promise<void> => toContent<unknown>(tabId, { cmd: "cancelPick" }).then(() => {}, () => {});
+
 export function startJob(job: Job, on: (m: JobProgress | JobResult) => void): () => void {
   const port = chrome.runtime.connect({ name: "job" });
-  port.onMessage.addListener(on);
+  let finished = false;
+  port.onMessage.addListener((m: JobProgress | JobResult) => {
+    if ("finished" in m) finished = true;
+    on(m);
+  });
+  // the service worker can die mid-run; without this the panel would wait forever
+  port.onDisconnect.addListener(() => {
+    if (!finished) on({ finished: true, tableId: 0, status: "failed", count: 0, ms: 0, error: "Connection to the background worker was lost" });
+  });
   port.postMessage({ start: job });
-  return () => port.postMessage({ cancel: true });
+  return () => {
+    try {
+      port.postMessage({ cancel: true });
+    } catch {
+      // port already dead; onDisconnect has reported the failure
+    }
+  };
 }
 
 export function openTable(id?: number): void {
