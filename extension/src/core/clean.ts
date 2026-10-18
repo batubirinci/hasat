@@ -38,7 +38,9 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
     keep((c) => {
       const counts = new Map<string, number>();
       for (const r of rows) counts.set(r[c] ?? "", (counts.get(r[c] ?? "") ?? 0) + 1);
-      return Math.max(...counts.values()) / n < o.repeatingThreshold;
+      let max = 0;
+      for (const v of counts.values()) if (v > max) max = v;
+      return max / n < o.repeatingThreshold;
     });
   }
   if (o.removeDuplicateColumns) {

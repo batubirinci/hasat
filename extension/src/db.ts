@@ -22,8 +22,18 @@ function db(): Promise<IDBDatabase> {
       r.result.createObjectStore("tables", { keyPath: "id", autoIncrement: true });
       r.result.createObjectStore("rows", { keyPath: ["tableId", "idx"] });
     };
-    r.onsuccess = () => resolve(r.result);
-    r.onerror = () => reject(r.error);
+    r.onsuccess = () => {
+      const d = r.result;
+      d.onversionchange = () => {
+        d.close();
+        dbp = null;
+      };
+      resolve(d);
+    };
+    r.onerror = () => {
+      dbp = null;
+      reject(r.error);
+    };
   }));
 }
 
@@ -46,7 +56,9 @@ export const listTables = () => run<TableMeta[]>("tables", "readonly", (s) => s.
 export function updateTable(id: number, patch: Partial<TableMeta>): Promise<void> {
   return run<void>("tables", "readwrite", (s) => {
     const g = s.get(id);
-    g.onsuccess = () => s.put({ ...g.result, ...patch, id });
+    g.onsuccess = () => {
+      if (g.result) s.put({ ...g.result, ...patch, id });
+    };
   });
 }
 

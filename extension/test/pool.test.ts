@@ -34,6 +34,22 @@ describe("pool", () => {
   });
 });
 
+describe("pool errors", () => {
+  it("rejects with the first error and starts nothing new afterwards", async () => {
+    const started: number[] = [];
+    const boom = new Error("boom");
+    await expect(
+      pool([0, 1, 2, 3, 4, 5, 6, 7], 2, async (x) => {
+        started.push(x);
+        await tick();
+        if (x === 1) throw boom;
+      }),
+    ).rejects.toBe(boom);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(Math.max(...started)).toBeLessThanOrEqual(3);
+  });
+});
+
 describe("jitter", () => {
   it("stays within ±pct", () => {
     expect(jitter(1000, 50, () => 0)).toBe(500);

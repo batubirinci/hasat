@@ -22,6 +22,11 @@ describe("clean", () => {
     expect(clean([{ a: "1", c: "USD" }, { a: "2", c: "USD" }]).columns).toEqual(["a", "c"]);
   });
 
+  it("handles 200k distinct values without overflowing the stack", () => {
+    const rows = Array.from({ length: 200000 }, (_, i) => ({ a: String(i), b: String(i % 2) }));
+    expect(clean(rows).columns).toEqual(["a", "b"]);
+  });
+
   it("sorts columns by fill density, stable for ties", () => {
     expect(clean([{ a: "", b: "1", c: "2" }, { a: "1", b: "1", c: "2" }], { ...clean.defaults, removeSparseColumns: false }).columns).toEqual(["b", "c", "a"]);
   });

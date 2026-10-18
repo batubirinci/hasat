@@ -7,6 +7,11 @@ describe("export", () => {
     expect(csv).toBe('﻿a,b\r\n"x,""y""",\'=1+1\r\n-5,"line\nbreak"');
   });
 
+  it("guards formula payloads that start with a sign but are not plain numbers", () => {
+    const csv = toCSV(["a"], [{ a: "-2+3+cmd|' /C calc'!A0" }, { a: "-5" }, { a: "-1,5" }, { a: "+1" }]);
+    expect(csv).toBe("\uFEFFa\r\n'-2+3+cmd|' /C calc'!A0\r\n-5\r\n\"-1,5\"\r\n'+1");
+  });
+
   it("writes TSV without tabs/newlines inside cells", () => {
     expect(toTSV(["a", "b"], [{ a: "x\ty", b: "@cmd" }])).toBe("a\tb\nx y\t'@cmd");
   });
