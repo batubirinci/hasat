@@ -1,0 +1,91 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { WebSocketServer } from "ws";
+import { z } from "zod";
+import { EXTENSION_ID, type ToDaemon } from "@scraper61/shared";
+import { TOOLS, type Deps } from "./api";
+
+const MAX_BODY = 10 * 1024 * 1024;
+
+export const errorText = (e: unknown) =>
+  e instanceof z.ZodError ? e.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ") : e instanceof Error ? e.message : String(e);
+
+function json(res: ServerResponse, code: number, body: unknown) {
+  res.writeHead(code, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > MAX_BODY) {
+        reject(new Error("request body too large"));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+/** 127.0.0.1 only. HTTP: bearer token. WebSocket /ext: extension origin + token in the first (hello) message. */
+export function startServer(d: Deps, onShutdown: () => void): Promise<{ close(): Promise<void> }> {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+
+  const server = createServer((req, res) => {
+    void (async () => {
+      if (req.method === "GET" && req.url === "/health") return json(res, 200, { ok: true, instances: d.hub.list() });
+      const m = /^\/api\/([a-z_]+)$/.exec(req.url ?? "");
+      if (req.method !== "POST" || !m) return json(res, 404, { error: "not found" });
+      if (req.headers.authorization !== `Bearer ${d.cfg.token}`) return json(res, 401, { error: "unauthorized" });
+      if (m[1] === "shutdown") {
+        json(res, 200, { ok: true });
+        return void setImmediate(onShutdown);
+      }
+      const tool = TOOLS[m[1]];
+      if (!tool) return json(res, 404, { error: `unknown tool ${m[1]}` });
+      try {
+        const raw = await readBody(req);
+        json(res, 200, await tool(d, raw ? JSON.parse(raw) : {}));
+      } catch (e) {
+        json(res, 400, { error: errorText(e) });
+      }
+    })();
+  });
+
+  server.on("upgrade", (req, socket, head) => {
+    if (req.url !== "/ext" || req.headers.origin !== `chrome-extension://${EXTENSION_ID}`) return void socket.destroy();
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const timer = setTimeout(() => ws.close(4401, "hello timeout"), 5000);
+      ws.once("message", (raw) => {
+        clearTimeout(timer);
+        let m: ToDaemon | null = null;
+        try {
+          m = JSON.parse(String(raw));
+        } catch {
+          // fall through to unauthorized
+        }
+        if (m?.type !== "hello" || m.token !== d.cfg.token) return ws.close(4401, "unauthorized");
+        d.hub.attach(ws, m.instance === "headless" ? "headless" : "chrome");
+      });
+    });
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once("error", (e: NodeJS.ErrnoException) =>
+      reject(e.code === "EADDRINUSE" ? new Error(`port ${d.cfg.port} is in use — is another scraper61 daemon running? (npx scraper61 stop)`) : e),
+    );
+    server.listen(d.cfg.port, "127.0.0.1", () =>
+      resolve({
+        close: () =>
+          new Promise<void>((done) => {
+            for (const c of wss.clients) c.terminate();
+            server.close(() => done());
+            server.closeAllConnections();
+          }),
+      }),
+    );
+  });
+}

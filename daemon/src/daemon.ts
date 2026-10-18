@@ -1,0 +1,44 @@
+import { join } from "node:path";
+import type { Deps } from "./api";
+import type { Config } from "./config";
+import { createHeadless } from "./headless";
+import { createHub } from "./hub";
+import { startServer } from "./server";
+import { openStore } from "./store";
+
+const NO_CHROME =
+  'No Chrome with the scraper61 extension is connected. Open Chrome → scraper61 side panel → DAEMON and paste the token from `npx scraper61 token`, or use browser: "headless".';
+
+export async function startDaemon(cfg: Config): Promise<{ close(): Promise<void> }> {
+  const store = openStore(join(cfg.home, "scraper61.db"));
+  const hub = createHub();
+  const headless = createHeadless(cfg, hub);
+  const deps: Deps = {
+    cfg,
+    store,
+    hub,
+    async instance(browser) {
+      if (browser !== "headless") {
+        const c = hub.pick("chrome");
+        if (c) return c;
+        if (browser === "chrome") throw new Error(NO_CHROME);
+      }
+      return headless.ensure();
+    },
+  };
+  let closing: Promise<void> | null = null;
+  let server: Awaited<ReturnType<typeof startServer>>;
+  const close = () =>
+    (closing ??= (async () => {
+      await headless.close();
+      await server?.close();
+      store.close();
+    })());
+  try {
+    server = await startServer(deps, () => void close().then(() => process.exit(0)));
+  } catch (e) {
+    store.close();
+    throw e;
+  }
+  return { close };
+}
