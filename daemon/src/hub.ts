@@ -46,7 +46,8 @@ export function createHub() {
   }
 
   return {
-    attach(sock: Sock, kind: Instance): HubConn {
+    /** mac = the daemon's handshake proof, sent in the welcome. */
+    attach(sock: Sock, kind: Instance, mac: string): HubConn {
       const conn: HubConn = { id: randomUUID(), kind, sock, runs: new Set() };
       conns.set(conn.id, conn);
       sock.on("message", (raw: unknown) => onMessage(conn, raw));
@@ -64,7 +65,7 @@ export function createHub() {
         }
         conn.runs.clear();
       });
-      send(conn, { type: "welcome", instanceId: conn.id });
+      send(conn, { type: "welcome", instanceId: conn.id, mac });
       for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i].kind === kind) waiters.splice(i, 1)[0].resolve(conn);
       return conn;
     },

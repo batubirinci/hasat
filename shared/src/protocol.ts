@@ -15,9 +15,13 @@ export type RemoteJob =
 export type Candidate = { index: number; count: number; fields: string[]; sample: Row[] };
 export type RemoteStatus = "completed" | "failed" | "cancelled";
 
+/**
+ * Handshake (the token never crosses the wire): daemon → challenge{nonce}; extension → hello{mac = HMAC(token, "ext|"+nonce)};
+ * daemon → welcome{mac = HMAC(token, "daemon|"+nonce)}. The extension acts on nothing until the welcome mac checks out.
+ */
 /** extension → daemon */
 export type ToDaemon =
-  | { type: "hello"; token: string; instance: Instance; version: string }
+  | { type: "hello"; mac: string; instance: Instance; version: string }
   | { type: "ping" }
   | { type: "reply"; reqId: string; ok: boolean; result?: unknown; error?: string }
   | { type: "rows"; runId: string; startIdx: number; rows: Row[] }
@@ -26,7 +30,8 @@ export type ToDaemon =
 
 /** daemon → extension */
 export type ToExtension =
-  | { type: "welcome"; instanceId: string }
+  | { type: "challenge"; nonce: string }
+  | { type: "welcome"; instanceId: string; mac: string }
   | { type: "pong" }
   | { type: "detect"; reqId: string; url: string }
   | { type: "run"; runId: string; job: RemoteJob }

@@ -9,8 +9,20 @@ import { inject, send, waitLoaded } from "./tabs";
 
 const cssSet = (css: string): SelectorSet => ({ candidates: [{ type: "css", value: css }] });
 
+/** Agent-supplied URLs are opened in the user's browser: only http(s), never file:, chrome:, javascript:… */
+function assertHttp(url: string): void {
+  let ok = false;
+  try {
+    ok = /^https?:$/.test(new URL(url).protocol);
+  } catch {
+    // not a URL
+  }
+  if (!ok) throw new Error(`refusing to open ${url}: only http(s) URLs are allowed`);
+}
+
 /** Opens url in a background tab, runs fn with the content script injected, always closes the tab. */
 async function withTab<T>(url: string, timeoutMs: number, fn: (tabId: number) => Promise<T>): Promise<T> {
+  assertHttp(url);
   const tab = await chrome.tabs.create({ url, active: false });
   try {
     await waitLoaded(tab.id!, timeoutMs);
@@ -39,6 +51,7 @@ export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon
     },
   };
   if (job.mode === "details") {
+    job.urls.forEach(assertHttp);
     const steps: DetailsStep[] = [];
     if (job.fields?.length) steps.push({ kind: "elements", fields: cssFields(job.fields) });
     for (const action of job.actions) steps.push({ kind: "action", action });

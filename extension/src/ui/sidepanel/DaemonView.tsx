@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 const TEXT: Record<string, string> = {
   connected: "Connected to the local daemon",
   connecting: "Daemon not reachable — retrying",
-  unauthorized: "Token rejected — paste the current token",
+  unauthorized: "Token rejected or daemon not trusted — paste the current token",
   unpaired: "Not paired",
 };
 const COLOR: Record<string, string> = { connected: "var(--accent)", unauthorized: "var(--danger)" };

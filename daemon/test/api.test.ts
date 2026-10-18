@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { getRun, scrape, toRemoteJob, type Deps } from "../src/api";
 import type { Hub, HubConn, RunEvent } from "../src/hub";
-import { scrapeArgs } from "../src/schemas";
+import { detectArgs, scrapeArgs } from "../src/schemas";
 import { openStore } from "../src/store";
 
 function deps(events: RunEvent[], delayMs = 0): Deps {
@@ -27,6 +27,14 @@ describe("toRemoteJob", () => {
   it("details default to json_ld unless fields are given", () => {
     expect(toRemoteJob(scrapeArgs.parse({ mode: "details", urls: ["https://a.test/1"] }))).toMatchObject({ mode: "details", actions: ["json_ld"] });
     expect(toRemoteJob(scrapeArgs.parse({ mode: "details", urls: ["https://a.test/1"], fields: [{ name: "t", css: "h1" }] }))).toMatchObject({ actions: [] });
+  });
+  it("only http(s) URLs reach the browser", () => {
+    for (const bad of ["file:///etc/passwd", "chrome://settings", "javascript:alert(1)", "chrome-extension://x/pair.html"]) {
+      expect(() => detectArgs.parse({ url: bad })).toThrow(/http/);
+      expect(() => scrapeArgs.parse({ url: bad })).toThrow(/http/);
+      expect(() => scrapeArgs.parse({ mode: "details", urls: ["https://a.test", bad] })).toThrow(/http/);
+    }
+    expect(scrapeArgs.parse({ url: "http://127.0.0.1:8080/x" }).url).toBe("http://127.0.0.1:8080/x");
   });
   it("details need urls", () => {
     expect(() => toRemoteJob(scrapeArgs.parse({ mode: "details" }))).toThrow(/urls/);

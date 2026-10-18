@@ -20,8 +20,8 @@ describe("hub", () => {
   it("welcomes a connection and answers pings", () => {
     const hub = createHub();
     const s = new FakeSock();
-    const c = hub.attach(s, "headless");
-    expect(s.sent[0]).toEqual({ type: "welcome", instanceId: c.id });
+    const c = hub.attach(s, "headless", "m");
+    expect(s.sent[0]).toEqual({ type: "welcome", instanceId: c.id, mac: "m" });
     s.reply({ type: "ping" });
     expect(s.sent[1]).toEqual({ type: "pong" });
     expect(hub.pick("headless")).toBe(c);
@@ -31,7 +31,7 @@ describe("hub", () => {
   it("resolves detect from the matching reply and rejects on disconnect", async () => {
     const hub = createHub();
     const s = new FakeSock();
-    const c = hub.attach(s, "chrome");
+    const c = hub.attach(s, "chrome", "m");
     const p = hub.detect(c, "https://a.test");
     const req = s.sent.find((m) => m.type === "detect")!;
     s.reply({ type: "reply", reqId: req.reqId, ok: true, result: [{ index: 0, count: 3, fields: ["a"], sample: [] }] });
@@ -45,8 +45,8 @@ describe("hub", () => {
     const hub = createHub();
     const owner = new FakeSock();
     const other = new FakeSock();
-    const c = hub.attach(owner, "headless");
-    hub.attach(other, "chrome");
+    const c = hub.attach(owner, "headless", "m");
+    hub.attach(other, "chrome", "m");
     const got: RunEvent[] = [];
     hub.run(c, "r1", job, (e) => got.push(e));
     expect(owner.sent.at(-1)).toMatchObject({ type: "run", runId: "r1" });
@@ -63,7 +63,7 @@ describe("hub", () => {
   it("waitFor resolves when a browser attaches and times out otherwise", async () => {
     const hub = createHub();
     const p = hub.waitFor("headless", 1000);
-    const c = hub.attach(new FakeSock(), "headless");
+    const c = hub.attach(new FakeSock(), "headless", "m");
     await expect(p).resolves.toBe(c);
     await expect(hub.waitFor("chrome", 20)).rejects.toThrow(/no chrome browser/);
   });

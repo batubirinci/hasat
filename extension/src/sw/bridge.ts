@@ -1,4 +1,5 @@
 import { DEFAULT_PORT, type ToDaemon, type ToExtension } from "@scraper61/shared";
+import { hmac } from "./hmac";
 import { detectRemote, runRemote } from "./remote";
 
 export type BridgeStatus = "unpaired" | "connecting" | "connected" | "unauthorized";
@@ -27,18 +28,42 @@ export async function connectBridge(): Promise<void> {
     if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(m));
   };
   let ping: ReturnType<typeof setInterval> | undefined;
+  // mutual auth (protocol.ts): until the daemon proves it knows the token, nothing it sends is acted on
+  let expected = ""; // the daemon's welcome mac for our nonce
+  let trusted = false;
   sock.onopen = () => {
-    out({ type: "hello", token: daemonToken, instance: instance === "headless" ? "headless" : "chrome", version: chrome.runtime.getManifest().version });
     ping = setInterval(() => out({ type: "ping" }), 20000); // WebSocket traffic keeps the MV3 worker alive (Chrome 116+)
   };
-  sock.onmessage = (e) => void handle(JSON.parse(String(e.data)) as ToExtension, out);
+  sock.onmessage = async (e) => {
+    let m: ToExtension;
+    try {
+      m = JSON.parse(String(e.data));
+    } catch {
+      return;
+    }
+    if (trusted) return void handle(m, out);
+    if (m.type === "challenge" && !expected && typeof m.nonce === "string") {
+      const [mac, daemonMac] = await Promise.all([hmac(daemonToken, `ext|${m.nonce}`), hmac(daemonToken, `daemon|${m.nonce}`)]);
+      expected = daemonMac; // set before hello goes out, so the welcome can be checked synchronously
+      out({ type: "hello", mac, instance: instance === "headless" ? "headless" : "chrome", version: chrome.runtime.getManifest().version });
+    } else if (m.type === "welcome") {
+      if (expected && m.mac === expected) {
+        trusted = true;
+        status = "connected";
+        backoff = 1000;
+      } else {
+        status = "unauthorized"; // not our daemon (or a different token): never talk to it again until the token changes
+        sock.close();
+      }
+    }
+  };
   sock.onclose = (e) => {
     clearInterval(ping);
     if (ws === sock) ws = null;
     for (const ac of runs.values()) ac.abort();
     runs.clear();
-    if (e.code === 4401) {
-      status = "unauthorized"; // wrong token: wait until a new one is saved
+    if (e.code === 4401 || status === "unauthorized") {
+      status = "unauthorized"; // wrong token or untrusted daemon: wait until a new token is saved
       return;
     }
     status = "connecting";
@@ -55,10 +80,7 @@ export function reconnectBridge(): void {
 }
 
 async function handle(m: ToExtension, out: (m: ToDaemon) => void): Promise<void> {
-  if (m.type === "welcome") {
-    status = "connected";
-    backoff = 1000;
-  } else if (m.type === "cancel") runs.get(m.runId)?.abort();
+  if (m.type === "cancel") runs.get(m.runId)?.abort();
   else if (m.type === "detect") {
     try {
       out({ type: "reply", reqId: m.reqId, ok: true, result: await detectRemote(m.url) });

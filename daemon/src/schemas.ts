@@ -3,11 +3,17 @@ import { z } from "zod";
 const browser = z.enum(["auto", "chrome", "headless"]).optional().describe('"chrome" = the user\'s Chrome (logged-in sessions), "headless" = background Chromium, "auto" (default) prefers chrome');
 const field = z.object({ name: z.string().min(1), css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
 
-export const detectShape = { url: z.string().url(), browser };
+// the extension opens these in the user's browser: never file:, chrome:, javascript:, extension pages…
+const httpUrl = z
+  .string()
+  .url()
+  .refine((u) => /^https?:$/.test(new URL(u).protocol), "must be an http(s) URL");
+
+export const detectShape = { url: httpUrl, browser };
 export const scrapeShape = {
   mode: z.enum(["list", "details"]).default("list"),
-  url: z.string().url().optional().describe("list mode: the page with the list"),
-  urls: z.array(z.string().url()).max(5000).optional().describe("details mode: pages to visit"),
+  url: httpUrl.optional().describe("list mode: the page with the list"),
+  urls: z.array(httpUrl).max(5000).optional().describe("details mode: pages to visit"),
   candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best)"),
   fields: z.array(field).optional().describe("override auto fields: CSS relative to each list item (list) or to the page (details)"),
   pagination: z

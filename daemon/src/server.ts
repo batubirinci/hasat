@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
@@ -8,6 +9,9 @@ const MAX_BODY = 10 * 1024 * 1024;
 
 export const errorText = (e: unknown) =>
   e instanceof z.ZodError ? e.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ") : e instanceof Error ? e.message : String(e);
+
+export const hmac = (key: string, msg: string) => createHmac("sha256", key).update(msg).digest("hex");
+const sameHex = (a: unknown, b: string) => typeof a === "string" && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 function json(res: ServerResponse, code: number, body: unknown) {
   res.writeHead(code, { "content-type": "application/json" });
@@ -30,7 +34,7 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-/** 127.0.0.1 only. HTTP: bearer token. WebSocket /ext: extension origin + token in the first (hello) message. */
+/** 127.0.0.1 only. HTTP: bearer token. WebSocket /ext: extension origin + HMAC challenge/response (protocol.ts), both sides prove the token. */
 export function startServer(d: Deps, onShutdown: () => void): Promise<{ close(): Promise<void> }> {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
 
@@ -58,6 +62,8 @@ export function startServer(d: Deps, onShutdown: () => void): Promise<{ close():
   server.on("upgrade", (req, socket, head) => {
     if (req.url !== "/ext" || req.headers.origin !== `chrome-extension://${EXTENSION_ID}`) return void socket.destroy();
     wss.handleUpgrade(req, socket, head, (ws) => {
+      const nonce = randomBytes(32).toString("hex");
+      ws.send(JSON.stringify({ type: "challenge", nonce }));
       const timer = setTimeout(() => ws.close(4401, "hello timeout"), 5000);
       ws.once("message", (raw) => {
         clearTimeout(timer);
@@ -67,8 +73,8 @@ export function startServer(d: Deps, onShutdown: () => void): Promise<{ close():
         } catch {
           // fall through to unauthorized
         }
-        if (m?.type !== "hello" || m.token !== d.cfg.token) return ws.close(4401, "unauthorized");
-        d.hub.attach(ws, m.instance === "headless" ? "headless" : "chrome");
+        if (m?.type !== "hello" || !sameHex(m.mac, hmac(d.cfg.token, `ext|${nonce}`))) return ws.close(4401, "unauthorized");
+        d.hub.attach(ws, m.instance === "headless" ? "headless" : "chrome", hmac(d.cfg.token, `daemon|${nonce}`));
       });
     });
   });
