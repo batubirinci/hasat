@@ -9,7 +9,9 @@ export type ContentMsg =
   | { cmd: "extractList"; list: ConcreteList }
   | { cmd: "scrollBottom" }
   | { cmd: "click"; target: SelectorSet }
-  | { cmd: "extractPage"; steps: DetailsStep[] };
+  | { cmd: "extractPage"; steps: DetailsStep[] }
+  | { cmd: "detectLists" }
+  | { cmd: "findNext" };
 
 export type PickedList = { type: "picked"; id: string; kind: "list"; list: ConcreteList; count: number; sample: Row[] };
 export type PickedButton = { type: "picked"; id: string; kind: "button"; selector: SelectorSet; text: string };

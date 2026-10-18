@@ -1,4 +1,5 @@
 import type { DetailsStep, Row } from "@scraper61/shared";
+import { detectLists, findNextButton } from "../core/autodetect";
 import { findList } from "../core/detect";
 import { norm } from "../core/dom";
 import { extractList, extractRow } from "../core/extract";
@@ -102,6 +103,11 @@ async function handle(m: ContentMsg): Promise<unknown> {
       el.click();
       return { ok: true };
     }
+    case "detectLists":
+      await waitForContent(document, 8000, 400, 2);
+      return { lists: detectLists(document) };
+    case "findNext":
+      return { next: findNextButton(document) };
     case "extractPage":
       return { row: await extractPage(m.steps) };
   }
