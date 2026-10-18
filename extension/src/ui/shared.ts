@@ -20,10 +20,11 @@ export async function toContent<T>(tabId: number, msg: ContentMsg): Promise<T> {
 
 /** Starts the on-page picker and resolves with what the user clicked (rejects on Esc or when nothing usable was found). */
 export async function pick<T extends Picked>(tabId: number, kind: PickKind): Promise<T> {
+  const id = crypto.randomUUID();
   let listener!: (m: Picked | PickCancelled, sender: chrome.runtime.MessageSender) => void;
   const result = new Promise<T>((resolve, reject) => {
     listener = (m, sender) => {
-      if (sender.tab?.id !== tabId || m?.type !== "picked" || m.kind !== kind) return;
+      if (sender.tab?.id !== tabId || m?.type !== "picked" || m.id !== id) return;
       chrome.runtime.onMessage.removeListener(listener);
       if ("cancelled" in m) reject(new Error(m.error ?? "Selection cancelled."));
       else resolve(m as T);
@@ -31,7 +32,7 @@ export async function pick<T extends Picked>(tabId: number, kind: PickKind): Pro
   });
   chrome.runtime.onMessage.addListener(listener);
   try {
-    await toContent(tabId, { cmd: "pick", kind });
+    await toContent(tabId, { cmd: "pick", kind, id });
   } catch (e) {
     chrome.runtime.onMessage.removeListener(listener);
     throw e;

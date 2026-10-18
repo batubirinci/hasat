@@ -15,29 +15,30 @@ declare global {
   }
 }
 
-let current: { kind: PickKind; stop: () => void } | null = null;
+let current: { kind: PickKind; id: string; stop: () => void } | null = null;
 const isDisabled = (el: Element) => !!el.closest('[disabled],[aria-disabled="true"],.disabled');
 const notify = (m: Picked | PickCancelled) => void chrome.runtime.sendMessage(m).catch(() => {});
 
 function cancelCurrent() {
   if (!current) return;
-  const { kind, stop } = current;
+  const { kind, id, stop } = current;
   current = null;
   stop();
-  notify({ type: "picked", kind, cancelled: true });
+  notify({ type: "picked", id, kind, cancelled: true });
 }
 
-function picked(kind: PickKind, el: Element): Picked | PickCancelled {
+function picked(kind: PickKind, id: string, el: Element): Picked | PickCancelled {
   if (kind === "button") {
     const b = clickableOf(el);
-    return { type: "picked", kind, selector: selectorSetFor(b, { button: true }), text: norm(b.textContent) };
+    return { type: "picked", id, kind, selector: selectorSetFor(b, { button: true }), text: norm(b.textContent) };
   }
-  if (kind === "field") return { type: "picked", kind, fields: fieldsForElement(el) };
+  if (kind === "field") return { type: "picked", id, kind, fields: fieldsForElement(el) };
   const l = findList(el);
-  if (!l) return { type: "picked", kind, cancelled: true, error: "No repeating list found here — click a different item." };
+  if (!l) return { type: "picked", id, kind, cancelled: true, error: "No repeating list found here — click a different item." };
   const fields = autoFields(l.items);
   return {
     type: "picked",
+    id,
     kind,
     list: { container: selectorSetFor(l.container), item: l.item, fields },
     count: l.items.length,
@@ -60,23 +61,24 @@ async function extractPage(steps: DetailsStep[]): Promise<Row> {
 async function handle(m: ContentMsg): Promise<unknown> {
   switch (m.cmd) {
     case "pick": {
-      const kind = m.kind;
+      const { kind, id } = m;
       cancelCurrent();
       current = {
         kind,
+        id,
         stop: startPick(
           kind,
           (el) => {
             current = null;
             try {
-              notify(picked(kind, el));
+              notify(picked(kind, id, el));
             } catch (e) {
-              notify({ type: "picked", kind, cancelled: true, error: e instanceof Error ? e.message : String(e) });
+              notify({ type: "picked", id, kind, cancelled: true, error: e instanceof Error ? e.message : String(e) });
             }
           },
           () => {
             current = null;
-            notify({ type: "picked", kind, cancelled: true });
+            notify({ type: "picked", id, kind, cancelled: true });
           },
         ),
       };

@@ -36,17 +36,23 @@ export function startPick(kind: PickKind, onPick: (el: Element) => void, onCance
       Object.assign(b.style, { display: "block", left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
     });
   };
-  const targets = (el: Element): Element[] => (kind === "list" ? findList(el)?.items ?? [el] : kind === "button" ? [clickableOf(el)] : [el]);
+  // the inner node is only used to draw the highlight
+  const targets = (inner: Element): Element[] => (kind === "list" ? findList(outerOf(inner))?.items ?? [inner] : kind === "button" ? [clickableOf(inner)] : [inner]);
 
   // composedPath()[0] sees through open shadow roots, where e.target is retargeted to the host
-  const targetOf = (e: Event): Element | null => {
+  const innerOf = (e: Event): Element | null => {
     const t = e.composedPath()[0] ?? e.target;
     return t instanceof Element ? t : null;
+  };
+  // detection and selectors only work in the light DOM: lift a node in a shadow tree to its outermost host
+  const outerOf = (el: Element): Element => {
+    for (let r = el.getRootNode(); r instanceof ShadowRoot; r = el.getRootNode()) el = r.host;
+    return el;
   };
   let raf = 0;
   let hovered: Element | null = null;
   const onMove = (e: MouseEvent) => {
-    hovered = targetOf(e);
+    hovered = innerOf(e);
     raf ||= requestAnimationFrame(() => {
       raf = 0;
       if (hovered) draw(targets(hovered));
@@ -58,9 +64,10 @@ export function startPick(kind: PickKind, onPick: (el: Element) => void, onCance
   };
   const onClick = (e: MouseEvent) => {
     block(e);
-    const t = targetOf(e);
+    const t = innerOf(e);
     if (!t) return;
-    const el = kind === "button" ? clickableOf(t) : t;
+    const o = outerOf(t);
+    const el = kind === "button" ? clickableOf(o) : o;
     stop();
     onPick(el);
   };
@@ -70,7 +77,7 @@ export function startPick(kind: PickKind, onPick: (el: Element) => void, onCance
     onCancel();
   };
   const opts = { capture: true } as const;
-  const BLOCKED = ["mousedown", "mouseup", "pointerdown", "pointerup", "touchstart"] as const;
+  const BLOCKED = ["mousedown", "mouseup", "pointerdown", "pointerup"] as const; // not touchstart: cancelling it suppresses the synthesized click
   addEventListener("mousemove", onMove, opts);
   for (const t of BLOCKED) addEventListener(t, block, { capture: true, passive: false });
   addEventListener("click", onClick, opts);

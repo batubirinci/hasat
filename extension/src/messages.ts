@@ -4,15 +4,15 @@ import type { ConcreteList } from "./core/extract";
 export type PickKind = "list" | "button" | "field";
 
 export type ContentMsg =
-  | { cmd: "pick"; kind: PickKind }
+  | { cmd: "pick"; kind: PickKind; id: string }
   | { cmd: "cancelPick" }
   | { cmd: "extractList"; list: ConcreteList }
   | { cmd: "scrollBottom" }
   | { cmd: "click"; target: SelectorSet }
   | { cmd: "extractPage"; steps: DetailsStep[] };
 
-export type PickedList = { type: "picked"; kind: "list"; list: ConcreteList; count: number; sample: Row[] };
-export type PickedButton = { type: "picked"; kind: "button"; selector: SelectorSet; text: string };
-export type PickedField = { type: "picked"; kind: "field"; fields: Field[] };
-export type PickCancelled = { type: "picked"; kind: PickKind; cancelled: true; error?: string };
+export type PickedList = { type: "picked"; id: string; kind: "list"; list: ConcreteList; count: number; sample: Row[] };
+export type PickedButton = { type: "picked"; id: string; kind: "button"; selector: SelectorSet; text: string };
+export type PickedField = { type: "picked"; id: string; kind: "field"; fields: Field[] };
+export type PickCancelled = { type: "picked"; id: string; kind: PickKind; cancelled: true; error?: string };
 export type Picked = PickedList | PickedButton | PickedField;
