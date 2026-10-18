@@ -1,0 +1,57 @@
+import { DEFAULT_DELAYS, type Row } from "@scraper61/shared";
+import { sleep } from "../core/pool";
+import type { Emit, ListJob } from "../jobs";
+import { inject, send, waitLoaded } from "./tabs";
+
+export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Promise<void> {
+  const { tabId, pagination: p, options: o } = job;
+  const d = { ...DEFAULT_DELAYS, ...p.delays };
+  const max = o.maxItems ?? Infinity;
+  // ponytail: dedupe by full row — two genuinely identical items collapse into one; add a position key if that matters
+  const seen = new Set<string>();
+  let count = 0;
+  let page = 1;
+
+  async function extract(): Promise<number> {
+    await inject(tabId);
+    const { rows } = await send<{ rows: Row[] }>(tabId, { cmd: "extractList", list: job.list });
+    const fresh = rows
+      .filter((r) => {
+        const k = JSON.stringify(r);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .slice(0, max - count);
+    if (fresh.length) {
+      await emit.rows(fresh, count);
+      count += fresh.length;
+    }
+    emit.progress(count, undefined, p.method === "none" ? "" : `${p.method === "scroll" ? "Scroll" : "Page"} ${page}`);
+    return fresh.length;
+  }
+
+  await extract();
+  const maxSteps = p.maxPages ?? (p.method === "scroll" ? 50 : 1000);
+  let misses = 0;
+  while (p.method !== "none" && page < maxSteps && count < max && !signal.aborted) {
+    page++;
+    if (p.method === "scroll") {
+      await send(tabId, { cmd: "scrollBottom" });
+      await sleep(d.contentLoadMs);
+    } else {
+      if (!p.next) throw new Error("This pagination mode needs a selected button.");
+      const before = (await chrome.tabs.get(tabId)).url;
+      // a click that navigates can drop the reply; treat that as a successful click
+      const { ok } = await send<{ ok: boolean }>(tabId, { cmd: "click", target: p.next }).catch(() => ({ ok: true }));
+      if (!ok) break; // button gone or disabled → last page
+      if (p.method === "navigate") {
+        await sleep(d.navigationMs);
+        await waitLoaded(tabId, o.timeoutMs, before);
+        await sleep(d.pageLoadMs);
+      } else await sleep(d.contentLoadMs);
+    }
+    misses = (await extract()) ? 0 : misses + 1;
+    if (misses >= (p.method === "navigate" ? 1 : 2)) break;
+  }
+}
