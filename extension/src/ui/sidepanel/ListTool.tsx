@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DEFAULT_OPTIONS, type PaginationMethod, type Row, type SelectorSet } from "@scraper61/shared";
 import type { ListJob } from "../../jobs";
 import type { PickedButton, PickedList } from "../../messages";
@@ -39,6 +39,9 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
   const [hint, setHint] = useState("");
   const [pending, setPending] = useState<number | null>(null); // tab id of a pick in progress
   const [err, setErr] = useState("");
+  const pendingRef = useRef<number | null>(null);
+  pendingRef.current = pending;
+  useEffect(() => () => void (pendingRef.current !== null && cancelPick(pendingRef.current)), []); // leaving the tool must not leave the overlay on the page
 
   async function selectList() {
     setErr("");

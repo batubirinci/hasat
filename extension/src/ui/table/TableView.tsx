@@ -90,12 +90,15 @@ export function TableView({ id }: { id: number }) {
       setNote(errMsg(e));
     }
   }
+  const running = meta?.status === "running"; // the job's final write would overwrite column edits
   function rename(c: string) {
+    if (running) return;
     const n = prompt("Rename column", c)?.trim();
     if (!n || n === c || columns.includes(n)) return;
     void save(columns.map((x) => (x === c ? n : x)), rows.map((r) => Object.fromEntries(columns.map((k) => [k === c ? n : k, r[k] ?? ""]))));
   }
   function remove(c: string) {
+    if (running) return;
     if (!confirm(`Delete column “${c}”?`)) return;
     const cols = columns.filter((x) => x !== c);
     void save(cols, rows.map((r) => Object.fromEntries(cols.map((k) => [k, r[k] ?? ""]))));
@@ -133,6 +136,7 @@ export function TableView({ id }: { id: number }) {
         <button onClick={() => void attempt(exportXlsx)}>Excel</button>
         <button onClick={() => void attempt(() => download(`${base}.json`, toJSON(columns, shown), "application/json"))}>JSON</button>
         <button onClick={() => void attempt(copy)}>Copy</button>
+        {running && <span className="muted">Rename/delete column is available once the run finishes.</span>}
         {note && <span className="muted">{note}</span>}
       </div>
       <div className="tbl" ref={scroller}>
@@ -148,7 +152,7 @@ export function TableView({ id }: { id: number }) {
                 {c}
                 {sort?.col === c ? (sort.dir === 1 ? " ↑" : " ↓") : ""}
               </span>{" "}
-              <a href="#" title="Delete column" onClick={(e) => (e.preventDefault(), remove(c))}>×</a>
+              {!running && <a href="#" title="Delete column" onClick={(e) => (e.preventDefault(), remove(c))}>×</a>}
             </div>
           ))}
         </div>

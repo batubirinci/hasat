@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DEFAULT_OPTIONS, type DetailsStep, type Field } from "@scraper61/shared";
 import { unique } from "../../core/fields";
 import { getRows, listTables, type TableMeta } from "../../db";
@@ -23,6 +23,9 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
   const [hint, setHint] = useState("");
   const [pending, setPending] = useState<number | null>(null); // tab id of a pick in progress
   const [err, setErr] = useState("");
+  const pendingRef = useRef<number | null>(null);
+  pendingRef.current = pending;
+  useEffect(() => () => void (pendingRef.current !== null && cancelPick(pendingRef.current)), []); // leaving the tool must not leave the overlay on the page
 
   useEffect(() => {
     listTables()
@@ -33,15 +36,25 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
   const urls = parseUrls(text);
 
   async function useColumn(id: number, col: string) {
-    const rows = await getRows(id);
-    setText(rows.map((r) => r[col]).filter(Boolean).join("\n"));
+    setErr("");
+    try {
+      const rows = await getRows(id);
+      setText(rows.map((r) => r[col]).filter(Boolean).join("\n"));
+    } catch (e) {
+      setErr(errMsg(e));
+    }
   }
 
   async function chooseTable(id: number) {
-    const rows = await getRows(id);
-    const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((c) => rows.some((r) => /^https?:\/\//.test(r[c] ?? "")));
-    setSource({ id, columns: cols });
-    if (cols.length === 1) await useColumn(id, cols[0]);
+    setErr("");
+    try {
+      const rows = await getRows(id);
+      const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((c) => rows.some((r) => /^https?:\/\//.test(r[c] ?? "")));
+      setSource({ id, columns: cols });
+      if (cols.length === 1) await useColumn(id, cols[0]);
+    } catch (e) {
+      setErr(errMsg(e));
+    }
   }
 
   async function selectField() {

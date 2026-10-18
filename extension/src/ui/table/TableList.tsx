@@ -35,19 +35,21 @@ export function TableList() {
             <button onClick={() => void chrome.runtime.sendMessage({ type: "cancelJob", tableId: t.id }).catch(() => {}).then(load)}>Cancel</button>
           )}
           <button onClick={() => (location.search = `?id=${t.id}`)}>Open</button>
-          <button
-            onClick={async () => {
-              if (!confirm(`Delete “${t.name}”?`)) return;
-              try {
-                await deleteTable(t.id!);
-              } catch (e) {
-                setErr(errMsg(e));
-              }
-              await load();
-            }}
-          >
-            Delete
-          </button>
+          {t.status !== "running" && (
+            <button
+              onClick={async () => {
+                if (!confirm(`Delete “${t.name}”?`)) return;
+                try {
+                  await deleteTable(t.id!);
+                } catch (e) {
+                  setErr(errMsg(e));
+                }
+                await load();
+              }}
+            >
+              Delete
+            </button>
+          )}
         </div>
       ))}
     </div>
