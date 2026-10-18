@@ -27,5 +27,5 @@ h3{margin:0}
 .tbl{height:calc(100vh - 90px);overflow:auto;border:1px solid var(--line);border-radius:10px}
 .tr{display:grid;width:max-content;min-width:100%;border-bottom:1px solid var(--line)}
 .th{position:sticky;top:0;background:var(--panel);z-index:1;font-weight:600}
-.td{padding:6px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-right:1px solid var(--line);height:34px}
+.td{min-width:0;padding:6px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-right:1px solid var(--line);height:34px}
 .td img{height:22px;vertical-align:middle;margin-right:6px;border-radius:4px}

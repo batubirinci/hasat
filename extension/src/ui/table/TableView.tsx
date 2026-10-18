@@ -69,7 +69,7 @@ export function TableView({ id }: { id: number }) {
     return sort ? [...r].sort((a, b) => sort.dir * compare(a[sort.col] ?? "", b[sort.col] ?? "")) : r;
   }, [rows, columns, q, sort]);
   const v = useVirtualizer({ count: shown.length, getScrollElement: () => scroller.current, estimateSize: () => 34, overscan: 20 });
-  const grid = { gridTemplateColumns: `56px repeat(${columns.length}, minmax(160px, 1fr))` };
+  const grid = { gridTemplateColumns: `56px repeat(${columns.length}, 220px)` };
 
   async function save(cols: string[], data: Row[]) {
     try {
