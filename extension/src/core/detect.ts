@@ -15,8 +15,15 @@ function itemSignature(el: Element): string {
   return [tag, ...own.filter((c) => sibs.every((s) => stableClasses(s).includes(c)))].join(".");
 }
 
+/** The list in which el is one item: its parent and the siblings that share el's item signature. */
+export function levelAt(el: Element): ListPick | null {
+  if (!el.parentElement) return null;
+  const item = itemSignature(el);
+  return { container: el.parentElement, item, items: itemsOf(el.parentElement, item) };
+}
+
 // an item is "rich" when it has some structure (cards, rows), unlike icons or bare text nodes
-const isRich = (items: Element[]) => items.filter((e) => e.querySelectorAll("*").length >= 2).length >= Math.ceil(items.length * 0.6);
+export const isRich = (items: Element[]) => items.filter((e) => e.querySelectorAll("*").length >= 2).length >= Math.ceil(items.length * 0.6);
 
 /**
  * Walks up from the clicked element and collects every level where the ancestor repeats among its siblings.
@@ -26,9 +33,8 @@ export function findList(clicked: Element): ListPick | null {
   const levels: ListPick[] = [];
   for (let cur: Element | null = clicked; cur?.parentElement && cur.tagName !== "BODY"; cur = cur.parentElement) {
     if (cur.tagName === "TD" || cur.tagName === "TH") continue; // a row, never a single cell
-    const item = itemSignature(cur);
-    const items = itemsOf(cur.parentElement, item);
-    if (items.length >= 2) levels.push({ container: cur.parentElement, item, items });
+    const level = levelAt(cur);
+    if (level && level.items.length >= 2) levels.push(level);
   }
   return levels.find((l) => l.items.length >= 3 && isRich(l.items)) ?? levels.find((l) => l.items.length >= 3) ?? levels[0] ?? null;
 }

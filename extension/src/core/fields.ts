@@ -1,4 +1,4 @@
-import type { Field, FieldType } from "@scraper61/shared";
+import type { CssField, Field, FieldType } from "@scraper61/shared";
 import { readValue } from "./dom";
 import { relSelector, selectorSetFor, stableClasses } from "./selectors";
 import { columnType, valueType } from "./valuetype";
@@ -104,4 +104,9 @@ export function fieldsForElement(el: Element): Field[] {
   const a = el.closest("a[href]");
   if (a) out.push({ name: nameFor(a, "href", "link"), selector: leafSet(a), attr: "href", type: "link" });
   return out;
+}
+
+/** Fields given as plain CSS (MCP agents): relative to the list item, or to the document on detail pages. */
+export function cssFields(specs: CssField[]): Field[] {
+  return specs.map((s) => ({ name: s.name, selector: { candidates: [{ type: "css", value: s.css }] }, attr: s.attr ?? "text", type: "text" }));
 }
