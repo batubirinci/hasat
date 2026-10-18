@@ -1,0 +1,19 @@
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Random delay in [ms - pct%, ms + pct%]. */
+export function jitter(ms: number, pct: number, rnd: () => number = Math.random): number {
+  const d = (ms * pct) / 100;
+  return Math.max(0, Math.round(ms - d + rnd() * 2 * d));
+}
+
+/** Runs fn over items with at most n in flight. worker ∈ [0, n) is stable per lane (e.g. one tab per worker). */
+export async function pool<T>(items: T[], n: number, fn: (item: T, index: number, worker: number) => Promise<void>, signal?: AbortSignal): Promise<void> {
+  let next = 0;
+  const lane = async (worker: number) => {
+    while (next < items.length && !signal?.aborted) {
+      const i = next++;
+      await fn(items[i], i, worker);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(n, items.length)) }, (_, w) => lane(w)));
+}
