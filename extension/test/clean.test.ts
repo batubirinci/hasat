@@ -1,0 +1,28 @@
+import { describe, expect, it } from "vitest";
+import { clean } from "../src/core/clean";
+
+describe("clean", () => {
+  it("applies the original defaults", () => {
+    const rows = Array.from({ length: 6 }, (_, i) => ({ name: `n${i}`, price: `${i}`, empty: "", sparse: i === 0 ? "x" : "", same: "USD", dup: `n${i}`, _url: `u${i}` }));
+    rows.push({ name: "", price: "", empty: "", sparse: "", same: "", dup: "", _url: "" });
+    const out = clean(rows);
+    expect(out.columns).toEqual(["name", "price", "_url"]);
+    expect(out.rows).toHaveLength(6);
+    expect(out.rows[0]).toEqual({ name: "n0", price: "0", _url: "u0" });
+  });
+
+  it("never drops underscore columns and keeps error rows", () => {
+    const rows = [{ title: "a", _error: "" }, { title: "b", _error: "" }, { title: "", _error: "timeout" }];
+    const out = clean(rows);
+    expect(out.columns).toContain("_error");
+    expect(out.rows).toHaveLength(3);
+  });
+
+  it("does not treat a constant column as noise with fewer than 5 rows", () => {
+    expect(clean([{ a: "1", c: "USD" }, { a: "2", c: "USD" }]).columns).toEqual(["a", "c"]);
+  });
+
+  it("sorts columns by fill density, stable for ties", () => {
+    expect(clean([{ a: "", b: "1", c: "2" }, { a: "1", b: "1", c: "2" }], { ...clean.defaults, removeSparseColumns: false }).columns).toEqual(["b", "c", "a"]);
+  });
+});
