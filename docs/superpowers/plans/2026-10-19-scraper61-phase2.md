@@ -1032,8 +1032,11 @@ Expected: FAIL, cannot resolve `../src/store`.
 
 `daemon/src/store.ts`:
 ```ts
-import { DatabaseSync } from "node:sqlite";
+import { createRequire } from "node:module";
 import type { Row } from "@scraper61/shared";
+
+// loaded via require: Vite 5 (vitest 2) doesn't know node:sqlite and strips the "node:" prefix on a static import
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 
 export type RunStatus = "running" | "completed" | "partial" | "failed" | "cancelled";
 export type RunRecord = { id: string; status: RunStatus; browser: string; started_at: number; finished_at: number | null; row_count: number; error: string | null; spec: string };
