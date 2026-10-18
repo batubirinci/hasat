@@ -1,4 +1,4 @@
-# OpenHarvest — Design Spec
+# scraper61 — Design Spec
 
 Date: 2026-10-19
 Status: approved in brainstorming; pending written-spec review
@@ -25,10 +25,10 @@ This is a clean-room reimplementation. Behaviour, formats and parameters come fr
 ## 2. Architecture
 
 ```
-openharvest/                     pnpm monorepo, TypeScript, Node ≥ 22
+scraper61/                     npm workspaces monorepo, TypeScript, Node ≥ 22
 ├─ shared/     Recipe schema (zod), WS protocol types, recipe importer for the original format
-├─ extension/  MV3: side panel (React+Vite), picker, extractors, net-hook, unblocker, bridge client
-├─ daemon/     `openharvest daemon` (persistent) + `openharvest mcp` (stdio shim)
+├─ extension/  MV3: side panel (React, bundled with esbuild), picker, extractors, net-hook, unblocker, bridge client
+├─ daemon/     `scraper61 daemon` (persistent) + `scraper61 mcp` (stdio shim)
 │              SQLite (node:sqlite), scheduler (croner), sinks, Playwright launcher
 └─ skill/      SKILL.md + example recipes
 ```
@@ -42,8 +42,8 @@ openharvest/                     pnpm monorepo, TypeScript, Node ≥ 22
 
 **Two daemon processes, one state.** MCP stdio servers live only as long as the agent client, but schedules need a persistent process. So:
 
-- `openharvest daemon` is long-lived. It owns SQLite, the scheduler, the WebSocket server for extensions and a local HTTP API on `127.0.0.1:7878`.
-- `openharvest mcp` is a thin stdio MCP server that forwards each tool call to the daemon's HTTP API. If the daemon is not running, it spawns it detached and waits for `/health`.
+- `scraper61 daemon` is long-lived. It owns SQLite, the scheduler, the WebSocket server for extensions and a local HTTP API on `127.0.0.1:7878`.
+- `scraper61 mcp` is a thin stdio MCP server that forwards each tool call to the daemon's HTTP API. If the daemon is not running, it spawns it detached and waits for `/health`.
 
 ## 3. Components
 
@@ -107,12 +107,12 @@ The categories and defaults mirror the original. Each category is set to one of 
 | Module | Responsibility |
 |---|---|
 | `http.ts` | Local API on `127.0.0.1:7878`. It mirrors the MCP tools 1:1 plus `/health`. |
-| `ws.ts` | Extension connections. Rejects connections without the token or with an Origin other than `chrome-extension://<OPENHARVEST_ID>`. |
+| `ws.ts` | Extension connections. Rejects connections without the token or with an Origin other than `chrome-extension://<SCRAPER61_ID>`. |
 | `sessions.ts` | Chooses an instance (chrome or headless). Launches and stops headless Chromium; an idle headless instance closes after 5 min. Pairs the headless profile by opening `chrome-extension://<id>/pair.html#token=…`. |
-| `db.ts` | `node:sqlite` at `~/.openharvest/openharvest.db`. Tables: `recipes`, `runs(id, recipe_id, status, browser, started_at, finished_at, row_count, error)`, `rows(run_id, idx, key, data JSON)`. |
+| `db.ts` | `node:sqlite` at `~/.scraper61/scraper61.db`. Tables: `recipes`, `runs(id, recipe_id, status, browser, started_at, finished_at, row_count, error)`, `rows(run_id, idx, key, data JSON)`. |
 | `scheduler.ts` | `croner` jobs from `recipes.schedule`. Recipes with `requiresSession` are skipped and logged when no chrome instance is connected. |
 | `diff.ts` | Compares two runs of one recipe by `recipe.key`: added, removed, changed (field-level). |
-| `sinks/` | `csv`, `xlsx`, `jsonl` (into `~/.openharvest/exports/`), `sqlite` (path), `postgres` (`pg`, auto-creates the table with a JSONB column), `webhook` (POST JSON batches; optional secret header), `sheets` (Google service-account JSON; JWT signed with `node:crypto`, then the Sheets REST API), `images_dir` (downloads the image-URL column of an `images` run into a folder, named with the filename template). In daemon runs `mode:images` only returns rows (url, width, height, alt, page); downloading is always done by this sink. |
+| `sinks/` | `csv`, `xlsx`, `jsonl` (into `~/.scraper61/exports/`), `sqlite` (path), `postgres` (`pg`, auto-creates the table with a JSONB column), `webhook` (POST JSON batches; optional secret header), `sheets` (Google service-account JSON; JWT signed with `node:crypto`, then the Sheets REST API), `images_dir` (downloads the image-URL column of an `images` run into a folder, named with the filename template). In daemon runs `mode:images` only returns rows (url, width, height, alt, page); downloading is always done by this sink. |
 | `cookies.ts` | For headless runs that need a session: asks the chrome instance for the cookies of one domain. The extension shows a confirmation prompt before sending them. The cookies are then injected into the headless context. |
 | `proxy.ts` | Headless only: `proxy: {server, username?, password?}` per recipe or as a global default. |
 
@@ -126,10 +126,10 @@ type Field = { name: string; selector: SelectorSet | null; attr?: "text" | "href
                type: "text" | "number" | "price" | "link" | "image" | "date" | "email" | "phone" };
 
 type Recipe = {
-  kind: "openharvest/recipe"; schemaVersion: 1; id: string; name: string;
+  kind: "scraper61/recipe"; schemaVersion: 1; id: string; name: string;
   mode: "list" | "details" | "maps" | "shopify" | "contacts" | "images" | "text" | "api";
   start: { urls?: string[]; urlsFrom?: { runId: string; column: string }; sitemap?: { url: string; filter?: string } };
-  list?: { container: SelectorSet; fields: Field[] | "auto" };
+  list?: { container: SelectorSet; item: string; fields: Field[] | "auto" };   // item = signature "tag.class1.class2" of the repeating children
   pagination?: { method: "none" | "scroll" | "navigate" | "click_button";
                  next?: SelectorSet; maxPages?: number;           // default unlimited for navigate, 3 attempts for scroll
                  delays?: { navigationMs: 1000; pageLoadMs: 1500; contentLoadMs: 1000 } };
@@ -158,7 +158,7 @@ At run time, the first candidate whose match count and `byteSize` (±25%) agree 
 
 ### 4.2 Legacy import mapping
 
-| Original | OpenHarvest |
+| Original | scraper61 |
 |---|---|
 | `EXTRACT_LIST` (`allSelectors`, `selector`) | `mode:list`, `list.container`, `fields:"auto"` |
 | `LOAD_MORE` method `scroll` / `navigate` / `click_button` | `pagination.method` same; `buttonSelectors` → `next` |
@@ -199,9 +199,9 @@ Every `rows` batch is committed to SQLite before it is acknowledged.
 | `diff_runs` | `run_a`, `run_b` (or `recipe_id` = last two runs) | added / removed / changed |
 | `export_run` | `run_id`, `sink` | file path or sink result |
 | `save_recipe` / `list_recipes` / `run_recipe` / `delete_recipe` | recipe / id | recipe / run summary |
-| `import_recipe` | `json` (OpenHarvest or legacy) | normalised recipe + warnings |
+| `import_recipe` | `json` (scraper61 or legacy) | normalised recipe + warnings |
 
-Errors are returned as MCP tool errors with an actionable hint, for example: 0 rows → "run detect_lists"; no chrome instance and `requiresSession` → "open Chrome with OpenHarvest".
+Errors are returned as MCP tool errors with an actionable hint, for example: 0 rows → "run detect_lists"; no chrome instance and `requiresSession` → "open Chrome with scraper61".
 
 ## 7. Error handling
 
@@ -213,10 +213,10 @@ Errors are returned as MCP tool errors with an actionable hint, for example: 0 r
 
 ## 8. Security & privacy
 
-- The daemon binds to 127.0.0.1 only. WS requires a pairing token and the extension Origin. HTTP requires the same token as a bearer token; `openharvest mcp` reads it from `~/.openharvest/token`, which has mode 0600.
+- The daemon binds to 127.0.0.1 only. WS requires a pairing token and the extension Origin. HTTP requires the same token as a bearer token; `scraper61 mcp` reads it from `~/.scraper61/token`, which has mode 0600.
 - There is no telemetry and no remote config. The extension's only network calls are target pages, the user-configured solver provider, and user-configured sinks (via the daemon).
 - Cookies leave the browser only after a per-domain confirmation in the extension.
-- Solver keys, proxy credentials and DB URLs stay local: in `chrome.storage.local`, or for the daemon in `~/.openharvest/config.json` (0600).
+- Solver keys, proxy credentials and DB URLs stay local: in `chrome.storage.local`, or for the daemon in `~/.scraper61/config.json` (0600).
 
 ## 9. Skill (`skill/SKILL.md`)
 
@@ -240,7 +240,7 @@ It ships with 5 example recipes: paginated list, infinite scroll, details chain,
 ## 11. Phases (one implementation plan per phase)
 
 1. **Core engine + extension:** picker, List (auto + fields), pagination (scroll/navigate/click_button), Page details (+ json_ld/metadata/phone), IndexedDB, table page, CSV/XLSX/JSON/clipboard, semantic naming, cleaning, concurrency pool.
-2. **Daemon + MCP + bridge + headless:** WS/HTTP, SQLite, `openharvest mcp` shim, Playwright launcher and pairing, `detect_lists`/`scrape`/`get_run`/`export_run` (file sinks).
+2. **Daemon + MCP + bridge + headless:** WS/HTTP, SQLite, `scraper61 mcp` shim, Playwright launcher and pairing, `detect_lists`/`scrape`/`get_run`/`export_run` (file sinks).
 3. **Recipes & automation:** recipe CRUD (panel + MCP), legacy import, scheduler, `diff_runs`, sinks sqlite/postgres/webhook/sheets, `capture_api` + `mode:api`, `discover_urls`, cookie transfer, proxy.
 4. **Specialised tools:** contacts (email/social), Shopify, Maps, Images, Text, unblocker, solver.
 5. **Skill + parity tests + docs.**
