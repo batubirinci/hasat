@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "scraper61",
+  "version": "0.1.0",
+  "description": "Open-source, local-first web scraper.",
+  "minimum_chrome_version": "116",
+  "permissions": ["sidePanel", "scripting", "storage", "clipboardWrite"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "sw.js", "type": "module" },
+  "side_panel": { "default_path": "sidepanel.html" },
+  "action": { "default_title": "scraper61" }
+}

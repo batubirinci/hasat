@@ -1,0 +1,23 @@
+export type SelectorCandidate = { type: "css" | "xpath"; value: string };
+/** Ordered fallbacks. byteSize = outerHTML length at pick time; text = normalised text (buttons only). */
+export type SelectorSet = { candidates: SelectorCandidate[]; byteSize?: number; text?: string };
+
+export type FieldType = "text" | "number" | "price" | "link" | "image" | "date" | "email" | "phone";
+/** selector null = the item element itself. attr: "text" | "href" | "src" | any attribute name. */
+export type Field = { name: string; selector: SelectorSet | null; attr: string; type: FieldType };
+
+/** item = signature "tag.class1.class2" of the repeating children of container. */
+export type ListSpec = { container: SelectorSet; item: string; fields: Field[] | "auto" };
+
+export type PaginationMethod = "none" | "scroll" | "navigate" | "click_button";
+export type PaginationDelays = { navigationMs: number; pageLoadMs: number; contentLoadMs: number };
+export type PaginationSpec = { method: PaginationMethod; next?: SelectorSet; maxPages?: number; delays?: Partial<PaginationDelays> };
+
+export type DetailsAction = "json_ld" | "page_metadata" | "phone";
+export type DetailsStep = { kind: "elements"; fields: Field[] } | { kind: "action"; action: DetailsAction };
+
+export type RunOptions = { concurrency: number; delayMs: number; jitterPct: number; timeoutMs: number; maxItems?: number };
+export type Row = Record<string, string>;
+
+export const DEFAULT_OPTIONS: RunOptions = { concurrency: 3, delayMs: 1000, jitterPct: 50, timeoutMs: 30000 };
+export const DEFAULT_DELAYS: PaginationDelays = { navigationMs: 1000, pageLoadMs: 1500, contentLoadMs: 1000 };
