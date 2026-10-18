@@ -1,0 +1,133 @@
+import type { SelectorCandidate, SelectorSet } from "@scraper61/shared";
+import { norm } from "./dom";
+
+const IDENT = /^[a-zA-Z][\w-]*$/;
+// hashed / generated names: long digit runs, CSS-in-JS prefixes, long upper/digit runs
+const UNSTABLE = /\d{3,}|^css-|^sc-|^jsx-|[A-Z0-9]{6,}/;
+
+export function stableClasses(el: Element): string[] {
+  return [...el.classList].filter((c) => IDENT.test(c) && !UNSTABLE.test(c)).sort();
+}
+
+export function signature(el: Element): string {
+  return [el.tagName.toLowerCase(), ...stableClasses(el)].join(".");
+}
+
+function step(el: Element): string {
+  if (el.id && IDENT.test(el.id) && !UNSTABLE.test(el.id)) return `#${el.id}`;
+  return el.tagName.toLowerCase() + stableClasses(el).map((c) => `.${c}`).join("");
+}
+
+function first(root: Document | Element, sel: string): Element | null {
+  try {
+    return root.querySelector(sel);
+  } catch {
+    return null;
+  }
+}
+
+/** Shortest ancestor chain whose first match under root is el; null if none within 6 steps. */
+export function semanticCss(el: Element, root: Document | Element): string | null {
+  const parts: string[] = [];
+  for (let cur: Element | null = el; cur && cur !== root && cur.tagName !== "HTML" && parts.length < 6; cur = cur.parentElement) {
+    parts.unshift(step(cur));
+    const sel = parts.join(" > ");
+    if (first(root, sel) === el) return sel;
+  }
+  return null;
+}
+
+export function nthCss(el: Element, root: Document | Element): string {
+  const parts: string[] = [];
+  for (let cur: Element | null = el; cur && cur !== root && cur.tagName !== "HTML"; cur = cur.parentElement) {
+    const node = cur;
+    const same = node.parentElement ? [...node.parentElement.children].filter((c) => c.tagName === node.tagName) : [node];
+    parts.unshift(`${node.tagName.toLowerCase()}:nth-of-type(${same.indexOf(node) + 1})`);
+  }
+  return (root.nodeType === 1 ? ":scope > " : "") + parts.join(" > ");
+}
+
+export function xpath(el: Element): string {
+  const parts: string[] = [];
+  for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+    const node = cur;
+    const tag = node.tagName.toLowerCase();
+    const same = node.parentElement ? [...node.parentElement.children].filter((c) => c.tagName === node.tagName) : [node];
+    parts.unshift(same.length > 1 ? `${tag}[${same.indexOf(node) + 1}]` : tag);
+  }
+  return "/" + parts.join("/");
+}
+
+export function relSelector(el: Element, root: Element): string {
+  return semanticCss(el, root) ?? nthCss(el, root);
+}
+
+const cssString = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+
+function xpathLiteral(s: string): string {
+  if (!s.includes('"')) return `"${s}"`;
+  if (!s.includes("'")) return `'${s}'`;
+  return `concat(${s.split('"').map((p) => `"${p}"`).join(`, '"', `)})`;
+}
+
+function buttonCandidates(el: Element): SelectorCandidate[] {
+  const tag = el.tagName.toLowerCase();
+  const out: SelectorCandidate[] = [];
+  const text = norm(el.textContent);
+  if (text && text.length <= 40) out.push({ type: "xpath", value: `//${tag}[normalize-space(string())=${xpathLiteral(text)}]` });
+  const aria = el.getAttribute("aria-label");
+  if (aria) out.push({ type: "css", value: `${tag}[aria-label=${cssString(aria)}]` });
+  if (el.getAttribute("rel") === "next") out.push({ type: "css", value: `${tag}[rel="next"]` });
+  return out;
+}
+
+export function selectorSetFor(el: Element, opts: { button?: boolean } = {}): SelectorSet {
+  const doc = el.ownerDocument;
+  const all: SelectorCandidate[] = opts.button ? buttonCandidates(el) : [];
+  const sem = semanticCss(el, doc);
+  if (sem) all.push({ type: "css", value: sem });
+  all.push({ type: "xpath", value: xpath(el) }, { type: "css", value: nthCss(el, doc) });
+  const seen = new Set<string>();
+  const candidates = all.filter((c) => {
+    const k = c.type + "\u0000" + c.value;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  return { candidates, byteSize: el.outerHTML.length, ...(opts.button ? { text: norm(el.textContent) } : {}) };
+}
+
+export function queryAll(root: Document | Element, c: SelectorCandidate): Element[] {
+  try {
+    if (c.type === "css") return [...root.querySelectorAll(c.value)];
+    const doc = (root.ownerDocument ?? root) as Document;
+    const r = doc.evaluate(c.value, root, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+    const out: Element[] = [];
+    for (let i = 0; i < r.snapshotLength; i++) {
+      const n = r.snapshotItem(i);
+      if (n && n.nodeType === 1) out.push(n as Element);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * First candidate whose byteSize (±25%) and text (buttons) agree wins.
+ * Lenient mode falls back to the first candidate that matched anything; strict mode returns null instead.
+ */
+export function resolve(root: Document | Element, set: SelectorSet, opts: { strict?: boolean } = {}): Element | null {
+  let fallback: Element | null = null;
+  for (const c of set.candidates) {
+    const el = queryAll(root, c)[0];
+    if (!el) continue;
+    const ratio = set.byteSize ? el.outerHTML.length / set.byteSize : 1;
+    const sizeOk = ratio >= 0.75 && ratio <= 1.25;
+    // ponytail: exact text match; buttons with live counters ("Load more (24)") end pagination early — relax if that shows up
+    const textOk = set.text === undefined || norm(el.textContent) === set.text;
+    if (sizeOk && textOk) return el;
+    if (!opts.strict) fallback ??= el;
+  }
+  return fallback;
+}
