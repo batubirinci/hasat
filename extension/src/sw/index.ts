@@ -1,8 +1,19 @@
 import { getRows, listTables, updateTable } from "../db";
 import type { Job, JobResult } from "../jobs";
+import { bridgeStatus, connectBridge, reconnectBridge } from "./bridge";
 import { runJob } from "./job";
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+
+// Daemon bridge: connect now, retry on an alarm (timers die with the worker), reconnect when the token changes.
+void connectBridge();
+chrome.alarms.create("scraper61-bridge", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener((a) => {
+  if (a.name === "scraper61-bridge") void connectBridge();
+});
+chrome.storage.onChanged.addListener((c, area) => {
+  if (area === "local" && (c.daemonToken || c.daemonPort)) reconnectBridge();
+});
 
 // A freshly started worker cannot own a live job: anything still "running" was orphaned when the old worker died.
 listTables()
@@ -24,6 +35,7 @@ const busyTabs = new Set<number>(); // reserved synchronously so two quick start
 const failed = (error: string): JobResult => ({ finished: true, tableId: 0, status: "failed", count: 0, ms: 0, error });
 
 chrome.runtime.onMessage.addListener((m: { type?: string; tableId?: number }, _sender, reply) => {
+  if (m?.type === "bridgeStatus") return void reply({ status: bridgeStatus() });
   if (m?.type !== "cancelJob") return;
   running.get(m.tableId ?? -1)?.ac.abort();
   reply({ ok: true });
