@@ -38,6 +38,16 @@ describe("extractList", () => {
     expect(rows.map((r) => [r.price, r.title, r.rating])).toEqual([["$1", "One", "5"], ["$2", "Two", "5"]]);
   });
 
+  it("finds the real list when an earlier unrelated div.row exists", () => {
+    const spec = pickCards();
+    const card = (t: string) => `<div class="col-md-4 product-wrapper"><div class="thumbnail"><h4 class="price">$1</h4><a class="title" href="/p">${t}</a></div></div>`;
+    const page = new DOMParser().parseFromString(
+      `<body><div class="row"><span>banner</span></div><div class="col-lg-9"><div class="row">${card("One")}${card("Two")}${card("Three")}</div></div></body>`,
+      "text/html",
+    );
+    expect(extractList(page, spec).map((r) => r.title)).toEqual(["One", "Two", "Three"]);
+  });
+
   it("returns [] when the container is gone", () => {
     const spec = pickCards();
     document.body.innerHTML = "<p>empty</p>";

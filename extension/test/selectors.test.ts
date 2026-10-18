@@ -10,6 +10,34 @@ describe("selectors", () => {
     expect(signature(el)).toBe("div.col-md-4.price");
   });
 
+  it("rejects styled-components and CSS-module hashes but keeps BEM names", () => {
+    const el = document.createElement("div");
+    el.className = "kTFhJh Card_title__3x9Kq card__title product";
+    expect(stableClasses(el)).toEqual(["card__title", "product"]);
+  });
+
+  it("does not use ids in selectors relative to an item", () => {
+    document.body.innerHTML = '<div class="card"><h3 id="title-1">A</h3></div>';
+    const item = document.querySelector(".card")!;
+    expect(semanticCss(item.querySelector("h3")!, item)).toBe("h3");
+    expect(semanticCss(item.querySelector("h3")!, document)).toBe("#title-1");
+  });
+
+  it("matches button text containing non-breaking spaces", () => {
+    document.body.innerHTML = "<a href='?p=2'>Next\u00a0›</a>";
+    const set = selectorSetFor(document.querySelector("a")!, { button: true });
+    expect(set.candidates[0].value).toBe("//a[normalize-space(translate(string(),'\u00a0',' '))=\"Next ›\"]");
+    expect(queryAll(document, set.candidates[0])).toHaveLength(1);
+  });
+
+  it("escapes newlines in aria-label selectors", () => {
+    document.body.innerHTML = '<button aria-label="Next\npage">go</button>';
+    const set = selectorSetFor(document.querySelector("button")!, { button: true });
+    const css = set.candidates.find((c) => c.value.includes("aria-label"))!;
+    expect(css.value).toBe('button[aria-label="Next\\A page"]');
+    expect(queryAll(document, css)).toHaveLength(1);
+  });
+
   it("builds container candidates: semantic css, xpath, nth-of-type", () => {
     const doc = load("cards.html");
     const row = doc.querySelector("div.row")!;
@@ -28,7 +56,7 @@ describe("selectors", () => {
     const doc = load("cards.html");
     const set = selectorSetFor(doc.querySelector('a[rel="next"]')!, { button: true });
     expect(set.candidates.slice(0, 3)).toEqual([
-      { type: "xpath", value: '//a[normalize-space(string())="›"]' },
+      { type: "xpath", value: '//a[normalize-space(translate(string(),\'\u00a0\',\' \'))="›"]' },
       { type: "css", value: 'a[aria-label="Next »"]' },
       { type: "css", value: 'a[rel="next"]' },
     ]);

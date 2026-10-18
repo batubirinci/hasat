@@ -1,9 +1,18 @@
-import { signature } from "./selectors";
+import { stableClasses } from "./selectors";
 
 export type ListPick = { container: Element; item: string; items: Element[] };
 
 export function itemsOf(container: Element, item: string): Element[] {
-  return [...container.children].filter((c) => signature(c) === item);
+  return [...container.children].filter((c) => c.matches(item));
+}
+
+/** tag + the stable classes common to el and the same-tag siblings that share a stable class with it, so varying extras (first/last/instock) don't split items. */
+function itemSignature(el: Element): string {
+  const tag = el.tagName.toLowerCase();
+  const own = stableClasses(el);
+  if (!own.length) return tag;
+  const sibs = [...(el.parentElement?.children ?? [])].filter((s) => s.tagName === el.tagName && stableClasses(s).some((c) => own.includes(c)));
+  return [tag, ...own.filter((c) => sibs.every((s) => stableClasses(s).includes(c)))].join(".");
 }
 
 // an item is "rich" when it has some structure (cards, rows), unlike icons or bare text nodes
@@ -16,7 +25,8 @@ const isRich = (items: Element[]) => items.filter((e) => e.querySelectorAll("*")
 export function findList(clicked: Element): ListPick | null {
   const levels: ListPick[] = [];
   for (let cur: Element | null = clicked; cur?.parentElement && cur.tagName !== "BODY"; cur = cur.parentElement) {
-    const item = signature(cur);
+    if (cur.tagName === "TD" || cur.tagName === "TH") continue; // a row, never a single cell
+    const item = itemSignature(cur);
     const items = itemsOf(cur.parentElement, item);
     if (items.length >= 2) levels.push({ container: cur.parentElement, item, items });
   }

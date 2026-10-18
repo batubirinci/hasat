@@ -1,6 +1,6 @@
 import type { Field, FieldType } from "@scraper61/shared";
 import { readValue } from "./dom";
-import { relSelector, selectorSetFor } from "./selectors";
+import { relSelector, selectorSetFor, stableClasses } from "./selectors";
 import { columnType, valueType } from "./valuetype";
 
 const VOCAB = ["price", "title", "name", "rating", "review", "reviews", "description", "date", "time", "author", "category", "brand", "image", "link", "url", "sku", "stock", "discount", "address", "phone", "email", "location", "company", "tag", "status", "count", "id"];
@@ -13,7 +13,7 @@ const tokens = (s: string) => s.toLowerCase().split(/[-_]/);
 function baseName(el: Element): string | null {
   const prop = el.getAttribute("itemprop");
   if (prop) return snake(prop);
-  for (const c of el.classList) {
+  for (const c of stableClasses(el)) {
     const t = tokens(c);
     const i = t.findIndex((x) => VOCAB.includes(x));
     if (i >= 0) return t.slice(i).join("_");
@@ -90,12 +90,18 @@ export function autoFields(items: Element[]): Field[] {
   return fields;
 }
 
+// leaf values vary in length between detail pages, so a recorded byteSize would reject the right candidate
+const leafSet = (el: Element) => {
+  const { byteSize: _, ...set } = selectorSetFor(el);
+  return set;
+};
+
 /** Fields for one element picked on a detail page (absolute selectors). A link yields text + url. */
 export function fieldsForElement(el: Element): Field[] {
-  if (el.tagName === "IMG") return [{ name: nameFor(el, "src", "image"), selector: selectorSetFor(el), attr: "src", type: "image" }];
+  if (el.tagName === "IMG") return [{ name: nameFor(el, "src", "image"), selector: leafSet(el), attr: "src", type: "image" }];
   const type = valueType(readValue(el, "text")) ?? "text";
-  const out: Field[] = [{ name: nameFor(el, "text", type), selector: selectorSetFor(el), attr: "text", type }];
+  const out: Field[] = [{ name: nameFor(el, "text", type), selector: leafSet(el), attr: "text", type }];
   const a = el.closest("a[href]");
-  if (a) out.push({ name: nameFor(a, "href", "link"), selector: selectorSetFor(a), attr: "href", type: "link" });
+  if (a) out.push({ name: nameFor(a, "href", "link"), selector: leafSet(a), attr: "href", type: "link" });
   return out;
 }

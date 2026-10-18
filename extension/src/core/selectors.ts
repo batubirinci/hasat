@@ -2,8 +2,10 @@ import type { SelectorCandidate, SelectorSet } from "@scraper61/shared";
 import { norm } from "./dom";
 
 const IDENT = /^[a-zA-Z][\w-]*$/;
-// hashed / generated names: long digit runs, CSS-in-JS prefixes, long upper/digit runs
-const UNSTABLE = /\d{3,}|^css-|^sc-|^jsx-|[A-Z0-9]{6,}/;
+// hashed / generated names: long digit runs, CSS-in-JS prefixes, long upper/digit runs,
+// styled-components hashes (5-8 letters, mixed case) and CSS-module suffixes (__ + hash with a digit or capital; plain BEM __element stays)
+// ponytail: a real camelCase class of 5-8 letters ("mainNav") is dropped too — acceptable, the stable classes around it still match
+const UNSTABLE = /\d{3,}|^css-|^sc-|^jsx-|[A-Z0-9]{6,}|^(?=[a-zA-Z]{5,8}$)(?=.*[a-z])(?=.*[A-Z])|__(?=\w*[\dA-Z])\w{4,}/;
 
 export function stableClasses(el: Element): string[] {
   return [...el.classList].filter((c) => IDENT.test(c) && !UNSTABLE.test(c)).sort();
@@ -13,8 +15,9 @@ export function signature(el: Element): string {
   return [el.tagName.toLowerCase(), ...stableClasses(el)].join(".");
 }
 
-function step(el: Element): string {
-  if (el.id && IDENT.test(el.id) && !UNSTABLE.test(el.id)) return `#${el.id}`;
+function step(el: Element, withId: boolean): string {
+  // ids are per-item in lists, so relative selectors (root is an Element) never use them
+  if (withId && el.id && IDENT.test(el.id) && !UNSTABLE.test(el.id)) return `#${el.id}`;
   return el.tagName.toLowerCase() + stableClasses(el).map((c) => `.${c}`).join("");
 }
 
@@ -30,7 +33,7 @@ function first(root: Document | Element, sel: string): Element | null {
 export function semanticCss(el: Element, root: Document | Element): string | null {
   const parts: string[] = [];
   for (let cur: Element | null = el; cur && cur !== root && cur.tagName !== "HTML" && parts.length < 6; cur = cur.parentElement) {
-    parts.unshift(step(cur));
+    parts.unshift(step(cur, root.nodeType === 9));
     const sel = parts.join(" > ");
     if (first(root, sel) === el) return sel;
   }
@@ -62,7 +65,7 @@ export function relSelector(el: Element, root: Element): string {
   return semanticCss(el, root) ?? nthCss(el, root);
 }
 
-const cssString = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+const cssString = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\A ")}"`;
 
 function xpathLiteral(s: string): string {
   if (!s.includes('"')) return `"${s}"`;
@@ -74,7 +77,7 @@ function buttonCandidates(el: Element): SelectorCandidate[] {
   const tag = el.tagName.toLowerCase();
   const out: SelectorCandidate[] = [];
   const text = norm(el.textContent);
-  if (text && text.length <= 40) out.push({ type: "xpath", value: `//${tag}[normalize-space(string())=${xpathLiteral(text)}]` });
+  if (text && text.length <= 40) out.push({ type: "xpath", value: `//${tag}[normalize-space(translate(string(),'\u00a0',' '))=${xpathLiteral(text)}]` });
   const aria = el.getAttribute("aria-label");
   if (aria) out.push({ type: "css", value: `${tag}[aria-label=${cssString(aria)}]` });
   if (el.getAttribute("rel") === "next") out.push({ type: "css", value: `${tag}[rel="next"]` });
