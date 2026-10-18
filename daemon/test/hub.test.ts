@@ -1,0 +1,70 @@
+import { EventEmitter } from "node:events";
+import { describe, expect, it } from "vitest";
+import { createHub, type RunEvent } from "../src/hub";
+
+class FakeSock extends EventEmitter {
+  sent: { type: string; [k: string]: unknown }[] = [];
+  send(d: string) {
+    this.sent.push(JSON.parse(d));
+  }
+  close() {
+    this.emit("close");
+  }
+  reply(m: unknown) {
+    this.emit("message", Buffer.from(JSON.stringify(m)));
+  }
+}
+const job = { mode: "list", url: "https://a.test", candidate: 0, pagination: { method: "none" }, options: { concurrency: 1, delayMs: 0, jitterPct: 0, timeoutMs: 1000 } } as const;
+
+describe("hub", () => {
+  it("welcomes a connection and answers pings", () => {
+    const hub = createHub();
+    const s = new FakeSock();
+    const c = hub.attach(s, "headless");
+    expect(s.sent[0]).toEqual({ type: "welcome", instanceId: c.id });
+    s.reply({ type: "ping" });
+    expect(s.sent[1]).toEqual({ type: "pong" });
+    expect(hub.pick("headless")).toBe(c);
+    expect(hub.pick("chrome")).toBeUndefined();
+  });
+
+  it("resolves detect from the matching reply and rejects on disconnect", async () => {
+    const hub = createHub();
+    const s = new FakeSock();
+    const c = hub.attach(s, "chrome");
+    const p = hub.detect(c, "https://a.test");
+    const req = s.sent.find((m) => m.type === "detect")!;
+    s.reply({ type: "reply", reqId: req.reqId, ok: true, result: [{ index: 0, count: 3, fields: ["a"], sample: [] }] });
+    await expect(p).resolves.toEqual([{ index: 0, count: 3, fields: ["a"], sample: [] }]);
+    const p2 = hub.detect(c, "https://b.test");
+    s.close();
+    await expect(p2).rejects.toThrow(/disconnected/);
+  });
+
+  it("routes run events only from the owning connection and fails runs on disconnect", () => {
+    const hub = createHub();
+    const owner = new FakeSock();
+    const other = new FakeSock();
+    const c = hub.attach(owner, "headless");
+    hub.attach(other, "chrome");
+    const got: RunEvent[] = [];
+    hub.run(c, "r1", job, (e) => got.push(e));
+    expect(owner.sent.at(-1)).toMatchObject({ type: "run", runId: "r1" });
+    other.reply({ type: "rows", runId: "r1", startIdx: 0, rows: [{ x: "spoof" }] });
+    owner.reply({ type: "rows", runId: "r1", startIdx: 0, rows: [{ x: "1" }] });
+    owner.reply({ type: "progress", runId: "r1", done: 1 });
+    expect(got).toEqual([{ type: "rows", startIdx: 0, rows: [{ x: "1" }] }, { type: "progress", done: 1 }]);
+    expect(hub.busy("headless")).toBe(true);
+    owner.close();
+    expect(got.at(-1)).toEqual({ type: "done", status: "failed", error: "browser extension disconnected" });
+    expect(hub.busy("headless")).toBe(false);
+  });
+
+  it("waitFor resolves when a browser attaches and times out otherwise", async () => {
+    const hub = createHub();
+    const p = hub.waitFor("headless", 1000);
+    const c = hub.attach(new FakeSock(), "headless");
+    await expect(p).resolves.toBe(c);
+    await expect(hub.waitFor("chrome", 20)).rejects.toThrow(/no chrome browser/);
+  });
+});

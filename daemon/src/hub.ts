@@ -1,0 +1,113 @@
+import { randomUUID } from "node:crypto";
+import type { Candidate, Instance, RemoteJob, RemoteStatus, Row, ToDaemon, ToExtension } from "@scraper61/shared";
+
+/** The subset of a ws WebSocket the hub needs (lets tests use a fake). */
+export type Sock = { send(data: string): void; close(code?: number, reason?: string): void; on(event: string, cb: (...args: any[]) => void): unknown };
+export type RunEvent =
+  | { type: "rows"; startIdx: number; rows: Row[] }
+  | { type: "progress"; done: number; total?: number; message?: string }
+  | { type: "done"; status: RemoteStatus; error?: string };
+export type HubConn = { id: string; kind: Instance; sock: Sock; runs: Set<string> };
+
+export function createHub() {
+  const conns = new Map<string, HubConn>();
+  const pending = new Map<string, { conn: string; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  const listeners = new Map<string, (e: RunEvent) => void>();
+  const waiters: { kind: Instance; resolve: (c: HubConn) => void }[] = [];
+  const send = (c: HubConn, m: ToExtension) => c.sock.send(JSON.stringify(m));
+  const pick = (kind: Instance) => [...conns.values()].find((c) => c.kind === kind);
+
+  function onMessage(conn: HubConn, raw: unknown) {
+    let m: ToDaemon;
+    try {
+      m = JSON.parse(String(raw));
+    } catch {
+      return;
+    }
+    if (m.type === "ping") return send(conn, { type: "pong" });
+    if (m.type === "reply") {
+      const p = pending.get(m.reqId);
+      if (!p) return;
+      pending.delete(m.reqId);
+      clearTimeout(p.timer);
+      if (m.ok) p.resolve(m.result);
+      else p.reject(new Error(m.error ?? "extension error"));
+      return;
+    }
+    if (m.type === "rows" || m.type === "progress" || m.type === "done") {
+      if (!conn.runs.has(m.runId)) return; // only the connection that owns the run may report on it
+      const { runId, ...event } = m;
+      listeners.get(runId)?.(event as RunEvent);
+      if (m.type === "done") {
+        conn.runs.delete(runId);
+        listeners.delete(runId);
+      }
+    }
+  }
+
+  return {
+    attach(sock: Sock, kind: Instance): HubConn {
+      const conn: HubConn = { id: randomUUID(), kind, sock, runs: new Set() };
+      conns.set(conn.id, conn);
+      sock.on("message", (raw: unknown) => onMessage(conn, raw));
+      sock.on("close", () => {
+        conns.delete(conn.id);
+        for (const [id, p] of pending)
+          if (p.conn === conn.id) {
+            clearTimeout(p.timer);
+            pending.delete(id);
+            p.reject(new Error("browser extension disconnected"));
+          }
+        for (const runId of conn.runs) {
+          listeners.get(runId)?.({ type: "done", status: "failed", error: "browser extension disconnected" });
+          listeners.delete(runId);
+        }
+        conn.runs.clear();
+      });
+      send(conn, { type: "welcome", instanceId: conn.id });
+      for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i].kind === kind) waiters.splice(i, 1)[0].resolve(conn);
+      return conn;
+    },
+    list: () => [...conns.values()].map((c) => ({ id: c.id, kind: c.kind, runs: c.runs.size })),
+    pick,
+    busy: (kind: Instance) => [...conns.values()].some((c) => c.kind === kind && c.runs.size > 0),
+    waitFor(kind: Instance, timeoutMs: number): Promise<HubConn> {
+      const now = pick(kind);
+      if (now) return Promise.resolve(now);
+      return new Promise((resolve, reject) => {
+        const w = {
+          kind,
+          resolve: (c: HubConn) => {
+            clearTimeout(t);
+            resolve(c);
+          },
+        };
+        const t = setTimeout(() => {
+          waiters.splice(waiters.indexOf(w), 1);
+          reject(new Error(`no ${kind} browser connected within ${timeoutMs} ms`));
+        }, timeoutMs);
+        waiters.push(w);
+      });
+    },
+    detect(conn: HubConn, url: string, timeoutMs = 60000): Promise<Candidate[]> {
+      const reqId = randomUUID();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(reqId);
+          reject(new Error("detect timed out"));
+        }, timeoutMs);
+        pending.set(reqId, { conn: conn.id, resolve: resolve as (v: unknown) => void, reject, timer });
+        send(conn, { type: "detect", reqId, url });
+      });
+    },
+    run(conn: HubConn, runId: string, job: RemoteJob, on: (e: RunEvent) => void) {
+      conn.runs.add(runId);
+      listeners.set(runId, on);
+      send(conn, { type: "run", runId, job });
+    },
+    cancel(runId: string) {
+      for (const c of conns.values()) if (c.runs.has(runId)) send(c, { type: "cancel", runId });
+    },
+  };
+}
+export type Hub = ReturnType<typeof createHub>;
