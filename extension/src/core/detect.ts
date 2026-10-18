@@ -6,6 +6,14 @@ export function itemsOf(container: Element, item: string): Element[] {
   return [...container.children].filter((c) => c.matches(item));
 }
 
+/** Descendants of container matching item, outermost only (a match inside another match is part of that item). */
+export function deepItemsOf(container: Element, item: string): Element[] {
+  return [...container.querySelectorAll(item)].filter((e) => {
+    const outer = e.parentElement?.closest(item);
+    return !outer || !container.contains(outer) || outer === container;
+  });
+}
+
 /** tag + the stable classes common to el and the same-tag siblings that share a stable class with it, so varying extras (first/last/instock) don't split items. */
 function itemSignature(el: Element): string {
   const tag = el.tagName.toLowerCase();

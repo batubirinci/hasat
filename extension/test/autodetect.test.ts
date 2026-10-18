@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { load } from "./load";
 import { detectLists, findNextButton } from "../src/core/autodetect";
+import { extractList } from "../src/core/extract";
 import { resolve } from "../src/core/selectors";
+
+const cards = (n: number, from = 0) =>
+  Array.from({ length: n }, (_, k) => `<div class="card"><a href="/p/${from + k}"><img src="/i${from + k}.png"></a><h3>Product ${from + k}</h3><span class="price">$${from + k}.99</span></div>`).join("");
+const all = () => true; // jsdom has no layout: every element counts as visible
+const pick = (n: ReturnType<typeof findNextButton>) => n && resolve(document, n.selector, { strict: true });
 
 describe("detectLists", () => {
   it("ranks the product cards first and skips nav/pagination", () => {
@@ -16,6 +22,39 @@ describe("detectLists", () => {
     expect(detectLists(load("woo.html"))[0].count).toBe(8);
   });
 
+  it("detects a grid inside a page-wide <form> (ASP.NET)", () => {
+    document.body.innerHTML = `<form id="aspnetForm"><main><div class="grid">${cards(12)}</div></main></form>`;
+    expect(detectLists(document)[0]).toMatchObject({ count: 12, list: { item: "div.card" } });
+  });
+
+  it("merges same-signature lists in sibling groups (10 shelves × 8 products) into one deep list ranked first", () => {
+    const shelves = Array.from({ length: 10 }, (_, s) => `<section class="shelf"><h2>Shelf ${s}</h2><div class="products">${cards(8, s * 8)}</div></section>`).join("");
+    document.body.innerHTML = `<main><div class="shelves">${shelves}</div></main>`;
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ count: 80, list: { item: "div.card", deep: true } });
+    const rows = extractList(document, lists[0].list);
+    expect(rows).toHaveLength(80);
+    expect(rows[79]).toMatchObject({ price: "$79.99" });
+    // the outer list (shelves) is kept, just ranked lower
+    expect(lists.some((l) => l.list.item === "section.shelf" && l.count === 10)).toBe(true);
+  });
+
+  it("keeps cards first when each card holds a small sub-list (swatches)", () => {
+    const swatches = '<ul class="sw"><li class="s"><img src="/r.png"><span>R</span></li><li class="s"><img src="/g.png"><span>G</span></li><li class="s"><img src="/b.png"><span>B</span></li></ul>';
+    document.body.innerHTML = `<div class="grid">${Array.from({ length: 12 }, (_, k) => `<div class="card"><a href="/p/${k}"><img src="/i${k}.png"></a><h3>A rather long product title ${k}</h3><span class="price">$${k}.99</span>${swatches}</div>`).join("")}</div>`;
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ count: 12, list: { item: "div.card" } });
+    expect(lists.some((l) => l.list.item === "li.s")).toBe(true);
+  });
+
+  it("ranks table rows, never the cells of a row", () => {
+    const row = (k: number) => `<tr><td><a href="/p/${k}">Item ${k}</a><b>x</b></td><td><span>$${k}</span><i>y</i></td><td><img src="/i${k}.png"><em>z</em></td></tr>`;
+    document.body.innerHTML = `<table><tbody>${Array.from({ length: 6 }, (_, k) => row(k)).join("")}</tbody></table>`;
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ count: 6, list: { item: "tr" } });
+    expect(lists.every((l) => l.list.item !== "td")).toBe(true);
+  });
+
   it("returns [] when nothing repeats", () => {
     document.body.innerHTML = "<main><p>one</p></main>";
     expect(detectLists(document)).toEqual([]);
@@ -25,20 +64,46 @@ describe("detectLists", () => {
 describe("findNextButton", () => {
   it("finds rel=next and reports that it navigates", () => {
     const doc = load("cards.html");
-    const n = findNextButton(doc)!;
+    const n = findNextButton(doc, undefined, all)!;
     expect(n.navigates).toBe(true);
     expect(resolve(doc, n.selector, { strict: true })?.getAttribute("rel")).toBe("next");
   });
 
   it("finds a load-more button that stays on the page", () => {
     document.body.innerHTML = '<div><a href="/a">A</a></div><button class="x">Load more</button>';
-    const n = findNextButton(document)!;
+    const n = findNextButton(document, undefined, all)!;
     expect(n.navigates).toBe(false);
     expect(n.selector.text).toBe("Load more");
   });
 
   it("ignores disabled next links and returns null without one", () => {
     document.body.innerHTML = '<a rel="next" class="disabled" href="?p=3">›</a><a href="/x">x</a>';
-    expect(findNextButton(document)).toBeNull();
+    expect(findNextButton(document, undefined, all)).toBeNull();
+  });
+
+  it("ignores carousel/slider controls", () => {
+    document.body.innerHTML = `<div class="hero carousel"><button aria-label="Next slide">›</button></div><div class="grid">${cards(12)}</div><nav class="pager"><a href="?page=2">Next</a></nav>`;
+    expect(pick(findNextButton(document, undefined, all))?.outerHTML).toBe('<a href="?page=2">Next</a>');
+  });
+
+  it("ignores header and menu controls", () => {
+    document.body.innerHTML = `<header><button class="menu">More</button></header><div role="menu"><a href="/m">Next</a></div><div class="grid">${cards(12)}</div><a class="pg" href="?page=2">Next page</a>`;
+    expect(pick(findNextButton(document, undefined, all))?.outerHTML).toBe('<a class="pg" href="?page=2">Next page</a>');
+  });
+
+  it("matches rel=next among other rel tokens", () => {
+    document.body.innerHTML = `<a href="/x">More</a><div class="grid">${cards(12)}</div><a rel="next nofollow" href="?page=2">2</a>`;
+    expect(pick(findNextButton(document, undefined, all))?.getAttribute("href")).toBe("?page=2");
+  });
+
+  it("skips invisible controls", () => {
+    document.body.innerHTML = `<div class="mobile" style="display:none"><a href="/more">›</a></div><div class="grid">${cards(12)}</div><a href="?page=2" class="p">»</a>`;
+    const shown = (e: Element) => !e.closest('[style*="display:none"]');
+    expect(pick(findNextButton(document, undefined, shown))?.getAttribute("href")).toBe("?page=2");
+  });
+
+  it("prefers a control after the list container", () => {
+    document.body.innerHTML = `<a href="/story-2">Next</a><div class="grid">${cards(12)}</div><a href="?page=2">Next</a>`;
+    expect(pick(findNextButton(document, document.querySelector(".grid")!, all))?.getAttribute("href")).toBe("?page=2");
   });
 });

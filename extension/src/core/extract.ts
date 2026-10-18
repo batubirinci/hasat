@@ -1,5 +1,5 @@
 import type { Field, ListSpec, Row } from "@scraper61/shared";
-import { itemsOf } from "./detect";
+import { deepItemsOf, itemsOf } from "./detect";
 import { readValue } from "./dom";
 import { queryAll, resolve } from "./selectors";
 
@@ -18,7 +18,7 @@ export function extractList(doc: Document, list: ConcreteList): Row[] {
   // first candidate match that still holds items: the container may have grown or an earlier look-alike may exist
   for (const c of list.container.candidates)
     for (const el of queryAll(doc, c)) {
-      const items = itemsOf(el, list.item);
+      const items = list.deep ? deepItemsOf(el, list.item) : itemsOf(el, list.item);
       if (items.length) return items.map((i) => extractRow(i, list.fields));
     }
   return [];

@@ -6,8 +6,11 @@ export type FieldType = "text" | "number" | "price" | "link" | "image" | "date" 
 /** selector null = the item element itself. attr: "text" | "href" | "src" | any attribute name. */
 export type Field = { name: string; selector: SelectorSet | null; attr: string; type: FieldType };
 
-/** item = signature "tag.class1.class2" of the repeating children of container. */
-export type ListSpec = { container: SelectorSet; item: string; fields: Field[] | "auto" };
+/**
+ * item = signature "tag.class1.class2" of the repeating children of container.
+ * deep = items are the descendants of container matching item that are not nested in another match (one list spread over groups, e.g. shelves).
+ */
+export type ListSpec = { container: SelectorSet; item: string; fields: Field[] | "auto"; deep?: boolean };
 
 export type PaginationMethod = "none" | "scroll" | "navigate" | "click_button";
 export type PaginationDelays = { navigationMs: number; pageLoadMs: number; contentLoadMs: number };
