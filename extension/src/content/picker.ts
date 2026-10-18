@@ -38,8 +38,19 @@ export function startPick(kind: PickKind, onPick: (el: Element) => void, onCance
   };
   const targets = (el: Element): Element[] => (kind === "list" ? findList(el)?.items ?? [el] : kind === "button" ? [clickableOf(el)] : [el]);
 
+  // composedPath()[0] sees through open shadow roots, where e.target is retargeted to the host
+  const targetOf = (e: Event): Element | null => {
+    const t = e.composedPath()[0] ?? e.target;
+    return t instanceof Element ? t : null;
+  };
+  let raf = 0;
+  let hovered: Element | null = null;
   const onMove = (e: MouseEvent) => {
-    if (e.target instanceof Element) draw(targets(e.target));
+    hovered = targetOf(e);
+    raf ||= requestAnimationFrame(() => {
+      raf = 0;
+      if (hovered) draw(targets(hovered));
+    });
   };
   const block = (e: Event) => {
     e.preventDefault();
@@ -47,8 +58,9 @@ export function startPick(kind: PickKind, onPick: (el: Element) => void, onCance
   };
   const onClick = (e: MouseEvent) => {
     block(e);
-    if (!(e.target instanceof Element)) return;
-    const el = kind === "button" ? clickableOf(e.target) : e.target;
+    const t = targetOf(e);
+    if (!t) return;
+    const el = kind === "button" ? clickableOf(t) : t;
     stop();
     onPick(el);
   };
@@ -58,16 +70,16 @@ export function startPick(kind: PickKind, onPick: (el: Element) => void, onCance
     onCancel();
   };
   const opts = { capture: true } as const;
+  const BLOCKED = ["mousedown", "mouseup", "pointerdown", "pointerup", "touchstart"] as const;
   addEventListener("mousemove", onMove, opts);
-  addEventListener("mousedown", block, opts);
-  addEventListener("mouseup", block, opts);
+  for (const t of BLOCKED) addEventListener(t, block, { capture: true, passive: false });
   addEventListener("click", onClick, opts);
   addEventListener("keydown", onKey, opts);
 
   function stop() {
+    cancelAnimationFrame(raf);
     removeEventListener("mousemove", onMove, opts);
-    removeEventListener("mousedown", block, opts);
-    removeEventListener("mouseup", block, opts);
+    for (const t of BLOCKED) removeEventListener(t, block, opts);
     removeEventListener("click", onClick, opts);
     removeEventListener("keydown", onKey, opts);
     host.remove();

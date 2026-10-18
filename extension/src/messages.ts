@@ -5,6 +5,7 @@ export type PickKind = "list" | "button" | "field";
 
 export type ContentMsg =
   | { cmd: "pick"; kind: PickKind }
+  | { cmd: "cancelPick" }
   | { cmd: "extractList"; list: ConcreteList }
   | { cmd: "scrollBottom" }
   | { cmd: "click"; target: SelectorSet }

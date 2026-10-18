@@ -15,9 +15,17 @@ declare global {
   }
 }
 
-let stopPick: (() => void) | null = null;
+let current: { kind: PickKind; stop: () => void } | null = null;
 const isDisabled = (el: Element) => !!el.closest('[disabled],[aria-disabled="true"],.disabled');
 const notify = (m: Picked | PickCancelled) => void chrome.runtime.sendMessage(m).catch(() => {});
+
+function cancelCurrent() {
+  if (!current) return;
+  const { kind, stop } = current;
+  current = null;
+  stop();
+  notify({ type: "picked", kind, cancelled: true });
+}
 
 function picked(kind: PickKind, el: Element): Picked | PickCancelled {
   if (kind === "button") {
@@ -38,7 +46,7 @@ function picked(kind: PickKind, el: Element): Picked | PickCancelled {
 }
 
 async function extractPage(steps: DetailsStep[]): Promise<Row> {
-  await waitForContent(document);
+  await waitForContent(document, 8000, 400, 2);
   const row: Row = {};
   for (const s of steps) {
     if (s.kind === "elements") Object.assign(row, extractRow(document, s.fields));
@@ -53,24 +61,37 @@ async function handle(m: ContentMsg): Promise<unknown> {
   switch (m.cmd) {
     case "pick": {
       const kind = m.kind;
-      stopPick?.();
-      stopPick = startPick(
+      cancelCurrent();
+      current = {
         kind,
-        (el) => {
-          stopPick = null;
-          notify(picked(kind, el));
-        },
-        () => {
-          stopPick = null;
-          notify({ type: "picked", kind, cancelled: true });
-        },
-      );
+        stop: startPick(
+          kind,
+          (el) => {
+            current = null;
+            try {
+              notify(picked(kind, el));
+            } catch (e) {
+              notify({ type: "picked", kind, cancelled: true, error: e instanceof Error ? e.message : String(e) });
+            }
+          },
+          () => {
+            current = null;
+            notify({ type: "picked", kind, cancelled: true });
+          },
+        ),
+      };
       return { ok: true };
     }
+    case "cancelPick":
+      cancelCurrent();
+      return { ok: true };
     case "extractList":
       return { rows: extractList(document, m.list) };
     case "scrollBottom":
       window.scrollTo(0, document.documentElement.scrollHeight);
+      // background tabs don't render, so the browser never fires "scroll"; sites that listen for it need a nudge
+      window.dispatchEvent(new Event("scroll"));
+      document.dispatchEvent(new Event("scroll"));
       return { ok: true };
     case "click": {
       const el = resolve(document, m.target, { strict: true });
