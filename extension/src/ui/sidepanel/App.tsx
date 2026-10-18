@@ -1,0 +1,59 @@
+import { useRef, useState } from "react";
+import type { Job, JobProgress, JobResult } from "../../jobs";
+import { openTable, startJob } from "../shared";
+import { ListTool } from "./ListTool";
+import { PageTool } from "./PageTool";
+import { Progress, Result } from "./RunViews";
+
+type View = "menu" | "list" | "page" | "running" | "result";
+
+export function App() {
+  const [view, setView] = useState<View>("menu");
+  const [progress, setProgress] = useState<JobProgress>({ progress: true, count: 0 });
+  const [result, setResult] = useState<JobResult | null>(null);
+  const cancel = useRef<() => void>(() => {});
+  const t0 = useRef(0);
+
+  function run(job: Job) {
+    setProgress({ progress: true, count: 0 });
+    t0.current = Date.now();
+    setView("running");
+    cancel.current = startJob(job, (m) => {
+      if ("finished" in m) {
+        setResult(m);
+        setView("result");
+      } else setProgress(m);
+    });
+  }
+
+  return (
+    <div className="app">
+      <header className="header">
+        <div className="brand">
+          <b>scraper61</b>
+          <small>open-source web scraper</small>
+        </div>
+        <nav className="tabs">
+          <button onClick={() => view !== "running" && setView("menu")}>MENU</button>
+          <button onClick={() => openTable()}>DATA</button>
+        </nav>
+      </header>
+      {view === "menu" && (
+        <>
+          <button className="tool card" onClick={() => setView("list")}>
+            <b>LIST EXTRACTOR</b>
+            <span>Click one item — get the whole list, across pages.</span>
+          </button>
+          <button className="tool card" onClick={() => setView("page")}>
+            <b>PAGE EXTRACTOR</b>
+            <span>Extract the same fields from many similar pages.</span>
+          </button>
+        </>
+      )}
+      {view === "list" && <ListTool onRun={run} />}
+      {view === "page" && <PageTool onRun={run} />}
+      {view === "running" && <Progress p={progress} t0={t0.current} onStop={() => cancel.current()} />}
+      {view === "result" && result && <Result r={result} onDone={() => setView("menu")} />}
+    </div>
+  );
+}
