@@ -25,7 +25,8 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
           row = { _url: url, ...(await send<{ row: Row }>(tabId, { cmd: "extractPage", steps: job.steps })).row };
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
-          if (/No tab with id/i.test(msg)) tabs[w] = undefined; // tab was closed: recreate it for the next URL in this lane
+          // whatever the error was, a closed tab must be recreated for the next URL in this lane
+          if (tabs[w] !== undefined && !(await chrome.tabs.get(tabs[w]!).catch(() => null))) tabs[w] = undefined;
           row = { _url: url, _error: msg };
         }
         await emit.rows([row], i);

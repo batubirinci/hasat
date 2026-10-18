@@ -1,4 +1,4 @@
-import { listTables, updateTable } from "../db";
+import { getRows, listTables, updateTable } from "../db";
 import type { Job, JobResult } from "../jobs";
 import { runJob } from "./job";
 
@@ -6,7 +6,17 @@ chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => 
 
 // A freshly started worker cannot own a live job: anything still "running" was orphaned when the old worker died.
 listTables()
-  .then((ts) => Promise.all(ts.filter((t) => t.status === "running").map((t) => updateTable(t.id!, { status: "partial" }))))
+  .then((ts) =>
+    Promise.all(
+      ts
+        .filter((t) => t.status === "running")
+        .map(async (t) => {
+          const rows = await getRows(t.id!);
+          const columns = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+          await updateTable(t.id!, { status: rows.length ? "partial" : "failed", rowCount: rows.length, columns });
+        }),
+    ),
+  )
   .catch(() => {});
 
 const running = new Map<number, { ac: AbortController; tabId?: number }>();
