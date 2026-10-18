@@ -1,0 +1,141 @@
+import type { Row } from "@scraper61/shared";
+import { abs, norm } from "./dom";
+
+type Obj = Record<string, unknown>;
+const SKIP = new Set(["WebSite", "WebPage", "BreadcrumbList", "Organization", "SearchAction", "ItemList", "SiteNavigationElement", "ImageObject", "ListItem"]);
+
+const types = (o: Obj): string[] => {
+  const t = o["@type"];
+  return Array.isArray(t) ? t.map(String) : t ? [String(t)] : [];
+};
+const firstOf = (v: unknown): unknown => (Array.isArray(v) ? v[0] : v);
+
+function str(v: unknown): string {
+  const x = firstOf(v);
+  if (x == null) return "";
+  if (typeof x === "object") {
+    const o = x as Obj;
+    return str(o.name ?? o.url ?? o["@id"] ?? "");
+  }
+  return norm(String(x));
+}
+
+function flatten(x: unknown): Obj[] {
+  if (Array.isArray(x)) return x.flatMap(flatten);
+  if (x && typeof x === "object") {
+    const o = x as Obj;
+    return o["@graph"] ? flatten(o["@graph"]) : [o];
+  }
+  return [];
+}
+
+function allLd(doc: Document): Obj[] {
+  const out: Obj[] = [];
+  for (const s of doc.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      out.push(...flatten(JSON.parse(s.textContent ?? "")));
+    } catch {
+      // invalid JSON-LD blocks are common; skip them
+    }
+  }
+  return out;
+}
+
+export function jsonLdEntity(doc: Document): Obj | null {
+  return allLd(doc).find((o) => types(o).some((t) => !SKIP.has(t))) ?? null;
+}
+
+function itempropValue(e: Element): string {
+  const tag = e.tagName;
+  const v =
+    e.getAttribute("content") ??
+    (tag === "A" || tag === "LINK" ? e.getAttribute("href") : tag === "IMG" ? e.getAttribute("src") : tag === "TIME" ? e.getAttribute("datetime") : null);
+  return norm(v ?? e.textContent);
+}
+
+/** Flat view of the first non-boilerplate itemscope; nested scopes contribute their props (first value wins). */
+export function microdataEntity(doc: Document): Obj | null {
+  const scope = [...doc.querySelectorAll("[itemscope][itemtype]")].find((e) => !SKIP.has((e.getAttribute("itemtype") ?? "").split("/").pop() ?? ""));
+  if (!scope) return null;
+  const o: Obj = { "@type": (scope.getAttribute("itemtype") ?? "").split("/").pop() };
+  for (const p of scope.querySelectorAll("[itemprop]")) {
+    if (p.hasAttribute("itemscope")) continue;
+    const k = p.getAttribute("itemprop")!;
+    if (!(k in o)) o[k] = itempropValue(p);
+  }
+  return o;
+}
+
+export function productColumns(o: Obj): Row {
+  const offers = (firstOf(o.offers) as Obj | undefined) ?? {};
+  const rating = (o.aggregateRating as Obj | undefined) ?? {};
+  const row: Row = {
+    type: str(o["@type"]),
+    name: str(o.name ?? o.headline),
+    description: str(o.description),
+    price: str(offers.price ?? offers.lowPrice ?? o.price),
+    currency: str(offers.priceCurrency ?? o.priceCurrency),
+    availability: str(offers.availability ?? o.availability).replace(/^https?:\/\/schema\.org\//, ""),
+    rating: str(rating.ratingValue ?? o.ratingValue),
+    review_count: str(rating.reviewCount ?? rating.ratingCount ?? o.reviewCount ?? o.ratingCount),
+    image: str(o.image),
+    sku: str(o.sku),
+    brand: str(o.brand),
+    author: str(o.author),
+    date_published: str(o.datePublished),
+    url: str(o.url),
+  };
+  return Object.fromEntries(Object.entries(row).filter(([, v]) => v !== ""));
+}
+
+export function automaticExtract(doc: Document): Row {
+  const o = jsonLdEntity(doc) ?? microdataEntity(doc);
+  return o ? productColumns(o) : {};
+}
+
+function meta(doc: Document, ...names: string[]): string {
+  for (const n of names) {
+    const c = doc.querySelector(`meta[name="${n}"],meta[property="${n}"]`)?.getAttribute("content");
+    if (c?.trim()) return norm(c);
+  }
+  return "";
+}
+
+export function pageMetadata(doc: Document): Row {
+  const ld = jsonLdEntity(doc);
+  const icon = doc.querySelector('link[rel~="icon"]')?.getAttribute("href");
+  return {
+    title: meta(doc, "og:title", "twitter:title") || norm(doc.title),
+    description: meta(doc, "description", "og:description", "twitter:description"),
+    image: meta(doc, "og:image", "twitter:image"),
+    site_name: meta(doc, "og:site_name"),
+    page_type: meta(doc, "og:type"),
+    author: meta(doc, "author", "article:author") || (ld ? str(ld.author) : ""),
+    published_date: meta(doc, "article:published_time", "datePublished") || (ld ? str(ld.datePublished) : ""),
+    modified_date: meta(doc, "article:modified_time", "dateModified") || (ld ? str(ld.dateModified) : ""),
+    keywords: meta(doc, "keywords"),
+    canonical_url: doc.querySelector('link[rel="canonical"]')?.getAttribute("href") ?? "",
+    language: doc.documentElement.getAttribute("lang") ?? "",
+    title_tag: norm(doc.title),
+    h1: norm(doc.querySelector("h1")?.textContent),
+    favicon: icon ? abs(doc, icon) : "",
+    robots: meta(doc, "robots"),
+    twitter_card: meta(doc, "twitter:card"),
+    schema_types: [...new Set(allLd(doc).flatMap(types))].join(", "),
+  };
+}
+
+const PHONE_RE = /\+?\(?\d[\d\s().-]{6,18}\d/g;
+const DATE_LIKE = /^\d{4}[-./]\d{1,2}[-./]\d{1,2}$|^\d{1,2}[-./]\d{1,2}[-./]\d{2,4}$/;
+
+/** ponytail: regex heuristic — international formats only loosely; swap for libphonenumber if precision matters. */
+export function phones(doc: Document): Row {
+  const found = new Set<string>();
+  for (const a of doc.querySelectorAll('a[href^="tel:"]')) found.add(decodeURIComponent(a.getAttribute("href")!.slice(4)).trim());
+  for (const m of (doc.body?.textContent ?? "").matchAll(PHONE_RE)) {
+    const s = m[0].trim();
+    const digits = s.replace(/\D/g, "").length;
+    if (digits >= 7 && digits <= 15 && !DATE_LIKE.test(s)) found.add(s);
+  }
+  return { phones: [...found].join("; ") };
+}
