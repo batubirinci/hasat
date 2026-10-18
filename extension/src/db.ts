@@ -1,0 +1,74 @@
+import type { Row } from "@scraper61/shared";
+
+export type TableStatus = "running" | "completed" | "partial" | "failed" | "cancelled";
+export type TableMeta = {
+  id?: number;
+  name: string;
+  url: string;
+  kind: "list" | "details";
+  createdAt: number;
+  columns: string[];
+  rowCount: number;
+  status: TableStatus;
+  ms?: number;
+};
+type StoreName = "tables" | "rows";
+
+let dbp: Promise<IDBDatabase> | null = null;
+function db(): Promise<IDBDatabase> {
+  return (dbp ??= new Promise((resolve, reject) => {
+    const r = indexedDB.open("scraper61", 1);
+    r.onupgradeneeded = () => {
+      r.result.createObjectStore("tables", { keyPath: "id", autoIncrement: true });
+      r.result.createObjectStore("rows", { keyPath: ["tableId", "idx"] });
+    };
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  }));
+}
+
+/** One transaction; fn issues its requests synchronously; resolves with the returned request's result on commit. */
+async function run<T>(name: StoreName, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | void): Promise<T> {
+  const t = (await db()).transaction(name, mode);
+  const req = fn(t.objectStore(name));
+  return new Promise((resolve, reject) => {
+    t.oncomplete = () => resolve(req ? req.result : (undefined as T));
+    t.onerror = t.onabort = () => reject(t.error);
+  });
+}
+
+const range = (tableId: number) => IDBKeyRange.bound([tableId, -Infinity], [tableId, Infinity]);
+
+export const createTable = async (meta: Omit<TableMeta, "id">) => Number(await run("tables", "readwrite", (s) => s.add(meta)));
+export const getTable = (id: number) => run<TableMeta | undefined>("tables", "readonly", (s) => s.get(id));
+export const listTables = () => run<TableMeta[]>("tables", "readonly", (s) => s.getAll());
+
+export function updateTable(id: number, patch: Partial<TableMeta>): Promise<void> {
+  return run<void>("tables", "readwrite", (s) => {
+    const g = s.get(id);
+    g.onsuccess = () => s.put({ ...g.result, ...patch, id });
+  });
+}
+
+export async function deleteTable(id: number): Promise<void> {
+  await run("tables", "readwrite", (s) => s.delete(id));
+  await run("rows", "readwrite", (s) => s.delete(range(id)));
+}
+
+export function addRows(tableId: number, startIdx: number, rows: Row[]): Promise<void> {
+  return run<void>("rows", "readwrite", (s) => {
+    rows.forEach((data, k) => s.put({ tableId, idx: startIdx + k, data }));
+  });
+}
+
+export async function getRows(tableId: number): Promise<Row[]> {
+  const all = await run<{ data: Row }[]>("rows", "readonly", (s) => s.getAll(range(tableId)));
+  return all.map((r) => r.data);
+}
+
+export function replaceRows(tableId: number, rows: Row[]): Promise<void> {
+  return run<void>("rows", "readwrite", (s) => {
+    s.delete(range(tableId));
+    rows.forEach((data, idx) => s.put({ tableId, idx, data }));
+  });
+}
