@@ -34,5 +34,6 @@ export async function waitLoaded(tabId: number, timeoutMs: number, fromUrl?: str
 export async function navigateTo(tabId: number, url: string, timeoutMs: number): Promise<void> {
   const from = (await chrome.tabs.get(tabId)).url;
   await chrome.tabs.update(tabId, { url });
-  await waitLoaded(tabId, timeoutMs, from === url ? undefined : from);
+  const navigated = await waitLoaded(tabId, timeoutMs, from === url ? undefined : from);
+  if (!navigated && from !== url) throw new Error("navigation did not start"); // never save the old page under the new URL
 }

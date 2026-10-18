@@ -24,11 +24,13 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
           await inject(tabId);
           row = { _url: url, ...(await send<{ row: Row }>(tabId, { cmd: "extractPage", steps: job.steps })).row };
         } catch (e) {
-          row = { _url: url, _error: e instanceof Error ? e.message : String(e) };
+          const msg = e instanceof Error ? e.message : String(e);
+          if (/No tab with id/i.test(msg)) tabs[w] = undefined; // tab was closed: recreate it for the next URL in this lane
+          row = { _url: url, _error: msg };
         }
         await emit.rows([row], i);
         emit.progress(++done, job.urls.length, url);
-        if (!signal.aborted) await sleep(jitter(o.delayMs, o.jitterPct));
+        if (!signal.aborted) await sleep(jitter(Math.min(o.delayMs, 10000), o.jitterPct));
       },
       signal,
     );

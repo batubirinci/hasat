@@ -4,9 +4,10 @@ import type { Emit, Job, JobProgress, JobResult } from "../jobs";
 import { runDetails } from "./details";
 import { runList } from "./list";
 
-export async function runJob(job: Job, post: (m: JobProgress) => void, signal: AbortSignal): Promise<JobResult> {
+export async function runJob(job: Job, post: (m: JobProgress) => void, signal: AbortSignal, onTable?: (tableId: number) => void): Promise<JobResult> {
   const t0 = Date.now();
   const tableId = await createTable({ name: job.title, url: job.url, kind: job.kind, createdAt: t0, columns: [], rowCount: 0, status: "running" });
+  onTable?.(tableId);
   let count = 0;
   const emit: Emit = {
     async rows(rows, startIdx) {
@@ -24,13 +25,23 @@ export async function runJob(job: Job, post: (m: JobProgress) => void, signal: A
     else await runDetails(job, emit, signal);
     if (signal.aborted) status = "cancelled";
   } catch (e) {
-    status = count ? "partial" : "failed";
+    status = signal.aborted ? "cancelled" : count ? "partial" : "failed";
     error = e instanceof Error ? e.message : String(e);
   }
-  const raw = await getRows(tableId);
-  const out = job.clean ? clean(raw) : { rows: raw, columns: [...new Set(raw.flatMap((r) => Object.keys(r)))] };
-  await replaceRows(tableId, out.rows);
-  const ms = Date.now() - t0;
-  await updateTable(tableId, { columns: out.columns, rowCount: out.rows.length, status, ms });
-  return { finished: true, tableId, status, count: out.rows.length, ms, error };
+  try {
+    const raw = await getRows(tableId);
+    if (status !== "cancelled" && job.kind === "details" && raw.length && raw.every((r) => r._error)) {
+      status = "failed";
+      error = raw[0]._error;
+    }
+    const out = job.clean ? clean(raw) : { rows: raw, columns: [...new Set(raw.flatMap((r) => Object.keys(r)))] };
+    await replaceRows(tableId, out.rows);
+    const ms = Date.now() - t0;
+    await updateTable(tableId, { columns: out.columns, rowCount: out.rows.length, status, ms });
+    return { finished: true, tableId, status, count: out.rows.length, ms, error };
+  } catch (e) {
+    const ms = Date.now() - t0;
+    await updateTable(tableId, { status: "failed", ms }).catch(() => {}); // never leave the table "running"
+    return { finished: true, tableId, status: "failed", count, ms, error: e instanceof Error ? e.message : String(e) };
+  }
 }
