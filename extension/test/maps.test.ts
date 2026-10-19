@@ -79,7 +79,7 @@ vi.stubGlobal("chrome", {
     },
   },
   scripting: { executeScript: async () => [] },
-  storage: { session: { set: async () => {}, remove: async () => {} } },
+  storage: { session: { set: async () => {}, remove: async () => {} }, local: { get: async () => ({}) } }, // no unblocker settings: the defaults
 });
 
 async function maps(url: string, o: { max?: number; tabId?: number; signal?: AbortSignal } = {}): Promise<string[]> {

@@ -4,6 +4,7 @@ import type { Emit } from "../jobs";
 import { DESTRUCTIVE } from "./crawl";
 import { runDetails } from "./details";
 import { assertHttp, closeTab, inject, openTab, send, waitLoaded } from "./tabs";
+import { clearBlockers, unblockerPolicy } from "./unblock";
 
 const MAX_SCROLLS = 200; // a feed that keeps loading without Maps' end marker
 const MAX_PLACES = 500; // without maxItems
@@ -40,6 +41,7 @@ export async function runMaps(job: Extract<RemoteJob, { mode: "maps" }>, emit: E
         }
       };
       await inject(t);
+      await clearBlockers(t, await unblockerPolicy(job.unblocker));
       for (let idle = 0, scrolls = 0; idle < 3 && scrolls < MAX_SCROLLS && places.size < max && !signal.aborted; scrolls++) {
         const before = places.size;
         const r = await send<{ links: string[]; end: boolean; feed: boolean }>(t, { cmd: "mapsFeed" });
@@ -59,5 +61,5 @@ export async function runMaps(job: Extract<RemoteJob, { mode: "maps" }>, emit: E
   }
   if (signal.aborted) return;
   const urls = [...places];
-  await runDetails({ kind: "details", title: "", url: job.url, urls, steps: [{ kind: "action", action: "google_maps" }], options: job.options, clean: false }, emit, signal);
+  await runDetails({ kind: "details", title: "", url: job.url, urls, steps: [{ kind: "action", action: "google_maps" }], options: job.options, clean: false, unblocker: job.unblocker }, emit, signal);
 }

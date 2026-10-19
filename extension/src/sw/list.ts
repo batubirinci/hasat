@@ -2,9 +2,15 @@ import { DEFAULT_DELAYS, type PaginationSpec, type Row, type RunOptions } from "
 import { sleep } from "../core/pool";
 import type { Emit, ListJob } from "../jobs";
 import { inject, send, waitLoaded } from "./tabs";
+import { clearBlockers, unblockerPolicy } from "./unblock";
 
-export function runList(job: ListJob, emit: Emit, signal: AbortSignal): Promise<void> {
-  return paginate(job.tabId, job.pagination, job.options, async () => (await send<{ rows: Row[] }>(job.tabId, { cmd: "extractList", list: job.list })).rows, emit, signal);
+export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Promise<void> {
+  const policy = await unblockerPolicy(job.unblocker);
+  const read = async () => {
+    await clearBlockers(job.tabId, policy); // before every page: a banner may come with the next one
+    return (await send<{ rows: Row[] }>(job.tabId, { cmd: "extractList", list: job.list })).rows;
+  };
+  return paginate(job.tabId, job.pagination, job.options, read, emit, signal);
 }
 
 /** Reads rows, then pages (scroll / click next) until a page adds nothing, maxPages or maxItems; each distinct row is emitted once. */

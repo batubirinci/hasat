@@ -83,7 +83,7 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
     const steps: DetailsStep[] = [...(job.steps ?? [])];
     if (job.fields?.length) steps.push({ kind: "elements", fields: cssFields(job.fields) });
     for (const action of job.actions) steps.push({ kind: "action", action });
-    await runDetails({ kind: "details", title: "", url: job.urls[0], urls: job.urls, steps, options: job.options, clean: false }, emit, signal);
+    await runDetails({ kind: "details", title: "", url: job.urls[0], urls: job.urls, steps, options: job.options, clean: false, unblocker: job.unblocker }, emit, signal);
     return;
   }
   await withTab(job.url, job.options.timeoutMs, async (tabId) => {
@@ -91,6 +91,6 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
     if (signal.aborted) return;
     const list: ConcreteList = job.fields?.length ? { ...found, fields: cssFields(job.fields) } : found;
     const pagination = await pagingFor(tabId, job.pagination, firstCss(found.container));
-    await runList({ kind: "list", title: "", url: job.url, tabId, list, pagination, options: job.options, clean: false }, emit, signal);
+    await runList({ kind: "list", title: "", url: job.url, tabId, list, pagination, options: job.options, clean: false, unblocker: job.unblocker }, emit, signal);
   });
 }

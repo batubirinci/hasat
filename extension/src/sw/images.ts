@@ -3,6 +3,7 @@ import { imageRow, type FoundImage } from "../core/images";
 import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { assertHttp, inject, laneTabs, send } from "./tabs";
+import { clearBlockers, unblockerPolicy } from "./unblock";
 
 /**
  * mode "images": every image of each URL, one row each (url, width, height, alt, page, group, size, source), each image
@@ -12,6 +13,7 @@ export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emi
   job.urls.forEach(assertHttp);
   const o = job.options;
   const tabs = laneTabs(o.timeoutMs);
+  const policy = await unblockerPolicy(job.unblocker);
   const reps: [number, number][] = [];
   const seen = new Set<string>();
   let count = 0;
@@ -25,6 +27,7 @@ export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emi
         try {
           const tabId = await tabs.load(w, url);
           await inject(tabId);
+          await clearBlockers(tabId, policy);
           const { images } = await send<{ images: FoundImage[] }>(tabId, { cmd: "images" });
           rows = images.filter((i) => !seen.has(i.url) && seen.add(i.url)).map((i) => imageRow(i, url, reps));
         } catch (e) {

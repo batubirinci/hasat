@@ -39,7 +39,7 @@ vi.stubGlobal("chrome", {
       return m.cmd === "findNext" ? { next: null } : { ok: true };
     },
   },
-  storage: { session: { set: async () => {}, remove: async () => {} } },
+  storage: { session: { set: async () => {}, remove: async () => {} }, local: { get: async () => ({}) } }, // no unblocker settings: the defaults
 });
 
 describe("capture", () => {

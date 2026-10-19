@@ -4,6 +4,7 @@ import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { ASSET, DESTRUCTIVE } from "./crawl";
 import { assertHttp, inject, laneTabs, send } from "./tabs";
+import { clearBlockers, unblockerPolicy } from "./unblock";
 
 // the crawl's guard: assets and logout/delete-like links are never opened (the scan may run in a logged-in Chrome)
 const skip = (u: URL) => ASSET.test(u.pathname) || DESTRUCTIVE.test(u.pathname + u.search);
@@ -20,6 +21,7 @@ export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>,
   const o = job.options;
   const c = job.contacts;
   const tabs = laneTabs(o.timeoutMs);
+  const policy = await unblockerPolicy(job.unblocker);
   const pause = () => (signal.aborted ? undefined : sleep(jitter(Math.min(o.delayMs, 10000), o.jitterPct)));
   let done = 0;
   try {
@@ -31,6 +33,7 @@ export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>,
         const visit = async (url: string): Promise<string[]> => {
           const tabId = await tabs.load(w, url);
           await inject(tabId);
+          await clearBlockers(tabId, policy);
           const { emails, social, links } = await send<PageContacts>(tabId, { cmd: "contacts", options: c });
           pages.push({ emails, social });
           return links;
