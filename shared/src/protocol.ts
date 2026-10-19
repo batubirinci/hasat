@@ -24,7 +24,9 @@ export type RemoteJob =
   /** discover_urls crawl: rows {url, depth} of same-origin links, breadth-first */
   | { mode: "crawl"; url: string; depth: number; max: number; pattern?: string; options: RunOptions }
   /** emails and social links of each url and its sub-pages: one row per url */
-  | { mode: "contacts"; urls: string[]; contacts: ContactsOptions; options: RunOptions };
+  | { mode: "contacts"; urls: string[]; contacts: ContactsOptions; options: RunOptions }
+  /** every image of each url: one row per image (url, width, height, alt, page, group, size, source) */
+  | { mode: "images"; urls: string[]; options: RunOptions };
 /** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
 export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[] };
 export type RemoteStatus = "completed" | "failed" | "cancelled";

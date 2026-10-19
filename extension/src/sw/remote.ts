@@ -7,6 +7,7 @@ import { runApi } from "./capture";
 import { runContacts } from "./contacts";
 import { runCrawl } from "./crawl";
 import { runDetails } from "./details";
+import { runImages } from "./images";
 import { runList } from "./list";
 import { pagingFor } from "./paging";
 import { assertHttp, closeTab, inject, openTab, send, waitLoaded } from "./tabs";
@@ -70,6 +71,7 @@ export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon
 /** A job of any mode, for the daemon and for the side panel's tools (tabId = the user's tab, used by maps). */
 export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, tabId?: number): Promise<void> {
   if (job.mode === "contacts") return runContacts(job, emit, signal);
+  if (job.mode === "images") return runImages(job, emit, signal);
   if (job.mode === "api") return runApi(job, emit, signal);
   if (job.mode === "crawl") return runCrawl(job, emit, signal);
   if (job.mode === "details") {

@@ -5,6 +5,7 @@ import { pageContacts } from "../core/contacts";
 import { norm } from "../core/dom";
 import { extractList, extractRow } from "../core/extract";
 import { autoFields, checkCss, fieldsForElement } from "../core/fields";
+import { collectImages } from "../core/images";
 import { resolve, selectorSetFor } from "../core/selectors";
 import { automaticExtract, pageMetadata, phones } from "../core/structured";
 import { mainText } from "../core/text";
@@ -130,6 +131,9 @@ async function handle(m: ContentMsg): Promise<unknown> {
     case "contacts":
       await waitForContent(document, 8000, 400, 2);
       return pageContacts(document, m.options);
+    case "images":
+      await waitForContent(document, 8000, 400, 2);
+      return { images: await collectImages(document) };
   }
 }
 

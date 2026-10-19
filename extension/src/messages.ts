@@ -14,7 +14,8 @@ export type ContentMsg =
   | { cmd: "findNext"; container?: string }
   | { cmd: "resolveList"; list: RecipeList }
   | { cmd: "links" }
-  | { cmd: "contacts"; options: ContactsOptions };
+  | { cmd: "contacts"; options: ContactsOptions }
+  | { cmd: "images" };
 
 export type PickedList = { type: "picked"; id: string; kind: "list"; list: ConcreteList; count: number; sample: Row[] };
 export type PickedButton = { type: "picked"; id: string; kind: "button"; selector: SelectorSet; text: string };
