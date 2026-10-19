@@ -19,6 +19,9 @@ export const slug = (s: string) =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 60) || "run";
 
+/** A sink from config.json by name: own keys only, so "constructor" or "__proto__" is not a sink. */
+export const namedSink = (named: Record<string, SinkDef> | undefined, name: string) => (named && Object.hasOwn(named, name) ? named[name] : undefined);
+
 /** Writes the rows to one sink and says where they went. Throws on failure; the rows stay in the run either way. */
 export async function deliver(def: SinkDef, t: SinkTarget): Promise<string> {
   switch (def.type) {
@@ -44,7 +47,7 @@ export async function deliverAll(named: Record<string, SinkDef>, refs: SinkRef[]
   for (const ref of refs) {
     const label = typeof ref === "string" ? ref : ref.type;
     try {
-      const def = typeof ref === "string" ? named[ref] : ref;
+      const def = typeof ref === "string" ? namedSink(named, ref) : ref;
       if (!def) throw new Error(`no sink named "${label}" in ~/.scraper61/config.json`);
       await deliver(def, t);
     } catch (e) {
@@ -76,12 +79,16 @@ function toSqlite(t: SinkTarget): string {
   return file;
 }
 
-/** POSTs {run_id, offset, total, rows} in batches of ≤500. With a secret: x-scraper61-signature: sha256=HMAC(secret, body); the secret is never sent. */
+/**
+ * POSTs {run_id, offset, total, rows} in batches of ≤500 with x-scraper61-timestamp (unix seconds). With a secret:
+ * x-scraper61-signature: sha256=HMAC(secret, `${timestamp}.${body}`), so a receiver can refuse replays; the secret is never sent.
+ */
 async function toWebhook(def: { url: string; secret?: string }, t: SinkTarget): Promise<string> {
   for (let i = 0; i < Math.max(1, t.rows.length); i += BATCH) {
     const body = JSON.stringify({ run_id: t.runId, offset: i, total: t.rows.length, rows: t.rows.slice(i, i + BATCH) });
-    const headers: Record<string, string> = { "content-type": "application/json" };
-    if (def.secret) headers["x-scraper61-signature"] = `sha256=${createHmac("sha256", def.secret).update(body).digest("hex")}`;
+    const ts = String(Math.floor(Date.now() / 1000));
+    const headers: Record<string, string> = { "content-type": "application/json", "x-scraper61-timestamp": ts };
+    if (def.secret) headers["x-scraper61-signature"] = `sha256=${createHmac("sha256", def.secret).update(`${ts}.${body}`).digest("hex")}`;
     // no redirects: a redirect would hand the rows to another host
     const r = await fetch(def.url, { method: "POST", headers, body, redirect: "error", signal: AbortSignal.timeout(30_000) });
     if (!r.ok) throw new Error(`HTTP ${r.status} at offset ${i}`);
@@ -144,7 +151,13 @@ async function sheetsToken(sa: ServiceAccount): Promise<string> {
 
 /** Appends rows to a sheet (Sheets REST values:append, RAW: nothing is evaluated as a formula); the header row is written when the sheet is empty. */
 export async function toSheets(def: { serviceAccountFile: string; spreadsheetId: string; sheet: string }, t: SinkTarget, api = "https://sheets.googleapis.com"): Promise<string> {
-  const sa = JSON.parse(readFileSync(def.serviceAccountFile, "utf8")) as ServiceAccount;
+  const text = readFileSync(def.serviceAccountFile, "utf8");
+  let sa: ServiceAccount;
+  try {
+    sa = JSON.parse(text) as ServiceAccount;
+  } catch {
+    throw new Error("service account file is not valid JSON"); // V8's parse message quotes the text: the private key
+  }
   const auth = { authorization: `Bearer ${await sheetsToken(sa)}` };
   const range = (r: string) => `${api}/v4/spreadsheets/${def.spreadsheetId}/values/${encodeURIComponent(`${def.sheet}!${r}`)}`;
   const got = await fetch(range("1:1"), { headers: auth, signal: AbortSignal.timeout(30_000) });

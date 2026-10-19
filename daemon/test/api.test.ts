@@ -247,7 +247,8 @@ describe("sinks", () => {
   it("run_recipe delivers to the recipe's sinks and records failures on the run", async () => {
     const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }]);
     const { recipe, warnings } = saveRecipe(d, { ...listRecipe, name: "Deals", sinks: [{ type: "jsonl" }, "missing"] });
-    expect(warnings).toEqual(['sink "missing" is not defined in ~/.scraper61/config.json']);
+    expect(warnings).toEqual(['sink "missing" is not defined (edit ~/.scraper61/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)']);
+    expect(saveRecipe(d, { ...listRecipe, sinks: ["constructor"] }).warnings).toEqual([expect.stringMatching(/^sink "constructor" is not defined/)]);
     const v = await runRecipe(d, { id: recipe.id });
     expect(v.sink_errors).toEqual(['missing: no sink named "missing" in ~/.scraper61/config.json']);
     expect(readdirSync(join(d.cfg.home, "exports")).filter((f) => /^deals-.*\.jsonl$/.test(f))).toHaveLength(1);
@@ -259,6 +260,7 @@ describe("sinks", () => {
     const r = await scrape(d, { url: "https://a.test" });
     await expect(exportRun(d, { run_id: r.run_id, sink: "files" })).resolves.toMatchObject({ sink: "files", rows: 1, result: expect.stringMatching(/\.json$/) });
     await expect(exportRun(d, { run_id: r.run_id, sink: "nope" })).rejects.toThrow(/no sink named "nope"/);
+    await expect(exportRun(d, { run_id: r.run_id, sink: "toString" })).rejects.toThrow(/no sink named "toString"/);
   });
 });
 

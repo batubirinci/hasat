@@ -66,12 +66,15 @@ describe("file sinks", () => {
 });
 
 describe("webhook sink", () => {
-  it("posts batches of ≤500 rows signed with HMAC-SHA256 of the body; the secret itself is never sent", async () => {
+  it("posts batches of ≤500 rows signed with HMAC-SHA256 of timestamp.body; the secret itself is never sent", async () => {
     got.length = 0;
+    const now = Math.floor(Date.now() / 1000);
     expect(await deliver({ type: "webhook", url, secret: "s3cret" }, target(1001))).toBe(`1001 rows → ${new URL(url).origin}`);
     expect(got.map((g) => JSON.parse(g.body).rows.length)).toEqual([500, 500, 1]);
     for (const g of got) {
-      expect(g.headers["x-scraper61-signature"]).toBe(`sha256=${createHmac("sha256", "s3cret").update(g.body).digest("hex")}`);
+      const ts = String(g.headers["x-scraper61-timestamp"]);
+      expect(Math.abs(Number(ts) - now)).toBeLessThan(60);
+      expect(g.headers["x-scraper61-signature"]).toBe(`sha256=${createHmac("sha256", "s3cret").update(`${ts}.${g.body}`).digest("hex")}`);
       expect(JSON.stringify(g)).not.toContain("s3cret");
     }
     expect(JSON.parse(got[2].body)).toMatchObject({ run_id: "run-1", offset: 1000, total: 1001 });
@@ -80,9 +83,9 @@ describe("webhook sink", () => {
   it("fails on a non-2xx answer; deliverAll records it and still delivers the other sinks", async () => {
     status = 500;
     const t = target();
-    const errors = await deliverAll({ hook: { type: "webhook", url } }, ["hook", "missing", { type: "json" }], t);
+    const errors = await deliverAll({ hook: { type: "webhook", url } }, ["hook", "missing", "constructor", { type: "json" }], t);
     status = 204;
-    expect(errors).toEqual(["hook: HTTP 500 at offset 0", 'missing: no sink named "missing" in ~/.scraper61/config.json']);
+    expect(errors).toEqual(["hook: HTTP 500 at offset 0", 'missing: no sink named "missing" in ~/.scraper61/config.json', 'constructor: no sink named "constructor" in ~/.scraper61/config.json']);
     expect(readdirSync(t.exportsDir).some((f) => f.endsWith(".json"))).toBe(true);
   });
 });
@@ -114,6 +117,13 @@ describe("postgres sink", () => {
 });
 
 describe("sheets sink", () => {
+  it("a broken service-account file is named, its text never quoted", async () => {
+    const keyFile = join(mkdtempSync(join(tmpdir(), "s61-sa-")), "sa.json");
+    writeFileSync(keyFile, '{"private_key": "-----BEGIN SECRETKEY');
+    const err = await toSheets({ serviceAccountFile: keyFile, spreadsheetId: "sheet_id_123", sheet: "Data" }, target()).catch((e: Error) => e.message);
+    expect(err).toBe("service account file is not valid JSON");
+  });
+
   it("signs a service-account JWT, writes the header once and appends rows in the sheet's column order", async () => {
     const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
     let header: string[] = [];

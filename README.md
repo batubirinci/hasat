@@ -71,10 +71,10 @@ Sinks receive a recipe run's rows when the run ends. Secrets never go into recip
 
 A recipe names its sinks (`"sinks": ["warehouse", {"type": "csv"}]`):
 - Inline sinks can only be files (`csv`, `json`, `jsonl`, `xlsx`, `sqlite`), written to `~/.scraper61/exports/`.
-- Webhooks are POSTed in batches of ≤ 500 rows. With a secret, the header `x-scraper61-signature: sha256=HMAC(secret, body)` is added.
+- Webhooks are POSTed in batches of ≤ 500 rows. Each carries `x-scraper61-timestamp` (unix seconds); with a secret, `x-scraper61-signature: sha256=HMAC-SHA256(secret, "<timestamp>.<body>")` (hex) is added — check it and refuse old timestamps to stop replays.
 - Postgres auto-creates the table: `id, run_id, idx, data JSONB, scraped_at`.
 
-A failed delivery shows up as `sink_errors` on the run. `export_run {run_id, sink}` delivers again.
+A failed delivery shows up as `sink_errors` on the run. `export_run {run_id, sink}` delivers again (sqlite and postgres skip rows they already have; a sheets retry appends them again).
 
 ## API capture and URL discovery
 

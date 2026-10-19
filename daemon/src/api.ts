@@ -7,7 +7,7 @@ import { writeExport } from "./exportfile";
 import type { Hub, HubConn } from "./hub";
 import { importLegacy } from "./legacy";
 import { recipeSchema, recipeToJob } from "./recipe";
-import { deliver, deliverAll, slug } from "./sinks";
+import { deliver, deliverAll, namedSink, slug } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { Store } from "./store";
@@ -171,7 +171,7 @@ export async function exportRun(d: Deps, raw: unknown) {
   if (!run) throw new Error(`unknown run_id ${a.run_id}`);
   const rows = d.store.rows(a.run_id);
   if (a.sink) {
-    const def = d.cfg.sinks?.[a.sink];
+    const def = namedSink(d.cfg.sinks, a.sink);
     if (!def) throw new Error(`no sink named "${a.sink}" in ~/.scraper61/config.json`);
     const recipe = run.recipe_id ? d.store.getRecipe(run.recipe_id) : undefined;
     const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id) });
@@ -215,8 +215,8 @@ export function saveRecipe(d: Deps, raw: unknown) {
   d.store.saveRecipe(recipe);
   d.scheduler?.sync(recipe.id, recipe);
   const warnings = (recipe.sinks ?? [])
-    .filter((s): s is string => typeof s === "string" && !d.cfg.sinks?.[s])
-    .map((s) => `sink "${s}" is not defined in ~/.scraper61/config.json`);
+    .filter((s): s is string => typeof s === "string" && !namedSink(d.cfg.sinks, s))
+    .map((s) => `sink "${s}" is not defined (edit ~/.scraper61/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)`); // config.json is read at start
   return { recipe, warnings };
 }
 
