@@ -18,7 +18,7 @@ type StoreName = "tables" | "rows";
 let dbp: Promise<IDBDatabase> | null = null;
 function db(): Promise<IDBDatabase> {
   return (dbp ??= new Promise((resolve, reject) => {
-    const r = indexedDB.open("scraper61", 1);
+    const r = indexedDB.open("scraper61", 1); // the pre-Hasat name, kept: a new name would orphan the stored panel runs
     r.onupgradeneeded = () => {
       r.result.createObjectStore("tables", { keyPath: "id", autoIncrement: true });
       r.result.createObjectStore("rows", { keyPath: ["tableId", "idx"] });

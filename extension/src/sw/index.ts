@@ -15,7 +15,7 @@ void Promise.resolve()
 
 // Daemon bridge: connect now, retry on an alarm (timers die with the worker), reconnect when the token changes.
 // The 30-s alarm (Chrome 120+) also wakes the worker, so it exists only while paired.
-const ALARM = "scraper61-bridge";
+const ALARM = "scraper61-bridge"; // the pre-Hasat name, kept: Chrome may keep an alarm across an update, and a renamed one would leave it firing
 const syncAlarm = () =>
   chrome.storage.local
     .get("daemonToken")

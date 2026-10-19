@@ -1,8 +1,23 @@
-# scraper61
+# Hasat
 
-Open-source (MIT), local-first web scraper: a Chrome extension, a local daemon with an MCP server so AI agents can drive it, and an agent skill that tells them how (see [the design spec](docs/superpowers/specs/2026-10-19-scraper61-design.md)).
+Open-source (MIT), local-first web scraper: a Chrome extension, a local daemon with an MCP server so AI agents can drive it, and an agent skill that tells them how (see [the design spec](docs/superpowers/specs/2026-10-19-scraper61-design.md) and [the Hasat redesign](docs/superpowers/specs/2026-10-19-hasat-redesign-design.md)).
 
-No account, no limits, no telemetry. Runs started in the side panel are stored in your browser's IndexedDB; runs started over MCP or from recipes are stored in `~/.scraper61` (SQLite).
+No account, no limits, no telemetry. Runs started in the side panel are stored in your browser's IndexedDB; runs started over MCP or from recipes are stored in `~/.hasat` (SQLite).
+
+## Coming from scraper61
+
+Hasat is the new name of scraper61. Your data moves by itself: the first `node daemon/dist/cli.mjs …` command (the MCP server included) renames `~/.scraper61` to `~/.hasat` and `scraper61.db` to `hasat.db` in it. A home set with `HASAT_HOME` (or the old `SCRAPER61_HOME`) is used as is and never moved. The extension keeps its ID, so the side panel's runs, settings and pairing stay. Once, in this folder:
+
+```bash
+node daemon/dist/cli.mjs stop        # with the old build still in place: stop a running scraper61 daemon
+git pull && npm install && npm run build
+claude mcp remove scraper61
+claude mcp add hasat -- node /absolute/path/to/hasat/daemon/dist/cli.mjs mcp
+rm -rf ~/.claude/skills/scraper61 && mkdir -p ~/.claude/skills && cp -R skill ~/.claude/skills/hasat
+node daemon/dist/cli.mjs install-native   # registers io.hasat.daemon and removes our old io.scraper61.daemon (macOS/Linux)
+```
+
+Then reload the extension in `chrome://extensions`. Also: `SCRAPER61_HOME` / `SCRAPER61_PORT` / `SCRAPER61_EXTENSION` still work but are now `HASAT_HOME` / `HASAT_PORT` / `HASAT_EXTENSION`; webhook receivers get `x-hasat-timestamp` / `x-hasat-signature` instead of the `x-scraper61-*` headers; recipe files with `"kind": "scraper61/recipe"` still import.
 
 ## Build & load
 
@@ -11,11 +26,11 @@ npm install
 npm run build
 ```
 
-Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `extension/dist`. Click the scraper61 icon to open the side panel.
+Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `extension/dist`. Click the Hasat icon to open the side panel.
 
 ## Use
 
-- **List extractor:** click one item and scraper61 finds the whole list and names its fields (`price`, `title`, `title_url`, `rating`…; where the markup has schema.org `itemprop` attributes the names come from them, e.g. `name`, `name_url` on the webscraper.io test site). It can collect more items in three ways: follow next-page links, auto-scroll, or click a "load more" button. Each item is extracted once, even if it shows up again.
+- **List extractor:** click one item and Hasat finds the whole list and names its fields (`price`, `title`, `title_url`, `rating`…; where the markup has schema.org `itemprop` attributes the names come from them, e.g. `name`, `name_url` on the webscraper.io test site). It can collect more items in three ways: follow next-page links, auto-scroll, or click a "load more" button. Each item is extracted once, even if it shows up again.
 - **Page extractor:** give it URLs (paste them, upload a CSV, or use a URL column from a previous run). It can extract:
   - schema.org / JSON-LD / microdata (automatic)
   - page metadata
@@ -36,7 +51,7 @@ Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `e
 ```bash
 npm run build
 npx playwright install chromium        # once, for headless mode
-claude mcp add scraper61 -- node /absolute/path/to/scraper61/daemon/dist/cli.mjs mcp
+claude mcp add hasat -- node /absolute/path/to/hasat/daemon/dist/cli.mjs mcp
 ```
 
 Tools:
@@ -47,18 +62,18 @@ Tools:
 The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
 
 - **headless:** works out of the box (Chromium with the extension, launched by the daemon).
-- **your Chrome** (logged-in sites): run `node daemon/dist/cli.mjs install-native` once (macOS/Linux; it registers a native messaging host for Chrome, Chromium, Brave and Edge), then reload the scraper61 extension — it pairs by itself. It pins the node and cli paths and the daemon's home and port, so run it with the same `SCRAPER61_HOME` / `SCRAPER61_PORT` your daemon / MCP config uses, and again after moving the folder or upgrading Node. On Windows or a browser profile in another folder, paste the token from `node daemon/dist/cli.mjs token` in side panel → DAEMON instead. Then `browser: "chrome"` (or `"auto"`, which prefers it). `node daemon/dist/cli.mjs uninstall-native` removes the host.
+- **your Chrome** (logged-in sites): run `node daemon/dist/cli.mjs install-native` once (macOS/Linux; it registers a native messaging host for Chrome, Chromium, Brave and Edge), then reload the Hasat extension — it pairs by itself. It pins the node and cli paths and the daemon's home and port, so run it with the same `HASAT_HOME` / `HASAT_PORT` your daemon / MCP config uses, and again after moving the folder or upgrading Node. On Windows or a browser profile in another folder, paste the token from `node daemon/dist/cli.mjs token` in side panel → DAEMON instead. Then `browser: "chrome"` (or `"auto"`, which prefers it). `node daemon/dist/cli.mjs uninstall-native` removes the host.
 - `scrape` returns within `wait_seconds` (default 25, max 240) with a `run_id`; longer runs keep going — poll `get_run`, or find the id again with `list_runs`.
-- `export_run` writes only to `~/.scraper61/exports/`. Its `path` is a file name (for example `laptops.csv`, ending in the format's extension); an existing file is never overwritten.
+- `export_run` writes only to `~/.hasat/exports/`. Its `path` is a file name (for example `laptops.csv`, ending in the format's extension); an existing file is never overwritten.
 
-`node daemon/dist/cli.mjs stop` stops the daemon. Data lives in `~/.scraper61` (SQLite + exports).
+`node daemon/dist/cli.mjs stop` stops the daemon. Data lives in `~/.hasat` (SQLite + exports).
 
 ## Agent skill
 
-[`skill/SKILL.md`](skill/SKILL.md) tells an agent which scraper61 tool to call first, how to handle long runs and large results, recipes and sinks, blockers, and common errors. Install it for Claude Code (run in the scraper61 folder; it replaces an older copy):
+[`skill/SKILL.md`](skill/SKILL.md) tells an agent which Hasat tool to call first, how to handle long runs and large results, recipes and sinks, blockers, and common errors. Install it for Claude Code (run in the Hasat folder; it replaces an older copy):
 
 ```bash
-mkdir -p ~/.claude/skills && rm -rf ~/.claude/skills/scraper61 && cp -R skill ~/.claude/skills/scraper61
+mkdir -p ~/.claude/skills && rm -rf ~/.claude/skills/hasat && cp -R skill ~/.claude/skills/hasat
 ```
 
 It ships five example recipes in [`skill/recipes`](skill/recipes) — paginated list, infinite scroll, details chain, Shopify catalogue, contacts crawl. Load one with `import_recipe` (or RECIPES → Import in the side panel); the list ones run as is against the webscraper.io test sites, the others need your URLs.
@@ -72,7 +87,7 @@ A recipe is a saved extraction that the daemon can run again: now (`run_recipe`,
 
 `diff_runs` compares a recipe's last two completed runs (partial and failed runs are skipped) by its `key` column (added, removed and changed rows), or any two runs given as `run_a` and `run_b`.
 
-Sinks receive a recipe run's rows when the run ends. Secrets never go into recipes. Named sinks live in `~/.scraper61/config.json`, which is kept at mode 0600 and read when the daemon starts:
+Sinks receive a recipe run's rows when the run ends. Secrets never go into recipes. Named sinks live in `~/.hasat/config.json`, which is kept at mode 0600 and read when the daemon starts:
 
 ```json
 {
@@ -86,8 +101,8 @@ Sinks receive a recipe run's rows when the run ends. Secrets never go into recip
 ```
 
 A recipe names its sinks (`"sinks": ["warehouse", {"type": "csv"}]`):
-- Inline sinks can only be files (`csv`, `json`, `jsonl`, `xlsx`, `sqlite`), written to `~/.scraper61/exports/`.
-- Webhooks are POSTed in batches of ≤ 500 rows. Each carries `x-scraper61-timestamp` (unix seconds); with a secret, `x-scraper61-signature: sha256=HMAC-SHA256(secret, "<timestamp>.<body>")` (hex) is added — check it and refuse old timestamps to stop replays.
+- Inline sinks can only be files (`csv`, `json`, `jsonl`, `xlsx`, `sqlite`), written to `~/.hasat/exports/`.
+- Webhooks are POSTed in batches of ≤ 500 rows. Each carries `x-hasat-timestamp` (unix seconds); with a secret, `x-hasat-signature: sha256=HMAC-SHA256(secret, "<timestamp>.<body>")` (hex) is added — check it and refuse old timestamps to stop replays.
 - Postgres auto-creates the table: `id, run_id, idx, data JSONB, scraped_at`.
 
 A failed delivery shows up as `sink_errors` on the run. `export_run {run_id, sink}` delivers again (sqlite and postgres skip rows they already have; a sheets retry appends them again).
@@ -101,7 +116,7 @@ A failed delivery shows up as `sink_errors` on the run. `export_run {run_id, sin
 
 ## Images folder (`images_dir`)
 
-`export_run {format: "images_dir"}`, a config sink or a recipe's `{type: "images_dir"}` sink downloads an `images` run into a new folder under `~/.scraper61/exports/` (file names from `template`, default `{index}-{name}`). Images runs only. The daemon fetches directly, not through `headless.proxy`. Private addresses are allowed only when the run's start URL(s) are private (local development); DNS is checked at connect time, so a host cannot change its address between check and download. 4 downloads at a time, 240 s and 2 GB in all (what does not fit is skipped and the skipped count is reported); a response that is not an image is not saved.
+`export_run {format: "images_dir"}`, a config sink or a recipe's `{type: "images_dir"}` sink downloads an `images` run into a new folder under `~/.hasat/exports/` (file names from `template`, default `{index}-{name}`). Images runs only. The daemon fetches directly, not through `headless.proxy`. Private addresses are allowed only when the run's start URL(s) are private (local development); DNS is checked at connect time, so a host cannot change its address between check and download. 4 downloads at a time, 240 s and 2 GB in all (what does not fit is skipped and the skipped count is reported); a response that is not an image is not saved.
 
 ## Blockers and captchas
 
@@ -130,7 +145,7 @@ The **captcha solver** is off by default. Turn it on in ⚙ Settings with your o
 
 `npm run test:parity` (needs the network) runs these over MCP in headless mode and prints the timings; the original's numbers are from the reverse-engineering runs.
 
-| Scenario | Original | scraper61 (headless) |
+| Scenario | Original | Hasat (headless) |
 |---|---|---|
 | List, next page (static, 20 pages) | 117 items / 85 s | 117 items / 53 s |
 | List, auto-scroll (scroll) | — | 117 items / 23 s |

@@ -1,5 +1,7 @@
 # scraper61 — Design Spec
 
+> **Historical.** scraper61 is now **Hasat**. The renamed identifiers (CLI, data directory, environment variables, MCP server, recipe kind, webhook headers, native host, packages) are in [the Hasat redesign spec, §3](2026-10-19-hasat-redesign-design.md#3-rename). This document is kept as written for v1.0.0.
+
 Date: 2026-10-19
 Status: implemented (phases 1–5, v1.0.0)
 Research basis: [docs/research/2026-10-19-ultimate-web-scraper-re.md](../../research/2026-10-19-ultimate-web-scraper-re.md)
