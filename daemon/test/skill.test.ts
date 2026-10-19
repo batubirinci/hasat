@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { TOOLS } from "../src/api";
 import { recipeSchema } from "../src/recipe";
 
 const SKILL = join(process.cwd(), "skill");
@@ -26,5 +27,19 @@ describe("skill example recipes", () => {
     expect(raw.schedule?.enabled ?? false).toBe(false);
     const r = recipeSchema.safeParse(raw);
     expect(r.success ? "" : r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")).toBe("");
+  });
+});
+
+describe("SKILL.md", () => {
+  const md = () => readFileSync(join(SKILL, "SKILL.md"), "utf8");
+
+  it("starts with the frontmatter agents load it by", () => {
+    expect(md()).toMatch(/^---\nname: scraper61\ndescription: [^\n]{40,1024}\n---\n/);
+  });
+
+  it("names every MCP tool and every example recipe", () => {
+    const text = md();
+    for (const tool of Object.keys(TOOLS)) expect(text, tool).toContain(`\`${tool}\``);
+    for (const f of files) expect(text, f).toContain(`recipes/${f}`);
   });
 });
