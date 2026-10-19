@@ -1,0 +1,149 @@
+import { describe, expect, it, vi } from "vitest";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, type Row } from "@scraper61/shared";
+import { contactsRow, findEmails, pageContacts, socialLinks, subPages } from "../src/core/contacts";
+import { runContacts } from "../src/sw/contacts";
+import { DESTRUCTIVE } from "../src/sw/crawl";
+
+const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");
+const skip = (u: URL) => DESTRUCTIVE.test(u.pathname + u.search);
+
+describe("findEmails", () => {
+  it("finds the 5 patterns, lowercased and deduplicated", () => {
+    const text = "Ada@Example.com, ada@example.com · bob (at) example (dot) org · cy[at]example[dot]net · dee at example dot io · EVE AT EXAMPLE DOT CO";
+    expect(findEmails(text)).toEqual(["ada@example.com", "bob@example.org", "cy@example.net", "dee@example.io", "eve@example.co"]);
+  });
+
+  it("skips retina file names and non-addresses; domainFilters keeps those domains and their subdomains", () => {
+    expect(findEmails("logo@2x.png icon@3x.webp me@localhost x@y.c")).toEqual([]);
+    expect(findEmails("a@shop.test b@mail.shop.test c@other.test", ["shop.test"])).toEqual(["a@shop.test", "b@mail.shop.test"]);
+  });
+
+  it("stays fast on long runs without an address; a local part over 64 chars is no address (not its tail)", () => {
+    const t = Date.now();
+    expect(findEmails("a1".repeat(100_000))).toEqual([]);
+    expect(Date.now() - t).toBeLessThan(500);
+    expect(findEmails(`${"a".repeat(70)}@x.com`)).toEqual([]);
+  });
+});
+
+describe("socialLinks", () => {
+  it("keeps profile links of the 8 platforms, never share / intent links", () => {
+    const hrefs = [
+      "https://www.linkedin.com/company/acme/",
+      "https://twitter.com/intent/tweet?text=x",
+      "https://x.com/acme",
+      "https://www.facebook.com/sharer/sharer.php?u=x",
+      "https://www.facebook.com/acme",
+      "https://www.instagram.com/p/abc/",
+      "https://instagram.com/acme/",
+      "https://www.youtube.com/@acme",
+      "https://www.tiktok.com/@acme",
+      "https://github.com/acme",
+      "https://github.com/login",
+      "https://www.pinterest.com/acme/",
+    ];
+    expect(socialLinks(hrefs, {})).toEqual({
+      linkedin: ["https://www.linkedin.com/company/acme"],
+      twitter: ["https://x.com/acme"],
+      facebook: ["https://www.facebook.com/acme"],
+      instagram: ["https://instagram.com/acme"],
+      youtube: ["https://www.youtube.com/@acme"],
+      tiktok: ["https://www.tiktok.com/@acme"],
+      github: ["https://github.com/acme"],
+      pinterest: ["https://www.pinterest.com/acme"],
+    });
+  });
+
+  it("only the chosen platforms, plus custom patterns as their own columns", () => {
+    expect(socialLinks(["https://x.com/acme", "https://mastodon.social/@acme"], { platforms: ["twitter"], customPatterns: [{ name: "mastodon", pattern: "^https://mastodon\\.social/@\\w+" }] })).toEqual({
+      twitter: ["https://x.com/acme"],
+      mastodon: ["https://mastodon.social/@acme"],
+    });
+  });
+});
+
+describe("pageContacts / subPages / contactsRow", () => {
+  it("reads text, mailto: and links of a page", () => {
+    const doc = parse(`<body><p>Write to sales [at] shop [dot] test</p><a href="mailto:Info@Shop.test?subject=hi">mail</a><a href="https://x.com/shop">x</a><a href="/about">About</a></body>`);
+    const r = pageContacts(doc, DEFAULT_CONTACTS);
+    expect(r.emails.sort()).toEqual(["info@shop.test", "sales@shop.test"]);
+    expect(r.social.twitter).toEqual(["https://x.com/shop"]);
+    expect(r.links).toContain("https://shop.test/about");
+  });
+
+  it("an address is not glued to the inline text around it; one split over inline elements is still found", () => {
+    const doc = parse(`<body><p><a href="/c">info@x.com</a><span>Call</span> <b>Mail</b><i>sales@x.com</i></p><p>ops<span>@</span>x.com</p></body>`);
+    expect(pageContacts(doc, DEFAULT_CONTACTS).emails.sort()).toEqual(["info@x.com", "ops@x.com", "sales@x.com"]);
+  });
+
+  it("sub-pages: same site, no logout/assets, contact-like first, capped, each once", () => {
+    const seen = new Set<string>();
+    const links = ["https://shop.test/a", "https://www.shop.test/contact#top", "https://other.test/x", "https://shop.test/logout", "https://shop.test/account?action=delete", "https://shop.test/a"];
+    const o = { ...DEFAULT_CONTACTS, maxLinksPerPage: 2 };
+    expect(subPages(links, "https://shop.test/", o, seen, skip)).toEqual(["https://www.shop.test/contact", "https://shop.test/a"]);
+    expect(subPages(links, "https://shop.test/", o, seen, skip)).toEqual([]);
+    expect(subPages(links, "https://shop.test/", { ...DEFAULT_CONTACTS, stayOnDomain: false }, new Set(), skip)).toContain("https://other.test/x");
+  });
+
+  it("one row per start URL", () => {
+    const pages = [
+      { emails: ["a@s.test"], social: { linkedin: ["https://linkedin.com/in/a"] }, links: [] },
+      { emails: ["a@s.test", "b@s.test"], social: { linkedin: [] }, links: [] },
+    ];
+    expect(contactsRow("https://s.test", pages, { ...DEFAULT_CONTACTS, platforms: ["linkedin"] })).toEqual({ _url: "https://s.test", emails: "a@s.test; b@s.test", linkedin: "https://linkedin.com/in/a", pages_scanned: "2" });
+  });
+});
+
+describe("runContacts", () => {
+  const B = "https://s.test";
+  const site: Record<string, string> = {
+    [`${B}/`]: `<p>hello</p><a href="/contact">Contact</a><a href="/logout">Log out</a><a href="/team">Team</a>`,
+    [`${B}/contact`]: `<p>mail: hi (at) s (dot) test</p><a href="https://github.com/s-test">gh</a><a href="/deep">deeper</a>`,
+    [`${B}/team`]: `<p>ceo AT s DOT test</p>`,
+  };
+  let url = "";
+  const opened: string[] = [];
+  vi.stubGlobal("chrome", {
+    tabs: {
+      create: async (p: { url: string }) => ((url = p.url), opened.push(p.url), { id: 3 }),
+      get: async () => ({ status: "complete", url }),
+      update: async (_id: number, p: { url: string }) => void ((url = p.url), opened.push(p.url)),
+      remove: async () => {},
+      sendMessage: async (_t: number, m: { cmd: string; options?: typeof DEFAULT_CONTACTS }) => {
+        if (m.cmd !== "contacts") return {}; // unblock: nothing to clear
+        // /gen/… pages each link to 50 new pages: an endless site
+        const html = site[url] ?? (url.startsWith(`${B}/gen`) ? Array.from({ length: 50 }, (_, k) => `<a href="${url}/${k}">p</a>`).join("") : undefined);
+        if (!html) return { error: "page load failed" };
+        const doc = parse(`<body>${html}</body>`);
+        const r = pageContacts(doc, m.options!);
+        return { ...r, links: r.links.map((l) => new URL(new URL(l).pathname, B).href) }; // DOMParser documents resolve links against the test page
+      },
+    },
+    scripting: { executeScript: async () => [] },
+    storage: { session: { set: async () => {}, remove: async () => {} }, local: { get: async () => ({}) } },
+  });
+
+  async function run(urls: string[], maxDepth: number, maxLinksPerPage = 10): Promise<Row[]> {
+    const rows: Row[] = [];
+    opened.length = 0;
+    const job = { mode: "contacts" as const, urls, contacts: { ...DEFAULT_CONTACTS, maxDepth, maxLinksPerPage }, options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 1 } };
+    await runContacts(job, { rows: async (r) => void rows.push(...r), progress: () => {} }, new AbortController().signal);
+    return rows;
+  }
+
+  it("scans sub-pages (depth 1), never opens the logout link, one row per start URL", async () => {
+    const [row] = await run([`${B}/`], 1);
+    expect(row).toMatchObject({ _url: `${B}/`, emails: "hi@s.test; ceo@s.test", github: "https://github.com/s-test", pages_scanned: "3" });
+    expect(opened).toEqual([`${B}/`, `${B}/contact`, `${B}/team`]);
+  });
+
+  it("depth 0 = the start page only; a failing start page is an _error row", async () => {
+    expect((await run([`${B}/`], 0))[0]).toMatchObject({ emails: "", pages_scanned: "1" });
+    expect((await run([`${B}/gone`], 1))[0]).toEqual({ _url: `${B}/gone`, _error: "page load failed" });
+  });
+
+  it("stops at 100 pages per start URL", async () => {
+    expect((await run([`${B}/gen`], 3, 50))[0]).toMatchObject({ pages_scanned: "100" });
+    expect(opened).toHaveLength(100);
+  });
+});

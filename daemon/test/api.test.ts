@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_OPTIONS, type RemoteJob } from "@scraper61/shared";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type RemoteJob } from "@scraper61/shared";
 import {
   cancelRun,
   captureApi,
@@ -409,5 +409,64 @@ describe("use_session", () => {
     const v = await runRecipe(d, { id: recipe.id, use_session: true });
     expect(v).toMatchObject({ status: "completed", sink_errors: undefined });
     expect(readdirSync(join(d.cfg.home, "exports")).filter((f) => /^orders-.*\.json$/.test(f))).toHaveLength(1);
+  });
+});
+
+describe("contacts, images and text", () => {
+  const u = ["https://a.test/1"];
+  it("take urls (or url); their options get the defaults", () => {
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "contacts", urls: u }))).toEqual({ mode: "contacts", urls: u, contacts: DEFAULT_CONTACTS, options: DEFAULT_OPTIONS });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "contacts", url: u[0], contacts: { maxDepth: 0 } }))).toMatchObject({ urls: u, contacts: { ...DEFAULT_CONTACTS, maxDepth: 0 } });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "images", urls: u }))).toEqual({ mode: "images", urls: u, options: DEFAULT_OPTIONS });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "text", urls: u }))).toEqual({ mode: "details", urls: u, actions: [], steps: [{ kind: "text", options: DEFAULT_TEXT }], options: DEFAULT_OPTIONS });
+    expect(() => toRemoteJob(scrapeArgs.parse({ mode: "contacts" }))).toThrow(/contacts mode needs urls/);
+    expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { customPatterns: [{ name: "x", pattern: "(" }] } })).toThrow(/regular expression/);
+    expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { maxDepth: 9 } })).toThrow();
+    for (const name of ["emails", "linkedin", "pages_scanned"]) expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { customPatterns: [{ name, pattern: "x" }] } })).toThrow(/reserved/);
+  });
+
+  it("the fixed-column modes keep their columns unless clean is true", async () => {
+    const events: RunEvent[] = [{ type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/1", emails: "", linkedin: "" }] }, { type: "done", status: "completed" }];
+    expect((await scrape(deps(events), { mode: "contacts", urls: u })).columns).toEqual(["_url", "emails", "linkedin"]);
+    expect((await scrape(deps(events), { mode: "contacts", urls: u, clean: true })).columns).toEqual(["_url"]);
+  });
+});
+
+describe("export_run images_dir", () => {
+  it("fails clearly when no image of the run could be saved", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ url: "http://127.0.0.1:1/a.png", page: "http://127.0.0.1:1/" }] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "images", urls: ["http://127.0.0.1:1/"] });
+    await expect(exportRun(d, { run_id: r.run_id, format: "images_dir" })).rejects.toThrow(/no image could be saved/);
+  });
+
+  it("is refused for a run of another mode (an api run's rows are the site's JSON), as format or as a named sink", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ url: "http://192.168.1.1/x", page: "http://127.0.0.1/" }] }, { type: "done", status: "completed" }]);
+    d.cfg.sinks = { pics: { type: "images_dir" } };
+    const r = await scrape(d, { mode: "api", url: "https://a.test/", api: { url_pattern: "/x", items_path: "items" } });
+    await expect(exportRun(d, { run_id: r.run_id, format: "images_dir" })).rejects.toThrow(/images_dir needs an images run/);
+    await expect(exportRun(d, { run_id: r.run_id, sink: "pics" })).rejects.toThrow(/images_dir needs an images run/);
+  });
+});
+
+describe("shopify and maps", () => {
+  it("take one url; shopify options get their defaults", () => {
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "shopify", url: "https://s.test", shopify: { detailPass: true } }))).toEqual({ mode: "shopify", url: "https://s.test", shopify: { detailPass: true, inStockOnly: false }, options: DEFAULT_OPTIONS });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "maps", url: "https://www.google.com/maps/search/cafe", max_items: 20 }))).toEqual({ mode: "maps", url: "https://www.google.com/maps/search/cafe", options: { ...DEFAULT_OPTIONS, maxItems: 20 } });
+    expect(() => toRemoteJob(scrapeArgs.parse({ mode: "maps" }))).toThrow(/maps mode needs url/);
+    expect(() => scrapeArgs.parse({ mode: "shopify", url: "https://s.test", shopify: { collections: ["../x"] } })).toThrow(/collection handle/);
+  });
+
+  it("an empty maps run hints at the search URL", async () => {
+    expect((await scrape(deps([{ type: "done", status: "completed" }]), { mode: "maps", url: "https://www.google.com/maps" })).hint).toMatch(/maps\/search/);
+  });
+});
+
+describe("unblocker", () => {
+  it("per category, strict (no solver settings), carried by every job", () => {
+    expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test", unblocker: { consent_banner: "error", maxBlockersToProcess: 3 } }))).toMatchObject({ mode: "list", unblocker: { consent_banner: "error", maxBlockersToProcess: 3 } });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "images", urls: ["https://a.test/1"], unblocker: { recaptcha_v2: "warn" } }))).toMatchObject({ unblocker: { recaptcha_v2: "warn" } });
+    expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test" }))).not.toHaveProperty("unblocker");
+    expect(() => scrapeArgs.parse({ url: "https://a.test", unblocker: { solver: { key: "k" } } })).toThrow();
+    expect(() => scrapeArgs.parse({ url: "https://a.test", unblocker: { consent_banner: "ignore" } })).toThrow();
   });
 });

@@ -23,7 +23,7 @@ async function ensureDaemon(cfg: Config) {
 }
 
 export async function runMcp(cfg: Config) {
-  const server = new McpServer({ name: "scraper61", version: "0.3.0" });
+  const server = new McpServer({ name: "scraper61", version: "0.4.0" });
   const call = async (tool: string, args: unknown) => {
     try {
       await ensureDaemon(cfg);
@@ -48,7 +48,7 @@ export async function runMcp(cfg: Config) {
   );
   server.tool(
     "scrape",
-    'Extract data. mode "list": the list on url — pass item (and candidate) from detect_lists; without them the best list is used, optionally across pages — pagination.method "auto" finds a next/load-more control and falls back to infinite scroll. Fields are auto-detected unless you pass fields [{name, css, attr?}] (CSS relative to each item). mode "details": visit urls (e.g. a *_url column of a previous run from get_run) and extract schema.org/JSON-LD (actions ["json_ld"], default), "page_metadata", "phone", and/or fields with page-level CSS. mode "api": the items of the JSON responses the page at url fetches — pass api {url_pattern, items_path} from capture_api; pagination (e.g. "scroll") triggers more requests. Returns the run_id quickly: waits up to wait_seconds (default 25, max 240) and returns status, row_count and the first 20 rows; longer runs continue — poll get_run with the run_id (list_runs finds it again).',
+    'Extract data. mode "list": the list on url — pass item (and candidate) from detect_lists; without them the best list is used, optionally across pages — pagination.method "auto" finds a next/load-more control and falls back to infinite scroll. Fields are auto-detected unless you pass fields [{name, css, attr?}] (CSS relative to each item). mode "details": visit urls (e.g. a *_url column of a previous run from get_run) and extract schema.org/JSON-LD (actions ["json_ld"], default), "page_metadata", "phone", and/or fields with page-level CSS. mode "api": the items of the JSON responses the page at url fetches — pass api {url_pattern, items_path} from capture_api; pagination (e.g. "scroll") triggers more requests. mode "contacts": emails (plain, obfuscated, mailto) and social profile links of urls and their sub-pages (contacts {maxDepth, maxLinksPerPage, stayOnDomain, platforms, customPatterns, domainFilters}), one row per url. mode "text": the main text, word count and metadata of urls (text {cleanText, removeAds, removeNavigation, includeMetadata}). mode "images": every image of urls, one row each (url, width, height, alt, page, group, size, source) — export_run format "images_dir" downloads them. mode "shopify": url = a Shopify store; its products as Shopify product-import CSV rows, one per variant (shopify {detailPass, inStockOnly, collections}). mode "maps": url = a Google Maps search URL; one row per place (name, rating, review_count, category, address, latitude, longitude, phone, website, hours, images). Blockers (cookie banners, popups, captchas) are handled per the unblocker policy; a page that stays blocked becomes a row with _error "blocked:<category>". Returns the run_id quickly: waits up to wait_seconds (default 25, max 240) and returns status, row_count and the first 20 rows; longer runs continue — poll get_run with the run_id (list_runs finds it again).',
     scrapeShape,
     (a) => call("scrape", a),
   );
@@ -62,14 +62,14 @@ export async function runMcp(cfg: Config) {
   server.tool("cancel_run", "Stop a running run. It ends as cancelled and keeps the rows collected so far; poll get_run for the final status.", runIdShape, (a) => call("cancel_run", a));
   server.tool(
     "export_run",
-    "Write all rows of a run to a file: csv (UTF-8 BOM, formula-safe), json, jsonl or xlsx. Files go to ~/.scraper61/exports/: path is an optional file name (no folders, must end with .<format>, default <run_id>.<format>); an existing file is never overwritten. Or pass sink (a name from ~/.scraper61/config.json) to deliver the rows there, e.g. again after sink_errors (sqlite and postgres skip rows they already have; webhook posts again; sheets: a retry appends again).",
+    "Write all rows of a run to a file: csv (UTF-8 BOM, formula-safe), json, jsonl or xlsx. Files go to ~/.scraper61/exports/: path is an optional file name (no folders, must end with .<format>, default <run_id>.<format>); an existing file is never overwritten. format images_dir (an images run): downloads its images into a new folder there, named by template (default {index}-{name}). Or pass sink (a name from ~/.scraper61/config.json) to deliver the rows there, e.g. again after sink_errors (sqlite and postgres skip rows they already have; webhook posts again; sheets: a retry appends again).",
     exportShape,
     (a) => call("export_run", a),
   );
 
   server.tool(
     "save_recipe",
-    'Save a recipe (create, or replace by id) that the daemon can run now (run_recipe) and on a schedule. mode "list": start.urls = [the page] and either item/candidate from detect_lists (+ optional fields [{name, css, attr?}] and pagination {method: "auto"}) or a list picked in the side panel. mode "details": details.steps or fields; the urls may also be given to run_recipe. key = the column that identifies an item (for diff_runs). schedule = {cron, enabled} (5 fields, or 6 with seconds first). sinks = names from ~/.scraper61/config.json (webhook, postgres, sheets: their secrets live only there) or inline files {type: "csv"|"json"|"jsonl"|"xlsx"|"sqlite"} written to ~/.scraper61/exports. Returns the recipe with its id, plus warnings.',
+    'Save a recipe (create, or replace by id) that the daemon can run now (run_recipe) and on a schedule. mode "list": start.urls = [the page] and either item/candidate from detect_lists (+ optional fields [{name, css, attr?}] and pagination {method: "auto"}) or a list picked in the side panel. mode "details": details.steps or fields; the urls may also be given to run_recipe. modes "contacts", "images", "text" take start.urls (or urls at run time) and their options object like scrape; "shopify" and "maps" take one start url. unblocker = a per-recipe blocker policy. key = the column that identifies an item (for diff_runs). schedule = {cron, enabled} (5 fields, or 6 with seconds first). sinks = names from ~/.scraper61/config.json (webhook, postgres, sheets: their secrets live only there) or inline files {type: "csv"|"json"|"jsonl"|"xlsx"|"sqlite"} written to ~/.scraper61/exports. Returns the recipe with its id, plus warnings.',
     recipeObject.shape,
     (a) => call("save_recipe", a),
   );
@@ -78,7 +78,7 @@ export async function runMcp(cfg: Config) {
   server.tool("delete_recipe", "Delete a recipe and its schedule; its runs are kept.", recipeIdShape, (a) => call("delete_recipe", a));
   server.tool(
     "import_recipe",
-    'Import a recipe file and save it: scraper61 (kind "scraper61/recipe") or Ultimate Web Scraper v1 (kind "ultimate-web-scraper/recipe": list extractor with scroll / next page / load more, page extractor with json_ld / page_metadata / phone). Returns the recipe and warnings; parts it cannot convert are listed in the error.',
+    'Import a recipe file and save it: scraper61 (kind "scraper61/recipe") or Ultimate Web Scraper v1 (kind "ultimate-web-scraper/recipe": list extractor with scroll / next page / load more, page extractor with json_ld / page_metadata / phone / google_maps, email & social, text and Google Maps extractors). Returns the recipe and warnings; parts it cannot convert are listed in the error.',
     importShape,
     (a) => call("import_recipe", a),
   );

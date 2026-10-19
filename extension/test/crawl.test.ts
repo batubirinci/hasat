@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPTIONS, type Row } from "@scraper61/shared";
-import { runCrawl } from "../src/sw/crawl";
+import { DESTRUCTIVE, runCrawl } from "../src/sw/crawl";
+import { send } from "../src/sw/tabs";
 
 const B = "https://s.test";
 const site: Record<string, string[]> = {
@@ -20,7 +21,8 @@ vi.stubGlobal("chrome", {
     get: async () => ({ status: "complete", url }),
     update: async (_id: number, p: { url: string }) => void ((url = p.url), opened.push(p.url)),
     remove: async () => {},
-    sendMessage: async () => {
+    sendMessage: async (tabId: number) => {
+      if (tabId === 9) return new Promise(() => {}); // a page that never answers
       if (url.endsWith("/down")) throw new Error("Could not establish connection");
       return { links: site[url] ?? [] };
     },
@@ -72,5 +74,18 @@ describe("runCrawl", () => {
 
   it("fails when the start page cannot be loaded", async () => {
     await expect(crawl({ url: `${B}/down` })).rejects.toThrow(/could not load https:\/\/s\.test\/down/);
+  });
+});
+
+describe("DESTRUCTIVE / send", () => {
+  it("blocks logout, unsubscribe, opt-out, deactivate, revoke and disconnect links, not ordinary ones", () => {
+    const bad = ["/logout", "/sign-off", "/signoff", "/unsub?id=1", "/newsletter/unsubscribe", "/opt-out", "/optout", "/account/deactivate", "/tokens/revoke", "/apps/disconnect", "/x?action=delete"];
+    const ok = ["/subscribe", "/newsletter/subscribe", "/options", "/activate", "/connect", "/sign-up", "/signin", "/orders", "/about"];
+    expect(bad.filter((p) => !DESTRUCTIVE.test(p))).toEqual([]);
+    expect(ok.filter((p) => DESTRUCTIVE.test(p))).toEqual([]);
+  });
+
+  it("send gives up on a page that never answers", async () => {
+    await expect(send(9, { cmd: "links" }, 20)).rejects.toThrow(/did not answer "links"/);
   });
 });

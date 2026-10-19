@@ -11,7 +11,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { EXTENSION_ID } from "@scraper61/shared";
 import { fixtureServer } from "./fixtures";
 
 const CLI = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
@@ -358,5 +360,91 @@ describe("capture and discovery over MCP (headless)", () => {
     // depth 2 from list page 1: products 1–4 (linked from it) and 5–8 (from list page 2, opened at depth 1)
     const r = await call("discover_urls", { url: `${base}/list?page=1`, source: "crawl", depth: 2, pattern: "/product/\\d+$", browser: "headless", wait_seconds: 120 });
     expect(r).toMatchObject({ status: "completed", count: 8, tree: { "/product": 8 } });
+  });
+});
+
+describe("phase-4 tools over MCP (headless)", () => {
+  it("contacts: obfuscated emails and profiles from sub-pages, the logout link never opened", async () => {
+    const r = await call("scrape", { mode: "contacts", urls: [`${base}/company`], browser: "headless", wait_seconds: 120 });
+    expect(r).toMatchObject({ status: "completed", row_count: 1 });
+    const row = r.rows[0];
+    expect(row.emails.split("; ").sort()).toEqual(["ceo@company.test", "info@company.test", "sales@company.test"]);
+    expect(row).toMatchObject({ _url: `${base}/company`, linkedin: "https://www.linkedin.com/company/acme-co", twitter: "https://x.com/acme_co", facebook: "", pages_scanned: "6" }); // + the fixture's nav: /, /a, /b
+    expect(fx!.hits).toContain("/company/team");
+    expect(fx!.hits).not.toContain("/company/logout");
+  });
+
+  it("text: the article without navigation and share blocks, with word count and metadata", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/article`], browser: "headless" });
+    expect(r.rows[0]).toMatchObject({ _url: `${base}/article`, title: "An article", description: "An article about text", word_count: "17" });
+    expect(r.rows[0].text).toBe("Readable text\nThe first paragraph has exactly ten words in it, see.\nThe second paragraph is short.");
+  });
+
+  it("images: rows for img, lazy data-src, CSS background and og:image; export_run images_dir downloads them", async () => {
+    const r = await call("scrape", { mode: "images", urls: [`${base}/gallery`], browser: "headless" });
+    expect(r.rows.map((x: Record<string, string>) => x.url).sort()).toEqual(["a", "b", "bg", "og"].map((n) => `${base}/img/${n}.png`));
+    expect(r.rows[0]).toMatchObject({ page: `${base}/gallery`, width: "1", height: "1", group: "1x1", size: "icon" });
+    const e = await call("export_run", { run_id: r.run_id, format: "images_dir", template: "{index}-{name}" });
+    const dir = e.result.split(" → ")[1];
+    expect(e.result).toBe(`4 images → ${dir}`);
+    expect(readdirSync(dir).sort()).toEqual(["1-a.png", "2-b.png", "3-bg.png", "4-og.png"]);
+  });
+});
+
+describe("shopify and maps over MCP (headless)", () => {
+  it("shopify: products.json + detail pass as Shopify import rows, in-stock variants only", async () => {
+    const r = await call("scrape", { mode: "shopify", url: `${base}/`, shopify: { detailPass: true, inStockOnly: true }, browser: "headless" });
+    expect(r).toMatchObject({ status: "completed", row_count: 5 });
+    expect(r.columns.slice(0, 3)).toEqual(["Handle", "Title", "Body (HTML)"]);
+    // shoe-1: two variants and its third image; shoe-2's second variant is out of stock
+    expect(r.rows.map((x: Record<string, string>) => `${x.Handle}|${x["Variant SKU"]}|${x["Image Position"]}`)).toEqual(["shoe-1|P1-1|1", "shoe-1|P1-2|2", "shoe-1||3", "shoe-2|P2-1|1", "shoe-3|P3-1|1"]);
+    expect(r.rows[0]).toMatchObject({ Title: "Shoe 1", "Variant Barcode": "40011", "Image Src": "https://cdn.shop.test/1a.jpg", "Variant Price": "19.00" });
+  });
+
+  it("maps: scrolls the results feed to its end and extracts every place (a static look-alike — live Google Maps is not tested)", async () => {
+    const r = await call("scrape", { mode: "maps", url: `${base}/maps/search/cafes`, browser: "headless", wait_seconds: 120 });
+    expect(r).toMatchObject({ status: "completed", row_count: 5 });
+    expect(r.rows[0]).toMatchObject({ name: "Cafe 1", rating: "4.1", review_count: "110", category: "Coffee shop", address: "Street 1, Berlin", latitude: "52.51", longitude: "13.41", phone: "+493012341", website: "https://cafe1.test/" });
+  });
+});
+
+describe("unblocker over MCP (headless)", () => {
+  it("unblocker: rejects the cookie banner and confirms the age gate before extracting", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/blocked/overlays`], unblocker: { minDelayBetweenAttempts: 300 }, browser: "headless" });
+    expect(r.rows[0].text).toContain("state: consent:rejected age:confirmed");
+  });
+
+  it("unblocker: a captcha page without the solver is blocked:recaptcha_v2", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/blocked/captcha`], browser: "headless" });
+    expect(r.rows[0]).toEqual({ _url: `${base}/blocked/captcha`, _error: "blocked:recaptcha_v2" });
+  });
+});
+
+describe("captcha solver in the user's Chrome (a fake provider)", () => {
+  it("solves through the configured provider and injects the token into the page", async () => {
+    // a second Chromium with the extension, paired as the user's "chrome" instance, solver configured in its storage
+    const ext = fileURLToPath(new URL("../../extension/dist", import.meta.url));
+    const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), "s61-chrome-")), {
+      channel: "chromium",
+      headless: true,
+      args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
+    });
+    try {
+      const token = readFileSync(join(home, "token"), "utf8").trim();
+      const pagePair = await ctx.newPage();
+      await pagePair.goto(`chrome-extension://${EXTENSION_ID}/pair.html#token=${token}&port=${port}`);
+      await pagePair.evaluate(
+        (solver) => (globalThis as unknown as { chrome: { storage: { local: { set(v: object): Promise<void> } } } }).chrome.storage.local.set({ solver }),
+        { enabled: true, provider: "2captcha", key: "e2e-key", endpoint: `${base}/solver` },
+      );
+      const connected = async () => ((await (await fetch(`http://127.0.0.1:${port}/health`, { headers: { authorization: `Bearer ${token}` } })).json()) as { instances: { kind: string }[] }).instances.some((i) => i.kind === "chrome");
+      for (let i = 0; i < 50 && !(await connected()); i++) await new Promise((r) => setTimeout(r, 200));
+      const r = await call("scrape", { mode: "text", urls: [`${base}/blocked/captcha`], browser: "chrome", wait_seconds: 120 });
+      expect(r.rows[0]._error).toBeUndefined();
+      expect(r.rows[0].text).toContain("solved:E2E-TOKEN");
+      expect(fx!.solverTasks).toEqual([{ clientKey: "e2e-key", task: { type: "RecaptchaV2TaskProxyless", websiteURL: `${base}/blocked/captcha`, websiteKey: "e2e-sitekey" } }]);
+    } finally {
+      await ctx.close();
+    }
   });
 });

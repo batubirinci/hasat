@@ -1,11 +1,16 @@
 import type { DetailsStep, Row } from "@scraper61/shared";
 import { concreteList, detectLists, findNextButton } from "../core/autodetect";
 import { findList } from "../core/detect";
+import { pageContacts } from "../core/contacts";
 import { norm } from "../core/dom";
 import { extractList, extractRow } from "../core/extract";
 import { autoFields, checkCss, fieldsForElement } from "../core/fields";
+import { collectImages } from "../core/images";
+import { mapsFeed, mapsPlace } from "../core/maps";
 import { resolve, selectorSetFor } from "../core/selectors";
 import { automaticExtract, pageMetadata, phones } from "../core/structured";
+import { mainText } from "../core/text";
+import { unblockPage } from "../core/unblock";
 import { waitForContent } from "../core/wait";
 import type { ContentMsg, PickCancelled, Picked, PickKind } from "../messages";
 import { clickableOf, startPick } from "./picker";
@@ -53,8 +58,10 @@ async function extractPage(steps: DetailsStep[]): Promise<Row> {
   const row: Row = {};
   for (const s of steps) {
     if (s.kind === "elements") Object.assign(row, extractRow(document, s.fields));
+    else if (s.kind === "text") Object.assign(row, mainText(document, s.options));
     else if (s.action === "json_ld") Object.assign(row, automaticExtract(document));
     else if (s.action === "page_metadata") Object.assign(row, pageMetadata(document));
+    else if (s.action === "google_maps") Object.assign(row, mapsPlace(document));
     else Object.assign(row, phones(document));
   }
   return row;
@@ -124,6 +131,17 @@ async function handle(m: ContentMsg): Promise<unknown> {
       return { list: concreteList(document, m.list) };
     case "extractPage":
       return { row: await extractPage(m.steps) };
+    case "contacts":
+      await waitForContent(document, 8000, 400, 2);
+      return pageContacts(document, m.options);
+    case "images":
+      await waitForContent(document, 8000, 400, 2);
+      return { images: await collectImages(document) };
+    case "mapsFeed":
+      await waitForContent(document, 8000, 400, 2); // the feed renders after load
+      return mapsFeed(document);
+    case "unblock":
+      return unblockPage(document, m.policy);
   }
 }
 

@@ -71,7 +71,7 @@ scraper61/                     npm workspaces monorepo, TypeScript, Node ≥ 22
 | `unblocker/` | Detects and handles blockers per category before and during extraction (§3.2.2). |
 | `solver/` | Opt-in captcha solving through a provider HTTP API (2Captcha or CapSolver) with the user's key. Supports reCAPTCHA v2, hCaptcha and Turnstile: reads the sitekey, submits it, polls, injects the token. Off by default; the key is stored only in `chrome.storage.local`. |
 | `clean.ts` | Data cleaning. Default: remove empty rows/columns and duplicate columns; sort columns by density. Opt-in (the original's defaults): sparse columns (≥ 70% empty) and repeating columns (≥ 0.999 identical). These are off by default because the parity run showed them dropping real data (currency="USD", type="Product"). |
-| UI: side panel | Tabs `MENU · DATA · RECIPES · DAEMON`. Tool screens, the progress screen (live %, elapsed, rate, mode) and the "Extraction complete" result card (count, time, thumbnails, view/export, save as recipe). |
+| UI: side panel | Tabs `MENU · DATA · RECIPES · DAEMON · ⚙` (settings). Tool screens, the progress screen (live %, elapsed, rate, mode) and the "Extraction complete" result card (count, time, thumbnails, view/export, save as recipe). |
 | UI: table page | Virtualised table (`@tanstack/react-virtual`): search, sort, rename/merge/delete columns, image gallery, re-run cleaning. Export to CSV, XLSX (SheetJS), JSON and clipboard with no limits. |
 | UI: settings | Daemon pairing token, concurrency (default 3, max 10), delay and jitter, unblocker policy, solver provider and key, export defaults. |
 
@@ -92,7 +92,7 @@ The categories and defaults mirror the original. Each category is set to one of 
 
 | Category | Default | Handling |
 |---|---|---|
-| consent_banner | handle | click a reject/necessary-only control; otherwise close |
+| consent_banner | handle | click a reject/necessary-only control; otherwise hide the banner (never accept; × is not clicked) |
 | age_verification | handle | confirm |
 | newsletter_popup, other_popup | warn | close if a close control exists |
 | country_chooser | warn | pick the configured country if set |
@@ -165,20 +165,33 @@ At run time, the first candidate whose `byteSize` (±25%) and, for buttons, `tex
 | `EXTRACT_PAGES` + `steps` | `mode:details` (+ `json_ld` / `page_metadata` / `phone` actions) |
 | `EXTRACT_PAGES_EMAIL` | `mode:contacts` (patterns are built in; `maxDepth`, `maxLinksPerPage`, `stayOnDomain`, `domainFilters`) |
 | `EXTRACT_PAGES_TEXT` | `mode:text` |
-| `EXTRACT_PAGES_GOOGLE_MAPS` | `mode:maps` |
+| `EXTRACT_PAGES_GOOGLE_MAPS` | `mode:details` with the `google_maps` action (URLs at run time) |
 | `config.maxConcurrentTabs`, delays, randomisation | `options` |
 
 `LOAD_MORE` methods `event` and `bulk_extraction` produce an import error. They are not supported in v1.
 
 ### 4.3 Phase 3 implementation notes
 
-- Implemented modes: `list`, `details`, `api`. `start` has `urls` only. `urlsFrom`, `start.sitemap`, per-recipe `proxy` and `unblocker` are not implemented; use `discover_urls` plus `run_recipe {urls}` instead.
+- Implemented modes: `list`, `details`, `api` (Phase 4 adds the rest, §4.4). `start` has `urls` only. `urlsFrom`, `start.sitemap` and per-recipe `proxy` are not implemented (the recipe's `unblocker` is); use `discover_urls` plus `run_recipe {urls}` instead.
 - A list recipe is either picked (`list` with full SelectorSets plus `pagination.next`) or agent-style (`item`/`candidate` re-detect the list, optional CSS `fields`, `pagination.method: "auto"`). `list.item` may be omitted (legacy imports): the container's most common child signature is then used.
 - `sinks` are names of sinks in `~/.scraper61/config.json` (0600) or inline secret-free file sinks. A recipe never holds a secret.
-- Recipes are validated by zod in the daemon (`shared` holds the TS types). The legacy importer lives in the daemon. Legacy `EXTRACT_PAGES_EMAIL`, `EXTRACT_PAGES_TEXT`, `EXTRACT_PAGES_GOOGLE_MAPS` and `EXTRACT_PAGES` element steps are import errors until Phase 4.
+- Recipes are validated by zod in the daemon (`shared` holds the TS types). The legacy importer lives in the daemon. Legacy `EXTRACT_PAGES` element steps are import errors (their format is undocumented).
 - Every recipe run, scheduled or `run_recipe`, delivers to the recipe's sinks. A scheduled run that cannot start (it needs a session and no Chrome is connected) is recorded as `failed` with `skipped: …`.
 - `discover_urls source:"crawl"` is a run (job mode `crawl`). `source:"sitemap"` is fetched by the daemon directly, not through the headless proxy (≤ 50 files, 10 MB and 10 s each; only the start URL's site, no private addresses unless the start is one, redirects ≤ 3 and same-site only).
 - `use_session` cookies are added to the headless context as session cookies (no expiry), so Chromium never writes them to the profile, and are cleared when the run ends.
+
+### 4.4 Phase 4 implementation notes
+
+- Modes `contacts`, `images`, `shopify` and `maps` are `RemoteJob`s of their own. `text` is a `details` job with a `{kind: "text", options}` step. A Maps place page is the details action `google_maps`; mode `maps` collects the place URLs from the results feed, then runs `details` over them.
+- The side panel runs these modes through the same job shape as the daemon (`ModeJob`). Its Maps tool uses the user's own tab for the feed, because Maps only loads more results in a rendered tab.
+- Option objects (`contacts`, `shopify`, `text`, `unblocker`) use the recipe's camelCase names in `scrape` too, so they copy into `save_recipe` as is. Their defaults are in `shared/src/modes.ts`.
+- `contacts` gives one row per start URL: `_url`, `emails`, one column per platform (and per custom pattern), `pages_scanned`. Sub-pages are same-site by default and contact-like first; at most 100 pages per start URL. Assets and the crawl's destructive links (`DESTRUCTIVE`: log out, sign off, delete, remove, unsubscribe, opt out, deactivate, revoke, disconnect, cancel, destroy) are never opened. `domainFilters` keeps only emails at those domains.
+- `shopify` has no `/sitemap.xml` fallback. Its rows follow Shopify's own export: product fields on the first variant row, then image-only rows for the extra images. `maxItems` stops at a whole-product boundary and may be slightly exceeded. HTTP 429 fails the run ("raise delayMs").
+- `maps` opens only same-origin `/maps/place/` links of the search page. It stops at 500 places unless `maxItems` says otherwise, and after 200 scrolls.
+- The fixed-column modes (`contacts`, `text`, `images`, `shopify`, `maps`) are not cleaned unless `clean: true` / recipe `cleaning`.
+- `images` rows: url, width, height, alt, page, group (±15%), size (icon/small/medium/large), source. The `images_dir` sink (config, inline recipe sink or `export_run format:"images_dir"`) serves images runs only and fetches through the sitemap guard: http(s), redirects re-checked, no private address unless the run's start URL(s) are private, the address checked at connect time (no DNS rebinding window). ≤ 2000 images, 20 MB and 30 s each, 4 at a time, 240 s and 2 GB in all (the rest is skipped and counted); a non-image response is not saved; files are created with "wx" in a new folder.
+- The unblocker runs before every extraction in the extension (`clearBlockers` after `inject`, and before every page of a list or api run); `capture_api` is not a scrape and does not run it. Overlays are handled in the content script; captchas are decided in the service worker. The policy is the defaults ← Settings ← the job's (or recipe's) `unblocker`. A captcha guards the page only on a short page (< 1500 chars of text) or inside an overlay; invisible reCAPTCHA (v3 badge, invisible v2) never blocks, so `recaptcha_v3` is never reported. Consent banners are rejected, never accepted; without a reject control the banner is hidden. Controls with buy / pay / order / subscribe / delete-like text are never clicked. Country choosers are closed, not answered.
+- The solver settings (`chrome.storage.local` "solver": provider, key, optional API URL) are readable by trusted extension contexts only and never leave the extension except to the provider. A custom API URL must be https (http only to localhost). The token is injected in the page's MAIN world (`g-recaptcha-response` / `h-captcha-response` / `cf-turnstile-response`, then `data-callback` or the `___grecaptcha_cfg` callback). One solve per page, at most 10 per run; polls every 5 s, ≤ 120 s. The provider receives the page's origin and path only. Stop cancels the solve, and the token is not injected if the tab navigated during it.
 
 ## 5. WS protocol (daemon ⇄ extension)
 

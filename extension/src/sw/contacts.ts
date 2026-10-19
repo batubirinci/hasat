@@ -1,0 +1,69 @@
+import type { RemoteJob, Row } from "@scraper61/shared";
+import { contactsRow, subPages, type PageContacts, type PageEmails } from "../core/contacts";
+import { jitter, pool, sleep } from "../core/pool";
+import type { Emit } from "../jobs";
+import { ASSET, DESTRUCTIVE } from "./crawl";
+import { assertHttp, inject, laneTabs, send } from "./tabs";
+import { clearBlockers, unblockerPolicy } from "./unblock";
+
+// the crawl's guard: assets and logout/delete-like links are never opened (the scan may run in a logged-in Chrome)
+const skip = (u: URL) => ASSET.test(u.pathname) || DESTRUCTIVE.test(u.pathname + u.search);
+// ponytail: a fixed budget (depth 3 × 50 links would be 125k pages); make it a contacts option if 100 proves too few
+const MAX_PAGES = 100;
+
+/**
+ * mode "contacts": each start URL and its sub-pages (breadth-first, maxDepth hops, ≤ maxLinksPerPage per page) in one
+ * background tab per lane, ≤ MAX_PAGES pages per start URL; one row per start URL with all its emails and social links.
+ * A start page that fails becomes {_url, _error}; a failing sub-page is skipped.
+ */
+export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>, emit: Emit, signal: AbortSignal): Promise<void> {
+  job.urls.forEach(assertHttp);
+  const o = job.options;
+  const c = job.contacts;
+  const tabs = laneTabs(o.timeoutMs);
+  const policy = await unblockerPolicy(job.unblocker);
+  const pause = () => (signal.aborted ? undefined : sleep(jitter(Math.min(o.delayMs, 10000), o.jitterPct)));
+  let done = 0;
+  try {
+    await pool(
+      job.urls,
+      o.concurrency,
+      async (start, i, w) => {
+        const pages: PageEmails[] = []; // a page's links are only needed until its sub-pages are picked
+        const visit = async (url: string): Promise<string[]> => {
+          const tabId = await tabs.load(w, url);
+          await inject(tabId);
+          await clearBlockers(tabId, policy, signal);
+          const { emails, social, links } = await send<PageContacts>(tabId, { cmd: "contacts", options: c });
+          pages.push({ emails, social });
+          return links;
+        };
+        let row: Row;
+        try {
+          const seen = new Set([new URL(start).href.replace(/#.*$/, "")]);
+          let frontier = subPages(await visit(start), start, c, seen, skip);
+          for (let depth = 1; depth <= c.maxDepth && frontier.length && !signal.aborted; depth++) {
+            const next: string[] = [];
+            for (const url of frontier) {
+              if (signal.aborted || pages.length >= MAX_PAGES) break;
+              await pause();
+              const links = await visit(url).catch(async () => (await tabs.reset(w), []));
+              if (depth < c.maxDepth) next.push(...subPages(links, start, c, seen, skip));
+            }
+            frontier = next;
+          }
+          row = contactsRow(start, pages, c);
+        } catch (e) {
+          await tabs.reset(w);
+          row = { _url: start, _error: e instanceof Error ? e.message : String(e) };
+        }
+        await emit.rows([row], i);
+        emit.progress(++done, job.urls.length, start);
+        await pause();
+      },
+      signal,
+    );
+  } finally {
+    await tabs.close();
+  }
+}

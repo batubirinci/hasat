@@ -1,12 +1,14 @@
 import type { Row } from "@scraper61/shared";
 import { jitter, pool, sleep } from "../core/pool";
 import type { DetailsJob, Emit } from "../jobs";
-import { closeTab, inject, navigateTo, openTab, send, waitLoaded } from "./tabs";
+import { assertHttp, inject, laneTabs, send } from "./tabs";
+import { clearBlockers, unblockerPolicy } from "./unblock";
 
 /** One background tab per worker; a failed URL becomes a row with _error instead of failing the run. */
 export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSignal): Promise<void> {
   const o = job.options;
-  const tabs: (number | undefined)[] = [];
+  const tabs = laneTabs(o.timeoutMs);
+  const policy = await unblockerPolicy(job.unblocker);
   let done = 0;
   try {
     await pool(
@@ -15,19 +17,14 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
       async (url, i, w) => {
         let row: Row;
         try {
-          let tabId = tabs[w];
-          if (tabId === undefined) {
-            tabId = await openTab(url);
-            tabs[w] = tabId;
-            await waitLoaded(tabId, o.timeoutMs);
-          } else await navigateTo(tabId, url, o.timeoutMs);
+          assertHttp(url); // whoever built the list, never chrome:, file:, javascript:… in the user's Chrome
+          const tabId = await tabs.load(w, url);
           await inject(tabId);
+          await clearBlockers(tabId, policy, signal);
           row = { _url: url, ...(await send<{ row: Row }>(tabId, { cmd: "extractPage", steps: job.steps })).row };
         } catch (e) {
-          const msg = e instanceof Error ? e.message : String(e);
-          // whatever the error was, a closed tab must be recreated for the next URL in this lane
-          if (tabs[w] !== undefined && !(await chrome.tabs.get(tabs[w]!).catch(() => null))) tabs[w] = undefined;
-          row = { _url: url, _error: msg };
+          await tabs.reset(w); // whatever the error was, a closed tab must be recreated for the next URL in this lane
+          row = { _url: url, _error: e instanceof Error ? e.message : String(e) };
         }
         await emit.rows([row], i);
         emit.progress(++done, job.urls.length, url);
@@ -36,6 +33,6 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
       signal,
     );
   } finally {
-    await Promise.all(tabs.map((t) => (t === undefined ? undefined : closeTab(t))));
+    await tabs.close();
   }
 }

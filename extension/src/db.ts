@@ -5,7 +5,8 @@ export type TableMeta = {
   id?: number;
   name: string;
   url: string;
-  kind: "list" | "details";
+  /** list, details or the mode of a Phase-4 tool */
+  kind: string;
   createdAt: number;
   columns: string[];
   rowCount: number;

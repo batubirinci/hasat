@@ -24,8 +24,14 @@ export async function inject(tabId: number): Promise<void> {
   await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
 }
 
-export async function send<T>(tabId: number, msg: ContentMsg): Promise<T> {
-  const r: unknown = await chrome.tabs.sendMessage(tabId, msg);
+/**
+ * One command to the tab's content script. The slowest waits ≤ 8 s for content and ≤ 3 s measuring images: a page that
+ * has not answered in timeoutMs (a hung page) fails the command, so the run moves on instead of stalling.
+ */
+export async function send<T>(tabId: number, msg: ContentMsg, timeoutMs = 60000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, fail) => (timer = setTimeout(() => fail(new Error(`page did not answer "${msg.cmd}" in ${timeoutMs / 1000} s`)), timeoutMs)));
+  const r: unknown = await Promise.race([chrome.tabs.sendMessage(tabId, msg), late]).finally(() => clearTimeout(timer));
   if (r && typeof r === "object" && "error" in r) throw new Error(String((r as { error: unknown }).error));
   return r as T;
 }
@@ -55,6 +61,31 @@ export async function navigateTo(tabId: number, url: string, timeoutMs: number):
   await chrome.tabs.update(tabId, { url });
   const navigated = await waitLoaded(tabId, timeoutMs, from === url ? undefined : from);
   if (!navigated && from !== url) throw new Error("navigation did not start"); // never save the old page under the new URL
+}
+
+/**
+ * One background tab per pool lane: load(w, url) opens lane w's tab or navigates it; after a failure, reset(w) forgets a
+ * tab that got closed, so the lane's next URL opens a new one; close() closes them all.
+ */
+export function laneTabs(timeoutMs: number) {
+  const tabs: (number | undefined)[] = [];
+  return {
+    async load(w: number, url: string): Promise<number> {
+      const t = tabs[w];
+      if (t !== undefined) {
+        await navigateTo(t, url, timeoutMs);
+        return t;
+      }
+      const id = (tabs[w] = await openTab(url));
+      await waitLoaded(id, timeoutMs);
+      return id;
+    },
+    async reset(w: number): Promise<void> {
+      const t = tabs[w];
+      if (t !== undefined && !(await chrome.tabs.get(t).catch(() => null))) tabs[w] = undefined;
+    },
+    close: () => Promise.all(tabs.map((t) => (t === undefined ? undefined : closeTab(t)))),
+  };
 }
 
 /** Agent-supplied URLs are opened in the user's browser: only http(s), never file:, chrome:, javascript:… */

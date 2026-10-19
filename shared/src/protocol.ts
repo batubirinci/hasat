@@ -1,4 +1,5 @@
 import type { DetailsAction, DetailsStep, PaginationDelays, PaginationMethod, Row, RunOptions, SelectorSet } from "./index";
+import type { ContactsOptions, ShopifyOptions, UnblockerPolicy } from "./modes";
 import type { RecipeList } from "./recipe";
 
 /** Derived from the "key" in extension/static/manifest.json; the daemon accepts WebSocket connections only from this origin. */
@@ -10,7 +11,8 @@ export type Instance = "chrome" | "headless";
 export type CssField = { name: string; css: string; attr?: string };
 /** next = a picked SelectorSet (panel recipes, legacy imports); nextCss = an agent's CSS. */
 export type RemotePagination = { method: PaginationMethod | "auto"; nextCss?: string; next?: SelectorSet; maxPages?: number; delays?: Partial<PaginationDelays> };
-export type RemoteJob =
+/** unblocker overrides the extension's policy (Settings) for this run's pages. */
+export type RemoteJob = (
   /**
    * list (recipes) = use this list, no detection. Otherwise item (from detect_lists) picks the list by its item signature;
    * candidate (index) is the fallback and the tiebreak.
@@ -21,7 +23,16 @@ export type RemoteJob =
   /** rows = the items at api.itemsPath of the page's JSON responses whose URL matches api.urlPattern (from capture_api) */
   | { mode: "api"; url: string; api: { urlPattern: string; itemsPath: string }; pagination: RemotePagination; options: RunOptions }
   /** discover_urls crawl: rows {url, depth} of same-origin links, breadth-first */
-  | { mode: "crawl"; url: string; depth: number; max: number; pattern?: string; options: RunOptions };
+  | { mode: "crawl"; url: string; depth: number; max: number; pattern?: string; options: RunOptions }
+  /** emails and social links of each url and its sub-pages: one row per url */
+  | { mode: "contacts"; urls: string[]; contacts: ContactsOptions; options: RunOptions }
+  /** every image of each url: one row per image (url, width, height, alt, page, group, size, source) */
+  | { mode: "images"; urls: string[]; options: RunOptions }
+  /** a Shopify store's products (fetched, not rendered) as Shopify import CSV rows, one per variant */
+  | { mode: "shopify"; url: string; shopify: ShopifyOptions; options: RunOptions }
+  /** a Google Maps search URL: every place of its results feed (or one place URL), extracted from its place page */
+  | { mode: "maps"; url: string; options: RunOptions }
+) & { unblocker?: Partial<UnblockerPolicy> };
 /** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
 export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[] };
 export type RemoteStatus = "completed" | "failed" | "cancelled";

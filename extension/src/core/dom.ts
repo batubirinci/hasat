@@ -1,3 +1,5 @@
+/** Words of links and controls never opened or clicked in the user's logged-in Chrome (crawl links, unblocker controls). */
+export const DESTRUCTIVE = /log-?out|sign-?out|log-?off|sign-?off|delete|remove|unsub|opt-?out|deactivate|revoke|disconnect|cancel|destroy/i;
 export const norm = (s: string | null | undefined): string => (s ?? "").replace(/\s+/g, " ").trim();
 
 export function abs(doc: Document, href: string): string {

@@ -15,7 +15,9 @@ const routes: Record<string, () => string> = {
   "/adversarial.xml": () => "<loc>a".repeat(900_000),
   "/huge.xml": () => "x".repeat(11 * 1024 * 1024),
 };
+let hits = 0;
 const server = createServer((req, res) => {
+  hits++;
   const path = new URL(req.url ?? "/", "http://x").pathname;
   if (path === "/moved.xml") return res.writeHead(302, { location: `${other}/evil.xml` }).end();
   if (path === "/here.xml") return res.writeHead(301, { location: "/b.xml" }).end();
@@ -82,7 +84,18 @@ describe("sitemapUrls", () => {
   });
 
   it("stops reading a response past 10 MB and refuses non-http(s) URLs", async () => {
-    await expect(fetchText(`${base}/huge.xml`)).rejects.toThrow(/larger than 10 MB/);
+    await expect(fetchText(`${base}/huge.xml`, { allowPrivate: true })).rejects.toThrow(/larger than 10 MB/);
     await expect(fetchText("file:///etc/passwd")).rejects.toThrow(/not http/);
+  });
+
+  it("refuses private addresses where it connects (the address resolved is the one used: no rebinding window)", async () => {
+    hits = 0;
+    let checked = 0;
+    const check = async () => void checked++; // a caller check that lets everything through
+    await expect(fetchText(`${other}/robots.txt`, { check })).rejects.toThrow(/skipped: private address/); // localhost → 127.0.0.1 at connect time
+    await expect(fetchText(`${base}/robots.txt`)).rejects.toThrow(/skipped: private address/); // an IP literal
+    await expect(fetchText("http://[::1]:1/")).rejects.toThrow(/skipped: private address/);
+    expect([checked, hits]).toEqual([1, 0]);
+    expect(await fetchText(`${other}/robots.txt`, { allowPrivate: true })).toContain("Sitemap:");
   });
 });

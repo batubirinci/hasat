@@ -4,10 +4,14 @@ import type { ConcreteList } from "../core/extract";
 import { cssFields } from "../core/fields";
 import type { Emit } from "../jobs";
 import { runApi } from "./capture";
+import { runContacts } from "./contacts";
 import { runCrawl } from "./crawl";
 import { runDetails } from "./details";
+import { runImages } from "./images";
 import { runList } from "./list";
+import { runMaps } from "./maps";
 import { pagingFor } from "./paging";
+import { runShopify } from "./shopify";
 import { assertHttp, closeTab, inject, openTab, send, waitLoaded } from "./tabs";
 
 const firstCss = (s: SelectorSet) => s.candidates.find((c) => c.type === "css")?.value ?? "";
@@ -63,6 +67,15 @@ export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon
       out({ type: "progress", runId, done, total, message });
     },
   };
+  await runMode(job, emit, signal);
+}
+
+/** A job of any mode, for the daemon and for the side panel's tools (tabId = the user's tab, used by maps). */
+export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, tabId?: number): Promise<void> {
+  if (job.mode === "contacts") return runContacts(job, emit, signal);
+  if (job.mode === "images") return runImages(job, emit, signal);
+  if (job.mode === "shopify") return runShopify(job, emit, signal);
+  if (job.mode === "maps") return runMaps(job, emit, signal, tabId);
   if (job.mode === "api") return runApi(job, emit, signal);
   if (job.mode === "crawl") return runCrawl(job, emit, signal);
   if (job.mode === "details") {
@@ -70,7 +83,7 @@ export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon
     const steps: DetailsStep[] = [...(job.steps ?? [])];
     if (job.fields?.length) steps.push({ kind: "elements", fields: cssFields(job.fields) });
     for (const action of job.actions) steps.push({ kind: "action", action });
-    await runDetails({ kind: "details", title: "", url: job.urls[0], urls: job.urls, steps, options: job.options, clean: false }, emit, signal);
+    await runDetails({ kind: "details", title: "", url: job.urls[0], urls: job.urls, steps, options: job.options, clean: false, unblocker: job.unblocker }, emit, signal);
     return;
   }
   await withTab(job.url, job.options.timeoutMs, async (tabId) => {
@@ -78,6 +91,6 @@ export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon
     if (signal.aborted) return;
     const list: ConcreteList = job.fields?.length ? { ...found, fields: cssFields(job.fields) } : found;
     const pagination = await pagingFor(tabId, job.pagination, firstCss(found.container));
-    await runList({ kind: "list", title: "", url: job.url, tabId, list, pagination, options: job.options, clean: false }, emit, signal);
+    await runList({ kind: "list", title: "", url: job.url, tabId, list, pagination, options: job.options, clean: false, unblocker: job.unblocker }, emit, signal);
   });
 }

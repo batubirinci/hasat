@@ -10,6 +10,7 @@ import { httpUrl } from "./schemas";
 /** A named sink in config.json. Secrets (DB URLs, webhook secrets, key files) live only here; recipes only name the sink. */
 export const sinkDef = z.union([
   z.object({ type: z.enum(["csv", "json", "jsonl", "xlsx", "sqlite"]) }).strict(),
+  z.object({ type: z.literal("images_dir"), template: z.string().min(1).max(200).optional() }).strict(),
   z.object({ type: z.literal("webhook"), url: httpUrl, secret: z.string().min(1).optional() }).strict(),
   z
     .object({

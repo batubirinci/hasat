@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sinkDef } from "../src/config";
-import { deliver, deliverAll, slug, toPostgres, toSheets, type SinkTarget } from "../src/sinks";
+import { deliver, deliverAll, slug, toImagesDir, toPostgres, toSheets, type SinkTarget } from "../src/sinks";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ i: String(i), name: `n${i}` }));
-const target = (n = 2): SinkTarget => ({ runId: "run-1", rows: rows(n), exportsDir: join(mkdtempSync(join(tmpdir(), "s61-sink-")), "exports"), base: "laptops" });
+const target = (n = 2): SinkTarget => ({ runId: "run-1", rows: rows(n), exportsDir: join(mkdtempSync(join(tmpdir(), "s61-sink-")), "exports"), base: "laptops", spec: { mode: "list" } });
 
 // a local webhook receiver
 const got: { headers: IncomingHttpHeaders; body: string }[] = [];
@@ -166,5 +166,74 @@ describe("sheets sink", () => {
     } finally {
       await new Promise<void>((r) => fake.close(() => r()));
     }
+  });
+});
+
+describe("images_dir sink", () => {
+  const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+  const hits: string[] = [];
+  const images = createServer((req, res) => {
+    hits.push(req.url ?? "");
+    if (req.url === "/moved") return void res.writeHead(302, { location: "/img/a.png" }).end();
+    if (req.url?.startsWith("/img/")) return void res.writeHead(200, { "content-type": "image/png" }).end(PNG);
+    if (req.url === "/page.png") return void res.writeHead(200, { "content-type": "text/html" }).end("<html>");
+    res.writeHead(404).end();
+  });
+  let base = "";
+  beforeAll(async () => {
+    await new Promise<void>((r) => images.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${(images.address() as AddressInfo).port}`;
+  });
+  afterAll(() => new Promise<void>((r) => images.close(() => r())));
+
+  const run = (spec: SinkTarget["spec"] = { mode: "images", urls: [`${base}/p`] }) => ({ ...target(), spec });
+
+  it("downloads the url column into a new folder, named by the template; redirects followed", async () => {
+    const t = { ...run(), rows: [{ url: `${base}/img/a.png`, page: `${base}/p`, alt: "Red shoe" }, { url: `${base}/moved`, page: `${base}/p`, alt: "again" }, { url: "javascript:x", page: "", alt: "" }] };
+    const r = await deliver({ type: "images_dir", template: "{index}-{alt}" }, t);
+    const dir = r.split(" → ")[1];
+    expect(r).toBe(`2 images → ${dir}`);
+    expect(dir).toMatch(/laptops-images-[\d-TZ]+$/);
+    expect(readdirSync(dir).sort()).toEqual(["1-Red_shoe.png", "2-again.png"]);
+    expect(readFileSync(join(dir, "1-Red_shoe.png"))).toEqual(PNG);
+  });
+
+  it("only for images runs", async () => {
+    const rows = [{ url: `${base}/img/a.png`, page: `${base}/p` }];
+    for (const mode of ["api", "list", undefined]) await expect(deliver({ type: "images_dir" }, { ...run({ mode, urls: [`${base}/p`] }), rows })).rejects.toThrow(/images run/);
+  });
+
+  it("private addresses only when the run's own start URL is private — never because of a row's page column", async () => {
+    hits.length = 0;
+    const rows = [{ url: `${base}/img/a.png`, page: `${base}/` }]; // a hostile API row claiming a local page
+    await expect(toImagesDir({}, { ...run({ mode: "images", urls: ["https://public.example/p"] }), rows })).rejects.toThrow(/no image could be saved \(skipped: private address\)/);
+    expect(hits).toEqual([]);
+    const some = await toImagesDir({}, { ...run(), rows: [{ url: `${base}/img/b.png`, page: "https://public.example/" }, { url: `${base}/gone.png`, page: `${base}/` }] });
+    expect(some).toMatch(/^1 images → .* \(1 failed, e\.g\. .*HTTP 404\)$/);
+  });
+
+  it("a response that is not an image is not saved", async () => {
+    const r = await toImagesDir({}, { ...run(), rows: [{ url: `${base}/img/a.png` }, { url: `${base}/page.png` }] });
+    const dir = r.split(" → ")[1].split(" (")[0];
+    expect(r).toMatch(/\(1 failed, e\.g\. .*not an image \(text\/html\)\)$/);
+    expect(readdirSync(dir)).toEqual(["1-a.png"]);
+  });
+
+  it("names that repeat (a long alt cut at 120 chars) get -<index> before the extension", async () => {
+    const alt = "x".repeat(200);
+    const r = await toImagesDir({ template: "{alt}" }, { ...run(), rows: [1, 2, 3].map(() => ({ url: `${base}/img/a.png`, alt })) });
+    expect(r).toMatch(/^3 images → /);
+    expect(readdirSync(r.split(" → ")[1]).sort()).toEqual([`${"x".repeat(120)}-2.png`, `${"x".repeat(120)}-3.png`, `${"x".repeat(120)}.png`]);
+  });
+
+  it("stops at the size and time budget and reports what it skipped", async () => {
+    const rows = [1, 2, 3].map((i) => ({ url: `${base}/img/${i}.png` }));
+    expect(await toImagesDir({}, { ...run(), rows }, { concurrency: 1, deadlineMs: 60_000, maxBytes: PNG.length })).toMatch(/^1 images → .* \(2 skipped: over the time or size budget\)$/);
+    await expect(toImagesDir({}, { ...run(), rows }, { concurrency: 4, deadlineMs: 0, maxBytes: 1e9 })).rejects.toThrow(/no image could be saved \(3 skipped: over the time or size budget\)/);
+  });
+
+  it("is a config sink without secrets", () => {
+    expect(sinkDef.parse({ type: "images_dir", template: "{index}" })).toEqual({ type: "images_dir", template: "{index}" });
+    expect(() => sinkDef.parse({ type: "images_dir", path: "/etc" })).toThrow();
   });
 });

@@ -8,6 +8,10 @@ import { runJob } from "./job";
 import { closeOrphanTabs } from "./tabs";
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+// the daemon token and the solver key stay out of content scripts' reach (none of them reads chrome.storage)
+void Promise.resolve()
+  .then(() => chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" }))
+  .catch(() => {});
 
 // Daemon bridge: connect now, retry on an alarm (timers die with the worker), reconnect when the token changes.
 // The 30-s alarm (Chrome 120+) also wakes the worker, so it exists only while paired.
@@ -76,7 +80,7 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener((m: { start?: Job; cancel?: boolean }) => {
     if (m.cancel) ac.abort();
     else if (m.start) {
-      const tabId = m.start.kind === "list" ? m.start.tabId : undefined;
+      const tabId = m.start.kind === "details" ? undefined : m.start.tabId; // the user's tab (list, maps): one run at a time
       if (tabId !== undefined && busyTabs.has(tabId)) return post(failed("This tab already has a running extraction. Stop it or wait for it to finish."));
       if (tabId !== undefined) busyTabs.add(tabId);
       let id = -1;

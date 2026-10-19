@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BLOCKER_CATEGORIES, SOCIAL_PLATFORMS, type BlockerCategory } from "@scraper61/shared";
 
 const browser = z.enum(["auto", "chrome", "headless"]).optional().describe('"chrome" = the user\'s Chrome (logged-in sessions), "headless" = background Chromium, "auto" (default) prefers chrome');
 export const field = z.object({ name: z.string().min(1), css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
@@ -16,11 +17,71 @@ const useSession = z
   .optional()
   .describe("headless runs: borrow the user's logged-in session for this site from their Chrome (the user is asked to allow it; the cookies stay in memory for this run)");
 
+const isRegex = (s: string) => {
+  try {
+    new RegExp(s);
+    return true;
+  } catch {
+    return false;
+  }
+};
+export const domain = z.string().regex(/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i, "a domain like example.com");
+// the columns a contacts row always has (extension core/contacts.ts contactsRow): a custom pattern must not overwrite them
+const CONTACTS_COLUMNS = new Set<string>(["emails", "pages_scanned", ...SOCIAL_PLATFORMS]);
+
+// Phase-4 option objects use the recipe's own (camelCase) names in scrape too, so they copy into save_recipe as is.
+export const contactsOptions = z
+  .object({
+    emails: z.boolean().default(true),
+    social: z.boolean().default(true),
+    platforms: z.array(z.enum(SOCIAL_PLATFORMS)).min(1).optional().describe("default all: linkedin, twitter (x.com too), facebook, instagram, youtube, tiktok, github, pinterest"),
+    customPatterns: z
+      .array(
+        z.object({
+          name: z
+            .string()
+            .regex(/^[a-z][a-z0-9_]{0,30}$/, "a lowercase column name")
+            .refine((n) => !CONTACTS_COLUMNS.has(n), "a reserved column name (emails, pages_scanned or a platform)"),
+          pattern: z.string().min(1).max(500).refine(isRegex, "must be a valid regular expression"),
+        }),
+      )
+      .max(20)
+      .optional()
+      .describe('extra columns {name, pattern}: the links matching a regex, e.g. {name: "mastodon", pattern: "^https://mastodon\\.social/@"}'),
+    maxDepth: z.number().int().min(0).max(3).default(1).describe("sub-page link hops from each url (0 = the url only)"),
+    maxLinksPerPage: z.number().int().min(1).max(50).default(10).describe("sub-pages opened per page (contact/about-like first)"),
+    stayOnDomain: z.boolean().default(true),
+    domainFilters: z.array(domain).max(50).optional().describe("keep only emails at these domains (and their subdomains)"),
+  })
+  .strict();
+export const shopifyOptions = z
+  .object({
+    detailPass: z.boolean().default(false).describe("also fetch /products/{handle}.js per product (barcodes, inventory): one more request per product"),
+    inStockOnly: z.boolean().default(false),
+    collections: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,254}$/, "a collection handle")).max(50).optional().describe("only these collection handles (default: the whole store)"),
+  })
+  .strict();
+export const textOptions = z
+  .object({ cleanText: z.boolean().default(true), removeAds: z.boolean().default(true), removeNavigation: z.boolean().default(true), includeMetadata: z.boolean().default(true) })
+  .strict();
+
+const blockerAction = z.enum(["handle", "warn", "error"]).optional();
+export const unblockerOptions = z
+  .object({
+    ...(Object.fromEntries(BLOCKER_CATEGORIES.map((c) => [c, blockerAction])) as Record<BlockerCategory, typeof blockerAction>),
+    maxBlockersToProcess: z.number().int().min(0).max(5).optional(),
+    minDelayBetweenAttempts: z.number().int().min(0).max(10_000).optional(),
+  })
+  .strict()
+  .describe(
+    "per blocker category: handle | warn | error, over the extension's settings. Defaults: consent_banner, age_verification, cloudflare_turnstile handle; newsletter_popup, other_popup, country_chooser warn; recaptcha_v2, hcaptcha, recaptcha_v3, datadome, custom_captcha error (a page that stays blocked gets _error \"blocked:<category>\"). The captcha solver is a setting of the user's extension only.",
+  );
+
 export const detectShape = { url: httpUrl, browser };
 export const scrapeShape = {
-  mode: z.enum(["list", "details", "api"]).default("list"),
-  url: httpUrl.optional().describe("list mode: the page with the list"),
-  urls: z.array(httpUrl).max(5000).optional().describe("details mode: pages to visit"),
+  mode: z.enum(["list", "details", "api", "contacts", "images", "text", "shopify", "maps"]).default("list"),
+  url: httpUrl.optional().describe("list/api: the page; shopify: the store; maps: a Google Maps search URL"),
+  urls: z.array(httpUrl).max(5000).optional().describe("details, contacts, images, text: pages to visit"),
   item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists — pass it: it finds the same list even if the ranking changes"),
   candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best); used when item is absent or to pick among lists with the same item"),
   fields: z.array(field).optional().describe("override auto fields: CSS relative to each list item (list) or to the page (details)"),
@@ -33,19 +94,24 @@ export const scrapeShape = {
     .optional(),
   actions: z.array(z.enum(["json_ld", "page_metadata", "phone"])).optional().describe("details mode extractors (default json_ld when no fields)"),
   api: z.object({ url_pattern: z.string().min(1), items_path: z.string().min(1) }).optional().describe("api mode: url_pattern and items_path of an endpoint from capture_api"),
-  max_items: z.number().int().positive().optional(),
+  contacts: contactsOptions.optional().describe("contacts mode options"),
+  shopify: shopifyOptions.optional().describe("shopify mode options"),
+  text: textOptions.optional().describe("text mode options"),
+  unblocker: unblockerOptions.optional(),
+  max_items: z.number().int().positive().optional().describe("stop after about this many rows (shopify: after the whole product that reaches it; maps: places, default 500)"),
   concurrency: z.number().int().min(1).max(10).optional().describe("details mode: parallel tabs (default 3)"),
   browser,
-  clean: z.boolean().optional().describe("drop empty and duplicate columns (default true)"),
+  clean: z.boolean().optional().describe("drop empty and duplicate columns (default true for list, details, api; false for the fixed-column modes)"),
   use_session: useSession,
   wait_seconds: waitSeconds,
 };
 export const getRunShape = { run_id: z.string().uuid(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(500).default(100) };
 export const exportShape = {
   run_id: z.string().uuid(),
-  format: z.enum(["csv", "json", "jsonl", "xlsx"]).default("csv"),
+  format: z.enum(["csv", "json", "jsonl", "xlsx", "images_dir"]).default("csv").describe('"images_dir": download the url column of an images run into a new folder in ~/.scraper61/exports/'),
   path: z.string().optional().describe("file NAME only, e.g. laptops.csv — no folders; must end with .<format>; written to ~/.scraper61/exports/, never overwrites (default <run_id>.<format>)"),
   sink: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional().describe("instead of a file: deliver to this sink from ~/.scraper61/config.json (retry after sink_errors)"),
+  template: z.string().min(1).max(200).optional().describe('images_dir: file names, e.g. "{index}-{alt}" — {any column}, {index}, {name} (the URL\'s file name), {host}'),
 };
 export const runIdShape = { run_id: z.string().uuid() };
 export const listRunsShape = {};
@@ -76,14 +142,6 @@ export const captureShape = {
   browser,
 };
 export const captureArgs = z.object(captureShape);
-const isRegex = (s: string) => {
-  try {
-    new RegExp(s);
-    return true;
-  } catch {
-    return false;
-  }
-};
 export const discoverShape = {
   url: httpUrl.describe("any page of the site"),
   source: z.enum(["sitemap", "crawl"]).describe('"sitemap": robots.txt Sitemap: lines and /sitemap.xml; "crawl": the browser follows same-origin links'),

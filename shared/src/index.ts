@@ -1,3 +1,5 @@
+import type { TextOptions } from "./modes";
+
 export type SelectorCandidate = { type: "css" | "xpath"; value: string };
 /** Ordered fallbacks. byteSize = outerHTML length at pick time; text = normalised text (buttons only). */
 export type SelectorSet = { candidates: SelectorCandidate[]; byteSize?: number; text?: string };
@@ -16,8 +18,10 @@ export type PaginationMethod = "none" | "scroll" | "navigate" | "click_button";
 export type PaginationDelays = { navigationMs: number; pageLoadMs: number; contentLoadMs: number };
 export type PaginationSpec = { method: PaginationMethod; next?: SelectorSet; maxPages?: number; delays?: Partial<PaginationDelays> };
 
-export type DetailsAction = "json_ld" | "page_metadata" | "phone";
-export type DetailsStep = { kind: "elements"; fields: Field[] } | { kind: "action"; action: DetailsAction };
+/** google_maps = a Google Maps place page (mode "maps"). */
+export type DetailsAction = "json_ld" | "page_metadata" | "phone" | "google_maps";
+/** text = the page's main text (mode "text"). */
+export type DetailsStep = { kind: "elements"; fields: Field[] } | { kind: "action"; action: DetailsAction } | { kind: "text"; options: TextOptions };
 
 export type RunOptions = { concurrency: number; delayMs: number; jitterPct: number; timeoutMs: number; maxItems?: number };
 export type Row = Record<string, string>;
@@ -27,5 +31,6 @@ export const DEFAULT_DELAYS: PaginationDelays = { navigationMs: 1000, pageLoadMs
 
 export * from "./clean";
 export * from "./export";
+export * from "./modes";
 export * from "./protocol";
 export * from "./recipe";

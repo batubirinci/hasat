@@ -23,6 +23,12 @@ Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `e
   - fields you click on a sample page
 
   It runs in parallel background tabs, and a URL that fails becomes a row with `_error` instead of stopping the run.
+- **Email & social:** emails (plain, obfuscated like `name [at] site [dot] com`, `mailto:`) and profile links (LinkedIn, X/Twitter, Facebook, Instagram, YouTube, TikTok, GitHub, Pinterest) of pages and their sub-pages, one row per URL. At most 100 pages per start URL. Links that look like log out / sign off, delete, remove, unsubscribe / opt out, deactivate, revoke, disconnect, cancel are never opened.
+- **Shopify:** a store's products as a Shopify product-import CSV (one row per variant), fetched from `products.json`; optional detail pass (barcodes, inventory) and in-stock only. `max_items` stops after the whole product that reaches it, so the CSV may run slightly over. HTTP 429 fails the run: raise the delay.
+- **Maps:** search Google Maps in a tab, start, and get name, rating, review count, category, address, coordinates, phone, website, hours and images of each place. Only same-origin `/maps/place/` links are opened; it stops at 500 places (`max_items` overrides) or after 200 scrolls.
+- **Images:** every image of the page (img, srcset, lazy `data-src`, CSS backgrounds, og:image), grouped by size; download the chosen groups with a file-name template such as `{index}-{alt}`.
+- **Text:** the main text of pages (navigation, ads and scripts removed), word count and metadata.
+- **Settings (⚙):** what to do with cookie banners, age gates, popups and captchas, and the optional captcha solver.
 - **Data:** sort, search, rename or delete columns. Export to CSV (UTF-8 with BOM and a formula-injection guard), Excel, JSON or the clipboard.
 
 ## Use from AI agents (MCP)
@@ -34,7 +40,7 @@ claude mcp add scraper61 -- node /absolute/path/to/scraper61/daemon/dist/cli.mjs
 ```
 
 Tools:
-- **scraping:** `detect_lists`, `scrape` (list + pagination, detail pages, or a page's JSON API), `get_run`, `list_runs`, `cancel_run`, `export_run`
+- **scraping:** `detect_lists`, `scrape` (modes `list`, `details`, `api`, `contacts`, `text`, `images`, `shopify`, `maps`), `get_run`, `list_runs`, `cancel_run`, `export_run` (files, or `format: "images_dir"` to download an images run)
 - **discovery:** `capture_api`, `discover_urls`
 - **recipes:** `save_recipe`, `list_recipes`, `get_recipe`, `run_recipe`, `delete_recipe`, `import_recipe`, `diff_runs`
 
@@ -83,6 +89,27 @@ A failed delivery shows up as `sink_errors` on the run. `export_run {run_id, sin
   - `sitemap` reads robots.txt and the sitemaps of the start URL's site. Sitemaps on other sites, private addresses (unless the start URL is one) and redirects to other sites are skipped. The daemon fetches these directly, not through `headless.proxy`, so they come from your IP.
   - `crawl` follows same-origin links in the browser (the origin the start page redirects to), up to 2 hops and 500 matching URLs. Logout-, delete- and unsubscribe-like links are listed but never opened.
 
+## Images folder (`images_dir`)
+
+`export_run {format: "images_dir"}`, a config sink or a recipe's `{type: "images_dir"}` sink downloads an `images` run into a new folder under `~/.scraper61/exports/` (file names from `template`, default `{index}-{name}`). Images runs only. The daemon fetches directly, not through `headless.proxy`. Private addresses are allowed only when the run's start URL(s) are private (local development); DNS is checked at connect time, so a host cannot change its address between check and download. 4 downloads at a time, 240 s and 2 GB in all (what does not fit is skipped and the skipped count is reported); a response that is not an image is not saved.
+
+## Blockers and captchas
+
+Before extracting, every page goes through the unblocker. Each category is set to `handle`, `warn` or `error` in ⚙ Settings, and per run with `scrape {unblocker: {...}}` or a recipe's `unblocker`. (`capture_api` is not a scrape and does not run it.)
+
+| Category | Default | What happens |
+|---|---|---|
+| consent_banner | handle | its reject / necessary-only button, else the banner is hidden. Never accepted; the × is not clicked |
+| age_verification | handle | its confirm button, else close / remove |
+| newsletter_popup, other_popup, country_chooser | warn | closed if it has a close button |
+| cloudflare_turnstile | handle | up to 15 s to pass by itself, then the solver (if on) |
+| recaptcha_v2, hcaptcha | error | the solver (if on) |
+| datadome, custom_captcha | error | none |
+
+Controls whose text looks like buy / pay / order / subscribe / delete are never clicked. Invisible reCAPTCHA (the v3 badge, invisible v2) is not a blocker, so `recaptcha_v3` is never reported. At most 2 blockers are handled per page (`maxBlockersToProcess`), 2 s apart (`minDelayBetweenAttempts`). A page that stays blocked becomes a row with `_error: "blocked:<category>"`. A captcha widget inside a form of a normal page (a contact form) is not a blocker.
+
+The **captcha solver** is off by default. Turn it on in ⚙ Settings with your own 2Captcha or CapSolver key; every solved captcha is billed by the provider, at most 10 per run. The key stays in the browser (`chrome.storage.local`, trusted extension contexts only) and goes only to the provider: never to the daemon, recipes or logs. A custom API URL must be https (http only to localhost). The provider gets the page's origin and path, not its query. Stop ends a solve, and the token is dropped if the tab navigated away during it. A headless run has no key, so captcha pages there stay blocked; use `browser: "chrome"`.
+
 ## Logged-in sites and proxies
 
 - `browser: "chrome"` runs in your own Chrome, with its sessions.
@@ -110,6 +137,10 @@ A failed delivery shows up as `sink_errors` on the run. `export_run {run_id, sin
 - `use_session` borrows the cookies for one URL (in details mode, the first one). Cookies scoped to another path or subdomain of the site are not included.
 - The sitemap same-site check uses a registrable-domain heuristic (no Public Suffix List): on shared hosts such as `*.github.io`, sibling sites count as the same site.
 - The Google Sheets sink writes the header row once. Later runs follow that header and drop new columns.
+- Google Maps selectors follow its 2025 DOM and break when Google changes it (they live in `extension/src/core/maps.ts`). CI tests a static look-alike, not live Maps.
+- Shopify stores that block `products.json` are not supported (no sitemap fallback).
+- The text extractor is a readability-style heuristic, not Mozilla Readability.
+- The modes with fixed columns (contacts, text, images, shopify, maps) are not cleaned unless `clean: true`.
 
 ## Develop
 

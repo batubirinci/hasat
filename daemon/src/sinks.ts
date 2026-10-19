@@ -1,15 +1,16 @@
 import { createHmac, createSign } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import type { Row, SinkRef } from "@scraper61/shared";
+import { imageFileName, type Row, type SinkRef } from "@scraper61/shared";
 import type { SinkDef } from "./config";
 import { writeExport } from "./exportfile";
+import { fetchBody, privateHost } from "./sitemap";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 
-/** One run's rows for a sink; base names the files (the recipe's name, slugged). */
-export type SinkTarget = { runId: string; rows: Row[]; exportsDir: string; base: string };
+/** One run's rows for a sink; base names the files (the recipe's name, slugged); spec = the run's stored spec (mode, start url(s)). */
+export type SinkTarget = { runId: string; rows: Row[]; exportsDir: string; base: string; spec: { mode?: string; url?: string; urls?: string[] } };
 const BATCH = 500;
 const stamp = () => new Date().toISOString().replace(/[:.]/g, "-");
 export const slug = (s: string) =>
@@ -32,6 +33,8 @@ export async function deliver(def: SinkDef, t: SinkTarget): Promise<string> {
       return writeExport(t.rows, def.type, t.exportsDir, `${t.base}-${stamp()}.${def.type}`);
     case "sqlite":
       return toSqlite(t);
+    case "images_dir":
+      return toImagesDir(def, t);
     case "webhook":
       return toWebhook(def, t);
     case "postgres":
@@ -57,12 +60,79 @@ export async function deliverAll(named: Record<string, SinkDef>, refs: SinkRef[]
   return errors;
 }
 
-/** One <recipe>.db per recipe in the exports dir; each run appends (run_id, idx, data JSON, scraped_at), never twice. */
-function toSqlite(t: SinkTarget): string {
-  const root = resolve(t.exportsDir);
+/** The exports dir itself: created 0700, never a symlink. */
+function exportsRoot(dir: string): string {
+  const root = resolve(dir);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   if (!lstatSync(root).isDirectory()) throw new Error(`${root} must be a directory, not a symlink`);
-  const file = join(root, `${t.base}.db`);
+  return root;
+}
+
+const MAX_IMAGES = 2000;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const TYPE_EXT: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "image/avif": "avif", "image/svg+xml": "svg" };
+
+export type ImageBudget = { concurrency: number; deadlineMs: number; maxBytes: number };
+// under the MCP client's 300 s timeout, so an export_run call returns instead of being retried while it still downloads
+const BUDGET: ImageBudget = { concurrency: 4, deadlineMs: 240_000, maxBytes: 2 * 1024 ** 3 };
+
+/** Whether every start URL of the run is on a private address (local development): the rows (site data) never decide it. */
+async function startIsPrivate(spec: SinkTarget["spec"]): Promise<boolean> {
+  const hosts = [...new Set((spec.urls ?? (spec.url ? [spec.url] : [])).filter((u) => URL.canParse(u)).map((u) => new URL(u).hostname))];
+  return hosts.length > 0 && (await Promise.all(hosts.map((h) => privateHost(h).catch(() => false)))).every(Boolean);
+}
+
+/**
+ * images_dir (images runs only): downloads the url column (≤ 2000 images, ≤ 20 MB and 30 s each, 4 at a time, 240 s and 2 GB in
+ * all) into a new folder <base>-images-<time> in the exports dir, named by template (default "{index}-{name}"). http(s) only;
+ * a private address only when the run's own start URL is on one too (local development, like discover_urls sitemap).
+ * Files are created with "wx". A failed or non-image response is skipped; the delivery fails only when no image could be saved.
+ */
+export async function toImagesDir(def: { template?: string }, t: SinkTarget, b = BUDGET): Promise<string> {
+  if (t.spec.mode !== "images") throw new Error(`images_dir needs an images run (this is a ${t.spec.mode ?? "list"} run)`);
+  const allowPrivate = await startIsPrivate(t.spec);
+  const dir = join(exportsRoot(t.exportsDir), `${t.base}-images-${stamp()}`);
+  mkdirSync(dir, { mode: 0o700 }); // fails if it exists
+  const template = def.template ?? "{index}-{name}";
+  const rows = t.rows.filter((r) => /^https?:\/\//i.test(r.url ?? "")).slice(0, MAX_IMAGES);
+  const deadline = Date.now() + b.deadlineMs;
+  let saved = 0;
+  let bytes = 0;
+  let skipped = 0;
+  let next = 0;
+  const errors: string[] = [];
+  const save = async (r: Row, k: number) => {
+    const left = deadline - Date.now();
+    if (left <= 0 || bytes >= b.maxBytes) return void skipped++; // ponytail: 4 downloads in flight may overshoot maxBytes by ≤ 80 MB
+    const { body, type } = await fetchBody(r.url, { allowPrivate, maxBytes: Math.min(MAX_IMAGE_BYTES, b.maxBytes - bytes), timeoutMs: Math.min(30_000, left) });
+    const mime = type.split(";")[0].trim().toLowerCase();
+    if (!mime.startsWith("image/")) throw new Error(`${r.url}: not an image (${mime || "no content-type"})`);
+    let name = imageFileName(template, r, k + 1, TYPE_EXT[mime]);
+    try {
+      writeFileSync(join(dir, name), body, { flag: "wx", mode: 0o600 });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      name = name.replace(/(\.[^.]+)$/, `-${k + 1}$1`); // a template without {index} repeats
+      writeFileSync(join(dir, name), body, { flag: "wx", mode: 0o600 });
+    }
+    bytes += body.length;
+    saved++;
+  };
+  const worker = async () => {
+    while (next < rows.length) {
+      const k = next++;
+      await save(rows[k], k).catch((e) => errors.push(e instanceof Error ? e.message : String(e)));
+    }
+  };
+  await Promise.all(Array.from({ length: b.concurrency }, worker));
+  const notes = [errors.length && `${errors.length} failed, e.g. ${errors[0]}`, skipped && `${skipped} skipped: over the time or size budget`].filter(Boolean);
+  if (!saved && rows.length) throw new Error(`no image could be saved (${errors[0] ?? notes[0]})`);
+  return `${saved} images → ${dir}${notes.length ? ` (${notes.join("; ")})` : ""}`;
+}
+
+/** One <recipe>.db per recipe in the exports dir; each run appends (run_id, idx, data JSON, scraped_at), never twice. */
+function toSqlite(t: SinkTarget): string {
+  const file = join(exportsRoot(t.exportsDir), `${t.base}.db`);
   const st = lstatSync(file, { throwIfNoEntry: false });
   if (st && !st.isFile()) throw new Error(`${file} is not a regular file`); // a symlink is refused
   const db = new DatabaseSync(file);

@@ -5,6 +5,7 @@ import type { Emit } from "../jobs";
 import { paginate } from "./list";
 import { cssSet, pagingFor } from "./paging";
 import { assertHttp, closeTab, inject, navigateTo, openTab, send, waitLoaded } from "./tabs";
+import { clearBlockers, unblockerPolicy } from "./unblock";
 
 const MAX_RECORDS = 200;
 const PREFIX = "s61net-";
@@ -97,9 +98,14 @@ async function replay(tabId: number, actions: CaptureAction[], end: number): Pro
 
 /** mode "api": the items of the page's JSON responses that match api.urlPattern, paged like a list (scroll / click / navigate). */
 export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emit, signal: AbortSignal): Promise<void> {
+  const policy = await unblockerPolicy(job.unblocker);
   await withCapture(job.url, job.options.timeoutMs, async (tabId, take) => {
     await sleep(job.pagination.delays?.pageLoadMs ?? DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
     const pagination = await pagingFor(tabId, job.pagination);
-    await paginate(tabId, pagination, job.options, async () => apiRows(take(), job.api), emit, signal);
+    const read = async () => {
+      await clearBlockers(tabId, policy, signal);
+      return apiRows(take(), job.api);
+    };
+    await paginate(tabId, pagination, job.options, read, emit, signal);
   });
 }

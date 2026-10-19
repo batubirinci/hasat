@@ -3,10 +3,12 @@ import { addRows, createTable, getRows, replaceRows, updateTable, type TableStat
 import type { Emit, Job, JobProgress, JobResult } from "../jobs";
 import { runDetails } from "./details";
 import { runList } from "./list";
+import { runMode } from "./remote";
 
 export async function runJob(job: Job, post: (m: JobProgress) => void, signal: AbortSignal, onTable?: (tableId: number) => void): Promise<JobResult> {
   const t0 = Date.now();
-  const tableId = await createTable({ name: job.title, url: job.url, kind: job.kind, createdAt: t0, columns: [], rowCount: 0, status: "running" });
+  const kind = job.kind === "mode" ? job.job.mode : job.kind;
+  const tableId = await createTable({ name: job.title, url: job.url, kind, createdAt: t0, columns: [], rowCount: 0, status: "running" });
   onTable?.(tableId);
   let count = 0;
   const emit: Emit = {
@@ -22,6 +24,7 @@ export async function runJob(job: Job, post: (m: JobProgress) => void, signal: A
   let error = "";
   try {
     if (job.kind === "list") await runList(job, emit, signal);
+    else if (job.kind === "mode") await runMode(job.job, emit, signal, job.tabId);
     else await runDetails(job, emit, signal);
     if (signal.aborted) status = "cancelled";
   } catch (e) {
@@ -30,7 +33,7 @@ export async function runJob(job: Job, post: (m: JobProgress) => void, signal: A
   }
   try {
     const raw = await getRows(tableId);
-    if (status !== "cancelled" && job.kind === "details" && raw.length && raw.every((r) => r._error)) {
+    if (status !== "cancelled" && job.kind !== "list" && raw.length && raw.every((r) => r._error)) {
       status = "failed";
       error = raw[0]._error;
     }

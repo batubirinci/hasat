@@ -1,5 +1,8 @@
+import { lookup as dnsLookup } from "node:dns";
 import { lookup } from "node:dns/promises";
-import { BlockList, isIP } from "node:net";
+import { get as httpGet, type IncomingMessage } from "node:http";
+import { get as httpsGet } from "node:https";
+import { BlockList, isIP, type LookupFunction } from "node:net";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_FILES = 50;
@@ -21,42 +24,71 @@ for (const [net, bits] of [["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 
 export const privateAddress = (ip: string) => PRIVATE.check(ip, isIP(ip) === 6 ? "ipv6" : "ipv4");
 
 /** Whether host is, or resolves to (any of its addresses), a private address. */
-async function privateHost(host: string): Promise<boolean> {
+export async function privateHost(host: string): Promise<boolean> {
   const h = host.replace(/^\[|\]$/g, "");
   if (isIP(h)) return privateAddress(h);
   return (await lookup(h, { all: true })).some((a) => privateAddress(a.address));
 }
 
+const PRIVATE_SKIP = "skipped: private address";
+
+/** dns.lookup refusing private addresses: the addresses checked are the ones connected to (no DNS rebinding window). */
+const publicLookup: LookupFunction = (host, o, cb) =>
+  dnsLookup(host, { ...o, all: true }, (err, addrs) => {
+    if (err) return cb(err, "");
+    if (addrs.some((a) => privateAddress(a.address))) return cb(new Error(PRIVATE_SKIP), "");
+    if (o.all) cb(null, addrs);
+    else cb(null, addrs[0].address, addrs[0].family);
+  });
+
+/** One GET on a fresh connection (a pooled socket could be one opened for a private address). */
+function get(u: URL, allowPrivate: boolean, signal: AbortSignal): Promise<IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const h = u.hostname.replace(/^\[|\]$/g, "");
+    if (!allowPrivate && isIP(h) && privateAddress(h)) return reject(new Error(PRIVATE_SKIP)); // an IP literal is never looked up
+    const lookup = allowPrivate ? undefined : publicLookup;
+    (u.protocol === "https:" ? httpsGet : httpGet)(u, { agent: false, signal, lookup, headers: { "user-agent": "scraper61" } }, resolve).on("error", reject);
+  });
+}
+
+export type FetchOptions = { check?: (u: URL) => Promise<void>; allowPrivate?: boolean; maxBytes?: number; timeoutMs?: number };
+
+/** GET as text: fetchBody with its 10 s / 10 MB limits. */
+export const fetchText = async (url: string, o?: FetchOptions): Promise<string> => (await fetchBody(url, o)).body.toString("utf8");
+
 /**
- * GET with a 10 s timeout and a 10 MB cap; http(s) only. Redirects (≤ 3) are followed by hand, each hop passing check first.
+ * GET with a timeout (whole request) and a size cap; http(s) only. Redirects (≤ 3) are followed by hand, each hop passing
+ * check first. Private addresses are refused where the connection is made unless allowPrivate. type = the response's content-type.
  */
-export async function fetchText(url: string, check: (u: URL) => Promise<void> = async () => {}): Promise<string> {
-  let r: Response;
+export async function fetchBody(url: string, { check = async () => {}, allowPrivate = false, maxBytes = MAX_BYTES, timeoutMs = 10_000 }: FetchOptions = {}): Promise<{ body: Buffer; type: string }> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  let r: IncomingMessage;
   for (let hops = 0; ; hops++) {
     if (!/^https?:\/\//i.test(url)) throw new Error(`${url}: not http(s)`);
-    await check(new URL(url));
-    r = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
-    const location = r.headers.get("location");
-    if (r.status < 300 || r.status > 399 || !location) break;
-    await r.body?.cancel();
+    const u = new URL(url);
+    await check(u);
+    r = await get(u, allowPrivate, signal);
+    const status = r.statusCode ?? 0;
+    if (status < 300 || status > 399 || !r.headers.location) break;
+    r.destroy();
     if (hops === MAX_REDIRECTS) throw new Error(`${url}: too many redirects`);
-    url = new URL(location, url).href;
+    url = new URL(r.headers.location, url).href;
   }
-  if (!r.ok || !r.body) throw new Error(`${url}: HTTP ${r.status}`);
-  const reader = r.body.getReader();
-  const parts: Uint8Array[] = [];
+  if (!r.statusCode || r.statusCode < 200 || r.statusCode > 299) {
+    r.destroy();
+    throw new Error(`${url}: HTTP ${r.statusCode}`);
+  }
+  const parts: Buffer[] = [];
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.length;
-    if (size > MAX_BYTES) {
-      await reader.cancel();
-      throw new Error(`${url}: larger than 10 MB`);
+  for await (const chunk of r as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > maxBytes) {
+      r.destroy();
+      throw new Error(`${url}: larger than ${maxBytes / 1024 / 1024} MB`);
     }
-    parts.push(value);
+    parts.push(chunk);
   }
-  return Buffer.concat(parts).toString("utf8");
+  return { body: Buffer.concat(parts), type: r.headers["content-type"] ?? "" };
 }
 
 const decode = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
@@ -76,20 +108,21 @@ const warning = (url: string, e: unknown) => `${url}: ${e instanceof Error && SK
 /**
  * URLs from robots.txt Sitemap: lines and /sitemap.xml, following sitemap indexes (≤ 50 files; .gz is skipped). Every fetch
  * (redirects included) stays on the start URL's site and off private addresses, unless the start itself is private (local dev).
- * ponytail: the address is checked, then fetch resolves again (DNS rebinding window); pin the address if that matters.
  */
 export async function sitemapUrls(start: string, max: number, pattern?: RegExp): Promise<{ urls: string[]; sitemaps: string[]; warnings: string[] }> {
   const { origin, hostname } = new URL(start);
   const site = registrableDomain(hostname);
   const local = await privateHost(hostname).catch(() => false);
-  const check = async (u: URL) => {
-    if (registrableDomain(u.hostname) !== site) throw new Error("skipped: not same site");
-    if (!local && (await privateHost(u.hostname))) throw new Error("skipped: private address");
+  const o = {
+    allowPrivate: local,
+    check: async (u: URL) => {
+      if (registrableDomain(u.hostname) !== site) throw new Error("skipped: not same site");
+    },
   };
   const warnings: string[] = [];
   const queue: string[] = [];
   try {
-    for (const m of (await fetchText(`${origin}/robots.txt`, check)).matchAll(/^\s*sitemap:\s*(\S+)/gim)) queue.push(m[1]);
+    for (const m of (await fetchText(`${origin}/robots.txt`, o)).matchAll(/^\s*sitemap:\s*(\S+)/gim)) queue.push(m[1]);
   } catch (e) {
     warnings.push(warning(`${origin}/robots.txt`, e));
   }
@@ -107,7 +140,7 @@ export async function sitemapUrls(start: string, max: number, pattern?: RegExp):
     }
     let xml: string;
     try {
-      xml = await fetchText(sm, check);
+      xml = await fetchText(sm, o);
     } catch (e) {
       warnings.push(warning(sm, e));
       continue;

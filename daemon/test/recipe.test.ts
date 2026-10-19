@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_OPTIONS, type Recipe } from "@scraper61/shared";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type Recipe } from "@scraper61/shared";
 import { recipeSchema, recipeToJob } from "../src/recipe";
 
 const base = { name: "Laptops", mode: "list", start: { urls: ["https://a.test/list"] } };
@@ -86,5 +86,40 @@ describe("recipeToJob", () => {
     expect(issues({ mode: "api" })).toMatch(/api recipes need api/);
     const r = parse({ mode: "api", api: { urlPattern: "https://a.test/api/items", itemsPath: "$.data.items" }, pagination: { method: "scroll" } });
     expect(recipeToJob(r)).toEqual({ mode: "api", url: "https://a.test/list", api: r.api, pagination: { method: "scroll" }, options: DEFAULT_OPTIONS });
+  });
+});
+
+describe("contacts, images and text recipes", () => {
+  const urls = ["https://a.test/1", "https://a.test/2"];
+  it("many urls (or urls at run time) and their options", () => {
+    expect(recipeToJob(parse({ mode: "contacts", start: { urls }, contacts: { maxDepth: 2 } }))).toEqual({ mode: "contacts", urls, contacts: { ...DEFAULT_CONTACTS, maxDepth: 2 }, options: DEFAULT_OPTIONS });
+    expect(recipeToJob(parse({ mode: "images", start: {} }), urls)).toEqual({ mode: "images", urls, options: DEFAULT_OPTIONS });
+    expect(recipeToJob(parse({ mode: "text", start: { urls } }))).toEqual({ mode: "details", urls, actions: [], steps: [{ kind: "text", options: DEFAULT_TEXT }], options: DEFAULT_OPTIONS });
+    expect(issues({ mode: "text", start: { urls }, item: "div.x" })).toMatch(/text recipes take no list/);
+  });
+});
+
+describe("images_dir inline sink", () => {
+  it("a recipe may name it with a template, never a path", () => {
+    expect(parse({ mode: "images", sinks: [{ type: "images_dir", template: "{index}" }] }).sinks).toEqual([{ type: "images_dir", template: "{index}" }]);
+    expect(issues({ sinks: [{ type: "images_dir", path: "/etc" }] })).toMatch(/^sinks/);
+    expect(issues({ mode: "api", api: { urlPattern: "/x", itemsPath: "items" }, sinks: [{ type: "images_dir" }] })).toMatch(/images_dir sinks need an images recipe/);
+  });
+});
+
+describe("shopify and maps recipes", () => {
+  it("exactly one start url; no list options", () => {
+    expect(issues({ mode: "shopify", start: { urls: ["https://a.test/1", "https://a.test/2"] } })).toMatch(/exactly one/);
+    expect(issues({ mode: "maps", item: "div.x" })).toMatch(/maps recipes take no list/);
+    expect(recipeToJob(parse({ mode: "shopify" }))).toEqual({ mode: "shopify", url: "https://a.test/list", shopify: DEFAULT_SHOPIFY, options: DEFAULT_OPTIONS });
+    expect(recipeToJob(parse({ mode: "maps" }))).toEqual({ mode: "maps", url: "https://a.test/list", options: DEFAULT_OPTIONS });
+    expect(parse({ mode: "details", start: {}, details: { steps: [{ kind: "action", action: "google_maps" }] } }).details).toEqual({ steps: [{ kind: "action", action: "google_maps" }] });
+  });
+});
+
+describe("recipe unblocker", () => {
+  it("is carried into the job; never a solver", () => {
+    expect(recipeToJob(parse({ mode: "maps", unblocker: { consent_banner: "warn" } }))).toEqual({ mode: "maps", url: "https://a.test/list", options: DEFAULT_OPTIONS, unblocker: { consent_banner: "warn" } });
+    expect(issues({ unblocker: { solver: { key: "k" } } })).toMatch(/^unblocker/);
   });
 });

@@ -147,12 +147,14 @@ const NON_TEXT = "script,style,noscript,template";
 
 const BLOCK = "p,div,li,ul,ol,tr,td,th,table,section,article,header,footer,nav,aside,main,form,blockquote,pre,address,dl,dt,dd,h1,h2,h3,h4,h5,h6";
 
-/** Visible text; a newline only at block / cell / <br> boundaries, so inline pieces ("+90" + " 212 555") stay together. */
-function visibleText(doc: Document): string {
-  const root = doc.body ?? doc;
+/**
+ * Visible text under root; a newline only at block / cell / <br> boundaries, so inline pieces ("+90" + " 212 555") stay
+ * together. nodeSep goes between the text nodes of one block instead.
+ */
+export function visibleText(root: Element, nodeSep = ""): string {
   let out = "";
   let prev: Element | null = null;
-  const w = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  const w = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   for (let n = w.nextNode(); n; n = w.nextNode()) {
     if (n instanceof Element) {
       if (n.tagName === "BR") out += "\n";
@@ -161,8 +163,8 @@ function visibleText(doc: Document): string {
     const el = n.parentElement;
     if (!el || el.closest(NON_TEXT)) continue;
     const block = el.closest(BLOCK) ?? root;
-    if (prev && block !== prev) out += "\n";
-    prev = block as Element;
+    if (prev) out += block !== prev ? "\n" : nodeSep;
+    prev = block;
     out += n.textContent ?? "";
   }
   return out;
@@ -173,7 +175,7 @@ const DATE_LIKE = /^\d{4}[-./]\d{1,2}[-./]\d{1,2}$|^\d{1,2}[-./]\d{1,2}[-./]\d{2
 export function phones(doc: Document): Row {
   const found = new Set<string>();
   for (const a of doc.querySelectorAll('a[href^="tel:"]')) found.add(decodeURIComponent(a.getAttribute("href")!.slice(4)).trim());
-  for (const m of visibleText(doc).matchAll(PHONE_RE)) {
+  for (const m of visibleText(doc.body ?? doc.documentElement).matchAll(PHONE_RE)) {
     const s = m[0].trim();
     const digits = s.replace(/\D/g, "").length;
     if (digits >= 7 && digits <= 15 && !DATE_LIKE.test(s) && !GROUPED_PRICE.test(s)) found.add(s);

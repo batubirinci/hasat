@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { clean, DEFAULT_OPTIONS, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie } from "@scraper61/shared";
+import { clean, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie } from "@scraper61/shared";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
 import { writeExport } from "./exportfile";
 import type { Hub, HubConn } from "./hub";
 import { importLegacy } from "./legacy";
 import { recipeSchema, recipeToJob } from "./recipe";
-import { deliver, deliverAll, namedSink, slug } from "./sinks";
+import { deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { Store } from "./store";
@@ -29,10 +29,14 @@ const MAX_RESPONSE_BYTES = 1_000_000; // rows per response; the rest via next_of
 const HINTS: Record<string, string> = {
   list: "No rows — call detect_lists to see the lists on this page and pass item",
   api: "No rows — call capture_api to see the JSON endpoints this page calls and pass their url_pattern and items_path",
+  maps: "No places — pass a Google Maps search URL (https://www.google.com/maps/search/…)",
 };
+/** Modes with fixed columns (Shopify's import template, image and contact columns): cleaning would drop or reorder them. */
+const FIXED_COLUMNS = new Set(["contacts", "images", "text", "shopify", "maps"]);
+export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | false) => given ?? (FIXED_COLUMNS.has(mode) ? false : undefined);
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with scraper61 connected (side panel → DAEMON) — none is connected; or run with browser: "chrome"';
-const jobUrl = (job: RemoteJob) => (job.mode === "details" ? job.urls[0] : job.url);
+const jobUrl = (job: RemoteJob) => ("urls" in job ? job.urls[0] : job.url);
 /**
  * use_session for a headless run: the connected Chrome asks the user, then hands over the cookies Chrome would send to url. They go into the
  * headless context in memory only (never SQLite, files or logs). Returns the cleanup that drops them after the run.
@@ -49,14 +53,23 @@ async function useSession(d: Deps, url: string): Promise<() => Promise<void>> {
 }
 
 export function toRemoteJob(a: ScrapeArgs): RemoteJob {
+  return a.unblocker ? { ...jobOf(a), unblocker: a.unblocker } : jobOf(a);
+}
+
+function jobOf(a: ScrapeArgs): RemoteJob {
   const options = { ...DEFAULT_OPTIONS, ...(a.concurrency ? { concurrency: a.concurrency } : {}), ...(a.max_items ? { maxItems: a.max_items } : {}) };
-  if (a.mode === "details") {
+  if (a.mode === "details" || a.mode === "contacts" || a.mode === "images" || a.mode === "text") {
     const urls = a.urls ?? (a.url ? [a.url] : []);
-    if (!urls.length) throw new Error("details mode needs urls (or url)");
+    if (!urls.length) throw new Error(`${a.mode} mode needs urls (or url)`);
+    if (a.mode === "contacts") return { mode: "contacts", urls, contacts: a.contacts ?? DEFAULT_CONTACTS, options };
+    if (a.mode === "images") return { mode: "images", urls, options };
+    if (a.mode === "text") return { mode: "details", urls, actions: [], steps: [{ kind: "text", options: a.text ?? DEFAULT_TEXT }], options };
     const actions: DetailsAction[] = a.actions ?? (a.fields?.length ? [] : ["json_ld"]);
     return { mode: "details", urls, fields: a.fields, actions, options };
   }
   if (!a.url) throw new Error(`${a.mode} mode needs url`);
+  if (a.mode === "shopify") return { mode: "shopify", url: a.url, shopify: a.shopify ?? DEFAULT_SHOPIFY, options };
+  if (a.mode === "maps") return { mode: "maps", url: a.url, options };
   const p = a.pagination ?? { method: "none" as const };
   if ((p.method === "navigate" || p.method === "click_button") && !p.next_css)
     throw new Error(`pagination.next_css is required for method "${p.method}" — or use method "auto" to detect the next/load-more control`);
@@ -168,7 +181,8 @@ export async function scrape(d: Deps, raw: unknown) {
   const job = toRemoteJob(a);
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  return waitView(d, await startWithSession(d, conn, job, a, { cleaning: a.clean === false ? false : undefined }, cleanup), a.wait_seconds);
+  const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
+  return waitView(d, await startWithSession(d, conn, job, a, { cleaning }, cleanup), a.wait_seconds);
 }
 
 export function getRun(d: Deps, raw: unknown) {
@@ -182,12 +196,17 @@ export async function exportRun(d: Deps, raw: unknown) {
   const run = d.store.getRun(a.run_id);
   if (!run) throw new Error(`unknown run_id ${a.run_id}`);
   const rows = d.store.rows(a.run_id);
+  const spec = JSON.parse(run.spec) as SinkTarget["spec"];
   if (a.sink) {
     const def = namedSink(d.cfg.sinks, a.sink);
     if (!def) throw new Error(`no sink named "${a.sink}" in ~/.scraper61/config.json`);
     const recipe = run.recipe_id ? d.store.getRecipe(run.recipe_id) : undefined;
-    const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id) });
+    const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id), spec });
     return { run_id: a.run_id, sink: a.sink, result, rows: rows.length };
+  }
+  if (a.format === "images_dir") {
+    const result = await deliver({ type: "images_dir", template: a.template }, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(a.run_id), spec });
+    return { run_id: a.run_id, format: a.format, result, rows: rows.length };
   }
   const path = writeExport(rows, a.format, join(d.cfg.home, "exports"), a.path ?? `${a.run_id}.${a.format}`);
   return { run_id: a.run_id, format: a.format, path, rows: rows.length };
@@ -294,15 +313,15 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...(job.mode === "details" ? { urls: job.urls } : { url: job.url }) };
-  return startWithSession(d, conn, job, spec, { cleaning: r.cleaning, recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
+  const spec = { mode: r.mode, recipe: r.name, ...("urls" in job ? { urls: job.urls } : { url: job.url }) };
+  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
 /** After a recipe run with a result (completed or partial): every sink gets the rows; failures are recorded on the run. */
 async function deliverSinks(d: Deps, runId: string, r: Recipe): Promise<void> {
   const run = d.store.getRun(runId);
   if (!r.sinks?.length || !run || (run.status !== "completed" && run.status !== "partial")) return;
-  const t = { runId, rows: d.store.rows(runId), exportsDir: join(d.cfg.home, "exports"), base: slug(r.name) };
+  const t = { runId, rows: d.store.rows(runId), exportsDir: join(d.cfg.home, "exports"), base: slug(r.name), spec: JSON.parse(run.spec) as SinkTarget["spec"] };
   d.store.setSinkErrors(runId, await deliverAll(d.cfg.sinks ?? {}, r.sinks, t));
 }
 
