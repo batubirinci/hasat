@@ -173,19 +173,21 @@ At run time, the first candidate whose `byteSize` (±25%) and, for buttons, `tex
 ## 5. WS protocol (daemon ⇄ extension)
 
 ```
-ext→d  hello { token, extVersion, instance: "chrome"|"headless" }
-d→ext  welcome { instanceId }                     | close 4401 on bad token/origin
-d→ext  run { runId, recipe }        ext→d  progress { runId, done, total?, message }
+d→ext  challenge { nonce }                        (upgrade refused unless Origin = chrome-extension://<SCRAPER61_ID>)
+ext→d  hello { mac = HMAC(token, "ext|"+nonce), instance: "chrome"|"headless", version }
+d→ext  welcome { instanceId, mac = HMAC(token, "daemon|"+nonce) }
+                                    | close 4401 on a wrong/malformed mac, 4408 when no hello arrives within 5 s
+d→ext  run { runId, job }           ext→d  progress { runId, done, total?, message }
                                     ext→d  rows { runId, startIdx, rows[] }       (≤50 per batch)
-                                    ext→d  done { runId, status: "completed"|"partial"|"failed", error? }
+                                    ext→d  done { runId, status: "completed"|"failed"|"cancelled", error? }
 d→ext  cancel { runId }
-d→ext  detect { reqId, url }        ext→d  detected { reqId, candidates[] }       (detect_lists)
-d→ext  capture { reqId, url, actions? }  ext→d captured { reqId, endpoints[] }    (capture_api)
-d→ext  cookies { reqId, domain }    ext→d  cookies_result { reqId, granted, cookies? }
-both   ping / pong every 20s
+d→ext  detect { reqId, url }        ext→d  reply { reqId, ok, result?, error? }   (detect_lists; generic request/response)
+d→ext  capture { reqId, url, actions? }  ext→d reply { … endpoints[] }           (capture_api, later phase)
+d→ext  cookies { reqId, domain }    ext→d  reply { … granted, cookies? }          (later phase)
+ext→d  ping / d→ext pong every 20s
 ```
 
-Every `rows` batch is committed to SQLite before it is acknowledged.
+The token never crosses the wire: both sides prove it with an HMAC over the daemon's nonce, and the extension acts on nothing until the welcome mac checks out. A close with 4401 makes the extension stop retrying until a new token is saved; any other close (4408 included) is retried with backoff. Only the connection that owns a run may report on it. There are no row acks: the daemon commits each `rows` batch to SQLite synchronously when it arrives, so everything received before a disconnect is kept. A malformed frame is logged and dropped, never fatal.
 
 ## 6. MCP tools
 
@@ -195,17 +197,23 @@ Every `rows` batch is committed to SQLite before it is acknowledged.
 | `scrape` | `url \| urls \| recipe`, `mode`, `fields?`, `pagination?`, `max_items?`, `browser?`, `concurrency?`, `proxy?`, `unblocker?`, `cleaning?` | `run_id`, `status`, `row_count`, first 20 rows |
 | `capture_api` | `url`, `actions?` (scroll, click selector, wait) | endpoints: url pattern, method, count, sample item shape, suggested `itemsPath` |
 | `discover_urls` | `url`, `source: sitemap\|crawl`, `depth?`, `pattern?` | URL tree / list |
-| `get_run` | `run_id`, `offset`, `limit` (≤ 500) | rows page + status |
+| `get_run` | `run_id`, `offset`, `limit` (≤ 500) | rows page + status; a page stops at ~1 MB (`truncated: true`, `next_offset` continues) |
+| `list_runs` | — | latest 20 runs: `run_id`, status, row_count, started_at, mode, url — recovers a lost run_id |
+| `cancel_run` | `run_id` | run view; the browser stops the run, which ends `cancelled` with its rows kept |
 | `diff_runs` | `run_a`, `run_b` (or `recipe_id` = last two runs) | added / removed / changed |
-| `export_run` | `run_id`, `sink` | file path or sink result |
+| `export_run` | `run_id`, `sink` | file path or sink result. File sinks write only into `~/.scraper61/exports/`: `path` is a plain file name ending in the format's extension (no folders, no `..`), never overwrites (`O_EXCL`, so symlinks are refused too) |
 | `save_recipe` / `list_recipes` / `run_recipe` / `delete_recipe` | recipe / id | recipe / run summary |
 | `import_recipe` | `json` (scraper61 or legacy) | normalised recipe + warnings |
 
-Errors are returned as MCP tool errors with an actionable hint, for example: 0 rows → "run detect_lists"; no chrome instance and `requiresSession` → "open Chrome with scraper61".
+Errors are returned as MCP tool errors with an actionable hint, for example: no chrome instance and `requiresSession` → "open Chrome with scraper61". A list run that finishes with 0 rows carries `hint: "No rows — call detect_lists to see the lists on this page and pass item"` in its run view.
+
+`scrape` returns the `run_id` quickly: it waits up to `wait_seconds` (default 25, max 240 — under Node fetch's 300 s header timeout), then the run continues and the agent polls `get_run`.
 
 ## 7. Error handling
 
 - Run states: `running → completed | partial | failed | cancelled`. A disconnect, timeout or crash mid-run gives `partial`, and the committed rows are kept.
+- A daemon that restarts marks runs left `running` as `partial`/`failed` — only after it has bound its port, so a second daemon that fails to start never touches the live one's runs.
+- There is no daemon-side run timeout yet: a run ends when the extension reports `done`, disconnects, or `cancel_run` is called.
 - Per-URL failures (details/contacts/text) are recorded in `rows` with an `_error` field. They do not fail the run unless every URL fails.
 - A selector fallback chain that is exhausted on a page is logged once per page. Pagination then stops with reason `next_not_found`.
 - A sink failure leaves the run status unchanged, adds `sink_errors[]`, and can be retried with `export_run`.
@@ -213,7 +221,8 @@ Errors are returned as MCP tool errors with an actionable hint, for example: 0 r
 
 ## 8. Security & privacy
 
-- The daemon binds to 127.0.0.1 only. WS requires a pairing token and the extension Origin. HTTP requires the same token as a bearer token; `scraper61 mcp` reads it from `~/.scraper61/token`, which has mode 0600.
+- The daemon binds to 127.0.0.1 only. WS requires the extension Origin and the mutual HMAC challenge handshake (§5). HTTP requires the same token as a bearer token (constant-time compare); `scraper61 mcp` reads it from `~/.scraper61/token`, which has mode 0600 (created with `O_EXCL`, re-chmodded on every start). Requests whose `Host` is not `127.0.0.1:<port>`/`localhost:<port>` get 403 (DNS rebinding); unauthenticated `/health` returns only `{ ok: true }`.
+- Headless Chromium runs with its sandbox on. Job URLs must be http(s).
 - There is no telemetry and no remote config. The extension's only network calls are target pages, the user-configured solver provider, and user-configured sinks (via the daemon).
 - Cookies leave the browser only after a per-domain confirmation in the extension.
 - Solver keys, proxy credentials and DB URLs stay local: in `chrome.storage.local`, or for the daemon in `~/.scraper61/config.json` (0600).

@@ -1,6 +1,6 @@
 # scraper61
 
-Open-source, local-first web scraper. Today it is a Chrome extension. An MCP server, a daemon and an agent skill are planned for later phases (see [the design spec](docs/superpowers/specs/2026-10-19-scraper61-design.md)).
+Open-source, local-first web scraper: a Chrome extension, plus a local daemon with an MCP server so AI agents can drive it. An agent skill comes in a later phase (see [the design spec](docs/superpowers/specs/2026-10-19-scraper61-design.md)).
 
 No account, no limits, no telemetry. Every run is stored in your browser's IndexedDB.
 
@@ -24,6 +24,23 @@ Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `e
 
   It runs in parallel background tabs, and a URL that fails becomes a row with `_error` instead of stopping the run.
 - **Data:** sort, search, rename or delete columns. Export to CSV (UTF-8 with BOM and a formula-injection guard), Excel, JSON or the clipboard.
+
+## Use from AI agents (MCP)
+
+```bash
+npm run build
+npx playwright install chromium        # once, for headless mode
+claude mcp add scraper61 -- node /absolute/path/to/scraper61/daemon/dist/cli.mjs mcp
+```
+
+Tools: `detect_lists`, `scrape` (list + pagination or detail pages), `get_run`, `list_runs`, `cancel_run`, `export_run`. The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
+
+- **headless:** works out of the box (Chromium with the extension, launched by the daemon).
+- **your Chrome** (logged-in sites): side panel → DAEMON → paste the token from `node daemon/dist/cli.mjs token`. Then `browser: "chrome"` (or `"auto"`, which prefers it).
+- `scrape` returns within `wait_seconds` (default 25, max 240) with a `run_id`; longer runs keep going — poll `get_run`, or find the id again with `list_runs`.
+- `export_run` writes only to `~/.scraper61/exports/`. Its `path` is a file name (for example `laptops.csv`, ending in the format's extension); an existing file is never overwritten.
+
+`node daemon/dist/cli.mjs stop` stops the daemon. Data lives in `~/.scraper61` (SQLite + exports).
 
 ## Parity with Ultimate Web Scraper (webscraper.io test sites)
 
