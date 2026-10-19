@@ -1,0 +1,9 @@
+{
+  "kind": "scraper61/recipe",
+  "schemaVersion": 1,
+  "name": "Product pages — details chain (run with urls from a list run)",
+  "mode": "details",
+  "details": { "steps": [{ "kind": "action", "action": "json_ld" }, { "kind": "action", "action": "page_metadata" }] },
+  "options": { "concurrency": 3 },
+  "key": "_url"
+}

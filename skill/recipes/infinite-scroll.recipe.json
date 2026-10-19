@@ -1,0 +1,9 @@
+{
+  "kind": "scraper61/recipe",
+  "schemaVersion": 1,
+  "name": "Laptops — infinite scroll",
+  "mode": "list",
+  "start": { "urls": ["https://webscraper.io/test-sites/e-commerce/scroll/computers/laptops"] },
+  "pagination": { "method": "scroll" },
+  "key": "title_url"
+}

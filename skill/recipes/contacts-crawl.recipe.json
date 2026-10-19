@@ -1,0 +1,10 @@
+{
+  "kind": "scraper61/recipe",
+  "schemaVersion": 1,
+  "name": "Contacts crawl (replace the site URLs)",
+  "mode": "contacts",
+  "start": { "urls": ["https://example.com/"] },
+  "contacts": { "maxDepth": 1, "maxLinksPerPage": 10, "stayOnDomain": true },
+  "key": "_url",
+  "sinks": [{ "type": "csv" }]
+}

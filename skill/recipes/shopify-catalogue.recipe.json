@@ -1,0 +1,10 @@
+{
+  "kind": "scraper61/recipe",
+  "schemaVersion": 1,
+  "name": "Shopify catalogue (replace the store URL)",
+  "mode": "shopify",
+  "start": { "urls": ["https://shop.example.com/"] },
+  "shopify": { "detailPass": false, "inStockOnly": false },
+  "key": "Handle",
+  "sinks": [{ "type": "csv" }]
+}

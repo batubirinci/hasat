@@ -1,0 +1,11 @@
+{
+  "kind": "scraper61/recipe",
+  "schemaVersion": 1,
+  "name": "Laptops — paginated list",
+  "mode": "list",
+  "start": { "urls": ["https://webscraper.io/test-sites/e-commerce/static/computers/laptops"] },
+  "pagination": { "method": "auto" },
+  "key": "title_url",
+  "sinks": [{ "type": "csv" }],
+  "schedule": { "cron": "0 8 * * *", "enabled": false }
+}
