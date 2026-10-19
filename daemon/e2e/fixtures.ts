@@ -100,6 +100,22 @@ function route(path: string, query: URLSearchParams): string | null {
         `<div class="t39EBf" aria-label="Monday, 8 AM to 6 PM"></div>`,
     );
   }
+  // unblocker: a cookie banner and an age gate over an article; a captcha page; the page's own handlers write #state
+  if (path === "/blocked/overlays")
+    return page(
+      "Overlays",
+      `<article><h1>Behind the overlays</h1><p>${"Some real content of the page. ".repeat(20)}</p><p id="state">state:</p></article>` +
+        `<div id="onetrust-banner-sdk" style="position:fixed;bottom:0;left:0;right:0;height:80px;background:#fff">We use cookies. <button id="accept">Accept all</button><button id="reject">Reject all</button></div>` +
+        `<div role="dialog" style="position:fixed;top:20%;left:20%;width:300px;height:150px;background:#eee">Are you over 18? <button id="adult">Yes, I am 18+</button><a href="/">No</a></div>` +
+        `<script>const st=document.getElementById("state");const on=(id,t,box)=>document.getElementById(id).addEventListener("click",()=>{st.textContent+=" "+t;document.querySelector(box).remove()});` +
+        `on("accept","consent:accepted","#onetrust-banner-sdk");on("reject","consent:rejected","#onetrust-banner-sdk");on("adult","age:confirmed","[role=dialog]")</script>`,
+    );
+  if (path === "/blocked/captcha")
+    return page(
+      "Checking your browser",
+      `<h1>One more step</h1><div class="g-recaptcha" data-sitekey="e2e-sitekey" data-callback="onSolved" style="width:300px;height:80px"></div><textarea id="g-recaptcha-response" style="display:none"></textarea><p id="state">waiting</p>`,
+      `<script>function onSolved(t){document.getElementById("state").textContent="solved:"+t;document.querySelector(".g-recaptcha").remove()}</script>`,
+    );
   const m = /^\/product\/(\d+)$/.exec(path);
   if (m) {
     const ld = {
@@ -168,9 +184,22 @@ export type Hook = { headers: IncomingHttpHeaders; body: string };
 export async function fixtureServer() {
   const hooks: Hook[] = [];
   const hits: string[] = []; // every path requested
+  const solverTasks: Record<string, unknown>[] = []; // createTask bodies the fake captcha solver received
   const server = createServer((req, res) => {
     const u = new URL(req.url ?? "/", "http://x");
     hits.push(u.pathname);
+    if (req.method === "POST" && u.pathname.startsWith("/solver/")) {
+      // a fake 2Captcha-style provider: createTask, then getTaskResult is ready at once
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        if (u.pathname === "/solver/createTask") solverTasks.push(body);
+        const answer = u.pathname === "/solver/createTask" ? { errorId: 0, taskId: 7 } : { errorId: 0, status: "ready", solution: { gRecaptchaResponse: "E2E-TOKEN" } };
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer));
+      });
+      return;
+    }
     if (req.method === "POST" && u.pathname === "/hook") {
       const chunks: Buffer[] = [];
       req.on("data", (c: Buffer) => chunks.push(c));
@@ -197,6 +226,7 @@ export async function fixtureServer() {
     base: `http://127.0.0.1:${port}`,
     hooks,
     hits,
+    solverTasks,
     setVersion: (v: number) => void (state.v = v),
     close: () => new Promise<void>((r) => server.close(() => r())),
   };

@@ -11,7 +11,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { EXTENSION_ID } from "@scraper61/shared";
 import { fixtureServer } from "./fixtures";
 
 const CLI = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
@@ -403,5 +405,46 @@ describe("shopify and maps over MCP (headless)", () => {
     const r = await call("scrape", { mode: "maps", url: `${base}/maps/search/cafes`, browser: "headless", wait_seconds: 120 });
     expect(r).toMatchObject({ status: "completed", row_count: 5 });
     expect(r.rows[0]).toMatchObject({ name: "Cafe 1", rating: "4.1", review_count: "110", category: "Coffee shop", address: "Street 1, Berlin", latitude: "52.51", longitude: "13.41", phone: "+493012341", website: "https://cafe1.test/" });
+  });
+});
+
+describe("unblocker over MCP (headless)", () => {
+  it("unblocker: rejects the cookie banner and confirms the age gate before extracting", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/blocked/overlays`], unblocker: { minDelayBetweenAttempts: 300 }, browser: "headless" });
+    expect(r.rows[0].text).toContain("state: consent:rejected age:confirmed");
+  });
+
+  it("unblocker: a captcha page without the solver is blocked:recaptcha_v2", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/blocked/captcha`], browser: "headless" });
+    expect(r.rows[0]).toEqual({ _url: `${base}/blocked/captcha`, _error: "blocked:recaptcha_v2" });
+  });
+});
+
+describe("captcha solver in the user's Chrome (a fake provider)", () => {
+  it("solves through the configured provider and injects the token into the page", async () => {
+    // a second Chromium with the extension, paired as the user's "chrome" instance, solver configured in its storage
+    const ext = fileURLToPath(new URL("../../extension/dist", import.meta.url));
+    const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), "s61-chrome-")), {
+      channel: "chromium",
+      headless: true,
+      args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
+    });
+    try {
+      const token = readFileSync(join(home, "token"), "utf8").trim();
+      const pagePair = await ctx.newPage();
+      await pagePair.goto(`chrome-extension://${EXTENSION_ID}/pair.html#token=${token}&port=${port}`);
+      await pagePair.evaluate(
+        (solver) => (globalThis as unknown as { chrome: { storage: { local: { set(v: object): Promise<void> } } } }).chrome.storage.local.set({ solver }),
+        { enabled: true, provider: "2captcha", key: "e2e-key", endpoint: `${base}/solver` },
+      );
+      const connected = async () => ((await (await fetch(`http://127.0.0.1:${port}/health`, { headers: { authorization: `Bearer ${token}` } })).json()) as { instances: { kind: string }[] }).instances.some((i) => i.kind === "chrome");
+      for (let i = 0; i < 50 && !(await connected()); i++) await new Promise((r) => setTimeout(r, 200));
+      const r = await call("scrape", { mode: "text", urls: [`${base}/blocked/captcha`], browser: "chrome", wait_seconds: 120 });
+      expect(r.rows[0]._error).toBeUndefined();
+      expect(r.rows[0].text).toContain("solved:E2E-TOKEN");
+      expect(fx!.solverTasks).toEqual([{ clientKey: "e2e-key", task: { type: "RecaptchaV2TaskProxyless", websiteURL: `${base}/blocked/captcha`, websiteKey: "e2e-sitekey" } }]);
+    } finally {
+      await ctx.close();
+    }
   });
 });
