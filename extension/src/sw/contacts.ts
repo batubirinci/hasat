@@ -33,7 +33,7 @@ export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>,
         const visit = async (url: string): Promise<string[]> => {
           const tabId = await tabs.load(w, url);
           await inject(tabId);
-          await clearBlockers(tabId, policy);
+          await clearBlockers(tabId, policy, signal);
           const { emails, social, links } = await send<PageContacts>(tabId, { cmd: "contacts", options: c });
           pages.push({ emails, social });
           return links;

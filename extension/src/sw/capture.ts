@@ -103,7 +103,7 @@ export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emi
     await sleep(job.pagination.delays?.pageLoadMs ?? DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
     const pagination = await pagingFor(tabId, job.pagination);
     const read = async () => {
-      await clearBlockers(tabId, policy);
+      await clearBlockers(tabId, policy, signal);
       return apiRows(take(), job.api);
     };
     await paginate(tabId, pagination, job.options, read, emit, signal);

@@ -7,7 +7,7 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
 export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Promise<void> {
   const policy = await unblockerPolicy(job.unblocker);
   const read = async () => {
-    await clearBlockers(job.tabId, policy); // before every page: a banner may come with the next one
+    await clearBlockers(job.tabId, policy, signal); // before every page: a banner may come with the next one
     return (await send<{ rows: Row[] }>(job.tabId, { cmd: "extractList", list: job.list })).rows;
   };
   return paginate(job.tabId, job.pagination, job.options, read, emit, signal);

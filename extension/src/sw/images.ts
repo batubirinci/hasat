@@ -27,7 +27,7 @@ export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emi
         try {
           const tabId = await tabs.load(w, url);
           await inject(tabId);
-          await clearBlockers(tabId, policy);
+          await clearBlockers(tabId, policy, signal);
           const { images } = await send<{ images: FoundImage[] }>(tabId, { cmd: "images" });
           rows = images.filter((i) => !seen.has(i.url) && seen.add(i.url)).map((i) => imageRow(i, url, reps));
         } catch (e) {

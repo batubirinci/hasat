@@ -41,7 +41,7 @@ export async function runMaps(job: Extract<RemoteJob, { mode: "maps" }>, emit: E
         }
       };
       await inject(t);
-      await clearBlockers(t, await unblockerPolicy(job.unblocker));
+      await clearBlockers(t, await unblockerPolicy(job.unblocker), signal);
       for (let idle = 0, scrolls = 0; idle < 3 && scrolls < MAX_SCROLLS && places.size < max && !signal.aborted; scrolls++) {
         const before = places.size;
         const r = await send<{ links: string[]; end: boolean; feed: boolean }>(t, { cmd: "mapsFeed" });

@@ -20,7 +20,7 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
           assertHttp(url); // whoever built the list, never chrome:, file:, javascript:… in the user's Chrome
           const tabId = await tabs.load(w, url);
           await inject(tabId);
-          await clearBlockers(tabId, policy);
+          await clearBlockers(tabId, policy, signal);
           row = { _url: url, ...(await send<{ row: Row }>(tabId, { cmd: "extractPage", steps: job.steps })).row };
         } catch (e) {
           await tabs.reset(w); // whatever the error was, a closed tab must be recreated for the next URL in this lane

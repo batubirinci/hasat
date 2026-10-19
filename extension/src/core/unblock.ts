@@ -1,12 +1,12 @@
 import type { BlockerCategory, UnblockerPolicy } from "@scraper61/shared";
 import { isVisible } from "./autodetect";
-import { norm } from "./dom";
+import { DESTRUCTIVE, norm } from "./dom";
 import { sleep } from "./pool";
 import { visibleText } from "./structured";
 
 export type CaptchaCategory = Extract<BlockerCategory, "cloudflare_turnstile" | "recaptcha_v2" | "hcaptcha" | "recaptcha_v3" | "datadome" | "custom_captcha">;
 /** A captcha that guards the page; the service worker decides (wait, solve or fail). */
-export type Captcha = { category: CaptchaCategory; sitekey?: string; invisible?: boolean };
+export type Captcha = { category: CaptchaCategory; sitekey?: string };
 type Overlay = { category: Exclude<BlockerCategory, CaptchaCategory>; el: Element };
 
 const CAPTCHAS: [CaptchaCategory, string][] = [
@@ -14,9 +14,11 @@ const CAPTCHAS: [CaptchaCategory, string][] = [
   ["cloudflare_turnstile", '.cf-turnstile, iframe[src*="challenges.cloudflare.com"], #challenge-form, #challenge-running, #cf-challenge-running'],
   ["hcaptcha", '.h-captcha, iframe[src*="hcaptcha.com"]'],
   ["recaptcha_v2", '.g-recaptcha, iframe[src*="recaptcha/api2/anchor"], iframe[src*="recaptcha/enterprise/anchor"]'],
-  ["recaptcha_v3", 'script[src*="recaptcha/api.js?render="], script[src*="recaptcha/enterprise.js?render="]'],
 ];
-const CUSTOM = /verify (?:that )?you are (?:a )?human|are you a robot|unusual traffic|security check|enter the characters|captcha/i;
+// reCAPTCHA v3 and invisible v2 / hCaptcha only score or challenge on the site's own submit: never a blocker, never solved
+const INVISIBLE = '.grecaptcha-badge, [data-size="invisible"]';
+const CUSTOM = /verify (?:that )?you are (?:a )?human|are you a robot|unusual traffic|security check|enter the characters/i;
+const CUSTOM_EL = 'img[src*="captcha" i], img[alt*="captcha" i], input[name*="captcha" i]'; // not the word: "protected by reCAPTCHA" footers
 const OVERLAYS =
   '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], #onetrust-banner-sdk, #CybotCookiebotDialog, #cookie-law-info-bar, .cc-window, #usercentrics-root, #didomi-host, .fc-consent-root, #qc-cmp2-container';
 const TEXT: [Overlay["category"], RegExp][] = [
@@ -26,8 +28,10 @@ const TEXT: [Overlay["category"], RegExp][] = [
   ["newsletter_popup", /newsletter|subscribe|sign up for|join our (?:mailing )?list|off your first/i],
 ];
 const CONTROLS = 'button, a, [role="button"], input[type="button"], input[type="submit"]';
-const REJECT = /reject|decline|refuse|deny|necessary|essential|only required|ablehnen|notwendig|refuser|rechazar|reddet/i;
-const CONFIRM = /\b(?:i am|i'm) (?:over|at least|\d\d)|^yes\b|^enter\b|confirm|^continue\b|^evet/i;
+const REJECT = /^(?:reject|decline|refuse|deny|disagree|ablehnen|refuser|rechazar|reddet)|\bonly (?:the )?(?:strictly )?(?:necessary|essential|required)|(?:necessary|essential|required) (?:cookies )?only|without (?:accepting|agreeing)/i;
+const REJECT_LOOSE = /reject|decline|refuse|deny|disagree|necessary|essential|only required|ablehnen|notwendig|refuser|rechazar|reddet/i; // when no anchored phrase
+const CONFIRM = /^(?:yes|enter|confirm|continue|ok|evet)\b|^(?:i am|i'm) (?:over|at least|\d\d)/i;
+const UNSAFE = /\b(?:buy|pay|order|purchase|check ?out|subscribe|abonn)/i; // with DESTRUCTIVE: never clicked, whatever the overlay says
 const CLOSE = /^(?:×|✕|✖|x|close|dismiss|no,? thanks|not now|maybe later|kapat)$/i;
 
 const pageText = (doc: Document) => (doc.body ? visibleText(doc.body).replace(/\s+/g, " ") : ""); // scripts excluded
@@ -53,18 +57,17 @@ function param(src: string, ...names: string[]): string | undefined {
 }
 
 /** The first captcha that guards the page (reCAPTCHA / hCaptcha / Turnstile with its sitekey when found). */
-export function detectCaptcha(doc: Document): Captcha | null {
+export function detectCaptcha(doc: Document, visible = isVisible): Captcha | null {
   if (/^just a moment/i.test(doc.title)) return { category: "cloudflare_turnstile", sitekey: doc.querySelector(".cf-turnstile")?.getAttribute("data-sitekey") ?? undefined };
   for (const [category, sel] of CAPTCHAS) {
-    const el = [...doc.querySelectorAll(sel)].find((e) => guards(doc, e));
+    const el = [...doc.querySelectorAll(sel)].find((e) => !e.closest(INVISIBLE) && param(e.getAttribute("src") ?? "", "size") !== "invisible" && visible(e) && guards(doc, e));
     if (!el) continue;
     const src = el.getAttribute("src") ?? "";
     const sitekey = el.getAttribute("data-sitekey") ?? doc.querySelector(`[data-sitekey]`)?.getAttribute("data-sitekey") ?? param(src, "k", "sitekey") ?? /\/(0x4[\w-]{10,})\//.exec(src)?.[1];
-    const invisible = el.getAttribute("data-size") === "invisible" || param(src, "size") === "invisible";
-    return { category, ...(sitekey ? { sitekey } : {}), ...(invisible ? { invisible } : {}) };
+    return { category, ...(sitekey ? { sitekey } : {}) };
   }
   const text = pageText(doc);
-  return text.length < 1500 && CUSTOM.test(text) ? { category: "custom_captcha" } : null;
+  return text.length < 1500 && (CUSTOM.test(text) || [...doc.querySelectorAll(CUSTOM_EL)].some(visible)) ? { category: "custom_captcha" } : null;
 }
 
 /** The first visible overlay not handled yet: dialogs, known consent tools and fixed boxes that read like a banner. */
@@ -81,7 +84,11 @@ export function detectOverlay(doc: Document, skip: Set<Element> = new Set(), vis
 }
 
 const controlText = (c: Element) => norm(c.textContent) || c.getAttribute("aria-label") || (c as HTMLInputElement).value || c.getAttribute("title") || "";
-const control = (el: Element, re: RegExp) => [...el.querySelectorAll(CONTROLS)].find((c) => re.test(controlText(c)) || (re === CLOSE && /close|dismiss/i.test(c.getAttribute("aria-label") ?? ""))) as HTMLElement | undefined;
+// a link that leaves the page, a hidden control or one that buys / deletes is never a candidate
+const safe = (c: Element, visible: (el: Element) => boolean) =>
+  visible(c) && !(c.matches("a[href]") && !/^\s*(?:#|javascript:)/i.test(c.getAttribute("href")!)) && !UNSAFE.test(controlText(c)) && !DESTRUCTIVE.test(controlText(c));
+const control = (el: Element, re: RegExp, visible: (el: Element) => boolean) =>
+  [...el.querySelectorAll(CONTROLS)].find((c) => safe(c, visible) && (re.test(controlText(c)) || (re === CLOSE && /close|dismiss/i.test(c.getAttribute("aria-label") ?? "")))) as HTMLElement | undefined;
 
 /** Removes the overlay itself and the scroll lock it put on the page. */
 function hide(el: Element) {
@@ -92,14 +99,15 @@ function hide(el: Element) {
 
 /**
  * The unblocker's page side (spec §3.2.2), before extraction: up to maxBlockersToProcess overlays are dismissed per
- * policy — handle: consent → its reject / necessary-only control, age gate → its confirm control, else a close control,
- * else the overlay is removed; warn: a close control only; error: blocked. A captcha that guards the page is returned
+ * policy — handle: consent → its reject / necessary-only control, age gate → its confirm control, else a close control
+ * (never on a consent banner: some count closing as consent), else the overlay is removed; warn: a close control only;
+ * error: blocked. Links that leave the page and controls that buy, order or delete are never clicked. A captcha that guards the page is returned
  * for the service worker to decide. visible is injectable because jsdom has no layout.
  */
 export async function unblockPage(doc: Document, p: UnblockerPolicy, visible = isVisible): Promise<{ blocked?: BlockerCategory; captcha?: Captcha }> {
   const seen = new Set<Element>();
   for (let n = 0; n < p.maxBlockersToProcess; n++) {
-    const captcha = detectCaptcha(doc);
+    const captcha = detectCaptcha(doc, visible);
     if (captcha) return { captcha };
     const o = detectOverlay(doc, seen, visible);
     if (!o) return {};
@@ -107,15 +115,15 @@ export async function unblockPage(doc: Document, p: UnblockerPolicy, visible = i
     const act = p[o.category];
     if (act === "error") return { blocked: o.category };
     const btn =
-      (act === "handle" && o.category === "consent_banner" && control(o.el, REJECT)) ||
-      (act === "handle" && o.category === "age_verification" && control(o.el, CONFIRM)) ||
-      control(o.el, CLOSE);
+      (act === "handle" && o.category === "consent_banner" && (control(o.el, REJECT, visible) || control(o.el, REJECT_LOOSE, visible))) ||
+      (act === "handle" && o.category === "age_verification" && control(o.el, CONFIRM, visible)) ||
+      (o.category !== "consent_banner" && control(o.el, CLOSE, visible));
     if (btn) {
       btn.click();
       await sleep(p.minDelayBetweenAttempts);
     }
     if (act === "handle" && o.el.isConnected && visible(o.el)) hide(o.el);
   }
-  const captcha = detectCaptcha(doc);
+  const captcha = detectCaptcha(doc, visible);
   return captcha ? { captcha } : {};
 }

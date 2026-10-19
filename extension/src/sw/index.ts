@@ -8,6 +8,10 @@ import { runJob } from "./job";
 import { closeOrphanTabs } from "./tabs";
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+// the daemon token and the solver key stay out of content scripts' reach (none of them reads chrome.storage)
+void Promise.resolve()
+  .then(() => chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" }))
+  .catch(() => {});
 
 // Daemon bridge: connect now, retry on an alarm (timers die with the worker), reconnect when the token changes.
 // The 30-s alarm (Chrome 120+) also wakes the worker, so it exists only while paired.

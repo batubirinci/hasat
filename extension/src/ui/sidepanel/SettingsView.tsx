@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { BLOCKER_CATEGORIES, DEFAULT_UNBLOCKER, type BlockerAction, type UnblockerPolicy } from "@scraper61/shared";
-import type { SolverConfig } from "../../sw/solver";
+import { MAX_SOLVES, okEndpoint, type SolverConfig } from "../../sw/solver";
 
 const LABEL: Record<string, string> = {
   consent_banner: "Cookie / consent banner",
@@ -30,7 +30,7 @@ export function SettingsView() {
   }, []);
   async function save() {
     if (solver.enabled && !solver.key.trim()) return setMsg("Enter your solver API key, or turn the solver off.");
-    if (solver.endpoint && !/^https?:\/\//.test(solver.endpoint)) return setMsg("The API URL must start with https://");
+    if (solver.endpoint && !okEndpoint(solver.endpoint)) return setMsg("The API URL must start with https://");
     await chrome.storage.local.set({ unblocker: policy, solver: { ...solver, key: solver.key.trim() } });
     setMsg("Saved.");
   }
@@ -50,18 +50,18 @@ export function SettingsView() {
       ))}
       <div>Captcha solver (optional, off by default)</div>
       <p className="muted">
-        Solves reCAPTCHA v2, hCaptcha and Turnstile with your own 2Captcha or CapSolver account. Every solved captcha is billed by the provider (roughly $1–3 per 1,000).
+        Solves reCAPTCHA v2, hCaptcha and Turnstile with your own 2Captcha or CapSolver account. Every solved captcha is billed by the provider (roughly $1–3 per 1,000); at most {MAX_SOLVES} are solved per run.
         The key stays in this browser and goes only to the provider — never to the daemon, recipes or logs.
       </p>
       <label className="row">
         <input type="checkbox" style={{ width: "auto" }} checked={solver.enabled} onChange={(e) => setSolver({ ...solver, enabled: e.target.checked })} /> Use the solver
       </label>
-      <select value={solver.provider} onChange={(e) => setSolver({ ...solver, provider: e.target.value as SolverConfig["provider"] })}>
+      <select value={solver.provider} onChange={(e) => setSolver({ ...solver, provider: e.target.value as SolverConfig["provider"], endpoint: undefined })}>
         <option value="2captcha">2Captcha</option>
         <option value="capsolver">CapSolver</option>
       </select>
       <input type="password" placeholder="API key" value={solver.key} onChange={(e) => setSolver({ ...solver, key: e.target.value })} />
-      <input placeholder="API URL (optional: a compatible service)" value={solver.endpoint ?? ""} onChange={(e) => setSolver({ ...solver, endpoint: e.target.value.trim() || undefined })} />
+      <input placeholder="Advanced: API URL of a compatible service (https://)" value={solver.endpoint ?? ""} onChange={(e) => setSolver({ ...solver, endpoint: e.target.value.trim() || undefined })} />
       <button className="primary" onClick={() => void save()}>
         Save
       </button>
