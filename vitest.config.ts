@@ -5,6 +5,6 @@ export default defineConfig({
     environment: "jsdom",
     environmentOptions: { jsdom: { url: "https://shop.test/laptops" } },
     environmentMatchGlobs: [["daemon/**", "node"]],
-    include: ["extension/test/**/*.test.ts", "daemon/test/**/*.test.ts"],
+    include: ["extension/test/**/*.test.{ts,tsx}", "daemon/test/**/*.test.ts"],
   },
 });
