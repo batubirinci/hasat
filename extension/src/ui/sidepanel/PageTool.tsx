@@ -1,17 +1,38 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DEFAULT_OPTIONS, type DetailsStep, type Field } from "@hasat/shared";
 import { unique } from "../../core/fields";
 import { getRows, listTables, type TableMeta } from "../../db";
-import type { DetailsJob } from "../../jobs";
 import type { PickedField } from "../../messages";
 import { FieldChips } from "../edit";
+import { t } from "../i18n";
+import { Button, Card, Field as FieldRow, Select, Toggle } from "../kit";
+import { Stepper, useStepper } from "../kit/Stepper";
 import { activeTab, cancelPick, errMsg, pick } from "../shared";
-import { SaveRecipe, type RecipeDraft } from "./SaveRecipe";
+import { RunStep, type ToolProps } from "./RunStep";
+import type { RecipeDraft } from "./SaveRecipe";
 
 const URL_RE = /https?:\/\/[^\s"'<>,]+/g;
 export const parseUrls = (s: string) => [...new Set((s.match(URL_RE) ?? []).map((u) => u.replace(/[).,;:'"]+$/, "")))];
 
-export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
+/** The URL list of a tool's Seç step: one per line, or from a CSV / text file. */
+export function UrlsCard({ text, setText, count, children }: { text: string; setText: (s: string) => void; count: number; children?: ReactNode }) {
+  return (
+    <Card title={t("urls.title")} actions={<span className="muted">{t("urls.count", { count })}</span>}>
+      <textarea className="input mono" rows={5} aria-label={t("urls.title")} placeholder={t("urls.placeholder")} value={text} onChange={(e) => setText(e.target.value)} />
+      <div className="actions">
+        <label className="btn btn-secondary">
+          <input type="file" accept=".csv,.txt" hidden onChange={(e) => e.target.files?.[0] && void e.target.files[0].text().then((s) => setText(parseUrls(s).join("\n")))} />
+          {t("urls.file")}
+        </label>
+      </div>
+      {children}
+    </Card>
+  );
+}
+
+export function PageTool({ run, onRun, onStop, onHome }: ToolProps) {
+  const running = !!run?.running;
+  const [step, setStep, back] = useStepper(onHome, running);
   const [text, setText] = useState("");
   const [tables, setTables] = useState<TableMeta[]>([]);
   const [source, setSource] = useState<{ id: number; columns: string[] } | null>(null);
@@ -31,7 +52,7 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
 
   useEffect(() => {
     listTables()
-      .then((t) => setTables(t.filter((x) => x.rowCount > 0).sort((a, b) => b.createdAt - a.createdAt)))
+      .then((all) => setTables(all.filter((x) => x.rowCount > 0).sort((a, b) => b.createdAt - a.createdAt)))
       .catch(() => {});
   }, []);
 
@@ -62,10 +83,10 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
   async function selectField() {
     setErr("");
     try {
-      const t = await activeTab();
-      setPending(t.id);
-      setHint("Click a field on this page (one of the pages you will extract). Esc cancels.");
-      const p = await pick<PickedField>(t.id, "field");
+      const at = await activeTab();
+      setPending(at.id);
+      setHint(t("pages.pickHint"));
+      const p = await pick<PickedField>(at.id, "field");
       setFields((cur) => {
         const used = new Set(cur.map((f) => f.name));
         return [...cur, ...p.fields.map((f) => ({ ...f, name: unique(f.name, used) }))];
@@ -86,88 +107,92 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
   const ready = urls.length > 0 && steps.length > 0;
 
   function start() {
-    let host = "";
-    try {
-      host = new URL(urls[0]).hostname;
-    } catch {
-      // unparsable first URL: fall back to a generic title
-    }
-    onRun({
-      kind: "details",
-      title: host ? `Pages · ${host}` : "Pages",
-      url: urls[0],
-      urls,
-      steps,
-      options: { ...DEFAULT_OPTIONS, concurrency, delayMs },
-      clean,
-    });
+    const host = URL.canParse(urls[0]) ? new URL(urls[0]).hostname : "";
+    setStep(3);
+    onRun({ kind: "details", title: host ? `${t("tool.pages")} · ${host}` : t("tool.pages"), url: urls[0], urls, steps, options: { ...DEFAULT_OPTIONS, concurrency, delayMs }, clean });
   }
 
   const draft = (): RecipeDraft => ({ mode: "details", start: { urls }, details: { steps }, options: { ...DEFAULT_OPTIONS, concurrency, delayMs }, ...(clean ? {} : { cleaning: false as const }) });
+  const error = err && (
+    <p className="error" role="alert">
+      {err}
+    </p>
+  );
 
   return (
-    <div className="card">
-      <h3>Page extractor</h3>
-      <div>
-        1 · URLs <span className="muted">({urls.length})</span>
-      </div>
-      <textarea rows={5} placeholder="One URL per line" value={text} onChange={(e) => setText(e.target.value)} />
-      <div className="row">
-        <select value={source?.id ?? ""} onChange={(e) => e.target.value && void chooseTable(Number(e.target.value))}>
-          <option value="">From a previous extraction…</option>
-          {tables.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name} · {t.rowCount} rows
-            </option>
-          ))}
-        </select>
-        <label className="button-like">
-          <input type="file" accept=".csv,.txt" hidden onChange={(e) => e.target.files?.[0] && void e.target.files[0].text().then((s) => setText(parseUrls(s).join("\n")))} />
-          CSV…
-        </label>
-      </div>
-      {source && source.columns.length > 1 && (
-        <select key={source.id} defaultValue="" onChange={(e) => e.target.value && void useColumn(source.id, e.target.value)}>
-          <option value="">URL column…</option>
-          {source.columns.map((c) => (
-            <option key={c}>{c}</option>
-          ))}
-        </select>
+    <Stepper title={t("tool.pages")} step={step} running={running} onBack={back}>
+      {step === 1 && (
+        <>
+          <p className="muted">{t("pages.intro")}</p>
+          <UrlsCard text={text} setText={setText} count={urls.length}>
+            {tables.length > 0 && (
+              <FieldRow label={t("pages.fromRun")}>
+                <Select
+                  value={source ? String(source.id) : ""}
+                  options={[{ value: "", label: t("pages.chooseRun") }, ...tables.map((x) => ({ value: String(x.id), label: `${x.name} · ${t("home.rows", { count: x.rowCount })}` }))]}
+                  onChange={(v) => v && void chooseTable(Number(v))}
+                />
+              </FieldRow>
+            )}
+            {source && source.columns.length > 1 && (
+              <FieldRow label={t("pages.urlColumn")}>
+                <select key={source.id} className="input" defaultValue="" onChange={(e) => e.target.value && void useColumn(source.id, e.target.value)}>
+                  <option value="">{t("pages.chooseColumn")}</option>
+                  {source.columns.map((c) => (
+                    <option key={c}>{c}</option>
+                  ))}
+                </select>
+              </FieldRow>
+            )}
+            {source && source.columns.length === 0 && <p className="error">{t("pages.noUrlColumn")}</p>}
+          </UrlsCard>
+          {error}
+          <div className="actions">
+            <Button variant="primary" icon="next" disabled={!urls.length} onClick={() => setStep(2)}>
+              {t("common.next")}
+            </Button>
+          </div>
+        </>
       )}
-      {source && source.columns.length === 0 && <div className="error">That extraction has no URL column.</div>}
-      <div>2 · What to extract</div>
-      <label className="row">
-        <input type="checkbox" style={{ width: "auto" }} checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Automatic (schema.org / JSON-LD)
-      </label>
-      <label className="row">
-        <input type="checkbox" style={{ width: "auto" }} checked={meta} onChange={(e) => setMeta(e.target.checked)} /> Page metadata
-      </label>
-      <label className="row">
-        <input type="checkbox" style={{ width: "auto" }} checked={phone} onChange={(e) => setPhone(e.target.checked)} /> Phone numbers
-      </label>
-      <button disabled={pending !== null} onClick={selectField}>+ Select element on current page</button>
-      {fields.length > 0 && (
-        <FieldChips items={fields} onChange={setFields} />
+      {step === 2 && (
+        <>
+          <Card title={t("card.fields")}>
+            <Toggle label={t("pages.auto")} checked={auto} onChange={setAuto} />
+            <Toggle label={t("pages.meta")} checked={meta} onChange={setMeta} />
+            <Toggle label={t("pages.phone")} checked={phone} onChange={setPhone} />
+            <Button icon="pick" disabled={pending !== null} onClick={() => void selectField()}>
+              {t("pages.pick")}
+            </Button>
+            {hint && (
+              <p className="muted" role="status">
+                {hint}
+              </p>
+            )}
+            {pending !== null && (
+              <Button variant="ghost" onClick={() => void cancelPick(pending)}>
+                {t("common.cancelPick")}
+              </Button>
+            )}
+            {fields.length > 0 && <FieldChips items={fields} onChange={setFields} />}
+          </Card>
+          <Card title={t("card.options")}>
+            <FieldRow label={t("opt.parallel")}>
+              <input className="input" type="number" min={1} max={10} value={concurrency} onChange={(e) => setConcurrency(Math.min(10, Math.max(1, Number(e.target.value) || 1)))} />
+            </FieldRow>
+            <FieldRow label={t("opt.delay")}>
+              <input className="input" type="number" min={0} max={10000} step={100} value={delayMs} onChange={(e) => setDelayMs(Math.min(10000, Math.max(0, Number(e.target.value) || 0)))} />
+            </FieldRow>
+            <Toggle label={t("opt.clean")} checked={clean} onChange={setClean} />
+          </Card>
+          {error}
+          <div className="actions">
+            <Button variant="primary" icon="next" disabled={!ready || running} onClick={start}>
+              {t("run.startCount", { count: urls.length })}
+            </Button>
+          </div>
+        </>
       )}
-      <div>3 · Speed</div>
-      <label className="row">
-        <span style={{ whiteSpace: "nowrap" }}>Parallel tabs</span>
-        <input type="number" min={1} max={10} value={concurrency} onChange={(e) => setConcurrency(Math.min(10, Math.max(1, Number(e.target.value) || 1)))} />
-      </label>
-      <label className="row">
-        <span style={{ whiteSpace: "nowrap" }}>Delay (ms)</span>
-        <input type="number" min={0} max={10000} step={100} value={delayMs} onChange={(e) => setDelayMs(Math.min(10000, Math.max(0, Number(e.target.value) || 0)))} />
-      </label>
-      <label className="row">
-        <input type="checkbox" style={{ width: "auto" }} checked={clean} onChange={(e) => setClean(e.target.checked)} /> Clean data (drop empty and duplicate columns)
-      </label>
-      {hint && <div className="muted">{hint}</div>}
-      {pending !== null && <button onClick={() => void cancelPick(pending)}>Cancel selection</button>}
-      {err && <div className="error">{err}</div>}
-      <button className="primary" disabled={!ready} onClick={start}>
-        Start extraction · {urls.length} URLs
-      </button>
-      {ready && <SaveRecipe draft={draft} columns={["_url", ...fields.map((f) => f.name)]} defaultName="Pages" />}
-    </div>
+      {step === 3 && <RunStep run={run} onStop={onStop} recipe={{ draft, columns: ["_url", ...fields.map((f) => f.name)], defaultName: t("tool.pages") }} onAgain={() => setStep(2)} onHome={onHome} />}
+    </Stepper>
   );
 }

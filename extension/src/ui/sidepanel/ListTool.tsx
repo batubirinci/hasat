@@ -1,40 +1,22 @@
 import { useEffect, useRef, useState } from "react";
-import { DEFAULT_OPTIONS, type Field, type PaginationMethod, type Row, type SelectorSet } from "@hasat/shared";
-import { reshapeRows } from "../../core/arrange";
-import type { ListJob } from "../../jobs";
+import { DEFAULT_OPTIONS, type Field, type PaginationMethod, type SelectorSet } from "@hasat/shared";
 import type { PickedButton, PickedList } from "../../messages";
-import { FieldChips } from "../edit";
+import { t } from "../i18n";
+import { Button, Card, Field as FieldRow, Toggle } from "../kit";
+import { Stepper, useStepper } from "../kit/Stepper";
 import { activeTab, cancelPick, errMsg, pick, type ActiveTab } from "../shared";
-import { SaveRecipe, type RecipeDraft } from "./SaveRecipe";
+import { PreviewGrid } from "./PreviewGrid";
+import { RunStep, type ToolProps } from "./RunStep";
+import type { RecipeDraft } from "./SaveRecipe";
 
 /** A picked field plus the name it had when picked (the key of the sample rows). */
 type Edited = Field & { from: string };
 
-const METHODS: { id: PaginationMethod; label: string; hint: string }[] = [
-  { id: "none", label: "Single page", hint: "only the items visible now" },
-  { id: "scroll", label: "Auto-scroll", hint: "scrolls down to load more items" },
-  { id: "navigate", label: "Next page", hint: "clicks a next-page link and follows it" },
-  { id: "click_button", label: "Load more", hint: "clicks a 'Load more' button on the same page" },
-];
+const METHODS: PaginationMethod[] = ["none", "scroll", "navigate", "click_button"];
 
-export function Sample({ rows, cols = [...new Set(rows.flatMap((r) => Object.keys(r)))] }: { rows: Row[]; cols?: string[] }) {
-  return (
-    <div className="sample">
-      <table>
-        <thead>
-          <tr>{cols.map((c) => <th key={c}>{c}</th>)}</tr>
-        </thead>
-        <tbody>
-          {rows.map((r, i) => (
-            <tr key={i}>{cols.map((c) => <td key={c} title={r[c]}>{r[c]}</td>)}</tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
+export function ListTool({ run, onRun, onStop, onHome }: ToolProps) {
+  const running = !!run?.running;
+  const [step, setStep, back] = useStepper(onHome, running);
   const [tab, setTab] = useState<ActiveTab | null>(null);
   const [list, setList] = useState<PickedList | null>(null);
   const [fields, setFields] = useState<Edited[]>([]); // editable copy of list.list.fields; reset on every pick
@@ -52,14 +34,15 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
   async function selectList() {
     setErr("");
     try {
-      const t = await activeTab();
-      setTab(t);
-      setPending(t.id);
-      setHint("Hover the list on the page and click one item. Esc cancels.");
-      const p = await pick<PickedList>(t.id, "list");
+      const at = await activeTab();
+      setTab(at);
+      setPending(at.id);
+      setHint(t("list.pickHint"));
+      const p = await pick<PickedList>(at.id, "list");
       setList(p);
       setFields(p.list.fields.map((f) => ({ ...f, from: f.name })));
       setNext(null);
+      setStep(2);
     } catch (e) {
       setErr(errMsg(e));
     } finally {
@@ -71,10 +54,10 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
   async function selectNext() {
     setErr("");
     try {
-      const t = tab ?? (await activeTab());
-      setPending(t.id);
-      setHint("Click the next-page / load-more button on the page. Esc cancels.");
-      setNext(await pick<PickedButton>(t.id, "button"));
+      const at = tab ?? (await activeTab());
+      setPending(at.id);
+      setHint(t("list.nextHint"));
+      setNext(await pick<PickedButton>(at.id, "button"));
     } catch (e) {
       setErr(errMsg(e));
     } finally {
@@ -93,7 +76,8 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
   function start() {
     const l = picked();
     if (!l || !tab) return;
-    onRun({ kind: "list", title: tab.title || "List", url: tab.url ?? "", tabId: tab.id, list: l, pagination: { method, next: nextSel }, options, clean });
+    setStep(3);
+    onRun({ kind: "list", title: tab.title || t("tool.list"), url: tab.url ?? "", tabId: tab.id, list: l, pagination: { method, next: nextSel }, options, clean });
   }
 
   /** The same extraction as a recipe: the picked list and next button as is. */
@@ -103,44 +87,81 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
     return { mode: "list", start: { urls: [tab.url] }, list: l, pagination: { method, next: nextSel }, options, ...(clean ? {} : { cleaning: false as const }) };
   }
 
+  const picking = (
+    <>
+      {hint && (
+        <p className="muted" role="status">
+          {hint}
+        </p>
+      )}
+      {pending !== null && (
+        <Button variant="ghost" onClick={() => void cancelPick(pending)}>
+          {t("common.cancelPick")}
+        </Button>
+      )}
+      {err && (
+        <p className="error" role="alert">
+          {err}
+        </p>
+      )}
+    </>
+  );
+
   return (
-    <div className="card">
-      <h3>List extractor</h3>
-      <button disabled={pending !== null} onClick={selectList}>{list ? "Re-select list" : "1 · Select list on page"}</button>
-      {list && (
+    <Stepper title={t("tool.list")} step={step} running={running} onBack={back}>
+      {step === 1 && (
+        <Card>
+          <p>{t("list.intro")}</p>
+          <Button variant="primary" icon="pick" disabled={pending !== null} onClick={() => void selectList()}>
+            {list ? t("list.repick") : t("list.pick")}
+          </Button>
+          {list && pending === null && (
+            <Button icon="next" onClick={() => setStep(2)}>
+              {t("common.next")}
+            </Button>
+          )}
+          {picking}
+        </Card>
+      )}
+      {step === 2 && list && (
         <>
-          <div className="muted">
-            {list.count} items · {fields.length} fields · drag to reorder, double-click to rename
+          <Card title={t("card.fields")} actions={<span className="muted">{t("list.counts", { items: list.count, fields: fields.length })}</span>}>
+            <PreviewGrid cols={fields} rows={list.sample} onCols={setFields} />
+            <p className="muted">{t("chips.hint")}</p>
+          </Card>
+          <Card title={t("card.paging")}>
+            <div className="choices" role="radiogroup" aria-label={t("card.paging")}>
+              {METHODS.map((m) => (
+                <label key={m} className="choice">
+                  <input type="radio" name="paging" checked={method === m} onChange={() => setMethod(m)} />
+                  <span>
+                    <b>{t(`paging.${m}` as const)}</b>
+                    <span className="muted">{t(`paging.${m}.hint` as const)}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            {needsNext && (
+              <Button icon="pick" disabled={pending !== null} onClick={() => void selectNext()}>
+                {next ? t("list.nextPicked", { text: next.text }) : t("list.pickNext")}
+              </Button>
+            )}
+          </Card>
+          <Card title={t("card.options")}>
+            <FieldRow label={t("opt.maxItems")}>
+              <input className="input" type="number" min={1} placeholder={t("opt.noLimit")} value={maxItems} onChange={(e) => setMaxItems(e.target.value)} />
+            </FieldRow>
+            <Toggle label={t("opt.clean")} checked={clean} onChange={setClean} />
+          </Card>
+          {picking}
+          <div className="actions">
+            <Button variant="primary" icon="next" disabled={!ready || running} onClick={start}>
+              {t("run.start")}
+            </Button>
           </div>
-          <FieldChips items={fields} onChange={setFields} />
-          <Sample rows={reshapeRows(list.sample, fields.map((f) => [f.from, f.name]))} cols={fields.map((f) => f.name)} />
         </>
       )}
-      <div>2 · More items</div>
-      {METHODS.map((m) => (
-        <label key={m.id} className="row">
-          <input type="radio" style={{ width: "auto" }} checked={method === m.id} onChange={() => setMethod(m.id)} />
-          <span>
-            <b>{m.label}</b> <span className="muted">{m.hint}</span>
-          </span>
-        </label>
-      ))}
-      {needsNext && <button disabled={pending !== null} onClick={selectNext}>{next ? `Button: “${next.text}” — re-select` : "Select the button on page"}</button>}
-      <label className="row">
-        <span style={{ whiteSpace: "nowrap" }}>Max items</span>
-        <input type="number" min={1} placeholder="no limit" value={maxItems} onChange={(e) => setMaxItems(e.target.value)} />
-      </label>
-      <label className="row">
-        <input type="checkbox" style={{ width: "auto" }} checked={clean} onChange={(e) => setClean(e.target.checked)} />
-        Clean data (drop empty and duplicate columns)
-      </label>
-      {hint && <div className="muted">{hint}</div>}
-      {pending !== null && <button onClick={() => void cancelPick(pending)}>Cancel selection</button>}
-      {err && <div className="error">{err}</div>}
-      <button className="primary" disabled={!ready} onClick={start}>
-        Start extraction
-      </button>
-      {ready && <SaveRecipe draft={draft} columns={fields.map((f) => f.name)} defaultName={tab?.title || "List"} />}
-    </div>
+      {step === 3 && <RunStep run={run} onStop={onStop} recipe={{ draft, columns: fields.map((f) => f.name), defaultName: tab?.title || t("tool.list") }} onAgain={() => setStep(2)} onHome={onHome} />}
+    </Stepper>
   );
 }

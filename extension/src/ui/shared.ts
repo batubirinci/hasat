@@ -4,7 +4,6 @@ import { t } from "./i18n";
 
 export const IMG = /^https?:\/\/\S+\.(?:png|jpe?g|webp|gif|avif|svg)(?:[?#]\S*)?$/i;
 export const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
-export const fmt = (s: number) => (s < 60 ? `${Math.round(s)}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`);
 
 export type ActiveTab = chrome.tabs.Tab & { id: number };
 
@@ -63,10 +62,6 @@ export function startJob(job: Job, on: (m: JobProgress | JobResult) => void): ()
       // port already dead; onDisconnect has reported the failure
     }
   };
-}
-
-export function openTable(id?: number): void {
-  void chrome.tabs.create({ url: chrome.runtime.getURL(id ? `table.html?id=${id}` : "table.html") });
 }
 
 /**

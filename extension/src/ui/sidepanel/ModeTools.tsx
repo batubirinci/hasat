@@ -1,161 +1,293 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, imageFileName, type ContactsOptions, type RemoteJob, type Row, type ShopifyOptions, type TextOptions } from "@hasat/shared";
 import { imageRow, type FoundImage } from "../../core/images";
 import { isMapsUrl } from "../../core/maps";
 import { shopifyInfo, type ShopInfo } from "../../core/shopify";
-import type { DetailsJob, ModeJob } from "../../jobs";
+import type { ModeJob } from "../../jobs";
+import { num, t } from "../i18n";
+import { Button, Card, Field, Toggle } from "../kit";
+import { Stepper, useStepper } from "../kit/Stepper";
 import { activeTab, errMsg, toContent } from "../shared";
-import { parseUrls } from "./PageTool";
-import { SaveRecipe } from "./SaveRecipe";
+import { parseUrls, UrlsCard } from "./PageTool";
+import { RunStep, type ToolProps } from "./RunStep";
 
-type Run = (job: ModeJob | DetailsJob) => void;
 const host = (u: string) => (URL.canParse(u) ? new URL(u).hostname : "");
 const modeJob = (title: string, url: string, job: RemoteJob, tabId?: number): ModeJob => ({ kind: "mode", title, url, job, clean: false, tabId });
 
-function Check({ label, checked, onChange }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void }) {
+function Num({ label, value, min, max, onChange }: { label: string; value: number; min: number; max: number; onChange: (v: number) => void }) {
   return (
-    <label className="row">
-      <input type="checkbox" style={{ width: "auto" }} checked={checked} onChange={(e) => onChange(e.target.checked)} /> {label}
-    </label>
+    <Field label={label}>
+      <input className="input" type="number" min={min} max={max} value={value} onChange={(e) => onChange(Math.min(max, Math.max(min, Math.floor(Number(e.target.value)) || min)))} />
+    </Field>
   );
 }
 
-function Num({ label, value, min, max, onChange }: { label: string; value: number; min: number; max: number; onChange: (v: number) => void }) {
-  return (
-    <label className="row">
-      <span style={{ whiteSpace: "nowrap" }}>{label}</span>
-      <input type="number" min={min} max={max} value={value} onChange={(e) => onChange(Math.min(max, Math.max(min, Math.floor(Number(e.target.value)) || min)))} />
-    </label>
-  );
-}
+const Err = ({ text }: { text: string }) =>
+  text ? (
+    <p className="error" role="alert">
+      {text}
+    </p>
+  ) : null;
 
 /** A URL list, prefilled with the current tab. */
 function useUrls(): [string, (s: string) => void, string[]] {
   const [text, setText] = useState("");
-  useEffect(() => void activeTab().then((t) => setText((s) => s || (t.url ?? "")), () => {}), []);
+  useEffect(() => void activeTab().then((tab) => setText((s) => s || (tab.url ?? "")), () => {}), []);
   return [text, setText, parseUrls(text)];
 }
 
-export function ContactsTool({ onRun }: { onRun: Run }) {
+function NextButton({ disabled, onClick }: { disabled?: boolean; onClick: () => void }) {
+  return (
+    <div className="actions">
+      <Button variant="primary" icon="next" disabled={disabled} onClick={onClick}>
+        {t("common.next")}
+      </Button>
+    </div>
+  );
+}
+
+function RunButton({ disabled, onClick, children }: { disabled?: boolean; onClick: () => void; children?: string }) {
+  return (
+    <div className="actions">
+      <Button variant="primary" icon="next" disabled={disabled} onClick={onClick}>
+        {children ?? t("run.start")}
+      </Button>
+    </div>
+  );
+}
+
+export function ContactsTool({ run, onRun, onStop, onHome }: ToolProps) {
+  const running = !!run?.running;
+  const [step, setStep, back] = useStepper(onHome, running);
   const [text, setText, urls] = useUrls();
   const [o, setO] = useState<ContactsOptions>(DEFAULT_CONTACTS);
   const set = (p: Partial<ContactsOptions>) => setO({ ...o, ...p });
+  const start = () => {
+    setStep(3);
+    onRun(modeJob(`${t("tool.contacts")} · ${host(urls[0])}`, urls[0], { mode: "contacts", urls, contacts: o, options: DEFAULT_OPTIONS }));
+  };
   return (
-    <div className="card">
-      <h3>Email & social extractor</h3>
-      <textarea rows={4} placeholder="One URL per line" value={text} onChange={(e) => setText(e.target.value)} />
-      <Check label="Emails (plain, obfuscated like “name [at] site [dot] com”, mailto)" checked={o.emails} onChange={(emails) => set({ emails })} />
-      <Check label="Social links (LinkedIn, X, Facebook, Instagram, YouTube, TikTok, GitHub, Pinterest)" checked={o.social} onChange={(social) => set({ social })} />
-      <Num label="Sub-page depth" value={o.maxDepth} min={0} max={3} onChange={(maxDepth) => set({ maxDepth })} />
-      <Num label="Sub-pages per page" value={o.maxLinksPerPage} min={1} max={50} onChange={(maxLinksPerPage) => set({ maxLinksPerPage })} />
-      <Check label="Stay on the same domain" checked={o.stayOnDomain} onChange={(stayOnDomain) => set({ stayOnDomain })} />
-      <button className="primary" disabled={!urls.length} onClick={() => onRun(modeJob(`Contacts · ${host(urls[0])}`, urls[0], { mode: "contacts", urls, contacts: o, options: DEFAULT_OPTIONS }))}>
-        Start · {urls.length} URLs
-      </button>
-      {urls.length > 0 && <SaveRecipe draft={() => ({ mode: "contacts", start: { urls }, contacts: o, options: DEFAULT_OPTIONS })} columns={["_url", "emails"]} defaultName="Contacts" />}
-    </div>
+    <Stepper title={t("tool.contacts")} step={step} running={running} onBack={back}>
+      {step === 1 && (
+        <>
+          <p className="muted">{t("contacts.intro")}</p>
+          <UrlsCard text={text} setText={setText} count={urls.length} />
+          <NextButton disabled={!urls.length} onClick={() => setStep(2)} />
+        </>
+      )}
+      {step === 2 && (
+        <>
+          <Card title={t("card.fields")}>
+            <Toggle label={t("contacts.emails")} hint={t("contacts.emailsHint")} checked={o.emails} onChange={(emails) => set({ emails })} />
+            <Toggle label={t("contacts.social")} hint={t("contacts.socialHint")} checked={o.social} onChange={(social) => set({ social })} />
+          </Card>
+          <Card title={t("card.options")}>
+            <Num label={t("contacts.depth")} value={o.maxDepth} min={0} max={3} onChange={(maxDepth) => set({ maxDepth })} />
+            <Num label={t("contacts.perPage")} value={o.maxLinksPerPage} min={1} max={50} onChange={(maxLinksPerPage) => set({ maxLinksPerPage })} />
+            <Toggle label={t("contacts.sameDomain")} checked={o.stayOnDomain} onChange={(stayOnDomain) => set({ stayOnDomain })} />
+          </Card>
+          <RunButton disabled={!urls.length || running} onClick={start}>
+            {t("run.startCount", { count: urls.length })}
+          </RunButton>
+        </>
+      )}
+      {step === 3 && (
+        <RunStep
+          run={run}
+          onStop={onStop}
+          recipe={{ draft: () => ({ mode: "contacts", start: { urls }, contacts: o, options: DEFAULT_OPTIONS }), columns: ["_url", "emails"], defaultName: t("tool.contacts") }}
+          onAgain={() => setStep(2)}
+          onHome={onHome}
+        />
+      )}
+    </Stepper>
   );
 }
 
-export function TextTool({ onRun }: { onRun: Run }) {
+export function TextTool({ run, onRun, onStop, onHome }: ToolProps) {
+  const running = !!run?.running;
+  const [step, setStep, back] = useStepper(onHome, running);
   const [text, setText, urls] = useUrls();
   const [o, setO] = useState<TextOptions>(DEFAULT_TEXT);
   const set = (p: Partial<TextOptions>) => setO({ ...o, ...p });
-  const start = () => onRun({ kind: "details", title: `Text · ${host(urls[0])}`, url: urls[0], urls, steps: [{ kind: "text", options: o }], options: DEFAULT_OPTIONS, clean: false });
+  const start = () => {
+    setStep(3);
+    onRun({ kind: "details", title: `${t("tool.text")} · ${host(urls[0])}`, url: urls[0], urls, steps: [{ kind: "text", options: o }], options: DEFAULT_OPTIONS, clean: false });
+  };
   return (
-    <div className="card">
-      <h3>Page text extractor</h3>
-      <textarea rows={4} placeholder="One URL per line" value={text} onChange={(e) => setText(e.target.value)} />
-      <Check label="Clean text (whitespace, repeated lines)" checked={o.cleanText} onChange={(cleanText) => set({ cleanText })} />
-      <Check label="Remove ads and share / cookie blocks" checked={o.removeAds} onChange={(removeAds) => set({ removeAds })} />
-      <Check label="Remove navigation, header and footer" checked={o.removeNavigation} onChange={(removeNavigation) => set({ removeNavigation })} />
-      <Check label="Include page metadata" checked={o.includeMetadata} onChange={(includeMetadata) => set({ includeMetadata })} />
-      <button className="primary" disabled={!urls.length} onClick={start}>
-        Start · {urls.length} URLs
-      </button>
-      {urls.length > 0 && <SaveRecipe draft={() => ({ mode: "text", start: { urls }, text: o, options: DEFAULT_OPTIONS })} columns={["_url", "title"]} defaultName="Text" />}
-    </div>
+    <Stepper title={t("tool.text")} step={step} running={running} onBack={back}>
+      {step === 1 && (
+        <>
+          <p className="muted">{t("text.intro")}</p>
+          <UrlsCard text={text} setText={setText} count={urls.length} />
+          <NextButton disabled={!urls.length} onClick={() => setStep(2)} />
+        </>
+      )}
+      {step === 2 && (
+        <>
+          <Card title={t("card.options")}>
+            <Toggle label={t("text.clean")} checked={o.cleanText} onChange={(cleanText) => set({ cleanText })} />
+            <Toggle label={t("text.ads")} checked={o.removeAds} onChange={(removeAds) => set({ removeAds })} />
+            <Toggle label={t("text.nav")} checked={o.removeNavigation} onChange={(removeNavigation) => set({ removeNavigation })} />
+            <Toggle label={t("text.meta")} checked={o.includeMetadata} onChange={(includeMetadata) => set({ includeMetadata })} />
+          </Card>
+          <RunButton disabled={!urls.length || running} onClick={start}>
+            {t("run.startCount", { count: urls.length })}
+          </RunButton>
+        </>
+      )}
+      {step === 3 && (
+        <RunStep
+          run={run}
+          onStop={onStop}
+          recipe={{ draft: () => ({ mode: "text", start: { urls }, text: o, options: DEFAULT_OPTIONS }), columns: ["_url", "title"], defaultName: t("tool.text") }}
+          onAgain={() => setStep(2)}
+          onHome={onHome}
+        />
+      )}
+    </Stepper>
   );
 }
 
-export function ShopifyTool({ onRun }: { onRun: Run }) {
+export function ShopifyTool({ run, onRun, onStop, onHome }: ToolProps) {
+  const running = !!run?.running;
+  const [step, setStep, back] = useStepper(onHome, running);
   const [url, setUrl] = useState("");
   const [info, setInfo] = useState<ShopInfo | null>(null);
   const [o, setO] = useState<ShopifyOptions>(DEFAULT_SHOPIFY);
   const [collections, setCollections] = useState("");
   const [maxRows, setMaxRows] = useState("");
+  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  useEffect(() => void activeTab().then((t) => setUrl((s) => s || (t.url ? new URL(t.url).origin : "")), () => {}), []);
+  useEffect(() => void activeTab().then((tab) => setUrl((s) => s || (tab.url ? new URL(tab.url).origin : "")), () => {}), []);
   const options = { ...DEFAULT_OPTIONS, maxItems: Number(maxRows) > 0 ? Math.floor(Number(maxRows)) || undefined : undefined };
   const opts: ShopifyOptions = { ...o, ...(collections.trim() ? { collections: collections.split(/[\s,]+/).filter(Boolean) } : {}) };
   async function detect() {
     setErr("");
     setInfo(null);
+    setBusy(true);
     try {
       const i = await shopifyInfo(new URL(url).origin);
-      if (!i) throw new Error("Not a Shopify store (no /meta.json or /products.json).");
+      if (!i) throw new Error(t("shopify.notStore"));
       setInfo(i);
+      setStep(2);
+    } catch (e) {
+      setErr(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const start = () => {
+    setStep(3);
+    onRun(modeJob(`Shopify · ${host(url)}`, url, { mode: "shopify", url, shopify: opts, options }));
+  };
+  return (
+    <Stepper title={t("tool.shopify")} step={step} running={running} onBack={back}>
+      {step === 1 && (
+        <Card>
+          <p className="muted">{t("shopify.intro")}</p>
+          <Field label={t("shopify.url")}>
+            <input className="input mono" placeholder="https://shop.example.com" value={url} onChange={(e) => (setUrl(e.target.value), setInfo(null))} />
+          </Field>
+          <Button variant="primary" icon="shopify" disabled={busy || !URL.canParse(url)} onClick={() => void detect()}>
+            {t("shopify.detect")}
+          </Button>
+          <Err text={err} />
+        </Card>
+      )}
+      {step === 2 && info && (
+        <>
+          <Card title={info.name}>
+            <p className="muted">
+              {[info.domain, info.products === null ? "" : t("shopify.products", { count: info.products }), info.collections === null ? "" : t("shopify.collections", { count: info.collections }), info.currency, info.location].filter(Boolean).join(" · ")}
+            </p>
+          </Card>
+          <Card title={t("card.options")}>
+            <Toggle label={t("shopify.detail")} hint={t("shopify.detailHint")} checked={o.detailPass} onChange={(detailPass) => setO({ ...o, detailPass })} />
+            <Toggle label={t("shopify.inStock")} checked={o.inStockOnly} onChange={(inStockOnly) => setO({ ...o, inStockOnly })} />
+            <Field label={t("shopify.collectionsField")} hint={t("shopify.collectionsHint")}>
+              <input className="input mono" value={collections} onChange={(e) => setCollections(e.target.value)} />
+            </Field>
+            <Field label={t("shopify.maxRows")} hint={t("shopify.maxRowsHint")}>
+              <input className="input" type="number" min={1} placeholder={t("opt.noLimit")} value={maxRows} onChange={(e) => setMaxRows(e.target.value)} />
+            </Field>
+          </Card>
+          <RunButton disabled={running} onClick={start} />
+        </>
+      )}
+      {step === 3 && (
+        <RunStep
+          run={run}
+          onStop={onStop}
+          recipe={{ draft: () => ({ mode: "shopify", start: { urls: [url] }, shopify: opts, options }), columns: ["Handle", "Variant SKU"], defaultName: info?.name || "Shopify" }}
+          onAgain={() => setStep(2)}
+          onHome={onHome}
+        />
+      )}
+    </Stepper>
+  );
+}
+
+export function MapsTool({ run, onRun, onStop, onHome }: ToolProps) {
+  const running = !!run?.running;
+  const [step, setStep, back] = useStepper(onHome, running);
+  const [max, setMax] = useState(100);
+  const [err, setErr] = useState("");
+  async function check() {
+    setErr("");
+    try {
+      const tab = await activeTab();
+      if (!isMapsUrl(tab.url ?? "")) throw new Error(t("maps.notMaps"));
+      setStep(2);
     } catch (e) {
       setErr(errMsg(e));
     }
   }
-  return (
-    <div className="card">
-      <h3>Shopify extractor</h3>
-      <input placeholder="Store URL, e.g. https://shop.example.com" value={url} onChange={(e) => (setUrl(e.target.value), setInfo(null))} />
-      <button onClick={() => void detect()}>Detect store</button>
-      {info && (
-        <div className="muted">
-          <b>{info.name}</b> {info.domain && `· ${info.domain}`} · {info.products ?? "?"} products · {info.collections ?? "?"} collections {info.currency && `· ${info.currency}`} {info.location && `· ${info.location}`}
-        </div>
-      )}
-      <Check label="Detail pass (barcodes, inventory: one request per product)" checked={o.detailPass} onChange={(detailPass) => setO({ ...o, detailPass })} />
-      <Check label="In-stock variants only" checked={o.inStockOnly} onChange={(inStockOnly) => setO({ ...o, inStockOnly })} />
-      <input placeholder="Collection handles (optional, comma-separated)" value={collections} onChange={(e) => setCollections(e.target.value)} />
-      <label className="row">
-        <span style={{ flex: 1 }}>Max rows (stops after a whole product)</span>
-        <input type="number" min={1} style={{ width: 90 }} placeholder="no limit" value={maxRows} onChange={(e) => setMaxRows(e.target.value)} />
-      </label>
-      {err && <div className="error">{err}</div>}
-      <button className="primary" disabled={!info} onClick={() => onRun(modeJob(`Shopify · ${host(url)}`, url, { mode: "shopify", url, shopify: opts, options }))}>
-        Start extraction
-      </button>
-      {info && <SaveRecipe draft={() => ({ mode: "shopify", start: { urls: [url] }, shopify: opts, options })} columns={["Handle", "Variant SKU"]} defaultName={info.name || "Shopify"} />}
-    </div>
-  );
-}
-
-export function MapsTool({ onRun }: { onRun: Run }) {
-  const [max, setMax] = useState(100);
-  const [err, setErr] = useState("");
   async function start() {
     setErr("");
     try {
-      const t = await activeTab();
-      if (!isMapsUrl(t.url ?? "")) throw new Error("Open Google Maps in this tab and search for places first.");
-      onRun(modeJob(`Maps · ${t.title ?? "places"}`, t.url!, { mode: "maps", url: t.url!, options: { ...DEFAULT_OPTIONS, maxItems: max } }, t.id));
+      const tab = await activeTab();
+      if (!isMapsUrl(tab.url ?? "")) throw new Error(t("maps.notMaps"));
+      setStep(3);
+      onRun(modeJob(`Maps · ${tab.title ?? "places"}`, tab.url!, { mode: "maps", url: tab.url!, options: { ...DEFAULT_OPTIONS, maxItems: max } }, tab.id));
     } catch (e) {
       setErr(errMsg(e));
     }
   }
   return (
-    <div className="card">
-      <h3>Google Maps extractor</h3>
-      <p className="muted">Search Google Maps in this tab (e.g. “coffee in Berlin”), then start. The results list is scrolled in this tab; each place is opened in a background tab.</p>
-      <Num label="Max places" value={max} min={1} max={1000} onChange={setMax} />
-      {err && <div className="error">{err}</div>}
-      <button className="primary" onClick={() => void start()}>
-        Start extraction
-      </button>
-    </div>
+    <Stepper title={t("tool.maps")} step={step} running={running} onBack={back}>
+      {step === 1 && (
+        <>
+          <Card>
+            <p>{t("maps.intro")}</p>
+            <p className="muted">{t("maps.how")}</p>
+            <Err text={err} />
+          </Card>
+          <NextButton onClick={() => void check()} />
+        </>
+      )}
+      {step === 2 && (
+        <>
+          <Card title={t("card.options")}>
+            <Num label={t("maps.max")} value={max} min={1} max={1000} onChange={setMax} />
+          </Card>
+          <Err text={err} />
+          <RunButton disabled={running} onClick={() => void start()} />
+        </>
+      )}
+      {step === 3 && <RunStep run={run} onStop={onStop} onAgain={() => setStep(2)} onHome={onHome} />}
+    </Stepper>
   );
 }
 
-export function ImagesTool({ onRun }: { onRun: Run }) {
+export function ImagesTool({ run, onRun, onStop, onHome }: ToolProps) {
+  const running = !!run?.running;
+  const [step, setStep, back] = useStepper(onHome, running);
   const [page, setPage] = useState("");
   const [rows, setRows] = useState<Row[]>([]);
   const [off, setOff] = useState<Set<string>>(new Set()); // unchecked groups
   const [template, setTemplate] = useState("{index}-{name}");
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const byGroup = new Map<string, Row[]>();
@@ -165,15 +297,20 @@ export function ImagesTool({ onRun }: { onRun: Run }) {
 
   async function scan() {
     setErr("");
+    setBusy(true);
     try {
-      const t = await activeTab();
-      const { images } = await toContent<{ images: FoundImage[] }>(t.id, { cmd: "images" });
+      const tab = await activeTab();
+      const { images } = await toContent<{ images: FoundImage[] }>(tab.id, { cmd: "images" });
       const reps: [number, number][] = [];
-      setPage(t.url ?? "");
-      setRows(images.map((i) => imageRow(i, t.url ?? "", reps)));
+      setPage(tab.url ?? "");
+      setRows(images.map((i) => imageRow(i, tab.url ?? "", reps)));
       setOff(new Set());
+      if (images.length) setStep(2);
+      else setErr(t("images.none"));
     } catch (e) {
       setErr(errMsg(e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -181,43 +318,77 @@ export function ImagesTool({ onRun }: { onRun: Run }) {
     setErr("");
     try {
       // first: the click is the gesture permissions.request needs
-      if (!(await chrome.permissions.request({ permissions: ["downloads"] }))) throw new Error("Downloading needs the downloads permission.");
+      if (!(await chrome.permissions.request({ permissions: ["downloads"] }))) throw new Error(t("images.needPermission"));
       const folder = `hasat-${host(page) || "images"}-${new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
       for (const [k, r] of chosen.entries()) await chrome.downloads.download({ url: r.url, filename: `${folder}/${imageFileName(template, r, k + 1)}`, conflictAction: "uniquify" });
-      setMsg(`${chosen.length} downloads started → Downloads/${folder}`);
+      setMsg(t("images.started", { count: chosen.length, folder }));
     } catch (e) {
       setErr(errMsg(e));
     }
   }
 
+  const start = () => {
+    setStep(3);
+    onRun(modeJob(`${t("tool.images")} · ${host(page)}`, page, { mode: "images", urls: [page], options: DEFAULT_OPTIONS }));
+  };
+
   return (
-    <div className="card">
-      <h3>Image downloader</h3>
-      <button onClick={() => void scan()}>{rows.length ? "Scan again" : "Scan this page"}</button>
-      {groups.map(([g, items]) => (
-        <label key={g} className="row">
-          <input type="checkbox" style={{ width: "auto" }} checked={!off.has(g)} onChange={(e) => setOff((s) => (e.target.checked ? new Set([...s].filter((x) => x !== g)) : new Set([...s, g])))} />
-          <span style={{ flex: 1 }}>
-            {g} · {items.length} · {items[0].size}
-          </span>
-          {items.slice(0, 3).map((i) => (
-            <img key={i.url} src={i.url} alt="" style={{ width: 28, height: 28, objectFit: "cover", borderRadius: 4 }} />
-          ))}
-        </label>
-      ))}
-      {rows.length > 0 && (
+    <Stepper title={t("tool.images")} step={step} running={running} onBack={back}>
+      {step === 1 && (
+        <Card>
+          <p className="muted">{t("images.intro")}</p>
+          <Button variant="primary" icon="images" disabled={busy} onClick={() => void scan()}>
+            {rows.length ? t("images.rescan") : t("images.scan")}
+          </Button>
+          <Err text={err} />
+        </Card>
+      )}
+      {step === 2 && (
         <>
-          <input value={template} onChange={(e) => setTemplate(e.target.value)} title="{index}, {name}, {alt}, {width}, {height}, {group}, {size}, {host} or any column" />
-          <div className="muted">File names: {chosen[0] ? imageFileName(template, chosen[0], 1) : "—"}</div>
-          <button className="primary" disabled={!chosen.length} onClick={() => void download()}>
-            Download {chosen.length} images
-          </button>
-          <button onClick={() => onRun(modeJob(`Images · ${host(page)}`, page, { mode: "images", urls: [page], options: DEFAULT_OPTIONS }))}>Extract to table</button>
-          <SaveRecipe draft={() => ({ mode: "images", start: { urls: [page] }, options: DEFAULT_OPTIONS, sinks: [{ type: "images_dir", template }] })} columns={["url"]} defaultName="Images" />
+          <Card title={t("images.groups")} actions={<span className="muted">{t("images.chosen", { count: chosen.length })}</span>}>
+            {groups.map(([g, items]) => (
+              <label key={g} className="choice">
+                <input type="checkbox" checked={!off.has(g)} onChange={(e) => setOff((s) => (e.target.checked ? new Set([...s].filter((x) => x !== g)) : new Set([...s, g])))} />
+                <span className="grow">
+                  <b>{g}</b>
+                  <span className="muted">
+                    {num(items.length)} · {items[0].size}
+                  </span>
+                </span>
+                {items.slice(0, 3).map((i) => (
+                  <img key={i.url} className="thumb" src={i.url} alt="" />
+                ))}
+              </label>
+            ))}
+          </Card>
+          <Card title={t("card.options")}>
+            <Field label={t("images.names")} hint={t("images.namesHint", { example: chosen[0] ? imageFileName(template, chosen[0], 1) : "—" })}>
+              <input className="input mono" value={template} onChange={(e) => setTemplate(e.target.value)} />
+            </Field>
+            <Button icon="download" disabled={!chosen.length} onClick={() => void download()}>
+              {t("images.download", { count: chosen.length })}
+            </Button>
+            {msg && (
+              <p className="muted" role="status">
+                {msg}
+              </p>
+            )}
+          </Card>
+          <Err text={err} />
+          <RunButton disabled={running || !page} onClick={start}>
+            {t("images.toTable")}
+          </RunButton>
         </>
       )}
-      {msg && <div className="muted">{msg}</div>}
-      {err && <div className="error">{err}</div>}
-    </div>
+      {step === 3 && (
+        <RunStep
+          run={run}
+          onStop={onStop}
+          recipe={{ draft: () => ({ mode: "images", start: { urls: [page] }, options: DEFAULT_OPTIONS, sinks: [{ type: "images_dir", template }] }), columns: ["url"], defaultName: t("tool.images") }}
+          onAgain={() => setStep(2)}
+          onHome={onHome}
+        />
+      )}
+    </Stepper>
   );
 }
