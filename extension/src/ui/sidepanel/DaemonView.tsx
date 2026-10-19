@@ -28,7 +28,7 @@ export function DaemonView() {
 
   async function save() {
     const t = token.trim();
-    if (!/^[a-f0-9]{64}$/.test(t)) return setErr("The token is 64 hex characters — run `npx scraper61 token`.");
+    if (!/^[a-f0-9]{64}$/.test(t)) return setErr("The token is 64 hex characters — run `node daemon/dist/cli.mjs token` in the scraper61 folder.");
     const p = port.trim() ? Number(port) : undefined;
     if (p !== undefined && !(Number.isInteger(p) && p > 0 && p < 65536)) return setErr("Port must be 1–65535.");
     setErr("");
@@ -45,8 +45,9 @@ export function DaemonView() {
         {TEXT[status] ?? status}
       </div>
       <p className="muted">
-        The daemon lets AI agents (MCP) drive scraper61 in this browser. 1 · Start it with <code>npx scraper61 daemon</code> (MCP clients start it
-        automatically). 2 · Run <code>npx scraper61 token</code> and paste the token here.
+        The daemon lets AI agents (MCP) drive scraper61 in this browser. 1 · In the scraper61 folder, start it with{" "}
+        <code>node daemon/dist/cli.mjs daemon</code> (MCP clients start it automatically). 2 · Run <code>node daemon/dist/cli.mjs token</code> there and
+        paste the token here.
       </p>
       <input type="password" placeholder="Pairing token" value={token} onChange={(e) => setToken(e.target.value)} />
       <input type="number" placeholder="Port (default 7878)" value={port} onChange={(e) => setPort(e.target.value)} />

@@ -12,7 +12,7 @@ const tokens = (s: string) => s.toLowerCase().split(/[-_]/);
 
 function baseName(el: Element): string | null {
   const prop = el.getAttribute("itemprop");
-  if (prop) return snake(prop);
+  if (prop && !el.hasAttribute("itemscope")) return snake(prop); // itemprop + itemscope names a nested object (offers), not this value
   for (const c of stableClasses(el)) {
     const t = tokens(c);
     const i = t.findIndex((x) => VOCAB.includes(x));

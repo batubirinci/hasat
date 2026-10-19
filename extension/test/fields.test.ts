@@ -44,6 +44,11 @@ describe("naming", () => {
     expect(snake("reviewCount")).toBe("review_count");
   });
 
+  it("ignores itemprop on an itemscope element (it names a nested object, not a value)", () => {
+    document.body.innerHTML = '<h4 class="price" itemprop="offers" itemscope><span itemprop="price">$1</span></h4>';
+    expect(nameFor(document.querySelector("h4")!, "text", "price")).toBe("price");
+  });
+
   it("never names a column after a hashed class", () => {
     document.body.innerHTML = '<span class="Card_title__3x9Kq">x</span>';
     expect(nameFor(document.querySelector("span")!, "text", "text")).toBe("span");
