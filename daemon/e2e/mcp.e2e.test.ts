@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,10 +32,14 @@ afterAll(async () => {
   await fetch(`http://127.0.0.1:${port}/api/shutdown`, { method: "POST", headers: { authorization: `Bearer ${token}` } }).catch(() => {});
   await client.close();
   await stopFixtures();
+  // the daemon closes Chromium after answering: wait until it is gone before deleting its profile
+  for (let i = 0; i < 50 && (await fetch(`http://127.0.0.1:${port}/health`).then(() => true, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+  rmSync(home, { recursive: true, force: true, maxRetries: 5 });
 });
 
 describe("scraper61 over MCP (headless)", () => {
   let listRun = "";
+  let item = "";
 
   it("exposes the four tools", async () => {
     const { tools } = await client.listTools();
@@ -44,12 +48,13 @@ describe("scraper61 over MCP (headless)", () => {
 
   it("detects the product list", async () => {
     const r = await call("detect_lists", { url: `${base}/list?page=1`, browser: "headless" });
-    expect(r.candidates[0]).toMatchObject({ index: 0, count: 4 });
+    expect(r.candidates[0]).toMatchObject({ index: 0, count: 4, item: "div.card-item.col", container: expect.any(String) });
+    item = r.candidates[0].item;
     expect(r.candidates[0].fields).toEqual(expect.arrayContaining(["price", "title", "title_url"]));
   });
 
   it("follows next-page links with pagination auto", async () => {
-    const r = await call("scrape", { url: `${base}/list?page=1`, pagination: { method: "auto" }, browser: "headless" });
+    const r = await call("scrape", { url: `${base}/list?page=1`, item, pagination: { method: "auto" }, browser: "headless" });
     expect(r).toMatchObject({ status: "completed", row_count: 12 });
     listRun = r.run_id;
   });
