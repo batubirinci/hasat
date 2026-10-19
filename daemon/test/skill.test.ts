@@ -22,7 +22,7 @@ describe("skill example recipes", () => {
 
   it.each(files)("%s is a valid Hasat recipe with no id and no enabled schedule", (f) => {
     const raw = JSON.parse(readFileSync(join(SKILL, "recipes", f), "utf8"));
-    expect(raw.kind).toBe("scraper61/recipe");
+    expect(raw.kind).toBe("hasat/recipe");
     expect(raw.id).toBeUndefined();
     expect(raw.schedule?.enabled ?? false).toBe(false);
     const r = recipeSchema.safeParse(raw);

@@ -20,7 +20,7 @@ export function SaveRecipe({ draft, columns, defaultName }: { draft: () => Recip
     if (!d) return setErr("Select what to extract first.");
     setErr("");
     const recipe: Recipe = {
-      kind: "scraper61/recipe",
+      kind: "hasat/recipe",
       schemaVersion: 1,
       id: `rcp_${crypto.randomUUID()}`,
       name: name.trim() || defaultName,

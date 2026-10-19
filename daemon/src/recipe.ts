@@ -27,7 +27,7 @@ const cron = z.string().refine((c) => {
 
 /** The recipe's fields (MCP save_recipe publishes this shape); recipeSchema adds the cross-field rules. */
 export const recipeObject = z.object({
-  kind: z.literal("scraper61/recipe").default("scraper61/recipe"),
+  kind: z.literal("hasat/recipe").default("hasat/recipe"),
   schemaVersion: z.literal(1).default(1),
   id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, _ and - only").optional().describe("omit to create; pass an existing id to replace that recipe"),
   name: z.string().min(1).max(200),

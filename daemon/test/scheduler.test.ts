@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_OPTIONS, type Recipe } from "@hasat/shared";
 import { createScheduler } from "../src/scheduler";
 
-const recipe = (id: string, schedule?: Recipe["schedule"]): Recipe => ({ kind: "scraper61/recipe", schemaVersion: 1, id, name: id, mode: "list", start: { urls: ["https://a.test"] }, options: DEFAULT_OPTIONS, schedule });
+const recipe = (id: string, schedule?: Recipe["schedule"]): Recipe => ({ kind: "hasat/recipe", schemaVersion: 1, id, name: id, mode: "list", start: { urls: ["https://a.test"] }, options: DEFAULT_OPTIONS, schedule });
 
 describe("scheduler", () => {
   it("fires enabled schedules only, and stops a recipe that is unscheduled", async () => {

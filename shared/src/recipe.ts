@@ -15,7 +15,7 @@ export type SinkRef = string | { type: FileSinkType } | { type: "images_dir"; te
  * or agent-style (item/candidate re-detect the list, optional CSS fields, pagination "auto").
  */
 export type Recipe = {
-  kind: "scraper61/recipe";
+  kind: "hasat/recipe";
   schemaVersion: 1;
   id: string;
   name: string;

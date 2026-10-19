@@ -293,7 +293,8 @@ export function importRecipe(d: Deps, raw: unknown) {
   if (j?.kind === "ultimate-web-scraper/recipe") {
     if (j.schemaVersion !== 1) throw new Error(`unsupported Ultimate Web Scraper recipe version ${String(j.schemaVersion)} (v1 only)`);
     ({ raw: input, warnings } = importLegacy(j));
-  } else if (j?.kind !== "scraper61/recipe") throw new Error('not a recipe: kind must be "scraper61/recipe" or "ultimate-web-scraper/recipe"');
+  } else if (j?.kind === "scraper61/recipe") input = { ...j, kind: "hasat/recipe" }; // a file saved before the rename to Hasat
+  else if (j?.kind !== "hasat/recipe") throw new Error('not a recipe: kind must be "hasat/recipe" (or the older "scraper61/recipe") or "ultimate-web-scraper/recipe"');
   // a file from elsewhere must not start running on its own
   const schedule = (input as { schedule?: { enabled?: unknown } }).schedule;
   if (schedule?.enabled) {

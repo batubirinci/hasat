@@ -1,5 +1,5 @@
 {
-  "kind": "scraper61/recipe",
+  "kind": "hasat/recipe",
   "schemaVersion": 1,
   "name": "Laptops — infinite scroll",
   "mode": "list",

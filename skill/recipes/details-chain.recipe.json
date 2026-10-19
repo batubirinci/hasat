@@ -1,5 +1,5 @@
 {
-  "kind": "scraper61/recipe",
+  "kind": "hasat/recipe",
   "schemaVersion": 1,
   "name": "Product pages — details chain (run with urls from a list run)",
   "mode": "details",

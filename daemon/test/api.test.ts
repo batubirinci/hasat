@@ -149,7 +149,7 @@ describe("recipes", () => {
   it("save_recipe assigns an id; get/list return it; delete removes it", () => {
     const d = deps([]);
     const { recipe } = saveRecipe(d, listRecipe);
-    expect(recipe).toMatchObject({ kind: "scraper61/recipe", schemaVersion: 1, id: expect.stringMatching(/^rcp_/), options: DEFAULT_OPTIONS });
+    expect(recipe).toMatchObject({ kind: "hasat/recipe", schemaVersion: 1, id: expect.stringMatching(/^rcp_/), options: DEFAULT_OPTIONS });
     expect(getRecipe(d, { id: recipe.id }).recipe).toEqual(recipe);
     expect(listRecipes(d, {}).recipes).toEqual([expect.objectContaining({ id: recipe.id, name: "Laptops", mode: "list", url: "https://a.test/list", key: "title_url" })]);
     expect(saveRecipe(d, { ...recipe, name: "Renamed" }).recipe.id).toBe(recipe.id);
@@ -160,7 +160,9 @@ describe("recipes", () => {
 
   it("import_recipe saves our format and converts legacy files", () => {
     const d = deps([]);
-    expect(importRecipe(d, { json: JSON.stringify({ kind: "scraper61/recipe", schemaVersion: 1, ...listRecipe }) }).recipe).toMatchObject({ name: "Laptops", item: "div.card" });
+    expect(importRecipe(d, { json: JSON.stringify({ kind: "hasat/recipe", schemaVersion: 1, ...listRecipe }) }).recipe).toMatchObject({ name: "Laptops", item: "div.card" });
+    // files saved before the rename to Hasat
+    expect(importRecipe(d, { json: { kind: "scraper61/recipe", schemaVersion: 1, ...listRecipe, name: "Old kind" } }).recipe).toMatchObject({ kind: "hasat/recipe", name: "Old kind" });
     const legacy = {
       kind: "ultimate-web-scraper/recipe",
       schemaVersion: 1,
@@ -170,14 +172,14 @@ describe("recipes", () => {
     };
     expect(importRecipe(d, { json: legacy }).recipe).toMatchObject({ name: "Old", mode: "list", list: { fields: "auto" } });
     expect(() => importRecipe(d, { json: { kind: "other" } })).toThrow(/not a recipe/);
-    expect(listRecipes(d, {}).recipes).toHaveLength(2);
+    expect(listRecipes(d, {}).recipes).toHaveLength(3);
   });
 
   it("import_recipe saves a schedule disabled and says so", () => {
     const d = deps([]);
     const synced: boolean[] = [];
     d.scheduler = { sync: (_id, r) => void synced.push(!!r?.schedule?.enabled) };
-    const r = importRecipe(d, { json: { kind: "scraper61/recipe", ...listRecipe, schedule: { cron: "* * * * *", enabled: true } } });
+    const r = importRecipe(d, { json: { kind: "hasat/recipe", ...listRecipe, schedule: { cron: "* * * * *", enabled: true } } });
     expect(r.recipe.schedule).toEqual({ cron: "* * * * *", enabled: false });
     expect(r.warnings).toEqual(["schedule imported disabled — enable it in RECIPES or with save_recipe"]);
     expect(synced).toEqual([false]);

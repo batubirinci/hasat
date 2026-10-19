@@ -31,6 +31,8 @@ export function openStore(file: string) {
   const cols = (db.prepare("PRAGMA table_info(runs)").all() as { name: string }[]).map((c) => c.name);
   if (!cols.includes("recipe_id")) db.exec("ALTER TABLE runs ADD COLUMN recipe_id TEXT");
   if (!cols.includes("sink_errors")) db.exec("ALTER TABLE runs ADD COLUMN sink_errors TEXT");
+  // recipes saved before the rename to Hasat
+  db.exec(`UPDATE recipes SET data = json_set(data, '$.kind', 'hasat/recipe') WHERE json_extract(data, '$.kind') = 'scraper61/recipe'`);
   const insert = db.prepare("INSERT OR REPLACE INTO rows (run_id, idx, data) VALUES (?, ?, ?)");
   const tx = (fn: () => void) => {
     db.exec("BEGIN");

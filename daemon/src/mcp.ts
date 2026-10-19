@@ -78,7 +78,7 @@ export async function runMcp(cfg: Config) {
   server.tool("delete_recipe", "Delete a recipe and its schedule; its runs are kept.", recipeIdShape, (a) => call("delete_recipe", a));
   server.tool(
     "import_recipe",
-    'Import a recipe file and save it: Hasat (kind "scraper61/recipe") or Ultimate Web Scraper v1 (kind "ultimate-web-scraper/recipe": list extractor with scroll / next page / load more, page extractor with json_ld / page_metadata / phone / google_maps, email & social, text and Google Maps extractors). Returns the recipe and warnings; parts it cannot convert are listed in the error.',
+    'Import a recipe file and save it: Hasat (kind "hasat/recipe", or "scraper61/recipe" from before the rename) or Ultimate Web Scraper v1 (kind "ultimate-web-scraper/recipe": list extractor with scroll / next page / load more, page extractor with json_ld / page_metadata / phone / google_maps, email & social, text and Google Maps extractors). Returns the recipe and warnings; parts it cannot convert are listed in the error.',
     importShape,
     (a) => call("import_recipe", a),
   );

@@ -47,7 +47,7 @@ describe("store", () => {
 
   it("keeps recipes and links runs to them", () => {
     const s = openStore(file());
-    const r = { kind: "scraper61/recipe", schemaVersion: 1, id: "rcp1", name: "A", mode: "list", start: { urls: ["https://a.test"] }, options: DEFAULT_OPTIONS } as Recipe;
+    const r = { kind: "hasat/recipe", schemaVersion: 1, id: "rcp1", name: "A", mode: "list", start: { urls: ["https://a.test"] }, options: DEFAULT_OPTIONS } as Recipe;
     s.saveRecipe(r);
     s.saveRecipe({ ...r, name: "B" });
     expect(s.listRecipes()).toEqual([{ ...r, name: "B" }]);
@@ -61,6 +61,19 @@ describe("store", () => {
     expect(s.deleteRecipe("rcp1")).toBe(true);
     expect(s.deleteRecipe("rcp1")).toBe(false);
     expect(s.getRecipe("rcp1")).toBeUndefined();
+  });
+
+  it("rewrites recipes saved as scraper61/recipe to hasat/recipe when it opens", () => {
+    const f = file();
+    const r = { kind: "hasat/recipe", schemaVersion: 1, id: "rcp1", name: "A", mode: "list", start: { urls: ["https://a.test"] }, options: DEFAULT_OPTIONS } as Recipe;
+    const s = openStore(f);
+    s.saveRecipe({ ...r, kind: "scraper61/recipe" } as unknown as Recipe);
+    s.saveRecipe({ ...r, id: "rcp2" });
+    s.close();
+    const s2 = openStore(f);
+    expect(s2.getRecipe("rcp1")).toEqual(r);
+    expect(s2.getRecipe("rcp2")).toEqual({ ...r, id: "rcp2" });
+    s2.close();
   });
 
   it("adds the recipe columns to a Phase-2 database", () => {

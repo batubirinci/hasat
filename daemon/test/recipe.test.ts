@@ -11,7 +11,7 @@ const issues = (x: object) => {
 
 describe("recipeSchema", () => {
   it("fills kind, version and run options", () => {
-    expect(parse({})).toMatchObject({ kind: "scraper61/recipe", schemaVersion: 1, options: DEFAULT_OPTIONS });
+    expect(parse({})).toMatchObject({ kind: "hasat/recipe", schemaVersion: 1, options: DEFAULT_OPTIONS });
     expect(parse({ options: { concurrency: 5 } }).options).toEqual({ ...DEFAULT_OPTIONS, concurrency: 5 });
   });
 
