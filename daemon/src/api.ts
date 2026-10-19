@@ -196,6 +196,10 @@ export async function exportRun(d: Deps, raw: unknown) {
     const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id) });
     return { run_id: a.run_id, sink: a.sink, result, rows: rows.length };
   }
+  if (a.format === "images_dir") {
+    const result = await deliver({ type: "images_dir", template: a.template }, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(a.run_id) });
+    return { run_id: a.run_id, format: a.format, result, rows: rows.length };
+  }
   const path = writeExport(rows, a.format, join(d.cfg.home, "exports"), a.path ?? `${a.run_id}.${a.format}`);
   return { run_id: a.run_id, format: a.format, path, rows: rows.length };
 }

@@ -100,10 +100,16 @@ export const recipeObject = z.object({
   browser: z.enum(["auto", "chrome", "headless"]).optional(),
   // a name refers to ~/.scraper61/config.json (secrets live only there); an inline sink is a secret-free file (strict: no url/secret/path keys)
   sinks: z
-    .array(z.union([z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), z.object({ type: z.enum(["csv", "json", "jsonl", "xlsx", "sqlite"]) }).strict()]))
+    .array(
+      z.union([
+        z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+        z.object({ type: z.enum(["csv", "json", "jsonl", "xlsx", "sqlite"]) }).strict(),
+        z.object({ type: z.literal("images_dir"), template: z.string().min(1).max(200).optional() }).strict(),
+      ]),
+    )
     .max(10)
     .optional()
-    .describe('sink names from ~/.scraper61/config.json, or {type: "csv"|"json"|"jsonl"|"xlsx"|"sqlite"} written to ~/.scraper61/exports'),
+    .describe('sink names from ~/.scraper61/config.json, or {type: "csv"|"json"|"jsonl"|"xlsx"|"sqlite"} written to ~/.scraper61/exports, or {type: "images_dir", template?} (images runs: the image files)'),
   schedule: z.object({ cron, enabled: z.boolean() }).optional().describe('e.g. {cron: "0 8 * * *", enabled: true}'),
 });
 

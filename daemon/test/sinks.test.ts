@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sinkDef } from "../src/config";
-import { deliver, deliverAll, slug, toPostgres, toSheets, type SinkTarget } from "../src/sinks";
+import { deliver, deliverAll, slug, toImagesDir, toPostgres, toSheets, type SinkTarget } from "../src/sinks";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ i: String(i), name: `n${i}` }));
@@ -166,5 +166,46 @@ describe("sheets sink", () => {
     } finally {
       await new Promise<void>((r) => fake.close(() => r()));
     }
+  });
+});
+
+describe("images_dir sink", () => {
+  const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+  const hits: string[] = [];
+  const images = createServer((req, res) => {
+    hits.push(req.url ?? "");
+    if (req.url === "/moved") return void res.writeHead(302, { location: "/img/a.png" }).end();
+    if (req.url?.startsWith("/img/")) return void res.writeHead(200, { "content-type": "image/png" }).end(PNG);
+    res.writeHead(404).end();
+  });
+  let base = "";
+  beforeAll(async () => {
+    await new Promise<void>((r) => images.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${(images.address() as AddressInfo).port}`;
+  });
+  afterAll(() => new Promise<void>((r) => images.close(() => r())));
+
+  it("downloads the url column into a new folder, named by the template; redirects followed", async () => {
+    const t = { ...target(), rows: [{ url: `${base}/img/a.png`, page: `${base}/p`, alt: "Red shoe" }, { url: `${base}/moved`, page: `${base}/p`, alt: "again" }, { url: "javascript:x", page: "", alt: "" }] };
+    const r = await deliver({ type: "images_dir", template: "{index}-{alt}" }, t);
+    const dir = r.split(" → ")[1];
+    expect(r).toBe(`2 images → ${dir}`);
+    expect(dir).toMatch(/laptops-images-[\d-TZ]+$/);
+    expect(readdirSync(dir).sort()).toEqual(["1-Red_shoe.png", "2-again.png"]);
+    expect(readFileSync(join(dir, "1-Red_shoe.png"))).toEqual(PNG);
+  });
+
+  it("never fetches a private address for a public page; reports failures, fails when nothing was saved", async () => {
+    hits.length = 0;
+    const rows = [{ url: `${base}/img/a.png`, page: "https://public.example/p" }];
+    await expect(toImagesDir({}, { ...target(), rows })).rejects.toThrow(/no image could be saved \(skipped: private address\)/);
+    expect(hits).toEqual([]);
+    const some = await toImagesDir({}, { ...target(), rows: [{ url: `${base}/img/b.png`, page: `${base}/` }, { url: `${base}/gone.png`, page: `${base}/` }] });
+    expect(some).toMatch(/^1 images → .* \(1 failed, e\.g\. .*HTTP 404\)$/);
+  });
+
+  it("is a config sink without secrets", () => {
+    expect(sinkDef.parse({ type: "images_dir", template: "{index}" })).toEqual({ type: "images_dir", template: "{index}" });
+    expect(() => sinkDef.parse({ type: "images_dir", path: "/etc" })).toThrow();
   });
 });

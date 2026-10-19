@@ -21,21 +21,26 @@ for (const [net, bits] of [["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 
 export const privateAddress = (ip: string) => PRIVATE.check(ip, isIP(ip) === 6 ? "ipv6" : "ipv4");
 
 /** Whether host is, or resolves to (any of its addresses), a private address. */
-async function privateHost(host: string): Promise<boolean> {
+export async function privateHost(host: string): Promise<boolean> {
   const h = host.replace(/^\[|\]$/g, "");
   if (isIP(h)) return privateAddress(h);
   return (await lookup(h, { all: true })).some((a) => privateAddress(a.address));
 }
 
+/** GET as text: fetchBody with its 10 s / 10 MB limits. */
+export const fetchText = async (url: string, check?: (u: URL) => Promise<void>): Promise<string> => (await fetchBody(url, check)).body.toString("utf8");
+
 /**
- * GET with a 10 s timeout and a 10 MB cap; http(s) only. Redirects (≤ 3) are followed by hand, each hop passing check first.
+ * GET with a timeout (whole request) and a size cap; http(s) only. Redirects (≤ 3) are followed by hand, each hop passing
+ * check first. type = the response's content-type.
  */
-export async function fetchText(url: string, check: (u: URL) => Promise<void> = async () => {}): Promise<string> {
+export async function fetchBody(url: string, check: (u: URL) => Promise<void> = async () => {}, maxBytes = MAX_BYTES, timeoutMs = 10_000): Promise<{ body: Buffer; type: string }> {
+  const signal = AbortSignal.timeout(timeoutMs);
   let r: Response;
   for (let hops = 0; ; hops++) {
     if (!/^https?:\/\//i.test(url)) throw new Error(`${url}: not http(s)`);
     await check(new URL(url));
-    r = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
+    r = await fetch(url, { redirect: "manual", signal });
     const location = r.headers.get("location");
     if (r.status < 300 || r.status > 399 || !location) break;
     await r.body?.cancel();
@@ -50,13 +55,13 @@ export async function fetchText(url: string, check: (u: URL) => Promise<void> = 
     const { done, value } = await reader.read();
     if (done) break;
     size += value.length;
-    if (size > MAX_BYTES) {
+    if (size > maxBytes) {
       await reader.cancel();
-      throw new Error(`${url}: larger than 10 MB`);
+      throw new Error(`${url}: larger than ${maxBytes / 1024 / 1024} MB`);
     }
     parts.push(value);
   }
-  return Buffer.concat(parts).toString("utf8");
+  return { body: Buffer.concat(parts), type: r.headers.get("content-type") ?? "" };
 }
 
 const decode = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");

@@ -98,3 +98,10 @@ describe("contacts, images and text recipes", () => {
     expect(issues({ mode: "text", start: { urls }, item: "div.x" })).toMatch(/text recipes take no list/);
   });
 });
+
+describe("images_dir inline sink", () => {
+  it("a recipe may name it with a template, never a path", () => {
+    expect(parse({ mode: "images", sinks: [{ type: "images_dir", template: "{index}" }] }).sinks).toEqual([{ type: "images_dir", template: "{index}" }]);
+    expect(issues({ sinks: [{ type: "images_dir", path: "/etc" }] })).toMatch(/^sinks/);
+  });
+});

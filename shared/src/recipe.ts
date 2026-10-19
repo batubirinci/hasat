@@ -8,7 +8,7 @@ export type RecipeList = { container: SelectorSet; item?: string; fields: Field[
 export type RecipeMode = "list" | "details" | "api" | "contacts" | "images" | "shopify" | "maps" | "text";
 export type FileSinkType = "csv" | "json" | "jsonl" | "xlsx" | "sqlite";
 /** A sink name from ~/.scraper61/config.json (where secrets live), or an inline file sink: a recipe never holds secrets. */
-export type SinkRef = string | { type: FileSinkType };
+export type SinkRef = string | { type: FileSinkType } | { type: "images_dir"; template?: string };
 
 /**
  * Stored in the daemon's SQLite (the scheduler runs there). A list recipe is either panel-picked (list + pagination.next)

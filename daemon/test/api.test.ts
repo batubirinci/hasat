@@ -430,3 +430,11 @@ describe("contacts, images and text", () => {
     expect((await scrape(deps(events), { mode: "contacts", urls: u, clean: true })).columns).toEqual(["_url"]);
   });
 });
+
+describe("export_run images_dir", () => {
+  it("fails clearly when no image of the run could be saved", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ url: "http://127.0.0.1:1/a.png", page: "http://127.0.0.1:1/" }] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "images", urls: ["http://127.0.0.1:1/"] });
+    await expect(exportRun(d, { run_id: r.run_id, format: "images_dir" })).rejects.toThrow(/no image could be saved/);
+  });
+});
