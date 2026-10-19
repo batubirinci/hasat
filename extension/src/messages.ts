@@ -17,7 +17,11 @@ export type ContentMsg =
   | { cmd: "contacts"; options: ContactsOptions }
   | { cmd: "images" }
   | { cmd: "mapsFeed" }
-  | { cmd: "unblock"; policy: UnblockerPolicy };
+  | { cmd: "unblock"; policy: UnblockerPolicy }
+  | { cmd: "probe" };
+
+/** The panel's "Bu sayfada" probe: Shopify markers in the page, the best detected list (items, next/load-more control present) and the main text's word count. */
+export type PageFacts = { shopify: boolean; list: { count: number; next: boolean } | null; words: number };
 
 export type PickedList = { type: "picked"; id: string; kind: "list"; list: ConcreteList; count: number; sample: Row[] };
 export type PickedButton = { type: "picked"; id: string; kind: "button"; selector: SelectorSet; text: string };

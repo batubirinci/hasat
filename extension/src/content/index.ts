@@ -1,4 +1,4 @@
-import type { DetailsStep, Row } from "@hasat/shared";
+import { DEFAULT_TEXT, type DetailsStep, type Row } from "@hasat/shared";
 import { concreteList, detectLists, findNextButton } from "../core/autodetect";
 import { findList } from "../core/detect";
 import { pageContacts } from "../core/contacts";
@@ -12,7 +12,7 @@ import { automaticExtract, pageMetadata, phones } from "../core/structured";
 import { mainText } from "../core/text";
 import { unblockPage } from "../core/unblock";
 import { waitForContent } from "../core/wait";
-import type { ContentMsg, PickCancelled, Picked, PickKind } from "../messages";
+import type { ContentMsg, PageFacts, PickCancelled, Picked, PickKind } from "../messages";
 import { clickableOf, startPick } from "./picker";
 
 declare global {
@@ -142,6 +142,18 @@ async function handle(m: ContentMsg): Promise<unknown> {
       return mapsFeed(document);
     case "unblock":
       return unblockPage(document, m.policy);
+    case "probe": {
+      // the page as it is now (no waiting): the panel gives the whole probe 3 s
+      const [best] = detectLists(document, 1);
+      const container = best ? resolve(document, best.list.container) : null;
+      const facts: PageFacts = {
+        // ponytail: theme-asset markers only; a headless (Hydrogen) store without them is not suggested — the Shopify tool still works
+        shopify: !!document.querySelector('link[href*="cdn.shopify.com"],script[src*="cdn.shopify.com"],meta[name="shopify-digital-wallet"],meta[name="shopify-checkout-api-token"]'),
+        list: best ? { count: best.count, next: !!findNextButton(document, container) } : null,
+        words: Number(mainText(document, { ...DEFAULT_TEXT, includeMetadata: false }).word_count),
+      };
+      return facts;
+    }
   }
 }
 
