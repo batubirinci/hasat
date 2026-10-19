@@ -45,7 +45,7 @@ export function startServer(d: Deps, onShutdown: () => void): Promise<{ close():
       if (req.headers.host !== `127.0.0.1:${d.cfg.port}` && req.headers.host !== `localhost:${d.cfg.port}`) return json(res, 403, { error: "forbidden host" });
       const auth = req.headers.authorization ?? "";
       const authorized = auth.startsWith("Bearer ") && sameHex(auth.slice(7), d.cfg.token);
-      if (req.method === "GET" && req.url === "/health") return json(res, 200, authorized ? { ok: true, instances: d.hub.list() } : { ok: true });
+      if (req.method === "GET" && req.url === "/health") return json(res, 200, authorized ? { ok: true, name: "hasat", instances: d.hub.list() } : { ok: true, name: "hasat" }); // name: tells an MCP client it is not a scraper61 daemon
       const m = /^\/api\/([a-z_]+)$/.exec(req.url ?? "");
       if (req.method !== "POST" || !m) return json(res, 404, { error: "not found" });
       if (!authorized) return json(res, 401, { error: "unauthorized" });

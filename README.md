@@ -6,18 +6,26 @@ No account, no limits, no telemetry. Runs started in the side panel are stored i
 
 ## Coming from scraper61
 
-Hasat is the new name of scraper61. Your data moves by itself: the first `node daemon/dist/cli.mjs …` command (the MCP server included) renames `~/.scraper61` to `~/.hasat` and `scraper61.db` to `hasat.db` in it. A home set with `HASAT_HOME` (or the old `SCRAPER61_HOME`) is used as is and never moved. The extension keeps its ID, so the side panel's runs, settings and pairing stay. Once, in this folder:
+Hasat is the new name of scraper61. Your data moves by itself: the first `node daemon/dist/cli.mjs …` command (the MCP server included) renames `~/.scraper61` to `~/.hasat` and `scraper61.db` to `hasat.db` in it. A home set with `HASAT_HOME` (or the old `SCRAPER61_HOME`) is used as is and never moved — except `SCRAPER61_HOME=~/.scraper61`, the old default, which moves like the default (drop it from your MCP config). If `~/.hasat` already holds data, nothing moves and every command warns until you merge the two by hand. The extension keeps its ID, so the side panel's runs, settings and pairing stay. Once, in this folder:
 
 ```bash
 node daemon/dist/cli.mjs stop        # with the old build still in place: stop a running scraper61 daemon
 git pull && npm install && npm run build
+node daemon/dist/cli.mjs stop        # again, with the new build: in case one was still running (same token, so it stops the old daemon too)
 claude mcp remove scraper61
 claude mcp add hasat -- node /absolute/path/to/hasat/daemon/dist/cli.mjs mcp
 rm -rf ~/.claude/skills/scraper61 && mkdir -p ~/.claude/skills && cp -R skill ~/.claude/skills/hasat
 node daemon/dist/cli.mjs install-native   # registers io.hasat.daemon and removes our old io.scraper61.daemon (macOS/Linux)
 ```
 
-Then reload the extension in `chrome://extensions`. Also: `SCRAPER61_HOME` / `SCRAPER61_PORT` / `SCRAPER61_EXTENSION` still work but are now `HASAT_HOME` / `HASAT_PORT` / `HASAT_EXTENSION`; webhook receivers get `x-hasat-timestamp` / `x-hasat-signature` instead of the `x-scraper61-*` headers; recipe files with `"kind": "scraper61/recipe"` still import.
+Then restart Claude Code (and any other MCP client, so it starts `hasat mcp`) and reload the extension in `chrome://extensions`. An MCP tool call that finds the old daemon still running says so and names the stop command. Also: `SCRAPER61_HOME` / `SCRAPER61_PORT` / `SCRAPER61_EXTENSION` still work but are now `HASAT_HOME` / `HASAT_PORT` / `HASAT_EXTENSION`; webhook receivers get `x-hasat-timestamp` / `x-hasat-signature` instead of the `x-scraper61-*` headers; recipe files with `"kind": "scraper61/recipe"` still import.
+
+To go back to the old build: `node daemon/dist/cli.mjs stop`, check out the scraper61 commit and build it, then move the data back (the db's `-wal` / `-shm` files too, if present):
+
+```bash
+mv ~/.hasat ~/.scraper61 && mv ~/.scraper61/hasat.db ~/.scraper61/scraper61.db
+for s in -wal -shm; do [ -e ~/.scraper61/hasat.db$s ] && mv ~/.scraper61/hasat.db$s ~/.scraper61/scraper61.db$s; done
+```
 
 ## Build & load
 

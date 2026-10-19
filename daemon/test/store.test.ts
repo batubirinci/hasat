@@ -76,6 +76,16 @@ describe("store", () => {
     s2.close();
   });
 
+  it("a malformed recipe row does not stop the store from opening", () => {
+    const f = file();
+    openStore(f).close();
+    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+    const db = new DatabaseSync(f);
+    db.prepare("INSERT INTO recipes (id, data, updated_at) VALUES ('bad', '{not json', 0)").run();
+    db.close();
+    expect(() => openStore(f).close()).not.toThrow();
+  });
+
   it("adds the recipe columns to a Phase-2 database", () => {
     const f = file();
     const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");

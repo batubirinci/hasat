@@ -6,18 +6,26 @@ import type { Config } from "./config";
 import { recipeObject } from "./recipe";
 import { captureShape, detectShape, diffShape, discoverShape, exportShape, getRunShape, importShape, listRunsShape, recipeIdShape, runIdShape, runRecipeShape, scrapeShape } from "./schemas";
 
-const healthy = (cfg: Config) =>
+/** The name the daemon on the port gives in /health ("" from a scraper61 daemon); null when none answers. */
+const health = (cfg: Config) =>
   fetch(`http://127.0.0.1:${cfg.port}/health`, { signal: AbortSignal.timeout(1000) })
-    .then((r) => r.ok)
-    .catch(() => false);
+    .then(async (r) => {
+      const b = (await r.json()) as { ok?: unknown; name?: unknown };
+      return r.ok && b.ok === true ? String(b.name ?? "") : null;
+    })
+    .catch(() => null);
 
 /** Starts `hasat daemon` in the background when it is not running (it outlives this MCP session). */
-async function ensureDaemon(cfg: Config) {
-  if (await healthy(cfg)) return;
-  spawn(process.execPath, [fileURLToPath(import.meta.url), "daemon"], { detached: true, stdio: "ignore", env: process.env }).unref();
+export async function ensureDaemon(cfg: Config) {
+  const name = await health(cfg);
+  if (name === "hasat") return;
+  const cli = fileURLToPath(import.meta.url);
+  // its token is ours (the token file moved with the data dir), so our stop stops it
+  if (name !== null) throw new Error(`an older scraper61 daemon is running on port ${cfg.port} — run \`node ${cli} stop\` (or \`hasat stop\`) and retry`);
+  spawn(process.execPath, [cli, "daemon"], { detached: true, stdio: "ignore", env: process.env }).unref();
   for (let i = 0; i < 50; i++) {
     await new Promise((r) => setTimeout(r, 200));
-    if (await healthy(cfg)) return;
+    if ((await health(cfg)) === "hasat") return;
   }
   throw new Error(`Hasat daemon did not start on port ${cfg.port}`);
 }

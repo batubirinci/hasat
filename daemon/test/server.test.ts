@@ -71,9 +71,9 @@ describe("http", () => {
   const url = (p: string) => `http://127.0.0.1:${port}${p}`;
   const auth = { authorization: `Bearer ${TOKEN}` };
 
-  it("health lists instances only with the bearer token", async () => {
-    expect(await (await fetch(url("/health"))).json()).toEqual({ ok: true });
-    expect(await (await fetch(url("/health"), { headers: auth })).json()).toMatchObject({ ok: true, instances: expect.any(Array) });
+  it("health names the daemon; lists instances only with the bearer token", async () => {
+    expect(await (await fetch(url("/health"))).json()).toEqual({ ok: true, name: "hasat" });
+    expect(await (await fetch(url("/health"), { headers: auth })).json()).toMatchObject({ ok: true, name: "hasat", instances: expect.any(Array) });
     expect((await fetch(`http://localhost:${port}/health`)).status).toBe(200);
   });
 

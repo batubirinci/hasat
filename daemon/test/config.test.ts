@@ -1,8 +1,16 @@
+import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dbFile, loadConfig, loadFileConfig } from "../src/config";
+
+// lets a test run something just before config.ts renames (another process winning the race, or a failing rename)
+const hook = vi.hoisted(() => ({ beforeRename: undefined as undefined | ((from: string, to: string) => void) }));
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  return { ...real, renameSync: (a: string, b: string) => (hook.beforeRename?.(a, b), real.renameSync(a, b)) };
+});
 
 const HOME = process.env.HOME;
 // every test gets a fake user home: neither this code nor the code before it may ever touch the real ~/.scraper61 or ~/.hasat
@@ -10,6 +18,8 @@ beforeEach(() => {
   process.env.HOME = mkdtempSync(join(tmpdir(), "s61-home-"));
 });
 afterEach(() => {
+  hook.beforeRename = undefined;
+  vi.restoreAllMocks();
   for (const k of ["HASAT_HOME", "HASAT_PORT", "SCRAPER61_HOME", "SCRAPER61_PORT"]) delete process.env[k];
   process.env.HOME = HOME;
 });
@@ -51,6 +61,15 @@ describe("loadConfig", () => {
     process.env.HASAT_PORT = "17997";
     expect(loadConfig()).toMatchObject({ home, port: 17997 });
   });
+
+  it("an empty HASAT_ value falls through to the SCRAPER61_ one, then to the default", () => {
+    const legacy = (process.env.SCRAPER61_HOME = mkdtempSync(join(tmpdir(), "s61-cfg-")));
+    process.env.HASAT_HOME = process.env.HASAT_PORT = "";
+    process.env.SCRAPER61_PORT = "17996";
+    expect(loadConfig()).toMatchObject({ home: legacy, port: 17996 });
+    process.env.SCRAPER61_HOME = process.env.SCRAPER61_PORT = "";
+    expect(loadConfig()).toMatchObject({ home: join(process.env.HOME as string, ".hasat"), port: 7878 });
+  });
 });
 
 describe("migration from scraper61", () => {
@@ -85,21 +104,67 @@ describe("migration from scraper61", () => {
     expect(existsSync(join(user, ".hasat", "scraper61.db"))).toBe(false);
   });
 
-  it("leaves ~/.scraper61 alone when ~/.hasat already exists", () => {
+  it("moves into an empty ~/.hasat", () => {
     const { old, hasat } = oldHome();
     mkdirSync(hasat);
-    expect(loadConfig().home).toBe(hasat);
-    expect(existsSync(join(old, "scraper61.db"))).toBe(true);
-    expect(existsSync(join(hasat, "hasat.db"))).toBe(false);
+    expect(loadConfig()).toMatchObject({ home: hasat, token: "ef".repeat(32) });
+    expect(existsSync(old)).toBe(false);
+    expect(readFileSync(join(hasat, "hasat.db"), "utf8")).toBe("scraper61.db");
   });
 
-  it("an explicit HASAT_HOME or SCRAPER61_HOME is used as is: nothing is moved or renamed", () => {
+  it("both hold data: keeps using ~/.hasat, leaves ~/.scraper61 alone and warns naming both", () => {
+    const { old, hasat } = oldHome();
+    mkdirSync(hasat);
+    writeFileSync(join(hasat, "token"), "12".repeat(32));
+    const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(loadConfig()).toMatchObject({ home: hasat, token: "12".repeat(32) });
+    expect(existsSync(join(old, "scraper61.db"))).toBe(true);
+    expect(existsSync(join(hasat, "hasat.db"))).toBe(false);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(old));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(hasat));
+  });
+
+  it("another process moving the dir first is no error", () => {
+    const { old, hasat } = oldHome();
+    hook.beforeRename = (from, to) => {
+      hook.beforeRename = undefined;
+      if (from === old) fs.renameSync(from, to); // the other process wins; our rename then fails with ENOENT
+    };
+    expect(loadConfig()).toMatchObject({ home: hasat, token: "ef".repeat(32) });
+    expect(readFileSync(join(hasat, "hasat.db"), "utf8")).toBe("scraper61.db");
+  });
+
+  it("a failed move names the dirs, the error code and what to do", () => {
+    const { old, hasat } = oldHome();
+    hook.beforeRename = () => {
+      throw Object.assign(new Error("EXDEV: cross-device link not permitted"), { code: "EXDEV" });
+    };
+    expect(() => loadConfig()).toThrow(`could not move ${old} to ${hasat} (EXDEV): move it by hand, or set HASAT_HOME=${old}`);
+    hook.beforeRename = undefined;
+    fs.symlinkSync(join(process.env.HOME as string, "nowhere"), hasat); // a dangling ~/.hasat: a real rename fails too
+    expect(() => loadConfig()).toThrow(/^could not move .* \((ENOTDIR|EEXIST|EISDIR)\): move it by hand/);
+    expect(existsSync(join(old, "scraper61.db"))).toBe(true);
+  });
+
+  it("SCRAPER61_HOME set to the old default is the default: it moves to ~/.hasat, with a note to switch to HASAT_HOME", () => {
     const { old, hasat } = oldHome();
     process.env.SCRAPER61_HOME = old;
-    expect(loadConfig().home).toBe(old);
-    process.env.HASAT_HOME = old;
+    const note = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(loadConfig()).toMatchObject({ home: hasat, token: "ef".repeat(32) });
+    expect(existsSync(old)).toBe(false);
+    expect(note).toHaveBeenCalledWith(expect.stringMatching(/HASAT_HOME/));
+  });
+
+  it("any other explicit HASAT_HOME or SCRAPER61_HOME is used as is: nothing is moved or renamed", () => {
+    const { old, hasat } = oldHome();
+    const home = mkdtempSync(join(tmpdir(), "s61-cfg-"));
+    writeFileSync(join(home, "scraper61.db"), "db");
+    process.env.SCRAPER61_HOME = home;
+    expect(loadConfig().home).toBe(home);
+    process.env.HASAT_HOME = old; // HASAT_HOME is a choice made after the rename: even the old dir is kept
     expect(loadConfig().home).toBe(old);
     expect(existsSync(join(old, "scraper61.db"))).toBe(true);
+    expect(existsSync(join(home, "scraper61.db"))).toBe(true);
     expect(existsSync(hasat)).toBe(false);
   });
 });
@@ -112,6 +177,16 @@ describe("dbFile", () => {
     expect(dbFile(home)).toBe(join(home, "scraper61.db"));
     writeFileSync(join(home, "hasat.db"), "");
     expect(dbFile(home)).toBe(join(home, "hasat.db"));
+  });
+
+  it("a half-done rename (hasat.db-wal but no hasat.db) is finished first: scraper61.db never opens without its WAL", () => {
+    const home = mkdtempSync(join(tmpdir(), "s61-cfg-"));
+    for (const f of ["scraper61.db", "scraper61.db-shm", "hasat.db-wal"]) writeFileSync(join(home, f), f);
+    expect(dbFile(home)).toBe(join(home, "hasat.db"));
+    expect(readFileSync(join(home, "hasat.db"), "utf8")).toBe("scraper61.db");
+    expect(readFileSync(join(home, "hasat.db-shm"), "utf8")).toBe("scraper61.db-shm");
+    expect(readFileSync(join(home, "hasat.db-wal"), "utf8")).toBe("hasat.db-wal");
+    expect(existsSync(join(home, "scraper61.db"))).toBe(false);
   });
 });
 
