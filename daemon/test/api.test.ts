@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_OPTIONS, type RemoteJob } from "@scraper61/shared";
-import { cancelRun, deleteRecipe, exportRun, getRecipe, getRun, importRecipe, listRecipes, listRuns, runRecipe, saveRecipe, scrape, toRemoteJob, type Deps } from "../src/api";
+import { cancelRun, deleteRecipe, diffRuns, exportRun, getRecipe, getRun, importRecipe, listRecipes, listRuns, runRecipe, saveRecipe, scrape, toRemoteJob, type Deps } from "../src/api";
 import type { Hub, HubConn, RunEvent } from "../src/hub";
 import { detectArgs, scrapeArgs } from "../src/schemas";
 import { openStore } from "../src/store";
@@ -172,5 +172,36 @@ describe("recipes", () => {
     const { recipe } = saveRecipe(d, { ...listRecipe, requiresSession: true, browser: "auto" });
     await runRecipe(d, { id: recipe.id });
     expect(asked).toEqual(["chrome"]);
+  });
+});
+
+describe("diff_runs", () => {
+  it("compares the last two completed runs of a recipe by its key", async () => {
+    const events: RunEvent[] = [{ type: "rows", startIdx: 0, rows: [{ u: "1", p: "a" }, { u: "2", p: "b" }] }, { type: "done", status: "completed" }];
+    const d = deps(events);
+    const { recipe } = saveRecipe(d, { ...listRecipe, key: "u" });
+    const first = await runRecipe(d, { id: recipe.id });
+    events[0] = { type: "rows", startIdx: 0, rows: [{ u: "2", p: "B" }, { u: "3", p: "c" }] };
+    const second = await runRecipe(d, { id: recipe.id });
+    expect(diffRuns(d, { recipe_id: recipe.id })).toEqual({
+      run_a: first.run_id,
+      run_b: second.run_id,
+      key: "u",
+      counts: { added: 1, removed: 1, changed: 1, unkeyed: 0 },
+      added: [{ u: "3", p: "c" }],
+      removed: [{ u: "1", p: "a" }],
+      changed: [{ key: "2", changes: { p: { from: "b", to: "B" } } }],
+    });
+  });
+
+  it("needs two runs and a key column; key can be given for ad-hoc runs", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ x: "1" }] }, { type: "done", status: "completed" }]);
+    const { recipe } = saveRecipe(d, { ...listRecipe, key: undefined });
+    expect(() => diffRuns(d, { recipe_id: recipe.id })).toThrow(/fewer than two/);
+    const a = await runRecipe(d, { id: recipe.id });
+    const b = await runRecipe(d, { id: recipe.id });
+    expect(() => diffRuns(d, { run_a: a.run_id, run_b: b.run_id })).toThrow(/no key column/);
+    expect(diffRuns(d, { run_a: a.run_id, run_b: b.run_id, key: "x" }).counts).toEqual({ added: 0, removed: 0, changed: 0, unkeyed: 0 });
+    expect(() => diffRuns(d, { run_a: a.run_id })).toThrow(/run_a and run_b, or recipe_id/);
   });
 });

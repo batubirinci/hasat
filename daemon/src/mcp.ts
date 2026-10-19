@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { Config } from "./config";
 import { recipeObject } from "./recipe";
-import { detectShape, exportShape, getRunShape, importShape, listRunsShape, recipeIdShape, runIdShape, runRecipeShape, scrapeShape } from "./schemas";
+import { detectShape, diffShape, exportShape, getRunShape, importShape, listRunsShape, recipeIdShape, runIdShape, runRecipeShape, scrapeShape } from "./schemas";
 
 const healthy = (cfg: Config) =>
   fetch(`http://127.0.0.1:${cfg.port}/health`, { signal: AbortSignal.timeout(1000) })
@@ -87,6 +87,13 @@ export async function runMcp(cfg: Config) {
     "Run a saved recipe now, in the recipe's browser (default auto) or the one given. urls replaces start.urls for this run. Waits up to wait_seconds (default 25) like scrape, then poll get_run. When the run ends its rows go to the recipe's sinks; failures show as sink_errors on the run.",
     runRecipeShape,
     (a) => call("run_recipe", a),
+  );
+
+  server.tool(
+    "diff_runs",
+    "Compare two runs by a key column: added and removed rows, and changed rows with field-level from → to. Pass recipe_id for its last two completed runs, or run_a (older) and run_b; key defaults to the recipe's key. Lists are cut at limit (default 100); counts are complete.",
+    diffShape,
+    (a) => call("diff_runs", a),
   );
 
   await server.connect(new StdioServerTransport());

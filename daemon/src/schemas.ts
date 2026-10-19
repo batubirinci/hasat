@@ -50,6 +50,14 @@ export const runRecipeShape = {
   wait_seconds: waitSeconds,
 };
 export const importShape = { json: z.union([z.string().min(2).max(5_000_000), z.record(z.unknown())]).describe("the recipe file: its JSON text or the parsed object") };
+export const diffShape = {
+  run_a: z.string().uuid().optional().describe("the older run"),
+  run_b: z.string().uuid().optional().describe("the newer run"),
+  recipe_id: recipeId.optional().describe("instead of run_a/run_b: the recipe's last two completed runs"),
+  key: z.string().min(1).optional().describe("the column that identifies an item (default: the recipe's key)"),
+  limit: z.number().int().min(1).max(500).default(100).describe("max rows per list (counts are complete)"),
+};
+export const diffArgs = z.object(diffShape);
 export const recipeIdArgs = z.object(recipeIdShape);
 export const runRecipeArgs = z.object(runRecipeShape);
 export const importArgs = z.object(importShape);

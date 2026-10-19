@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { clean, DEFAULT_OPTIONS, type CleanOptions, type DetailsAction, type Recipe, type RemoteJob, type RemoteStatus, type Row } from "@scraper61/shared";
 import type { Config } from "./config";
+import { diffRows } from "./diff";
 import { writeExport } from "./exportfile";
 import type { Hub, HubConn } from "./hub";
 import { importLegacy } from "./legacy";
 import { recipeSchema, recipeToJob } from "./recipe";
-import { detectArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
+import { detectArgs, diffArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { Store } from "./store";
 
 type Browser = "auto" | "chrome" | "headless";
@@ -221,7 +222,39 @@ export async function runRecipe(d: Deps, raw: unknown) {
   return waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser }), a.wait_seconds);
 }
 
+/** What changed between two runs, by a key column (the recipe's key unless given). */
+export function diffRuns(d: Deps, raw: unknown) {
+  const a = diffArgs.parse(raw);
+  let runA = a.run_a;
+  let runB = a.run_b;
+  if (a.recipe_id) {
+    const [newer, older] = d.store.recipeRuns(a.recipe_id, 2, "completed");
+    if (!older) throw new Error(`recipe ${a.recipe_id} has fewer than two completed runs`);
+    [runA, runB] = [older.id, newer.id];
+  }
+  if (!runA || !runB) throw new Error("pass run_a and run_b, or recipe_id");
+  const A = d.store.getRun(runA);
+  const B = d.store.getRun(runB);
+  if (!A || !B) throw new Error(`unknown run_id ${A ? runB : runA}`);
+  const recipeId = a.recipe_id ?? B.recipe_id ?? A.recipe_id;
+  const key = a.key ?? (recipeId ? d.store.getRecipe(recipeId)?.key : undefined);
+  if (!key) throw new Error("no key column: pass key, or save the recipe with key (a column that identifies an item, e.g. title_url)");
+  const r = diffRows(d.store.rows(runA), d.store.rows(runB), key);
+  const lists = [r.added, r.removed, r.changed];
+  return {
+    run_a: runA,
+    run_b: runB,
+    key,
+    counts: { added: r.added.length, removed: r.removed.length, changed: r.changed.length, unkeyed: r.unkeyed },
+    added: r.added.slice(0, a.limit),
+    removed: r.removed.slice(0, a.limit),
+    changed: r.changed.slice(0, a.limit),
+    truncated: lists.some((l) => l.length > a.limit) || undefined,
+  };
+}
+
 export const TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
+  diff_runs: diffRuns,
   detect_lists: detectLists,
   scrape,
   get_run: getRun,
