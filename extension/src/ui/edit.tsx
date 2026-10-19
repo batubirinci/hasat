@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import { moveItem } from "../core/arrange";
 import { unique } from "../core/fields";
+import { t } from "./i18n";
+import { Icon } from "./icons";
 
 /** Text input that saves on Enter/blur and cancels on Esc; exactly one of onSave/onCancel fires. */
 export function InlineEdit({ value, onSave, onCancel, className }: { value: string; onSave: (v: string) => void; onCancel: () => void; className?: string }) {
@@ -26,7 +28,7 @@ export function InlineEdit({ value, onSave, onCancel, className }: { value: stri
   );
 }
 
-/** Field chips with rename (double-click or ✎), delete (×) and drag-to-reorder. Names stay non-empty and unique. */
+/** Field chips with rename (double-click or the pencil), delete and reorder (drag, or ←/→ on a focused chip). Names stay non-empty and unique. */
 export function FieldChips<T extends { name: string }>({ items, onChange }: { items: T[]; onChange: (next: T[]) => void }) {
   const [editing, setEditing] = useState<number | null>(null);
   const [drag, setDrag] = useState<number | null>(null);
@@ -45,10 +47,16 @@ export function FieldChips<T extends { name: string }>({ items, onChange }: { it
     <div className="chips">
       {items.map((f, i) => (
         <span
-          className={`chip${over === i && drag !== null && drag !== i ? ` drop-${drag < i ? "after" : "before"}` : ""}`}
+          className={`chip mono${over === i && drag !== null && drag !== i ? ` drop-${drag < i ? "after" : "before"}` : ""}`}
           key={f.name}
           draggable={editing === null}
-          title="Drag to reorder · double-click to rename"
+          tabIndex={editing === null ? 0 : -1}
+          title={t("chips.hint")}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+            e.preventDefault();
+            onChange(moveItem(items, i, e.key === "ArrowLeft" ? i - 1 : i + 1));
+          }}
           onDragStart={(e) => {
             setDrag(i);
             e.dataTransfer.effectAllowed = "move";
@@ -67,8 +75,12 @@ export function FieldChips<T extends { name: string }>({ items, onChange }: { it
           ) : (
             <>
               <span onDoubleClick={() => setEditing(i)}>{f.name}</span>
-              <button className="chip-btn" title="Rename" onClick={() => setEditing(i)}>✎</button>
-              <button className="chip-btn" title="Remove" onClick={() => onChange(items.filter((_, k) => k !== i))}>×</button>
+              <button type="button" className="chip-btn" aria-label={t("chips.rename", { name: f.name })} title={t("chips.rename", { name: f.name })} onClick={() => setEditing(i)}>
+                <Icon name="edit" size={14} />
+              </button>
+              <button type="button" className="chip-btn" aria-label={t("chips.remove", { name: f.name })} title={t("chips.remove", { name: f.name })} onClick={() => onChange(items.filter((_, k) => k !== i))}>
+                <Icon name="close" size={14} />
+              </button>
             </>
           )}
         </span>
