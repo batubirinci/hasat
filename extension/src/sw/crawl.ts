@@ -4,9 +4,9 @@ import type { Emit } from "../jobs";
 import { assertHttp, closeTab, inject, navigateTo, openTab, send, waitLoaded } from "./tabs";
 
 // discovered, never opened
-const ASSET = /\.(jpe?g|png|gif|webp|svg|ico|pdf|zip|gz|mp4|mp3|css|js|json|xml)(\?|$)/i;
+export const ASSET = /\.(jpe?g|png|gif|webp|svg|ico|pdf|zip|gz|mp4|mp3|css|js|json|xml)(\?|$)/i;
 // the crawl runs in the user's logged-in Chrome too: links like these are listed, never opened (path + query)
-const DESTRUCTIVE = /log-?out|sign-?out|log-?off|delete|remove|unsubscribe|cancel|destroy/i;
+export const DESTRUCTIVE = /log-?out|sign-?out|log-?off|delete|remove|unsubscribe|cancel|destroy/i;
 const PAGES_PER_MATCH = 5; // pages opened ≤ 5 × max, so a rare pattern cannot crawl forever
 
 /**
