@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
 import type { Recipe } from "@hasat/shared";
 import { daemonCall, daemonConnected } from "../daemon";
+import { t } from "../i18n";
+import { Button, Card, Chip, EmptyState, Toggle } from "../kit";
 import { errMsg } from "../shared";
 
 type Summary = { id: string; name: string; mode: string; url?: string; schedule?: Recipe["schedule"]; last_run?: { status: string; row_count: number } };
 type RunView = { status: string; row_count: number; error?: string; sink_errors?: string[] };
 
 /** Recipes live in the daemon (it runs their schedules): list, run now in this Chrome, toggle the schedule, delete, import. */
-export function RecipesView() {
+export function RecipesView({ onConnections }: { onConnections?: () => void }) {
   const [connected, setConnected] = useState<boolean | null>(null);
   const [recipes, setRecipes] = useState<Summary[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -41,8 +43,8 @@ export function RecipesView() {
   const runNow = (r: Summary) =>
     act(r.id, async () => {
       const v = await daemonCall<RunView>("run_recipe", { id: r.id, browser: "chrome", wait_seconds: 60 });
-      const sinks = v.sink_errors?.length ? ` · sink errors: ${v.sink_errors.join("; ")}` : "";
-      return `${r.name}: ${v.status}, ${v.row_count} rows${v.error ? ` (${v.error})` : ""}${sinks}`;
+      const sinks = v.sink_errors?.length ? ` · ${t("recipes.sinkErrors", { errors: v.sink_errors.join("; ") })}` : "";
+      return `${t("recipes.ran", { name: r.name, status: v.status, count: v.row_count })}${v.error ? ` (${v.error})` : ""}${sinks}`;
     });
   const toggle = (r: Summary) =>
     act(r.id, async () => {
@@ -56,58 +58,77 @@ export function RecipesView() {
   const importFile = (f: File) =>
     act("import", async () => {
       const { recipe, warnings } = await daemonCall<{ recipe: Recipe; warnings: string[] }>("import_recipe", { json: await f.text() });
-      return `Imported “${recipe.name}”${warnings.length ? ` — ${warnings.join("; ")}` : ""}`;
+      return `${t("recipes.imported", { name: recipe.name })}${warnings.length ? ` — ${warnings.join("; ")}` : ""}`;
     });
 
-  if (connected === false)
+  if (connected === null) return <p className="muted">{t("common.loading")}</p>;
+  if (!connected)
     return (
-      <div className="card">
-        <h3>Recipes</h3>
-        <p className="muted">Recipes live in the local daemon, which also runs their schedules. Pair it in the DAEMON tab. Without the daemon, “Save as recipe” downloads a .recipe.json file.</p>
-      </div>
+      <Card title={t("recipes.title")}>
+        <EmptyState
+          icon="plug"
+          text={t("recipes.needDaemon")}
+          action={
+            onConnections && (
+              <Button icon="plug" onClick={onConnections}>
+                {t("more.connections")}
+              </Button>
+            )
+          }
+        />
+      </Card>
     );
   return (
-    <div className="card">
-      <h3>Recipes</h3>
-      <label className="button-like">
-        <input
-          type="file"
-          accept=".json"
-          hidden
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = "";
-            if (f) void importFile(f);
-          }}
-        />
-        Import .recipe.json (Hasat or Ultimate Web Scraper)
-      </label>
-      {connected && recipes.length === 0 && <div className="muted">No recipes yet — use “Save as recipe” in a tool.</div>}
-      {recipes.map((r) => (
-        <div key={r.id} className="card">
-          <b>{r.name}</b>
-          <span className="muted">
-            {r.mode} · {r.url ?? "URLs given at run time"}
-            {r.last_run ? ` · last run: ${r.last_run.status}, ${r.last_run.row_count} rows` : ""}
-          </span>
-          {r.schedule && (
-            <label className="row">
-              <input type="checkbox" style={{ width: "auto" }} checked={r.schedule.enabled} disabled={busy !== null} onChange={() => void toggle(r)} />
-              Schedule <code>{r.schedule.cron}</code>
-            </label>
-          )}
-          <div className="row">
-            <button disabled={busy !== null || !r.url} onClick={() => void runNow(r)}>
-              {busy === r.id ? "Running…" : "Run now"}
-            </button>
-            <button disabled={busy !== null} onClick={() => (armed === r.id ? void remove(r) : setArmed(r.id))}>
-              {armed === r.id ? "Confirm delete" : "Delete"}
-            </button>
-          </div>
-        </div>
-      ))}
-      {msg && <div className="muted">{msg}</div>}
-      {err && <div className="error">{err}</div>}
-    </div>
+    <Card
+      title={t("recipes.title")}
+      actions={
+        <label className="btn btn-secondary">
+          <input
+            type="file"
+            accept=".json"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f) void importFile(f);
+            }}
+          />
+          {t("recipes.import")}
+        </label>
+      }
+    >
+      {recipes.length === 0 && <EmptyState icon="recipe" text={t("recipes.empty")} />}
+      <ul className="recipe-list">
+        {recipes.map((r) => (
+          <li key={r.id} className="recipe">
+            <div className="recipe-head">
+              <b>{r.name}</b>
+              <Chip>{r.mode}</Chip>
+            </div>
+            <span className="muted mono ellipsis">{r.url ?? t("recipes.urlsAtRun")}</span>
+            {r.last_run && <span className="muted">{t("recipes.lastRun", { status: r.last_run.status, count: r.last_run.row_count })}</span>}
+            {r.schedule && <Toggle label={<>{t("recipes.schedule")} <code>{r.schedule.cron}</code></>} checked={r.schedule.enabled} disabled={busy !== null} onChange={() => void toggle(r)} />}
+            <div className="actions">
+              <Button disabled={busy !== null || !r.url} onClick={() => void runNow(r)}>
+                {busy === r.id ? t("recipes.running") : t("recipes.runNow")}
+              </Button>
+              <Button variant={armed === r.id ? "danger" : "ghost"} icon="trash" disabled={busy !== null} onClick={() => (armed === r.id ? void remove(r) : setArmed(r.id))}>
+                {armed === r.id ? t("recipes.confirmDelete") : t("common.delete")}
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {msg && (
+        <p className="muted" role="status">
+          {msg}
+        </p>
+      )}
+      {err && (
+        <p className="error" role="alert">
+          {err}
+        </p>
+      )}
+    </Card>
   );
 }

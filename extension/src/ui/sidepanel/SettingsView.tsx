@@ -1,71 +1,98 @@
 import { useEffect, useState } from "react";
 import { BLOCKER_CATEGORIES, DEFAULT_UNBLOCKER, type BlockerAction, type UnblockerPolicy } from "@hasat/shared";
 import { MAX_SOLVES, okEndpoint, type SolverConfig } from "../../sw/solver";
+import { t, type LangSetting } from "../i18n";
+import { Button, Card, Field, Select, Toggle } from "../kit";
+import type { ThemeSetting } from "../theme";
 
-const LABEL: Record<string, string> = {
-  consent_banner: "Cookie / consent banner",
-  age_verification: "Age gate",
-  newsletter_popup: "Newsletter popup",
-  other_popup: "Other popup",
-  country_chooser: "Country chooser",
-  cloudflare_turnstile: "Cloudflare Turnstile",
-  recaptcha_v2: "reCAPTCHA v2",
-  hcaptcha: "hCaptcha",
-  recaptcha_v3: "reCAPTCHA v3",
-  datadome: "DataDome",
-  custom_captcha: "Other captcha",
-};
 const ACTIONS: BlockerAction[] = ["handle", "warn", "error"];
 
-/** Settings in chrome.storage.local: the unblocker policy ("unblocker") and the opt-in captcha solver ("solver", key included). */
+/** Settings in chrome.storage.local: language and theme (applied at once), the unblocker policy ("unblocker") and the opt-in captcha solver ("solver", key included). */
 export function SettingsView() {
+  const [lang, setLang] = useState<LangSetting>("auto");
+  const [theme, setTheme] = useState<ThemeSetting>("system");
   const [policy, setPolicy] = useState<UnblockerPolicy>(DEFAULT_UNBLOCKER);
   const [solver, setSolver] = useState<SolverConfig>({ enabled: false, provider: "2captcha", key: "" });
   const [msg, setMsg] = useState("");
   useEffect(() => {
-    void chrome.storage.local.get(["unblocker", "solver"]).then((s) => {
+    void chrome.storage.local.get(["unblocker", "solver", "lang", "theme"]).then((s) => {
       setPolicy({ ...DEFAULT_UNBLOCKER, ...(s.unblocker as Partial<UnblockerPolicy> | undefined) });
       if (s.solver) setSolver(s.solver as SolverConfig);
+      if (s.lang === "tr" || s.lang === "en") setLang(s.lang);
+      if (s.theme === "light" || s.theme === "dark") setTheme(s.theme);
     });
   }, []);
   async function save() {
-    if (solver.enabled && !solver.key.trim()) return setMsg("Enter your solver API key, or turn the solver off.");
-    if (solver.endpoint && !okEndpoint(solver.endpoint)) return setMsg("The API URL must be https (http only for localhost)");
+    if (solver.enabled && !solver.key.trim()) return setMsg(t("settings.needKey"));
+    if (solver.endpoint && !okEndpoint(solver.endpoint)) return setMsg(t("settings.badEndpoint"));
     await chrome.storage.local.set({ unblocker: policy, solver: { ...solver, key: solver.key.trim() } });
-    setMsg("Saved.");
+    setMsg(t("settings.saved"));
   }
   return (
-    <div className="card">
-      <h3>Settings</h3>
-      <div>Blockers before extraction · handle = remove / wait · warn = close if possible · error = the page fails</div>
-      {BLOCKER_CATEGORIES.map((c) => (
-        <label key={c} className="row">
-          <span style={{ flex: 1 }}>{LABEL[c]}</span>
-          <select style={{ width: "auto" }} value={policy[c]} onChange={(e) => setPolicy({ ...policy, [c]: e.target.value as BlockerAction })}>
-            {ACTIONS.map((a) => (
-              <option key={a}>{a}</option>
-            ))}
-          </select>
-        </label>
-      ))}
-      <div>Captcha solver (optional, off by default)</div>
-      <p className="muted">
-        Solves reCAPTCHA v2, hCaptcha and Turnstile with your own 2Captcha or CapSolver account. Every solved captcha is billed by the provider (roughly $1–3 per 1,000); at most {MAX_SOLVES} are solved per run.
-        The key stays in this browser and goes only to the provider — never to the daemon, recipes or logs.
-      </p>
-      <label className="row">
-        <input type="checkbox" style={{ width: "auto" }} checked={solver.enabled} onChange={(e) => setSolver({ ...solver, enabled: e.target.checked })} /> Use the solver
-      </label>
-      <select value={solver.provider} onChange={(e) => setSolver({ ...solver, provider: e.target.value as SolverConfig["provider"], endpoint: undefined })}>
-        <option value="2captcha">2Captcha</option>
-        <option value="capsolver">CapSolver</option>
-      </select>
-      <input type="password" placeholder="API key" value={solver.key} onChange={(e) => setSolver({ ...solver, key: e.target.value })} />
-      <input placeholder="Advanced: API URL of a compatible service (https; http only for localhost)" value={solver.endpoint ?? ""} onChange={(e) => setSolver({ ...solver, endpoint: e.target.value.trim() || undefined })} />
-      <button className="primary" onClick={() => void save()}>
-        Save
-      </button>
-      {msg && <div className="muted">{msg}</div>}
-    </div>
+    <>
+      <Card title={t("settings.look")}>
+        <Field label={t("settings.lang")}>
+          <Select<LangSetting>
+            value={lang}
+            options={[
+              { value: "auto", label: t("settings.langAuto") },
+              { value: "tr", label: "Türkçe" },
+              { value: "en", label: "English" },
+            ]}
+            onChange={(v) => (setLang(v), void chrome.storage.local.set({ lang: v }))}
+          />
+        </Field>
+        <Field label={t("settings.theme")}>
+          <Select<ThemeSetting>
+            value={theme}
+            options={[
+              { value: "system", label: t("settings.themeSystem") },
+              { value: "light", label: t("settings.themeLight") },
+              { value: "dark", label: t("settings.themeDark") },
+            ]}
+            onChange={(v) => (setTheme(v), void chrome.storage.local.set({ theme: v }))}
+          />
+        </Field>
+      </Card>
+      <Card title={t("settings.blockers")}>
+        <p className="muted">{t("settings.blockersHow")}</p>
+        {BLOCKER_CATEGORIES.map((c) => (
+          <div key={c} className="setting-row">
+            <span>{t(`blocker.${c}` as const)}</span>
+            <Select<BlockerAction> label={t(`blocker.${c}` as const)} value={policy[c]} options={ACTIONS.map((a) => ({ value: a, label: t(`action.${a}` as const) }))} onChange={(a) => setPolicy({ ...policy, [c]: a })} />
+          </div>
+        ))}
+      </Card>
+      <Card title={t("settings.solver")}>
+        <p className="muted">{t("settings.solverHow", { max: MAX_SOLVES })}</p>
+        <Toggle label={t("settings.useSolver")} checked={solver.enabled} onChange={(enabled) => setSolver({ ...solver, enabled })} />
+        <Field label={t("settings.provider")}>
+          <Select<SolverConfig["provider"]>
+            value={solver.provider}
+            options={[
+              { value: "2captcha", label: "2Captcha" },
+              { value: "capsolver", label: "CapSolver" },
+            ]}
+            onChange={(provider) => setSolver({ ...solver, provider, endpoint: undefined })}
+          />
+        </Field>
+        <Field label={t("settings.key")}>
+          <input className="input mono" type="password" autoComplete="off" value={solver.key} onChange={(e) => setSolver({ ...solver, key: e.target.value })} />
+        </Field>
+        <Field label={t("settings.endpoint")} hint={t("settings.endpointHint")}>
+          <input className="input mono" value={solver.endpoint ?? ""} onChange={(e) => setSolver({ ...solver, endpoint: e.target.value.trim() || undefined })} />
+        </Field>
+      </Card>
+      <div className="actions">
+        <Button variant="primary" onClick={() => void save()}>
+          {t("common.save")}
+        </Button>
+      </div>
+      {msg && (
+        <p className="muted" role="status">
+          {msg}
+        </p>
+      )}
+    </>
   );
 }

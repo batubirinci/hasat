@@ -1,42 +1,31 @@
 import { useEffect, useState } from "react";
+import { t } from "../i18n";
+import { Button, Card, Field, StatusDot } from "../kit";
+import { useBridgeStatus } from "./Header";
 
-const TEXT: Record<string, string> = {
-  connected: "Connected to the local daemon",
-  connecting: "Daemon not reachable — retrying",
-  unauthorized: "Token rejected or daemon not trusted — paste the current token",
-  unpaired: "Not paired",
-};
-const COLOR: Record<string, string> = { connected: "var(--accent)", unauthorized: "var(--danger)" };
+const TONE = { connected: "ok", connecting: "warn", unpaired: "neutral", unauthorized: "danger" } as const;
 
+/** Bağlantılar: the daemon status, automatic pairing (native messaging) and the manual token as fallback. */
 export function DaemonView() {
-  const [status, setStatus] = useState("unpaired");
+  const status = useBridgeStatus(1500);
   const [token, setToken] = useState("");
   const [port, setPort] = useState("");
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
 
-  const tick = () =>
-    chrome.runtime
-      .sendMessage({ type: "bridgeStatus" })
-      .then((r: { status?: string } | undefined) => setStatus(r?.status ?? "unpaired"))
-      .catch(() => {});
-
   useEffect(() => {
-    tick();
-    const i = setInterval(tick, 1500);
     void chrome.storage.local.get("daemonPort").then((s) => setPort(s.daemonPort ? String(s.daemonPort) : ""));
-    return () => clearInterval(i);
   }, []);
 
   async function save() {
-    const t = token.trim();
-    if (!/^[a-f0-9]{64}$/.test(t)) return setErr("The token is 64 hex characters — run `node daemon/dist/cli.mjs token` in the Hasat folder.");
+    const tk = token.trim();
+    if (!/^[a-f0-9]{64}$/.test(tk)) return setErr(t("daemon.badToken"));
     const p = port.trim() ? Number(port) : undefined;
-    if (p !== undefined && !(Number.isInteger(p) && p > 0 && p < 65536)) return setErr("Port must be 1–65535.");
+    if (p !== undefined && !(Number.isInteger(p) && p > 0 && p < 65536)) return setErr(t("daemon.badPort"));
     setErr("");
     setToken("");
     await chrome.storage.local.remove(p === undefined ? ["daemonPort", "autoPairOff"] : "autoPairOff");
-    await chrome.storage.local.set({ daemonToken: t, instance: "chrome", ...(p === undefined ? {} : { daemonPort: p }) });
+    await chrome.storage.local.set({ daemonToken: tk, instance: "chrome", ...(p === undefined ? {} : { daemonPort: p }) });
   }
 
   async function auto() {
@@ -44,35 +33,51 @@ export function DaemonView() {
     setNote("");
     await chrome.storage.local.remove("autoPairOff");
     const r: { ok?: boolean } | undefined = await chrome.runtime.sendMessage({ type: "pairNative" }).catch(() => undefined);
-    void tick(); // the worker reconnected with the host's token: the dot above shows whether the daemon accepts it
-    if (r?.ok) setNote("Got the token and port from the native host.");
-    else setErr("No answer from the native host — run `node daemon/dist/cli.mjs install-native` in the Hasat folder, then reload the extension.");
+    if (r?.ok) setNote(t("daemon.autoOk"));
+    else setErr(t("daemon.autoFail"));
   }
 
   return (
-    <div className="card">
-      <h3>Daemon</h3>
-      <div className="row">
-        <span style={{ width: 8, height: 8, borderRadius: "50%", display: "inline-block", background: COLOR[status] ?? "var(--muted)" }} />
-        {TEXT[status] ?? status}
-      </div>
-      <p className="muted">
-        The daemon lets AI agents (MCP) drive Hasat in this browser. 1 · In the Hasat folder, start it with{" "}
-        <code>node daemon/dist/cli.mjs daemon</code> (MCP clients start it automatically). 2 · Run <code>node daemon/dist/cli.mjs token</code> there and
-        paste the token here.
+    <Card title={t("more.connections")}>
+      <p className="row">
+        <StatusDot tone={TONE[status]} label={t(`daemon.${status}` as const)} />
+        <span>{t(`daemon.${status}` as const)}</span>
       </p>
+      <p className="muted">{t("daemon.about")}</p>
+      <Button variant="primary" icon="plug" onClick={() => void auto()}>
+        {t("daemon.auto")}
+      </Button>
       <p className="muted">
-        Or pair automatically: in the Hasat folder run <code>node daemon/dist/cli.mjs install-native</code> once, then reload the extension.
+        {t("daemon.autoHow")} <code>node daemon/dist/cli.mjs install-native</code>
       </p>
-      <button onClick={() => void auto()}>Pair automatically</button>
-      <input type="password" placeholder="Pairing token" value={token} onChange={(e) => setToken(e.target.value)} />
-      <input type="number" placeholder="Port (default 7878)" value={port} onChange={(e) => setPort(e.target.value)} />
-      {err && <div className="error">{err}</div>}
-      {note && <div className="muted">{note}</div>}
-      <button className="primary" onClick={() => void save()}>
-        Pair
-      </button>
-      {status !== "unpaired" && <button onClick={() => void chrome.storage.local.set({ autoPairOff: true }).then(() => chrome.storage.local.remove(["daemonToken"]))}>Unpair</button>}
-    </div>
+      <details className="manual">
+        <summary>{t("daemon.manual")}</summary>
+        <p className="muted">
+          {t("daemon.manualHow")} <code>node daemon/dist/cli.mjs token</code>
+        </p>
+        <Field label={t("daemon.token")}>
+          <input className="input mono" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
+        </Field>
+        <Field label={t("daemon.port")}>
+          <input className="input" type="number" placeholder="7878" value={port} onChange={(e) => setPort(e.target.value)} />
+        </Field>
+        <Button onClick={() => void save()}>{t("daemon.pair")}</Button>
+      </details>
+      {err && (
+        <p className="error" role="alert">
+          {err}
+        </p>
+      )}
+      {note && (
+        <p className="muted" role="status">
+          {note}
+        </p>
+      )}
+      {status !== "unpaired" && (
+        <Button variant="ghost" onClick={() => void chrome.storage.local.set({ autoPairOff: true }).then(() => chrome.storage.local.remove(["daemonToken"]))}>
+          {t("daemon.unpair")}
+        </Button>
+      )}
+    </Card>
   );
 }
