@@ -1,6 +1,7 @@
 import type { Row, TextOptions } from "@scraper61/shared";
 import { pageMetadata, visibleText } from "./structured";
 
+const HIDDEN = "data-s61-hidden";
 const NOISE = "script,style,noscript,template,iframe,svg,canvas,form,button,select";
 const NAV = 'nav,header,footer,aside,menu,[role="navigation"],[role="banner"],[role="contentinfo"],[role="complementary"],[aria-hidden="true"]';
 const AD = /(?:^|[\s_-])(?:ads?|advert\w*|sponsor\w*|promo\w*|banner|cookie\w*|newsletter|popup|share|social)(?:$|[\s_-])/i;
@@ -29,7 +30,19 @@ function mainElement(root: Element): Element {
  * ponytail: a scoring heuristic, not Mozilla Readability; set removeNavigation false when a page keeps its text in <header>/<aside>.
  */
 export function mainText(doc: Document, o: TextOptions): Row {
-  const body = (doc.body ?? doc.documentElement).cloneNode(true) as Element;
+  const root = doc.body ?? doc.documentElement;
+  // the clone is detached (no computed style): mark what the live page does not render, clone, then drop the marked nodes from the clone
+  const view = doc.defaultView;
+  const hidden = [...root.querySelectorAll("*")].filter((e) => {
+    if (e.closest(`[${HIDDEN}]`)) return false; // inside an already marked subtree
+    const s = view?.getComputedStyle(e);
+    if (!(e.hasAttribute("hidden") || s?.display === "none" || s?.visibility === "hidden")) return false; // ponytail: visibility:hidden drops a visible child with it
+    e.setAttribute(HIDDEN, "");
+    return true;
+  });
+  const body = root.cloneNode(true) as Element;
+  hidden.forEach((e) => e.removeAttribute(HIDDEN));
+  body.querySelectorAll(`[${HIDDEN}]`).forEach((e) => e.remove());
   body.querySelectorAll(NOISE).forEach((e) => e.remove());
   if (o.removeNavigation) body.querySelectorAll(NAV).forEach((e) => e.remove());
   if (o.removeAds) {

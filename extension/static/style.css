@@ -10,9 +10,9 @@ button.primary{background:var(--accent);color:var(--accent-ink);border-color:var
 input,select,textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 9px;width:100%}
 h3{margin:0}
 .app{padding:14px;display:flex;flex-direction:column;gap:12px}
-.header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .brand b{color:var(--accent);font-size:18px}.brand small{display:block;color:var(--muted)}
-.tabs{display:flex;gap:6px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px}
 .tool{text-align:left;white-space:normal}.tool b{display:block;color:var(--accent);letter-spacing:.04em}.tool span{color:var(--muted)}
 .muted{color:var(--muted)}.error{color:var(--danger)}

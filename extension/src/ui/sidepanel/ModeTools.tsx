@@ -83,8 +83,10 @@ export function ShopifyTool({ onRun }: { onRun: Run }) {
   const [info, setInfo] = useState<ShopInfo | null>(null);
   const [o, setO] = useState<ShopifyOptions>(DEFAULT_SHOPIFY);
   const [collections, setCollections] = useState("");
+  const [maxRows, setMaxRows] = useState("");
   const [err, setErr] = useState("");
   useEffect(() => void activeTab().then((t) => setUrl((s) => s || (t.url ? new URL(t.url).origin : "")), () => {}), []);
+  const options = { ...DEFAULT_OPTIONS, maxItems: Number(maxRows) > 0 ? Math.floor(Number(maxRows)) || undefined : undefined };
   const opts: ShopifyOptions = { ...o, ...(collections.trim() ? { collections: collections.split(/[\s,]+/).filter(Boolean) } : {}) };
   async function detect() {
     setErr("");
@@ -110,11 +112,15 @@ export function ShopifyTool({ onRun }: { onRun: Run }) {
       <Check label="Detail pass (barcodes, inventory: one request per product)" checked={o.detailPass} onChange={(detailPass) => setO({ ...o, detailPass })} />
       <Check label="In-stock variants only" checked={o.inStockOnly} onChange={(inStockOnly) => setO({ ...o, inStockOnly })} />
       <input placeholder="Collection handles (optional, comma-separated)" value={collections} onChange={(e) => setCollections(e.target.value)} />
+      <label className="row">
+        <span style={{ flex: 1 }}>Max rows (stops after a whole product)</span>
+        <input type="number" min={1} style={{ width: 90 }} placeholder="no limit" value={maxRows} onChange={(e) => setMaxRows(e.target.value)} />
+      </label>
       {err && <div className="error">{err}</div>}
-      <button className="primary" disabled={!info} onClick={() => onRun(modeJob(`Shopify · ${host(url)}`, url, { mode: "shopify", url, shopify: opts, options: DEFAULT_OPTIONS }))}>
+      <button className="primary" disabled={!info} onClick={() => onRun(modeJob(`Shopify · ${host(url)}`, url, { mode: "shopify", url, shopify: opts, options }))}>
         Start extraction
       </button>
-      {info && <SaveRecipe draft={() => ({ mode: "shopify", start: { urls: [url] }, shopify: opts, options: DEFAULT_OPTIONS })} columns={["Handle", "Variant SKU"]} defaultName={info.name || "Shopify"} />}
+      {info && <SaveRecipe draft={() => ({ mode: "shopify", start: { urls: [url] }, shopify: opts, options })} columns={["Handle", "Variant SKU"]} defaultName={info.name || "Shopify"} />}
     </div>
   );
 }
@@ -176,7 +182,7 @@ export function ImagesTool({ onRun }: { onRun: Run }) {
     try {
       // first: the click is the gesture permissions.request needs
       if (!(await chrome.permissions.request({ permissions: ["downloads"] }))) throw new Error("Downloading needs the downloads permission.");
-      const folder = `scraper61-${host(page) || "images"}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
+      const folder = `scraper61-${host(page) || "images"}-${new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
       for (const [k, r] of chosen.entries()) await chrome.downloads.download({ url: r.url, filename: `${folder}/${imageFileName(template, r, k + 1)}`, conflictAction: "uniquify" });
       setMsg(`${chosen.length} downloads started → Downloads/${folder}`);
     } catch (e) {

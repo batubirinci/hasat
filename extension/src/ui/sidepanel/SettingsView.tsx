@@ -30,7 +30,7 @@ export function SettingsView() {
   }, []);
   async function save() {
     if (solver.enabled && !solver.key.trim()) return setMsg("Enter your solver API key, or turn the solver off.");
-    if (solver.endpoint && !okEndpoint(solver.endpoint)) return setMsg("The API URL must start with https://");
+    if (solver.endpoint && !okEndpoint(solver.endpoint)) return setMsg("The API URL must be https (http only for localhost)");
     await chrome.storage.local.set({ unblocker: policy, solver: { ...solver, key: solver.key.trim() } });
     setMsg("Saved.");
   }
@@ -61,7 +61,7 @@ export function SettingsView() {
         <option value="capsolver">CapSolver</option>
       </select>
       <input type="password" placeholder="API key" value={solver.key} onChange={(e) => setSolver({ ...solver, key: e.target.value })} />
-      <input placeholder="Advanced: API URL of a compatible service (https://)" value={solver.endpoint ?? ""} onChange={(e) => setSolver({ ...solver, endpoint: e.target.value.trim() || undefined })} />
+      <input placeholder="Advanced: API URL of a compatible service (https; http only for localhost)" value={solver.endpoint ?? ""} onChange={(e) => setSolver({ ...solver, endpoint: e.target.value.trim() || undefined })} />
       <button className="primary" onClick={() => void save()}>
         Save
       </button>

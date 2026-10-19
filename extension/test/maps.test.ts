@@ -53,6 +53,11 @@ describe("Google Maps", () => {
       place_url: "https://www.google.com/maps/place/Cafe+Blau/data=!3d52.53!4d13.4",
     });
   });
+
+  it("hours table: cells of a row are separated, rows joined by semicolons", () => {
+    const doc = parse(`<body><table class="eK4R0e"><tr><td>Pazartesi</td><td>08:00–19:00</td></tr><tr><th>Cumartesi</th><td>Kapalı</td></tr></table></body>`);
+    expect(mapsPlace(doc, "https://www.google.com/maps/place/X").hours).toBe("Pazartesi 08:00–19:00; Cumartesi Kapalı");
+  });
 });
 
 const G = "https://www.google.com";

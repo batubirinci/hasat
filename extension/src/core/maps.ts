@@ -68,7 +68,7 @@ export function mapsPlace(doc: Document, href = doc.location?.href ?? ""): Row {
     longitude: lng,
     phone,
     website: (doc.querySelector(MAPS.website) as HTMLAnchorElement | null)?.href ?? "",
-    hours: hours?.tagName === "TABLE" ? [...hours.querySelectorAll("tr")].map((r) => norm(r.textContent)).join("; ") : norm(hours?.getAttribute("aria-label")),
+    hours: hours?.tagName === "TABLE" ? [...hours.querySelectorAll("tr")].map((r) => [...r.querySelectorAll("td, th")].map((c) => norm(c.textContent)).join(" ")).join("; ") : norm(hours?.getAttribute("aria-label")),
     images: [...new Set([...doc.querySelectorAll(MAPS.images)].map((i) => (i as HTMLImageElement).src).filter((s) => /^https?:/.test(s)))].slice(0, 5).join("; "),
     place_url: href,
   };

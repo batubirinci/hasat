@@ -38,4 +38,12 @@ describe("mainText", () => {
     expect(b.text).toContain("A paragraph of the article");
     expect(b.text).not.toContain("Buy now");
   });
+
+  it("skips content the page does not render (display:none, hidden, visibility:hidden)", () => {
+    document.body.innerHTML = `<article><h1>Title</h1><p>Visible paragraph that is long enough to be the main content of this page.</p>
+      <div id="catlinks" style="display:none"><p>Hidden categories: Foo</p></div><p hidden>Hidden attribute text</p><p style="visibility:hidden">Invisible text</p></article>`;
+    const r = mainText(document, DEFAULT_TEXT);
+    expect(r.text).toBe("Title\nVisible paragraph that is long enough to be the main content of this page.");
+    expect(document.querySelector("[data-s61-hidden]")).toBeNull(); // the live page is left as it was
+  });
 });
