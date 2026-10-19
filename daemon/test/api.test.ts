@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_OPTIONS, type RemoteJob } from "@scraper61/shared";
-import { cancelRun, deleteRecipe, diffRuns, exportRun, getRecipe, getRun, importRecipe, listRecipes, listRuns, runRecipe, saveRecipe, scrape, toRemoteJob, type Deps } from "../src/api";
+import { cancelRun, deleteRecipe, diffRuns, exportRun, getRecipe, getRun, importRecipe, listRecipes, listRuns, runRecipe, runScheduled, saveRecipe, scrape, toRemoteJob, type Deps } from "../src/api";
 import type { Hub, HubConn, RunEvent } from "../src/hub";
 import { detectArgs, scrapeArgs } from "../src/schemas";
 import { openStore } from "../src/store";
@@ -222,5 +222,34 @@ describe("sinks", () => {
     const r = await scrape(d, { url: "https://a.test" });
     await expect(exportRun(d, { run_id: r.run_id, sink: "files" })).resolves.toMatchObject({ sink: "files", rows: 1, result: expect.stringMatching(/\.json$/) });
     await expect(exportRun(d, { run_id: r.run_id, sink: "nope" })).rejects.toThrow(/no sink named "nope"/);
+  });
+});
+
+describe("scheduled runs", () => {
+  it("record a skipped run when the recipe needs a session and no Chrome is connected", async () => {
+    const d = deps([]);
+    const { recipe } = saveRecipe(d, { ...listRecipe, requiresSession: true });
+    await runScheduled(d, recipe.id);
+    expect(d.store.recipeRuns(recipe.id, 5)).toEqual([expect.objectContaining({ status: "failed", browser: "none", error: expect.stringMatching(/^skipped: /) })]);
+  });
+
+  it("never overlap a running run of the same recipe", async () => {
+    const d = deps([{ type: "done", status: "completed" }]);
+    const { recipe } = saveRecipe(d, listRecipe);
+    d.store.createRun("busy", "headless", "{}", recipe.id);
+    await runScheduled(d, recipe.id);
+    expect(d.store.recipeRuns(recipe.id, 5).map((r) => r.id)).toEqual(["busy"]);
+    d.store.finishRun("busy", "completed", null);
+    await runScheduled(d, recipe.id);
+    expect(d.store.recipeRuns(recipe.id, 5)).toHaveLength(2);
+  });
+
+  it("save and delete keep the scheduler in sync", () => {
+    const d = deps([]);
+    const synced: [string, boolean][] = [];
+    d.scheduler = { sync: (id, r) => void synced.push([id, !!r?.schedule?.enabled]) };
+    const { recipe } = saveRecipe(d, { ...listRecipe, schedule: { cron: "0 8 * * *", enabled: true } });
+    deleteRecipe(d, { id: recipe.id });
+    expect(synced).toEqual([[recipe.id, true], [recipe.id, false]]);
   });
 });

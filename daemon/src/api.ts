@@ -12,7 +12,14 @@ import { detectArgs, diffArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs,
 import type { Store } from "./store";
 
 type Browser = "auto" | "chrome" | "headless";
-export type Deps = { cfg: Config; store: Store; hub: Hub; instance(browser: Browser): Promise<HubConn> };
+export type Deps = {
+  cfg: Config;
+  store: Store;
+  hub: Hub;
+  instance(browser: Browser): Promise<HubConn>;
+  /** set by the daemon: re-schedules a recipe after save/delete */
+  scheduler?: { sync(id: string, r?: Recipe): void };
+};
 
 const progress = new Map<string, { done: number; total?: number; message?: string }>();
 const MAX_RESPONSE_BYTES = 1_000_000; // rows per response; the rest via next_offset
@@ -168,6 +175,7 @@ export function saveRecipe(d: Deps, raw: unknown) {
   const p = recipeSchema.parse(raw);
   const recipe = { ...p, id: p.id ?? `rcp_${randomUUID()}` } as Recipe;
   d.store.saveRecipe(recipe);
+  d.scheduler?.sync(recipe.id, recipe);
   const warnings = (recipe.sinks ?? [])
     .filter((s): s is string => typeof s === "string" && !d.cfg.sinks?.[s])
     .map((s) => `sink "${s}" is not defined in ~/.scraper61/config.json`);
@@ -203,6 +211,7 @@ export function getRecipe(d: Deps, raw: unknown) {
 /** Its runs are kept. */
 export function deleteRecipe(d: Deps, raw: unknown) {
   const a = recipeIdArgs.parse(raw);
+  d.scheduler?.sync(a.id);
   return { deleted: d.store.deleteRecipe(a.id) };
 }
 
@@ -234,6 +243,19 @@ async function deliverSinks(d: Deps, runId: string, r: Recipe): Promise<void> {
   if (!r.sinks?.length || !run || (run.status !== "completed" && run.status !== "partial")) return;
   const t = { runId, rows: d.store.rows(runId), exportsDir: join(d.cfg.home, "exports"), base: slug(r.name) };
   d.store.setSinkErrors(runId, await deliverAll(d.cfg.sinks ?? {}, r.sinks, t));
+}
+
+/** The scheduler's run: never overlaps a running run of the recipe; recorded as skipped when it needs a session and no Chrome is connected. */
+export async function runScheduled(d: Deps, id: string): Promise<void> {
+  const r = d.store.getRecipe(id);
+  if (!r || d.store.recipeRuns(id, 1, "running").length) return;
+  if (r.requiresSession && !d.hub.pick("chrome")) {
+    const runId = randomUUID();
+    d.store.createRun(runId, "none", JSON.stringify({ mode: r.mode, recipe: r.name, url: r.start.urls?.[0] }), id);
+    d.store.finishRun(runId, "failed", "skipped: the recipe needs a logged-in session and no Chrome with scraper61 is connected");
+    return;
+  }
+  await (await launchRecipe(d, r)).done;
 }
 
 export async function runRecipe(d: Deps, raw: unknown) {

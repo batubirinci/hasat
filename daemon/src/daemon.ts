@@ -1,8 +1,9 @@
 import { join } from "node:path";
-import type { Deps } from "./api";
+import { runScheduled, type Deps } from "./api";
 import { loadFileConfig, type Config } from "./config";
 import { createHeadless } from "./headless";
 import { createHub } from "./hub";
+import { createScheduler } from "./scheduler";
 import { startServer } from "./server";
 import { openStore } from "./store";
 
@@ -27,10 +28,13 @@ export async function startDaemon(base: Config): Promise<{ close(): Promise<void
       return headless.ensure();
     },
   };
+  const scheduler = createScheduler((id) => runScheduled(deps, id));
+  deps.scheduler = scheduler;
   let closing: Promise<void> | null = null;
   let server: Awaited<ReturnType<typeof startServer>>;
   const close = () =>
     (closing ??= (async () => {
+      scheduler.stop();
       await headless.close();
       await server?.close();
       store.close();
@@ -42,5 +46,6 @@ export async function startDaemon(base: Config): Promise<{ close(): Promise<void
     throw e;
   }
   store.recoverOrphans(); // only now: a second daemon that fails to bind must not touch the live one's runs
+  for (const r of store.listRecipes()) scheduler.sync(r.id, r); // after recoverOrphans: an orphaned "running" run would block its recipe
   return { close };
 }
