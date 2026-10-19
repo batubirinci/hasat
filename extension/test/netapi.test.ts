@@ -1,0 +1,48 @@
+import { describe, expect, it } from "vitest";
+import { apiRows, findItemsPath, flatten, getPath, pathTemplate, summarize, type NetRecord } from "../src/core/netapi";
+
+const rec = (url: string, body: unknown, method = "GET"): NetRecord => ({ url, method, status: 200, body });
+const items = (n: number, from = 1) => Array.from({ length: n }, (_, k) => ({ id: from + k, name: `Item ${from + k}`, meta: { sku: `S${from + k}`, tags: ["a"] }, price: null }));
+
+describe("netapi", () => {
+  it("pathTemplate drops the query and generalises ids", () => {
+    expect(pathTemplate("https://s.test/api/items?page=2")).toBe("https://s.test/api/items");
+    expect(pathTemplate("https://s.test/api/users/123/orders/6f1c2b9e-1d2a-4c3b-9e8f-0a1b2c3d4e5f")).toBe("https://s.test/api/users/:id/orders/:id");
+  });
+
+  it("findItemsPath picks the largest array of objects", () => {
+    expect(findItemsPath({ meta: { tags: [{ a: 1 }] }, data: { items: items(3) } })).toBe("$.data.items");
+    expect(findItemsPath(items(2))).toBe("$");
+    expect(findItemsPath({ ids: [1, 2, 3] })).toBeNull();
+    expect(getPath({ data: { items: [1] } }, "$.data.items")).toEqual([1]);
+  });
+
+  it("flatten goes one level deep", () => {
+    expect(flatten({ id: 1, meta: { sku: "S1", tags: ["a"] }, price: null, ok: true })).toEqual({ id: "1", "meta.sku": "S1", "meta.tags": '["a"]', price: "", ok: "true" });
+  });
+
+  it("apiRows keeps the matching responses only", () => {
+    const recs = [rec("https://s.test/api/items?page=1", { data: { items: items(2) } }), rec("https://s.test/api/other", { data: { items: items(5) } })];
+    expect(apiRows(recs, { urlPattern: "https://s.test/api/items", itemsPath: "$.data.items" }).map((r) => r.id)).toEqual(["1", "2"]);
+    expect(apiRows(recs, { urlPattern: "/api/items", itemsPath: "$.data.items" })).toHaveLength(2); // a plain substring works too
+  });
+
+  it("summarize groups by method + pattern, most items first", () => {
+    const eps = summarize([
+      rec("https://s.test/api/me", { name: "x" }),
+      rec("https://s.test/api/items?page=1", { data: { items: items(4) } }),
+      rec("https://s.test/api/items?page=2", { data: { items: items(4, 5) } }),
+    ]);
+    expect(eps[0]).toEqual({
+      url_pattern: "https://s.test/api/items",
+      method: "GET",
+      count: 2,
+      status: 200,
+      items_path: "$.data.items",
+      item_count: 4,
+      item_shape: { id: "number", name: "string", meta: "object", price: "null" },
+      sample: [flatten(items(1)[0]), flatten(items(1, 2)[0])],
+    });
+    expect(eps[1]).toMatchObject({ url_pattern: "https://s.test/api/me", items_path: null, item_count: 0 });
+  });
+});
