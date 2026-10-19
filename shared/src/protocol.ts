@@ -21,6 +21,19 @@ export type RemoteJob =
 /** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
 export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[] };
 export type RemoteStatus = "completed" | "failed" | "cancelled";
+/** capture_api: page interactions before the endpoints are summarised. */
+export type CaptureAction = { type: "scroll" } | { type: "click"; css: string } | { type: "wait"; ms: number };
+/** One JSON endpoint a page called (capture_api). url_pattern = origin + path with numeric/uuid segments as :id, no query. */
+export type Endpoint = {
+  url_pattern: string;
+  method: string;
+  count: number;
+  status: number;
+  items_path: string | null;
+  item_count: number;
+  item_shape: Record<string, string>;
+  sample: Row[];
+};
 
 /**
  * Handshake (the token never crosses the wire): daemon → challenge{nonce}; extension → hello{mac = HMAC(token, "ext|"+nonce)};
@@ -41,5 +54,6 @@ export type ToExtension =
   | { type: "welcome"; instanceId: string; mac: string }
   | { type: "pong" }
   | { type: "detect"; reqId: string; url: string }
+  | { type: "capture"; reqId: string; url: string; actions: CaptureAction[] }
   | { type: "run"; runId: string; job: RemoteJob }
   | { type: "cancel"; runId: string };

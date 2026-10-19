@@ -8,6 +8,9 @@ export type RunEvent =
   | { type: "progress"; done: number; total?: number; message?: string }
   | { type: "done"; status: RemoteStatus; error?: string };
 export type HubConn = { id: string; kind: Instance; sock: Sock; runs: Set<string> };
+type WithoutReqId<T> = T extends unknown ? Omit<T, "reqId"> : never;
+/** A request to an extension (detect, capture, cookies); the hub adds the reqId. */
+export type Req = WithoutReqId<Extract<ToExtension, { reqId: string }>>;
 
 export function createHub() {
   const conns = new Map<string, HubConn>();
@@ -47,6 +50,19 @@ export function createHub() {
         listeners.delete(runId);
       }
     }
+  }
+
+  /** Sends a request and resolves with the extension's reply; rejects on an error reply, a timeout or a disconnect. */
+  function request<T>(conn: HubConn, m: Req, timeoutMs = 60000): Promise<T> {
+    const reqId = randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(reqId);
+        reject(new Error(`${m.type} timed out`));
+      }, timeoutMs);
+      pending.set(reqId, { conn: conn.id, resolve: resolve as (v: unknown) => void, reject, timer });
+      send(conn, { ...m, reqId } as ToExtension);
+    });
   }
 
   return {
@@ -94,17 +110,8 @@ export function createHub() {
         waiters.push(w);
       });
     },
-    detect(conn: HubConn, url: string, timeoutMs = 60000): Promise<Candidate[]> {
-      const reqId = randomUUID();
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          pending.delete(reqId);
-          reject(new Error("detect timed out"));
-        }, timeoutMs);
-        pending.set(reqId, { conn: conn.id, resolve: resolve as (v: unknown) => void, reject, timer });
-        send(conn, { type: "detect", reqId, url });
-      });
-    },
+    request,
+    detect: (conn: HubConn, url: string, timeoutMs = 60000) => request<Candidate[]>(conn, { type: "detect", url }, timeoutMs),
     run(conn: HubConn, runId: string, job: RemoteJob, on: (e: RunEvent) => void) {
       conn.runs.add(runId);
       listeners.set(runId, on);

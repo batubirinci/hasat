@@ -83,4 +83,16 @@ describe("hub", () => {
     await expect(p).resolves.toBe(c);
     await expect(hub.waitFor("chrome", 20)).rejects.toThrow(/no chrome browser/);
   });
+
+  it("request sends any request type, resolves its reply and times out", async () => {
+    const hub = createHub();
+    const s = new FakeSock();
+    const c = hub.attach(s, "chrome", "m");
+    const p = hub.request<{ ok: number }>(c, { type: "capture", url: "https://a.test", actions: [{ type: "scroll" }] });
+    const req = s.sent.find((m) => m.type === "capture")!;
+    expect(req).toMatchObject({ url: "https://a.test", actions: [{ type: "scroll" }], reqId: expect.any(String) });
+    s.reply({ type: "reply", reqId: req.reqId, ok: true, result: { ok: 1 } });
+    await expect(p).resolves.toEqual({ ok: 1 });
+    await expect(hub.request(c, { type: "capture", url: "https://a.test", actions: [] }, 10)).rejects.toThrow(/capture timed out/);
+  });
 });
