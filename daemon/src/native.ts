@@ -1,5 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { EXTENSION_ID, NATIVE_HOST } from "@scraper61/shared";
 import type { Config } from "./config";
@@ -40,7 +41,14 @@ export async function runNativeHost(cfg: Pick<Config, "token" | "port">, origin:
   return "token" in reply;
 }
 
-export type NativeOpts = { platform: NodeJS.Platform; homeDir: string; scraperHome: string; nodePath: string; cliPath: string; env: NodeJS.ProcessEnv };
+export type NativeOpts = { platform: NodeJS.Platform; homeDir: string; scraperHome: string; port: number; nodePath: string; cliPath: string };
+
+/** Homebrew's Cellar path changes with every Node upgrade; its opt link (or <prefix>/bin/node) does not. */
+export function stableNodePath(execPath: string, exists: (p: string) => boolean = existsSync): string {
+  const m = /^(.*)\/Cellar\/([^/]+)\//.exec(execPath);
+  if (!m) return execPath;
+  return [`${m[1]}/opt/${m[2]}/bin/node`, `${m[1]}/bin/node`].find(exists) ?? execPath;
+}
 
 // A browser counts as installed when its user data dir exists; the manifest goes into <dir>/NativeMessagingHosts.
 const BROWSERS: Partial<Record<NodeJS.Platform, [string[], string[]]>> = {
@@ -60,32 +68,56 @@ function browserDirs(o: NativeOpts): string[] {
 }
 
 const manifestPath = (dir: string) => join(dir, "NativeMessagingHosts", `${NATIVE_HOST}.json`);
-const wrapperPath = (o: NativeOpts) => join(o.scraperHome, "native-host");
+const wrapperPath = (o: NativeOpts) => join(resolve(o.scraperHome), "native-host"); // Chrome needs an absolute manifest `path`
 const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+// A new file in the same dir, renamed over the target: rename replaces a planted symlink instead of writing through it.
+function writeNew(file: string, data: string, mode: number): void {
+  const tmp = join(dirname(file), `.${NATIVE_HOST}.${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    writeFileSync(tmp, data, { flag: "wx", mode });
+    chmodSync(tmp, mode);
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
 
 /** Registers the native host for every installed Chromium browser of this user. Returns the files written. */
 export function installNative(o: NativeOpts): string[] {
   const all = browserDirs(o);
   const dirs = all.filter((d) => existsSync(d));
   if (!dirs.length) throw new Error(`no supported browser found; checked:\n  ${all.join("\n  ")}`);
-  // Chrome cannot pass arguments from the manifest, so a wrapper pins node, the cli and the daemon's env overrides
+  // Chrome cannot pass arguments from the manifest, so a wrapper pins node, the cli and the daemon's home and port
   const wrapper = wrapperPath(o);
-  const env = (["SCRAPER61_HOME", "SCRAPER61_PORT"] as const).filter((k) => o.env[k]).map((k) => `export ${k}=${sq(o.env[k]!)}\n`);
-  mkdirSync(o.scraperHome, { recursive: true, mode: 0o700 });
-  writeFileSync(wrapper, `#!/bin/sh\n${env.join("")}exec ${sq(o.nodePath)} ${sq(o.cliPath)} native "$@"\n`, { mode: 0o755 });
-  chmodSync(wrapper, 0o755);
+  const home = dirname(wrapper);
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const st = statSync(home);
+  if (st.uid !== process.getuid?.() || st.mode & 0o022) throw new Error(`${home} must be owned by you and not writable by group or others (chmod 700 it)`);
+  const env = `export SCRAPER61_HOME=${sq(home)}\nexport SCRAPER61_PORT=${sq(String(o.port))}\n`;
+  writeNew(wrapper, `#!/bin/sh\n${env}exec ${sq(o.nodePath)} ${sq(o.cliPath)} native "$@"\n`, 0o755);
   const manifest = { name: NATIVE_HOST, description: "scraper61 daemon pairing", path: wrapper, type: "stdio", allowed_origins: [ORIGIN] };
   const written = dirs.map((d) => {
     mkdirSync(join(d, "NativeMessagingHosts"), { recursive: true });
-    writeFileSync(manifestPath(d), `${JSON.stringify(manifest, null, 2)}\n`);
+    writeNew(manifestPath(d), `${JSON.stringify(manifest, null, 2)}\n`, 0o644);
     return manifestPath(d);
   });
   return [wrapper, ...written];
 }
 
-/** Removes our manifests and the wrapper. Returns the files removed. */
-export function uninstallNative(o: NativeOpts): string[] {
-  const files = [...browserDirs(o).map(manifestPath), wrapperPath(o)].filter((f) => existsSync(f));
-  for (const f of files) rmSync(f);
-  return files;
+/** Removes the manifests that point at this install's wrapper, and the wrapper; `kept` = our host name registered by another install. */
+export function uninstallNative(o: NativeOpts): { removed: string[]; kept: string[] } {
+  const wrapper = wrapperPath(o);
+  const ours = (f: string) => {
+    try {
+      return (JSON.parse(readFileSync(f, "utf8")) as { path?: unknown }).path === wrapper;
+    } catch {
+      return false;
+    }
+  };
+  const manifests = browserDirs(o).map(manifestPath).filter((f) => existsSync(f));
+  const removed = [...manifests.filter(ours), ...(existsSync(wrapper) ? [wrapper] : [])];
+  for (const f of removed) rmSync(f);
+  return { removed, kept: manifests.filter((f) => !removed.includes(f)) };
 }

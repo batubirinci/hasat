@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { EXTENSION_ID, NATIVE_HOST } from "@scraper61/shared";
-import { encodeMessage, installNative, readMessage, runNativeHost, uninstallNative } from "../src/native";
+import { encodeMessage, installNative, readMessage, runNativeHost, stableNodePath, uninstallNative } from "../src/native";
 
 const ORIGIN = `chrome-extension://${EXTENSION_ID}/`;
 const cfg = { token: "ab".repeat(32), port: 17878 };
@@ -65,12 +65,12 @@ describe("runNativeHost", () => {
 });
 
 describe("installNative / uninstallNative", () => {
-  function setup(platform: NodeJS.Platform, browsers: string[], env: NodeJS.ProcessEnv = {}) {
+  function setup(platform: NodeJS.Platform, browsers: string[], port = 7878) {
     const homeDir = tmp();
     const base = platform === "darwin" ? join(homeDir, "Library", "Application Support") : join(homeDir, ".config");
     for (const b of browsers) mkdirSync(join(base, b), { recursive: true });
     const scraperHome = join(homeDir, ".scraper61");
-    return { base, opts: { platform, homeDir, scraperHome, nodePath: "/opt/node's bin/node", cliPath: "/repo dir/daemon/dist/cli.mjs", env } };
+    return { base, opts: { platform, homeDir, scraperHome, port, nodePath: "/opt/node's bin/node", cliPath: "/repo dir/daemon/dist/cli.mjs" } };
   }
 
   it("darwin: writes the wrapper and a manifest into each installed browser only", () => {
@@ -83,7 +83,9 @@ describe("installNative / uninstallNative", () => {
     const sh = readFileSync(wrapper, "utf8");
     expect(sh.startsWith("#!/bin/sh\n")).toBe(true);
     expect(sh).toContain(`exec '/opt/node'\\''s bin/node' '/repo dir/daemon/dist/cli.mjs' native "$@"`);
-    expect(sh).not.toContain("export");
+    // always pinned: the host must read the same home and port as the daemon, whatever env Chrome starts it with
+    expect(sh).toContain(`export SCRAPER61_HOME='${opts.scraperHome}'\n`);
+    expect(sh).toContain(`export SCRAPER61_PORT='7878'\n`);
     for (const m of manifests)
       expect(JSON.parse(readFileSync(m, "utf8"))).toEqual({
         name: NATIVE_HOST,
@@ -96,14 +98,39 @@ describe("installNative / uninstallNative", () => {
     expect(existsSync(join(base, "Chromium"))).toBe(false);
   });
 
-  it("linux: uses ~/.config and exports SCRAPER61_HOME / SCRAPER61_PORT given at install time", () => {
-    const { base, opts } = setup("linux", ["chromium"], { SCRAPER61_HOME: "/h/it's", SCRAPER61_PORT: "17878", PATH: "/x" });
-    const written = installNative(opts);
-    expect(written).toContain(join(base, "chromium", "NativeMessagingHosts", `${NATIVE_HOST}.json`));
-    const sh = readFileSync(join(opts.scraperHome, "native-host"), "utf8");
-    expect(sh).toContain(`export SCRAPER61_HOME='/h/it'\\''s'\n`);
+  it("linux: uses ~/.config; a relative home is pinned and written as an absolute path, the port too", () => {
+    const { base, opts } = setup("linux", ["chromium"], 17878);
+    const abs = join(opts.scraperHome, "it's");
+    const written = installNative({ ...opts, scraperHome: relative(process.cwd(), abs) });
+    const manifest = join(base, "chromium", "NativeMessagingHosts", `${NATIVE_HOST}.json`);
+    expect(written).toEqual([join(abs, "native-host"), manifest]);
+    expect(JSON.parse(readFileSync(manifest, "utf8")).path).toBe(join(abs, "native-host"));
+    const sh = readFileSync(join(abs, "native-host"), "utf8");
+    expect(sh).toContain(`export SCRAPER61_HOME='${abs.replace(/'/g, `'\\''`)}'\n`);
     expect(sh).toContain(`export SCRAPER61_PORT='17878'\n`);
     expect(sh).not.toContain("PATH");
+  });
+
+  it("replaces a symlink planted at the wrapper or a manifest path instead of writing through it", () => {
+    const { base, opts } = setup("darwin", ["Google/Chrome"]);
+    const victim = join(opts.homeDir, "victim");
+    writeFileSync(victim, "precious", { mode: 0o600 });
+    mkdirSync(opts.scraperHome, { mode: 0o700 });
+    mkdirSync(join(base, "Google/Chrome/NativeMessagingHosts"));
+    const links = [join(opts.scraperHome, "native-host"), join(base, "Google/Chrome/NativeMessagingHosts", `${NATIVE_HOST}.json`)];
+    for (const l of links) symlinkSync(victim, l);
+    installNative(opts);
+    expect(readFileSync(victim, "utf8")).toBe("precious");
+    expect(statSync(victim).mode & 0o777).toBe(0o600);
+    for (const l of links) expect(lstatSync(l).isFile()).toBe(true);
+  });
+
+  it("refuses a scraper home that group or others can write", () => {
+    const { opts } = setup("darwin", ["Google/Chrome"]);
+    mkdirSync(opts.scraperHome);
+    chmodSync(opts.scraperHome, 0o777);
+    expect(() => installNative(opts)).toThrow(/writable/);
+    expect(existsSync(join(opts.scraperHome, "native-host"))).toBe(false);
   });
 
   it("uninstall removes our manifests and the wrapper, leaves the rest", () => {
@@ -111,10 +138,23 @@ describe("installNative / uninstallNative", () => {
     const written = installNative(opts);
     const other = join(base, "Google/Chrome", "NativeMessagingHosts", "com.other.json");
     writeFileSync(other, "{}");
-    expect(uninstallNative(opts).sort()).toEqual(written.sort());
+    const r = uninstallNative(opts);
+    expect(r.removed.sort()).toEqual(written.sort());
+    expect(r.kept).toEqual([]);
     for (const p of written) expect(existsSync(p)).toBe(false);
     expect(existsSync(other)).toBe(true);
-    expect(uninstallNative(opts)).toEqual([]);
+    expect(uninstallNative(opts)).toEqual({ removed: [], kept: [] });
+  });
+
+  it("uninstall keeps and reports a manifest that points at another install's wrapper", () => {
+    const { base, opts } = setup("darwin", ["Google/Chrome", "Chromium"]);
+    const [wrapper, chrome, chromium] = installNative(opts);
+    const foreign = `${JSON.stringify({ name: NATIVE_HOST, path: "/elsewhere/.scraper61/native-host" })}\n`;
+    writeFileSync(chromium, foreign);
+    expect(chromium).toBe(join(base, "Chromium", "NativeMessagingHosts", `${NATIVE_HOST}.json`));
+    expect(uninstallNative(opts)).toEqual({ removed: [chrome, wrapper], kept: [chromium] });
+    expect(readFileSync(chromium, "utf8")).toBe(foreign);
+    expect(existsSync(chrome)).toBe(false);
   });
 
   it("no browser installed: says which dirs it checked", () => {
@@ -129,7 +169,7 @@ describe("installNative / uninstallNative", () => {
 
   it("the installed wrapper runs node with the cli, `native`, the caller origin and the exported env", async () => {
     const dir = mkdtempSync(join(tmpdir(), "s61 native 'q' "));
-    const { opts } = setup("darwin", ["Google/Chrome"], { SCRAPER61_HOME: join(dir, "home") });
+    const { opts } = setup("darwin", ["Google/Chrome"]);
     // stands in for cli.mjs: reads one framed message, echoes what it was started with
     const cli = join(dir, "fake cli.mjs");
     writeFileSync(
@@ -148,5 +188,23 @@ process.stdin.on("data", (c) => {
     const child = spawn(join(dir, "home", "native-host"), [ORIGIN], { stdio: ["pipe", "pipe", "inherit"], env: {} });
     child.stdin.end(encodeMessage({ type: "pair" }));
     expect(await readMessage(child.stdout)).toEqual({ args: ["native", ORIGIN], home: join(dir, "home"), got: { type: "pair" } });
+  });
+});
+
+describe("stableNodePath", () => {
+  const has = (...ps: string[]) => (p: string) => ps.includes(p);
+  const cellar = "/opt/homebrew/Cellar/node/22.9.0/bin/node";
+
+  it("prefers Homebrew's opt link over a versioned Cellar path, then <prefix>/bin/node, else execPath", () => {
+    expect(stableNodePath(cellar, has("/opt/homebrew/opt/node/bin/node", "/opt/homebrew/bin/node"))).toBe("/opt/homebrew/opt/node/bin/node");
+    expect(stableNodePath(cellar, has("/opt/homebrew/bin/node"))).toBe("/opt/homebrew/bin/node");
+    expect(stableNodePath(cellar, has())).toBe(cellar);
+  });
+
+  it("keeps a versioned formula on its own opt link, leaves non-Homebrew paths alone", () => {
+    expect(stableNodePath("/usr/local/Cellar/node@20/20.18.0/bin/node", has("/usr/local/opt/node@20/bin/node", "/usr/local/opt/node/bin/node"))).toBe(
+      "/usr/local/opt/node@20/bin/node",
+    );
+    expect(stableNodePath("/Users/me/.nvm/versions/node/v22.9.0/bin/node", () => true)).toBe("/Users/me/.nvm/versions/node/v22.9.0/bin/node");
   });
 });

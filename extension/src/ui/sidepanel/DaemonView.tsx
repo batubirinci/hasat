@@ -15,12 +15,13 @@ export function DaemonView() {
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
 
+  const tick = () =>
+    chrome.runtime
+      .sendMessage({ type: "bridgeStatus" })
+      .then((r: { status?: string } | undefined) => setStatus(r?.status ?? "unpaired"))
+      .catch(() => {});
+
   useEffect(() => {
-    const tick = () =>
-      chrome.runtime
-        .sendMessage({ type: "bridgeStatus" })
-        .then((r: { status?: string } | undefined) => setStatus(r?.status ?? "unpaired"))
-        .catch(() => {});
     tick();
     const i = setInterval(tick, 1500);
     void chrome.storage.local.get("daemonPort").then((s) => setPort(s.daemonPort ? String(s.daemonPort) : ""));
@@ -43,7 +44,8 @@ export function DaemonView() {
     setNote("");
     await chrome.storage.local.remove("autoPairOff");
     const r: { ok?: boolean } | undefined = await chrome.runtime.sendMessage({ type: "pairNative" }).catch(() => undefined);
-    if (r?.ok) setNote("Paired with the local daemon.");
+    void tick(); // the worker reconnected with the host's token: the dot above shows whether the daemon accepts it
+    if (r?.ok) setNote("Got the token and port from the native host.");
     else setErr("No answer from the native host — run `node daemon/dist/cli.mjs install-native` in the scraper61 folder, then reload the extension.");
   }
 

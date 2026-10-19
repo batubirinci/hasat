@@ -12,8 +12,7 @@ it("install-native wrapper + built cli answer a framed pair request with the tok
   mkdirSync(join(homeDir, "Library/Application Support/Google/Chrome"), { recursive: true });
   const home = join(homeDir, ".scraper61");
   const cliPath = join(process.cwd(), "daemon/dist/cli.mjs");
-  const env = { SCRAPER61_HOME: home, SCRAPER61_PORT: "17979" };
-  const [wrapper] = installNative({ platform: "darwin", homeDir, scraperHome: home, nodePath: process.execPath, cliPath, env });
+  const [wrapper] = installNative({ platform: "darwin", homeDir, scraperHome: home, port: 17979, nodePath: process.execPath, cliPath });
   const child = spawn(wrapper, [`chrome-extension://${EXTENSION_ID}/`], { stdio: ["pipe", "pipe", "inherit"], env: {} });
   child.stdin.end(encodeMessage({ type: "pair" }));
   const reply = await readMessage(child.stdout);

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { DEFAULT_PORT } from "@scraper61/shared";
@@ -49,7 +49,7 @@ export type Config = { home: string; port: number; token: string; extensionDir: 
 
 /** ~/.scraper61 (override: SCRAPER61_HOME), token file 0600, port (SCRAPER61_PORT), built extension (SCRAPER61_EXTENSION). */
 export function loadConfig(): Config {
-  const home = process.env.SCRAPER61_HOME ?? join(homedir(), ".scraper61");
+  const home = resolve(process.env.SCRAPER61_HOME ?? join(homedir(), ".scraper61")); // absolute: install-native pins it
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const tokenFile = join(home, "token");
   const read = () => (existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : "");

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config";
 import { startDaemon } from "./daemon";
 import { runMcp } from "./mcp";
-import { installNative, runNativeHost, uninstallNative } from "./native";
+import { installNative, runNativeHost, stableNodePath, uninstallNative } from "./native";
 
 const cmd = process.argv[2];
 const cfg = loadConfig();
@@ -22,11 +22,18 @@ if (cmd === "daemon") {
   // started by Chrome (native messaging): stdout carries only the framed reply
   process.exit((await runNativeHost(cfg, process.argv[3], process.stdin, process.stdout).catch(() => false)) ? 0 : 1);
 } else if (cmd === "install-native" || cmd === "uninstall-native") {
-  const o = { platform: process.platform, homeDir: homedir(), scraperHome: cfg.home, nodePath: process.execPath, cliPath: fileURLToPath(import.meta.url), env: process.env };
+  const o = { platform: process.platform, homeDir: homedir(), scraperHome: cfg.home, port: cfg.port, nodePath: stableNodePath(process.execPath), cliPath: fileURLToPath(import.meta.url) };
   try {
-    const files = cmd === "install-native" ? installNative(o) : uninstallNative(o);
-    for (const f of files) console.log(f);
-    console.log(cmd === "install-native" ? "Done — reload the scraper61 extension (chrome://extensions) and it pairs by itself." : files.length ? "Removed." : "Nothing to remove.");
+    if (cmd === "install-native") {
+      for (const f of installNative(o)) console.log(f);
+      console.log(`Pinned SCRAPER61_HOME=${cfg.home} SCRAPER61_PORT=${cfg.port} — run install-native with the same SCRAPER61_HOME/SCRAPER61_PORT your daemon / MCP config uses.`);
+      console.log("Done — reload the scraper61 extension (chrome://extensions) and it pairs by itself.");
+    } else {
+      const { removed, kept } = uninstallNative(o);
+      for (const f of removed) console.log(f);
+      for (const f of kept) console.log(`left ${f}: it points at another install's host`);
+      console.log(removed.length ? "Removed." : "Nothing to remove.");
+    }
   } catch (e) {
     console.error(`scraper61: ${e instanceof Error ? e.message : String(e)}`);
     process.exit(1);

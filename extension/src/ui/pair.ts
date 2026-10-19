@@ -11,7 +11,8 @@ if (!/^[a-f0-9]{64}$/.test(token)) out.textContent = "Missing or invalid pairing
 else if (rawPort && !(Number.isInteger(port) && port >= 1 && port <= 65535)) out.textContent = "Invalid port (1–65535).";
 else
   void (rawPort ? Promise.resolve() : chrome.storage.local.remove("daemonPort"))
-    .then(() => chrome.storage.local.set({ daemonToken: token, instance, ...(rawPort ? { daemonPort: port } : {}) }))
+    .then(() => chrome.storage.local.set({ instance })) // first: the worker must know it is headless before a token arrives (no native pairing)
+    .then(() => chrome.storage.local.set({ daemonToken: token, ...(rawPort ? { daemonPort: port } : {}) }))
     .then(() => {
       history.replaceState(null, "", location.pathname); // keep the token out of history
       out.textContent = "Paired with the local scraper61 daemon. You can close this tab.";

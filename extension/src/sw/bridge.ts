@@ -27,14 +27,26 @@ let triedNative = false;
 /**
  * Asks the native host (`scraper61 install-native`) for the daemon's token and port and stores them when they differ;
  * the storage change reconnects. True when the host answered with a valid pairing. No host / any error → false.
+ * `explicit` = the user's "Pair automatically" button; otherwise an Unpair (autoPairOff) made meanwhile wins.
  */
-export const pairNative = (): Promise<boolean> => (pairing ??= askNative().finally(() => (pairing = null)));
+export const pairNative = (explicit = false): Promise<boolean> =>
+  explicit ? askNative(true) : (pairing ??= askNative(false).finally(() => (pairing = null)));
 
-async function askNative(): Promise<boolean> {
+/** The side panel's "Pair automatically": extension pages only (content scripts message the worker too). Clears a stale rejection. */
+export async function pairFromPage(sender: chrome.runtime.MessageSender): Promise<boolean> {
+  if (sender.tab || !sender.url?.startsWith(chrome.runtime.getURL(""))) return false;
+  const ok = await pairNative(true);
+  if (ok) await reconnectBridge(); // the same token as before changes no storage, so nothing else would retry it
+  return ok;
+}
+
+async function askNative(explicit: boolean): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const { daemonToken, daemonPort, instance } = await chrome.storage.local.get(["daemonToken", "daemonPort", "instance"]);
-    if (instance === "headless") return false; // paired by the daemon that launched it (pair.html)
+    // paired by the daemon that launched it (pair.html). Belt and braces: headless Chromium could not reach the host anyway,
+    // its --user-data-dir has no NativeMessagingHosts dir.
+    if (instance === "headless") return false;
     const r = (await Promise.race([
       chrome.runtime.sendNativeMessage(NATIVE_HOST, { type: "pair" }),
       new Promise((_, no) => (timer = setTimeout(() => no(new Error("native host timeout")), 5000))),
@@ -42,7 +54,9 @@ async function askNative(): Promise<boolean> {
     const { token, port } = r ?? {};
     if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) return false;
     if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return false;
-    if (token !== daemonToken || port !== (Number(daemonPort) || DEFAULT_PORT)) await chrome.storage.local.set({ daemonToken: token, daemonPort: port });
+    if (token === daemonToken && port === (Number(daemonPort) || DEFAULT_PORT)) return true;
+    if (!explicit && (await chrome.storage.local.get(["autoPairOff"])).autoPairOff) return false; // the user unpaired while the host answered
+    await chrome.storage.local.set({ daemonToken: token, daemonPort: port });
     return true;
   } catch {
     return false;
@@ -61,6 +75,7 @@ export async function connectBridge(): Promise<void> {
   if (typeof daemonToken !== "string" || !daemonToken) {
     status = "unpaired";
     // once per worker start (not per alarm tick); a stored token reconnects through the storage change. autoPairOff = the user unpaired.
+    // Headless never gets here usefully: pair.html stores its token, and its profile has no NativeMessagingHosts.
     if (!triedNative && !autoPairOff) {
       triedNative = true;
       void pairNative();

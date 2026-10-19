@@ -1,6 +1,6 @@
 import { mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig, loadFileConfig } from "../src/config";
 
@@ -23,6 +23,12 @@ describe("loadConfig", () => {
     writeFileSync(join(home, "token"), "cd".repeat(32), { mode: 0o644 });
     expect(loadConfig().token).toBe("cd".repeat(32));
     expect(statSync(join(home, "token")).mode & 0o777).toBe(0o600);
+  });
+
+  it("resolves a relative SCRAPER61_HOME to an absolute path", () => {
+    const home = mkdtempSync(join(tmpdir(), "s61-cfg-"));
+    process.env.SCRAPER61_HOME = relative(process.cwd(), home);
+    expect(loadConfig().home).toBe(home);
   });
 
   it("reads the port from SCRAPER61_PORT, default 7878", () => {

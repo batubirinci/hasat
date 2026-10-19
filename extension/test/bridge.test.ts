@@ -120,7 +120,7 @@ describe("native pairing", () => {
     native = vi.fn(answer);
     vi.stubGlobal("WebSocket", FakeWS);
     vi.stubGlobal("chrome", {
-      runtime: { getManifest: () => ({ version: "t" }), sendNativeMessage: native },
+      runtime: { getManifest: () => ({ version: "t" }), sendNativeMessage: native, getURL: (p: string) => `chrome-extension://ext/${p}` },
       storage: {
         local: {
           get: async (ks: string[]) => Object.fromEntries(ks.map((k) => [k, local[k]])),
@@ -166,8 +166,38 @@ describe("native pairing", () => {
   it("after the user unpaired, a worker start does not pair again by itself; the button does", async () => {
     const b = await boot({ autoPairOff: true }, async () => ({ token: NEW, port: 7878 }));
     expect(native).not.toHaveBeenCalled();
-    expect(await b.pairNative()).toBe(true);
+    expect(await b.pairNative(true)).toBe(true);
     expect(local.daemonToken).toBe(NEW);
+  });
+
+  it("an Unpair while an automatic pairing is in flight wins; the button still pairs", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const b = await boot({}, () => new Promise((r) => (answer = r)));
+    expect(native).toHaveBeenCalledTimes(1);
+    local.autoPairOff = true; // the Unpair button
+    answer({ token: NEW, port: 7878 });
+    await tick();
+    expect(local.daemonToken).toBeUndefined();
+    const explicit = b.pairNative(true);
+    await tick();
+    answer({ token: NEW, port: 7878 });
+    expect(await explicit).toBe(true);
+    expect(local.daemonToken).toBe(NEW);
+  });
+
+  it("Pair automatically: only from an extension page, and it clears a stale rejection", async () => {
+    const b = await boot({ daemonToken: TOKEN }, async () => ({ token: TOKEN, port: 7878 }));
+    FakeWS.all[0].onclose?.({ code: 4401 });
+    await tick();
+    expect(b.bridgeStatus()).toBe("unauthorized");
+    native.mockClear();
+    for (const sender of [{ tab: { id: 1 }, url: "https://evil.test/" }, { tab: { id: 1 }, url: "chrome-extension://ext/sidepanel.html" }, {}])
+      expect(await b.pairFromPage(sender as chrome.runtime.MessageSender)).toBe(false);
+    expect(native).not.toHaveBeenCalled();
+    expect(await b.pairFromPage({ url: "chrome-extension://ext/sidepanel.html" })).toBe(true);
+    await tick();
+    expect(b.bridgeStatus()).toBe("connecting");
+    expect(FakeWS.all.length).toBe(2);
   });
 
   it("ignores a malformed answer", async () => {
