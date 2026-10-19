@@ -10,6 +10,7 @@ import { runDetails } from "./details";
 import { runImages } from "./images";
 import { runList } from "./list";
 import { pagingFor } from "./paging";
+import { runShopify } from "./shopify";
 import { assertHttp, closeTab, inject, openTab, send, waitLoaded } from "./tabs";
 
 const firstCss = (s: SelectorSet) => s.candidates.find((c) => c.type === "css")?.value ?? "";
@@ -72,6 +73,7 @@ export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon
 export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, tabId?: number): Promise<void> {
   if (job.mode === "contacts") return runContacts(job, emit, signal);
   if (job.mode === "images") return runImages(job, emit, signal);
+  if (job.mode === "shopify") return runShopify(job, emit, signal);
   if (job.mode === "api") return runApi(job, emit, signal);
   if (job.mode === "crawl") return runCrawl(job, emit, signal);
   if (job.mode === "details") {

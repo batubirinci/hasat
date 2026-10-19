@@ -1,0 +1,127 @@
+import type { Row } from "@scraper61/shared";
+
+/** Shopify's product-import CSV columns, in its template's order. */
+export const SHOPIFY_COLUMNS = [
+  "Handle",
+  "Title",
+  "Body (HTML)",
+  "Vendor",
+  "Product Category",
+  "Type",
+  "Tags",
+  "Published",
+  "Option1 Name",
+  "Option1 Value",
+  "Option2 Name",
+  "Option2 Value",
+  "Option3 Name",
+  "Option3 Value",
+  "Variant SKU",
+  "Variant Grams",
+  "Variant Inventory Tracker",
+  "Variant Inventory Qty",
+  "Variant Inventory Policy",
+  "Variant Fulfillment Service",
+  "Variant Price",
+  "Variant Compare At Price",
+  "Variant Requires Shipping",
+  "Variant Taxable",
+  "Variant Barcode",
+  "Image Src",
+  "Image Position",
+  "Image Alt Text",
+  "Gift Card",
+  "SEO Title",
+  "SEO Description",
+  "Variant Image",
+  "Variant Weight Unit",
+  "Variant Tax Code",
+  "Cost per item",
+  "Status",
+] as const;
+
+type Json = Record<string, any>; // products.json is untyped
+export type ShopInfo = { name: string; domain: string; products: number | null; collections: number | null; currency: string; location: string };
+
+const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
+const bool = (v: unknown) => (v === undefined || v === null ? "" : v ? "TRUE" : "FALSE");
+const https = (u: string) => (u.startsWith("//") ? `https:${u}` : u);
+
+/** GET JSON (no cookies) or null when the URL is not JSON / not 2xx. */
+export async function getJson(url: string, signal?: AbortSignal): Promise<Json | null> {
+  const r = await fetch(url, { credentials: "omit", signal });
+  if (r.status === 429) throw new Error(`rate limited by ${new URL(url).host} (HTTP 429) — raise delayMs`);
+  if (!r.ok || !/json|javascript/.test(r.headers.get("content-type") ?? "")) return null;
+  return r.json().catch(() => null);
+}
+
+/** The store behind origin: /meta.json, or a products.json probe for stores that hide it. Null = not a Shopify store. */
+export async function shopifyInfo(origin: string, signal?: AbortSignal): Promise<ShopInfo | null> {
+  const meta = await getJson(`${origin}/meta.json`, signal).catch(() => null);
+  if (meta?.myshopify_domain)
+    return {
+      name: str(meta.name),
+      domain: str(meta.myshopify_domain),
+      products: typeof meta.published_products_count === "number" ? meta.published_products_count : null,
+      collections: typeof meta.published_collections_count === "number" ? meta.published_collections_count : null,
+      currency: str(meta.currency),
+      location: [meta.city, meta.country].filter(Boolean).join(", "),
+    };
+  const probe = await getJson(`${origin}/products.json?limit=1`, signal).catch(() => null);
+  return Array.isArray(probe?.products) ? { name: new URL(origin).hostname, domain: "", products: null, collections: null, currency: "", location: "" } : null;
+}
+
+/**
+ * One product as Shopify import rows: one row per variant (product fields on the first, options and variant fields on
+ * each), then image-only rows for images beyond the variant count — the shape of Shopify's own export. detail is the
+ * product's /products/{handle}.js (barcodes, inventory). inStockOnly drops unavailable variants; no variant left = no rows.
+ */
+export function productRows(p: Json, detail: Json | null, inStockOnly: boolean): Row[] {
+  const extra = new Map<unknown, Json>((detail?.variants ?? []).map((v: Json) => [v.id, v]));
+  const variants = ((p.variants ?? []) as Json[]).map((v) => ({ ...v, ...pick(extra.get(v.id)) })).filter((v) => !inStockOnly || v.available !== false);
+  if (!variants.length) return [];
+  const options = (p.options ?? []) as Json[];
+  const images = ((p.images ?? []) as Json[]).map((i) => ({ src: https(str(i.src)), alt: str(i.alt) }));
+  const empty = () => Object.fromEntries(SHOPIFY_COLUMNS.map((c) => [c, ""])) as Row;
+  const rows = variants.map((v, k) => {
+    const r = empty();
+    r.Handle = str(p.handle);
+    if (k === 0)
+      Object.assign(r, {
+        Title: str(p.title),
+        "Body (HTML)": str(p.body_html ?? detail?.description),
+        Vendor: str(p.vendor),
+        Type: str(p.product_type),
+        Tags: Array.isArray(p.tags) ? p.tags.join(", ") : str(p.tags),
+        Published: bool(!!p.published_at),
+        "Gift Card": "FALSE",
+        Status: "active",
+      });
+    [1, 2, 3].forEach((n) => {
+      if (k === 0) r[`Option${n} Name`] = str(options[n - 1]?.name);
+      r[`Option${n} Value`] = str(v[`option${n}`]);
+    });
+    Object.assign(r, {
+      "Variant SKU": str(v.sku),
+      "Variant Grams": str(v.grams ?? v.weight),
+      "Variant Inventory Tracker": v.inventory_management === "shopify" ? "shopify" : "",
+      "Variant Inventory Qty": str(v.inventory_quantity),
+      "Variant Inventory Policy": "deny",
+      "Variant Fulfillment Service": "manual",
+      "Variant Price": str(v.price),
+      "Variant Compare At Price": str(v.compare_at_price),
+      "Variant Requires Shipping": bool(v.requires_shipping),
+      "Variant Taxable": bool(v.taxable),
+      "Variant Barcode": str(v.barcode),
+      "Variant Image": v.featured_image?.src ? https(str(v.featured_image.src)) : "",
+    });
+    if (images[k]) Object.assign(r, { "Image Src": images[k].src, "Image Position": String(k + 1), "Image Alt Text": images[k].alt });
+    return r;
+  });
+  images.slice(variants.length).forEach((i, k) => rows.push({ ...empty(), Handle: str(p.handle), "Image Src": i.src, "Image Position": String(variants.length + k + 1), "Image Alt Text": i.alt }));
+  return rows;
+}
+
+/** The /products/{handle}.js fields products.json lacks. */
+const pick = (v: Json | undefined): Json =>
+  v ? Object.fromEntries(Object.entries({ barcode: v.barcode, inventory_quantity: v.inventory_quantity, inventory_management: v.inventory_management, available: v.available }).filter(([, x]) => x !== undefined)) : {};

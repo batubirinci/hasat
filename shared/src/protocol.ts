@@ -1,5 +1,5 @@
 import type { DetailsAction, DetailsStep, PaginationDelays, PaginationMethod, Row, RunOptions, SelectorSet } from "./index";
-import type { ContactsOptions } from "./modes";
+import type { ContactsOptions, ShopifyOptions } from "./modes";
 import type { RecipeList } from "./recipe";
 
 /** Derived from the "key" in extension/static/manifest.json; the daemon accepts WebSocket connections only from this origin. */
@@ -26,7 +26,9 @@ export type RemoteJob =
   /** emails and social links of each url and its sub-pages: one row per url */
   | { mode: "contacts"; urls: string[]; contacts: ContactsOptions; options: RunOptions }
   /** every image of each url: one row per image (url, width, height, alt, page, group, size, source) */
-  | { mode: "images"; urls: string[]; options: RunOptions };
+  | { mode: "images"; urls: string[]; options: RunOptions }
+  /** a Shopify store's products (fetched, not rendered) as Shopify import CSV rows, one per variant */
+  | { mode: "shopify"; url: string; shopify: ShopifyOptions; options: RunOptions };
 /** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
 export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[] };
 export type RemoteStatus = "completed" | "failed" | "cancelled";
