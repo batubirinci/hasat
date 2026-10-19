@@ -16,6 +16,7 @@
     "@modelcontextprotocol/sdk": "^1.12.0",
     "@scraper61/shared": "*",
     "croner": "^10.0.1",
+    "pg": "^8.23.1",
     "playwright": "^1.49.1",
     "ws": "^8.18.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",

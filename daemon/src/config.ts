@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { DEFAULT_PORT } from "@scraper61/shared";
@@ -11,6 +11,21 @@ import { httpUrl } from "./schemas";
 export const sinkDef = z.union([
   z.object({ type: z.enum(["csv", "json", "jsonl", "xlsx", "sqlite"]) }).strict(),
   z.object({ type: z.literal("webhook"), url: httpUrl, secret: z.string().min(1).optional() }).strict(),
+  z
+    .object({
+      type: z.literal("postgres"),
+      url: z.string().regex(/^postgres(ql)?:\/\//, "a postgres:// connection URL"),
+      table: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,62}(\.[A-Za-z_][A-Za-z0-9_]{0,62})?$/, "[schema.]table: letters, digits and _"),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("sheets"),
+      serviceAccountFile: z.string().refine(isAbsolute, "an absolute path to the service-account JSON key"),
+      spreadsheetId: z.string().regex(/^[A-Za-z0-9_-]{10,100}$/),
+      sheet: z.string().min(1).max(100).default("Sheet1"),
+    })
+    .strict(),
 ]);
 export type SinkDef = z.infer<typeof sinkDef>;
 const fileConfig = z.object({ sinks: z.record(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), sinkDef).default({}) }).strict();

@@ -1,5 +1,5 @@
-import { createHmac } from "node:crypto";
-import { lstatSync, mkdirSync } from "node:fs";
+import { createHmac, createSign } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import type { Row, SinkRef } from "@scraper61/shared";
@@ -31,6 +31,10 @@ export async function deliver(def: SinkDef, t: SinkTarget): Promise<string> {
       return toSqlite(t);
     case "webhook":
       return toWebhook(def, t);
+    case "postgres":
+      return toPostgres(def, t);
+    case "sheets":
+      return toSheets(def, t);
   }
 }
 
@@ -83,4 +87,81 @@ async function toWebhook(def: { url: string; secret?: string }, t: SinkTarget): 
     if (!r.ok) throw new Error(`HTTP ${r.status} at offset ${i}`);
   }
   return `${t.rows.length} rows → ${new URL(def.url).origin}`; // the origin only: a URL may carry a token
+}
+
+export type PgClient = { query(text: string, values?: unknown[]): Promise<unknown>; end(): Promise<void> };
+
+async function pgConnect(url: string): Promise<PgClient> {
+  const { Client } = await import("pg"); // loaded only when a postgres sink is used
+  const c = new Client({ connectionString: url, connectionTimeoutMillis: 10_000 });
+  await c.connect();
+  return { query: (text, values) => c.query(text, values), end: () => c.end() };
+}
+
+/** Auto-creates [schema.]table (id, run_id, idx, data JSONB, scraped_at); parameterized inserts; delivering a run again adds nothing. */
+export async function toPostgres(def: { url: string; table: string }, t: SinkTarget, connect: (url: string) => Promise<PgClient> = pgConnect): Promise<string> {
+  const table = def.table
+    .split(".")
+    .map((p) => `"${p}"`) // parts are plain identifiers (config schema)
+    .join(".");
+  const c = await connect(def.url);
+  try {
+    await c.query(
+      `CREATE TABLE IF NOT EXISTS ${table} (id BIGSERIAL PRIMARY KEY, run_id TEXT NOT NULL, idx INTEGER NOT NULL, data JSONB NOT NULL, scraped_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE (run_id, idx))`,
+    );
+    for (let i = 0; i < t.rows.length; i += BATCH) {
+      const batch = t.rows.slice(i, i + BATCH);
+      const tuples = batch.map((_, k) => `($${3 * k + 1}, $${3 * k + 2}, $${3 * k + 3})`).join(", ");
+      await c.query(`INSERT INTO ${table} (run_id, idx, data) VALUES ${tuples} ON CONFLICT (run_id, idx) DO NOTHING`, batch.flatMap((r, k) => [t.runId, i + k, JSON.stringify(r)]));
+    }
+  } finally {
+    await c.end();
+  }
+  return `${t.rows.length} rows → ${def.table}`;
+}
+
+type ServiceAccount = { client_email: string; private_key: string; token_uri?: string };
+const b64url = (s: string | Buffer) => Buffer.from(s).toString("base64url");
+
+/** Service-account JWT (RS256, signed with node:crypto) → OAuth access token. */
+async function sheetsToken(sa: ServiceAccount): Promise<string> {
+  const tokenUri = sa.token_uri ?? "https://oauth2.googleapis.com/token";
+  if (!/^https?:\/\//.test(tokenUri)) throw new Error("token_uri must be http(s)");
+  const now = Math.floor(Date.now() / 1000);
+  const claims = { iss: sa.client_email, scope: "https://www.googleapis.com/auth/spreadsheets", aud: tokenUri, iat: now, exp: now + 3600 };
+  const unsigned = `${b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }))}.${b64url(JSON.stringify(claims))}`;
+  const jwt = `${unsigned}.${b64url(createSign("RSA-SHA256").update(unsigned).sign(sa.private_key))}`;
+  const r = await fetch(tokenUri, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: jwt }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const body = (await r.json().catch(() => ({}))) as { access_token?: string; error?: string };
+  if (!r.ok || !body.access_token) throw new Error(`token request failed: HTTP ${r.status}${body.error ? ` ${body.error}` : ""}`);
+  return body.access_token;
+}
+
+/** Appends rows to a sheet (Sheets REST values:append, RAW: nothing is evaluated as a formula); the header row is written when the sheet is empty. */
+export async function toSheets(def: { serviceAccountFile: string; spreadsheetId: string; sheet: string }, t: SinkTarget, api = "https://sheets.googleapis.com"): Promise<string> {
+  const sa = JSON.parse(readFileSync(def.serviceAccountFile, "utf8")) as ServiceAccount;
+  const auth = { authorization: `Bearer ${await sheetsToken(sa)}` };
+  const range = (r: string) => `${api}/v4/spreadsheets/${def.spreadsheetId}/values/${encodeURIComponent(`${def.sheet}!${r}`)}`;
+  const got = await fetch(range("1:1"), { headers: auth, signal: AbortSignal.timeout(30_000) });
+  if (!got.ok) throw new Error(`reading the header row failed: HTTP ${got.status}`);
+  let header = ((await got.json()) as { values?: string[][] }).values?.[0] ?? [];
+  const values: string[][] = [];
+  // ponytail: later runs follow the sheet's existing header and drop new columns — merge headers if schemas drift
+  if (!header.length) values.push((header = [...new Set(t.rows.flatMap((r) => Object.keys(r)))]));
+  for (const r of t.rows) values.push(header.map((c) => r[c] ?? ""));
+  for (let i = 0; i < values.length; i += BATCH) {
+    const r = await fetch(`${range("A1")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ values: values.slice(i, i + BATCH) }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!r.ok) throw new Error(`append failed: HTTP ${r.status}`);
+  }
+  return `${t.rows.length} rows → sheet ${def.sheet}`;
 }

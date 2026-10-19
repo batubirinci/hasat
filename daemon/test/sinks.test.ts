@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, createVerify, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { createRequire } from "node:module";
@@ -6,7 +6,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { deliver, deliverAll, slug, type SinkTarget } from "../src/sinks";
+import { sinkDef } from "../src/config";
+import { deliver, deliverAll, slug, toPostgres, toSheets, type SinkTarget } from "../src/sinks";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ i: String(i), name: `n${i}` }));
@@ -83,5 +84,77 @@ describe("webhook sink", () => {
     status = 204;
     expect(errors).toEqual(["hook: HTTP 500 at offset 0", 'missing: no sink named "missing" in ~/.scraper61/config.json']);
     expect(readdirSync(t.exportsDir).some((f) => f.endsWith(".json"))).toBe(true);
+  });
+});
+
+describe("postgres sink", () => {
+  it("creates the table and inserts parameterized batches of ≤500, idempotently", async () => {
+    const queries: { text: string; values?: unknown[] }[] = [];
+    let ended = 0;
+    const connect = async (u: string) => {
+      expect(u).toBe("postgres://u:p@db.test/x");
+      return { query: async (text: string, values?: unknown[]) => void queries.push({ text, values }), end: async () => void ended++ };
+    };
+    const evil = { name: "x'); DROP TABLE t; --" };
+    const t = { ...target(), rows: [evil, ...rows(500)] };
+    expect(await toPostgres({ url: "postgres://u:p@db.test/x", table: "public.items" }, t, connect)).toBe("501 rows → public.items");
+    expect(queries).toHaveLength(3);
+    expect(queries[0].text).toMatch(/^CREATE TABLE IF NOT EXISTS "public"\."items" \(.*data JSONB.*UNIQUE \(run_id, idx\)\)$/);
+    expect(queries[1].text).toMatch(/^INSERT INTO "public"\."items" \(run_id, idx, data\) VALUES \(\$1, \$2, \$3\), .* ON CONFLICT \(run_id, idx\) DO NOTHING$/);
+    expect(queries[1].text).not.toContain("DROP");
+    expect(queries[1].values!.slice(0, 3)).toEqual(["run-1", 0, JSON.stringify(evil)]);
+    expect(queries[2].values).toEqual(["run-1", 500, JSON.stringify(rows(500)[499])]);
+    expect(ended).toBe(1);
+  });
+
+  it("config accepts only a plain [schema.]table name", () => {
+    expect(sinkDef.safeParse({ type: "postgres", url: "postgres://x", table: 'a"; drop' }).success).toBe(false);
+    expect(sinkDef.safeParse({ type: "postgres", url: "postgres://x", table: "public.items" }).success).toBe(true);
+  });
+});
+
+describe("sheets sink", () => {
+  it("signs a service-account JWT, writes the header once and appends rows in the sheet's column order", async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    let header: string[] = [];
+    const appended: string[][][] = [];
+    // a fake Google: token endpoint + values get/append
+    const fake = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = Buffer.concat(chunks).toString("utf8");
+        const path = decodeURIComponent(new URL(req.url ?? "/", "http://x").pathname);
+        res.setHeader("content-type", "application/json");
+        if (path === "/token") {
+          const [h, c, s] = (new URLSearchParams(body).get("assertion") ?? "").split(".");
+          const signed = createVerify("RSA-SHA256").update(`${h}.${c}`).verify(publicKey, Buffer.from(s, "base64url"));
+          const claims = JSON.parse(Buffer.from(c, "base64url").toString("utf8"));
+          if (!signed || claims.iss !== "bot@p.iam.gserviceaccount.com" || claims.scope !== "https://www.googleapis.com/auth/spreadsheets") return void res.writeHead(401).end("{}");
+          return void res.end(JSON.stringify({ access_token: "tok" }));
+        }
+        if (req.headers.authorization !== "Bearer tok") return void res.writeHead(401).end("{}");
+        if (path === "/v4/spreadsheets/sheet_id_123/values/Data!1:1") return void res.end(JSON.stringify(header.length ? { values: [header] } : {}));
+        if (path === "/v4/spreadsheets/sheet_id_123/values/Data!A1:append") {
+          const values = JSON.parse(body).values as string[][];
+          if (!header.length) header = values[0];
+          appended.push(values);
+          return void res.end("{}");
+        }
+        res.writeHead(404).end("{}");
+      });
+    });
+    await new Promise<void>((r) => fake.listen(0, "127.0.0.1", r));
+    const api = `http://127.0.0.1:${(fake.address() as AddressInfo).port}`;
+    const keyFile = join(mkdtempSync(join(tmpdir(), "s61-sa-")), "sa.json");
+    writeFileSync(keyFile, JSON.stringify({ client_email: "bot@p.iam.gserviceaccount.com", private_key: privateKey.export({ type: "pkcs8", format: "pem" }), token_uri: `${api}/token` }));
+    const def = { serviceAccountFile: keyFile, spreadsheetId: "sheet_id_123", sheet: "Data" };
+    try {
+      expect(await toSheets(def, { ...target(), rows: [{ a: "1", b: "=2" }] }, api)).toBe("1 rows → sheet Data");
+      await toSheets(def, { ...target(), rows: [{ b: "3", a: "4", c: "new" }] }, api);
+      expect(appended).toEqual([[["a", "b"], ["1", "=2"]], [["4", "3"]]]);
+    } finally {
+      await new Promise<void>((r) => fake.close(() => r()));
+    }
   });
 });
