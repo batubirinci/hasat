@@ -11,7 +11,7 @@ const healthy = (cfg: Config) =>
     .then((r) => r.ok)
     .catch(() => false);
 
-/** Starts `scraper61 daemon` in the background when it is not running (it outlives this MCP session). */
+/** Starts `hasat daemon` in the background when it is not running (it outlives this MCP session). */
 async function ensureDaemon(cfg: Config) {
   if (await healthy(cfg)) return;
   spawn(process.execPath, [fileURLToPath(import.meta.url), "daemon"], { detached: true, stdio: "ignore", env: process.env }).unref();
@@ -19,11 +19,11 @@ async function ensureDaemon(cfg: Config) {
     await new Promise((r) => setTimeout(r, 200));
     if (await healthy(cfg)) return;
   }
-  throw new Error(`scraper61 daemon did not start on port ${cfg.port}`);
+  throw new Error(`Hasat daemon did not start on port ${cfg.port}`);
 }
 
 export async function runMcp(cfg: Config) {
-  const server = new McpServer({ name: "scraper61", version: "1.0.0" });
+  const server = new McpServer({ name: "hasat", version: "1.0.0" });
   const call = async (tool: string, args: unknown) => {
     try {
       await ensureDaemon(cfg);
@@ -62,14 +62,14 @@ export async function runMcp(cfg: Config) {
   server.tool("cancel_run", "Stop a running run. It ends as cancelled and keeps the rows collected so far; poll get_run for the final status.", runIdShape, (a) => call("cancel_run", a));
   server.tool(
     "export_run",
-    "Write all rows of a run to a file: csv (UTF-8 BOM, formula-safe), json, jsonl or xlsx. Files go to ~/.scraper61/exports/: path is an optional file name (no folders, must end with .<format>, default <run_id>.<format>); an existing file is never overwritten. format images_dir (an images run): downloads its images into a new folder there, named by template (default {index}-{name}). Or pass sink (a name from ~/.scraper61/config.json) to deliver the rows there, e.g. again after sink_errors (sqlite and postgres skip rows they already have; webhook posts again; sheets: a retry appends again).",
+    "Write all rows of a run to a file: csv (UTF-8 BOM, formula-safe), json, jsonl or xlsx. Files go to ~/.hasat/exports/: path is an optional file name (no folders, must end with .<format>, default <run_id>.<format>); an existing file is never overwritten. format images_dir (an images run): downloads its images into a new folder there, named by template (default {index}-{name}). Or pass sink (a name from ~/.hasat/config.json) to deliver the rows there, e.g. again after sink_errors (sqlite and postgres skip rows they already have; webhook posts again; sheets: a retry appends again).",
     exportShape,
     (a) => call("export_run", a),
   );
 
   server.tool(
     "save_recipe",
-    'Save a recipe (create, or replace by id) that the daemon can run now (run_recipe) and on a schedule. mode "list": start.urls = [the page] and either item/candidate from detect_lists (+ optional fields [{name, css, attr?}] and pagination {method: "auto"}) or a list picked in the side panel. mode "details": details.steps or fields; the urls may also be given to run_recipe. modes "contacts", "images", "text" take start.urls (or urls at run time) and their options object like scrape; "shopify" and "maps" take one start url. unblocker = a per-recipe blocker policy. key = the column that identifies an item (for diff_runs). schedule = {cron, enabled} (5 fields, or 6 with seconds first). sinks = names from ~/.scraper61/config.json (webhook, postgres, sheets: their secrets live only there) or inline files {type: "csv"|"json"|"jsonl"|"xlsx"|"sqlite"} written to ~/.scraper61/exports. Returns the recipe with its id, plus warnings.',
+    'Save a recipe (create, or replace by id) that the daemon can run now (run_recipe) and on a schedule. mode "list": start.urls = [the page] and either item/candidate from detect_lists (+ optional fields [{name, css, attr?}] and pagination {method: "auto"}) or a list picked in the side panel. mode "details": details.steps or fields; the urls may also be given to run_recipe. modes "contacts", "images", "text" take start.urls (or urls at run time) and their options object like scrape; "shopify" and "maps" take one start url. unblocker = a per-recipe blocker policy. key = the column that identifies an item (for diff_runs). schedule = {cron, enabled} (5 fields, or 6 with seconds first). sinks = names from ~/.hasat/config.json (webhook, postgres, sheets: their secrets live only there) or inline files {type: "csv"|"json"|"jsonl"|"xlsx"|"sqlite"} written to ~/.hasat/exports. Returns the recipe with its id, plus warnings.',
     recipeObject.shape,
     (a) => call("save_recipe", a),
   );
@@ -78,7 +78,7 @@ export async function runMcp(cfg: Config) {
   server.tool("delete_recipe", "Delete a recipe and its schedule; its runs are kept.", recipeIdShape, (a) => call("delete_recipe", a));
   server.tool(
     "import_recipe",
-    'Import a recipe file and save it: scraper61 (kind "scraper61/recipe") or Ultimate Web Scraper v1 (kind "ultimate-web-scraper/recipe": list extractor with scroll / next page / load more, page extractor with json_ld / page_metadata / phone / google_maps, email & social, text and Google Maps extractors). Returns the recipe and warnings; parts it cannot convert are listed in the error.',
+    'Import a recipe file and save it: Hasat (kind "scraper61/recipe") or Ultimate Web Scraper v1 (kind "ultimate-web-scraper/recipe": list extractor with scroll / next page / load more, page extractor with json_ld / page_metadata / phone / google_maps, email & social, text and Google Maps extractors). Returns the recipe and warnings; parts it cannot convert are listed in the error.',
     importShape,
     (a) => call("import_recipe", a),
   );

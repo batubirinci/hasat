@@ -47,7 +47,7 @@ const fileConfig = z
 /** sinks and proxy come from config.json, which only the daemon reads (loadFileConfig): `token` and `stop` never fail on a bad config. */
 export type Config = { home: string; port: number; token: string; extensionDir: string; sinks?: Record<string, SinkDef>; proxy?: ProxyConfig };
 
-/** ~/.scraper61 (override: SCRAPER61_HOME), token file 0600, port (SCRAPER61_PORT), built extension (SCRAPER61_EXTENSION). */
+/** ~/.hasat (override: SCRAPER61_HOME), token file 0600, port (SCRAPER61_PORT), built extension (SCRAPER61_EXTENSION). */
 export function loadConfig(): Config {
   const home = resolve(process.env.SCRAPER61_HOME ?? join(homedir(), ".scraper61")); // absolute: install-native pins it
   mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -72,7 +72,7 @@ export function loadConfig(): Config {
   return { home, port, token, extensionDir };
 }
 
-/** ~/.scraper61/config.json (optional, kept 0600): named sinks and the headless proxy. They hold secrets, so errors name keys, never values. */
+/** ~/.hasat/config.json (optional, kept 0600): named sinks and the headless proxy. They hold secrets, so errors name keys, never values. */
 export function loadFileConfig(home: string): Pick<Config, "sinks" | "proxy"> {
   const file = join(home, "config.json");
   if (!existsSync(file)) return { sinks: {} };

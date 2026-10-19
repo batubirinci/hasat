@@ -41,7 +41,7 @@ export function App() {
     <div className="app">
       <header className="header">
         <div className="brand">
-          <b>scraper61</b>
+          <b>Hasat</b>
           <small>open-source web scraper</small>
         </div>
         <nav className="tabs">

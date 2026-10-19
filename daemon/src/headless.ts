@@ -53,7 +53,7 @@ export function sessionCookies(context: () => CookieContext | null) {
 
 /**
  * Playwright options for the headless profile. The proxy (config.json headless.proxy) is read when the daemon starts, so
- * changing it needs `scraper61 stop`. Chromium sends loopback (the daemon's WebSocket) around the proxy.
+ * changing it needs `hasat stop`. Chromium sends loopback (the daemon's WebSocket) around the proxy.
  */
 export function launchOptions(cfg: Config) {
   return {
@@ -65,7 +65,7 @@ export function launchOptions(cfg: Config) {
   };
 }
 
-/** Chromium with the scraper61 extension, paired via pair.html; closes itself after an idle period. */
+/** Chromium with the Hasat extension, paired via pair.html; closes itself after an idle period. */
 export function createHeadless(cfg: Config, hub: Hub) {
   let ctx: BrowserContext | null = null;
   let starting: Promise<HubConn> | null = null;

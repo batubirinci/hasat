@@ -100,7 +100,7 @@ export const recipeObject = z.object({
   key: z.string().min(1).optional().describe("the column that identifies an item, for diff_runs (e.g. title_url)"),
   requiresSession: z.boolean().optional().describe("needs the user's logged-in Chrome"),
   browser: z.enum(["auto", "chrome", "headless"]).optional(),
-  // a name refers to ~/.scraper61/config.json (secrets live only there); an inline sink is a secret-free file (strict: no url/secret/path keys)
+  // a name refers to ~/.hasat/config.json (secrets live only there); an inline sink is a secret-free file (strict: no url/secret/path keys)
   sinks: z
     .array(
       z.union([
@@ -111,7 +111,7 @@ export const recipeObject = z.object({
     )
     .max(10)
     .optional()
-    .describe('sink names from ~/.scraper61/config.json, or {type: "csv"|"json"|"jsonl"|"xlsx"|"sqlite"} written to ~/.scraper61/exports, or {type: "images_dir", template?} (images runs: the image files)'),
+    .describe('sink names from ~/.hasat/config.json, or {type: "csv"|"json"|"jsonl"|"xlsx"|"sqlite"} written to ~/.hasat/exports, or {type: "images_dir", template?} (images runs: the image files)'),
   schedule: z.object({ cron, enabled: z.boolean() }).optional().describe('e.g. {cron: "0 8 * * *", enabled: true}'),
 });
 

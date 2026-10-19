@@ -85,7 +85,7 @@ describe("webhook sink", () => {
     const t = target();
     const errors = await deliverAll({ hook: { type: "webhook", url } }, ["hook", "missing", "constructor", { type: "json" }], t);
     status = 204;
-    expect(errors).toEqual(["hook: HTTP 500 at offset 0", 'missing: no sink named "missing" in ~/.scraper61/config.json', 'constructor: no sink named "constructor" in ~/.scraper61/config.json']);
+    expect(errors).toEqual(["hook: HTTP 500 at offset 0", 'missing: no sink named "missing" in ~/.hasat/config.json', 'constructor: no sink named "constructor" in ~/.hasat/config.json']);
     expect(readdirSync(t.exportsDir).some((f) => f.endsWith(".json"))).toBe(true);
   });
 });

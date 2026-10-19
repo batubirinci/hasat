@@ -246,10 +246,10 @@ describe("sinks", () => {
   it("run_recipe delivers to the recipe's sinks and records failures on the run", async () => {
     const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }]);
     const { recipe, warnings } = saveRecipe(d, { ...listRecipe, name: "Deals", sinks: [{ type: "jsonl" }, "missing"] });
-    expect(warnings).toEqual(['sink "missing" is not defined (edit ~/.scraper61/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)']);
+    expect(warnings).toEqual(['sink "missing" is not defined (edit ~/.hasat/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)']);
     expect(saveRecipe(d, { ...listRecipe, sinks: ["constructor"] }).warnings).toEqual([expect.stringMatching(/^sink "constructor" is not defined/)]);
     const v = await runRecipe(d, { id: recipe.id });
-    expect(v.sink_errors).toEqual(['missing: no sink named "missing" in ~/.scraper61/config.json']);
+    expect(v.sink_errors).toEqual(['missing: no sink named "missing" in ~/.hasat/config.json']);
     expect(readdirSync(join(d.cfg.home, "exports")).filter((f) => /^deals-.*\.jsonl$/.test(f))).toHaveLength(1);
   });
 
@@ -377,7 +377,7 @@ describe("use_session", () => {
   it("needs a connected Chrome and the user's yes", async () => {
     const none = deps([]);
     none.session = { add: async () => {}, remove: async () => {} };
-    await expect(scrape(none, { url: "https://shop.test", use_session: true })).rejects.toThrow(/Chrome with scraper61 connected/);
+    await expect(scrape(none, { url: "https://shop.test", use_session: true })).rejects.toThrow(/Chrome with Hasat connected/);
     const denied = deps([], 0, { pick: () => chromeConn, request: async () => ({ granted: false }) });
     denied.session = { add: async () => {}, remove: async () => {} };
     await expect(scrape(denied, { url: "https://shop.test", use_session: true })).rejects.toThrow(/did not allow/);

@@ -4,9 +4,9 @@ import type { PickKind } from "../messages";
 export const clickableOf = (el: Element): Element => el.closest("a,button,[role=button],input[type=button],input[type=submit]") ?? el;
 
 const LABEL: Record<PickKind, string> = {
-  list: "scraper61 · click one item of the list · Esc to cancel",
-  button: "scraper61 · click the Next / Load more button · Esc to cancel",
-  field: "scraper61 · click a field to extract · Esc to cancel",
+  list: "Hasat · click one item of the list · Esc to cancel",
+  button: "Hasat · click the Next / Load more button · Esc to cancel",
+  field: "Hasat · click a field to extract · Esc to cancel",
 };
 
 /** Highlights what a click would select; returns a stop() that removes all listeners and the overlay. */

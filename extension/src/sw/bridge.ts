@@ -25,7 +25,7 @@ export const bridgeStatus = (): BridgeStatus => status;
 let pairing: Promise<boolean> | null = null;
 let triedNative = false;
 /**
- * Asks the native host (`scraper61 install-native`) for the daemon's token and port and stores them when they differ;
+ * Asks the native host (`hasat install-native`) for the daemon's token and port and stores them when they differ;
  * the storage change reconnects. True when the host answered with a valid pairing. No host / any error → false.
  * `explicit` = the user's "Pair automatically" button; otherwise an Unpair (autoPairOff) made meanwhile wins.
  */

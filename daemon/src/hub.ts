@@ -25,7 +25,7 @@ export function createHub() {
     try {
       handle(conn, JSON.parse(String(raw)));
     } catch (e) {
-      console.error(`scraper61: dropped a message from the ${conn.kind} extension: ${e instanceof Error ? e.message : String(e)}`);
+      console.error(`hasat: dropped a message from the ${conn.kind} extension: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 

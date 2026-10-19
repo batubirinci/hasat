@@ -20,7 +20,7 @@ export function TableList() {
   }, [anyRunning]);
   return (
     <div className="app">
-      <h3>scraper61 · Data</h3>
+      <h3>Hasat · Data</h3>
       {err && <p className="error">{err}</p>}
       {tables.length === 0 && !err && <p className="muted">No extractions yet.</p>}
       {tables.map((t) => (

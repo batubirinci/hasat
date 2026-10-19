@@ -35,7 +35,7 @@ const HINTS: Record<string, string> = {
 const FIXED_COLUMNS = new Set(["contacts", "images", "text", "shopify", "maps"]);
 export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | false) => given ?? (FIXED_COLUMNS.has(mode) ? false : undefined);
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with scraper61 connected (side panel → DAEMON) — none is connected; or run with browser: "chrome"';
+const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with Hasat connected (side panel → DAEMON) — none is connected; or run with browser: "chrome"';
 const jobUrl = (job: RemoteJob) => ("urls" in job ? job.urls[0] : job.url);
 /**
  * use_session for a headless run: the connected Chrome asks the user, then hands over the cookies Chrome would send to url. They go into the
@@ -106,7 +106,7 @@ function startRun(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOp
     }),
   );
   const after = o.after;
-  return { runId, done: after ? ended.then(() => after(runId)).catch((e) => console.error(`scraper61: after run ${runId}: ${errorText(e)}`)) : ended };
+  return { runId, done: after ? ended.then(() => after(runId)).catch((e) => console.error(`hasat: after run ${runId}: ${errorText(e)}`)) : ended };
 }
 
 /**
@@ -115,7 +115,7 @@ function startRun(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOp
  */
 async function startWithSession(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOpts, cleanup?: () => Promise<void>): Promise<Started> {
   if (!cleanup) return startRun(d, conn, job, spec, o);
-  const drop = () => cleanup().catch((e) => console.error(`scraper61: dropping the session cookies: ${errorText(e)}`));
+  const drop = () => cleanup().catch((e) => console.error(`hasat: dropping the session cookies: ${errorText(e)}`));
   try {
     return startRun(d, conn, job, spec, {
       ...o,
@@ -199,7 +199,7 @@ export async function exportRun(d: Deps, raw: unknown) {
   const spec = JSON.parse(run.spec) as SinkTarget["spec"];
   if (a.sink) {
     const def = namedSink(d.cfg.sinks, a.sink);
-    if (!def) throw new Error(`no sink named "${a.sink}" in ~/.scraper61/config.json`);
+    if (!def) throw new Error(`no sink named "${a.sink}" in ~/.hasat/config.json`);
     const recipe = run.recipe_id ? d.store.getRecipe(run.recipe_id) : undefined;
     const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id), spec });
     return { run_id: a.run_id, sink: a.sink, result, rows: rows.length };
@@ -247,7 +247,7 @@ export function saveRecipe(d: Deps, raw: unknown) {
   d.scheduler?.sync(recipe.id, recipe);
   const warnings = (recipe.sinks ?? [])
     .filter((s): s is string => typeof s === "string" && !namedSink(d.cfg.sinks, s))
-    .map((s) => `sink "${s}" is not defined (edit ~/.scraper61/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)`); // config.json is read at start
+    .map((s) => `sink "${s}" is not defined (edit ~/.hasat/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)`); // config.json is read at start
   return { recipe, warnings };
 }
 
@@ -284,7 +284,7 @@ export function deleteRecipe(d: Deps, raw: unknown) {
   return { deleted: d.store.deleteRecipe(a.id) };
 }
 
-/** A scraper61 recipe or an Ultimate Web Scraper v1 file → saved recipe + warnings. */
+/** A Hasat recipe or an Ultimate Web Scraper v1 file → saved recipe + warnings. */
 export function importRecipe(d: Deps, raw: unknown) {
   const a = importArgs.parse(raw);
   const j = (typeof a.json === "string" ? JSON.parse(a.json) : a.json) as Record<string, unknown> | null;
@@ -342,9 +342,9 @@ export async function runScheduled(d: Deps, id: string): Promise<void> {
   const r = d.store.getRecipe(id);
   if (!r || d.store.recipeRuns(id, 1, "running").length) return;
   const skip = r.requiresSession
-    ? "skipped: the recipe needs a logged-in session and no Chrome with scraper61 is connected"
+    ? "skipped: the recipe needs a logged-in session and no Chrome with Hasat is connected"
     : r.browser === "chrome"
-      ? 'skipped: the recipe runs in Chrome (browser: "chrome") and no Chrome with scraper61 is connected'
+      ? 'skipped: the recipe runs in Chrome (browser: "chrome") and no Chrome with Hasat is connected'
       : undefined;
   if (skip && !d.hub.pick("chrome")) return notStarted(d, r, skip);
   let started: Started;

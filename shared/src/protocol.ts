@@ -5,7 +5,7 @@ import type { RecipeList } from "./recipe";
 /** Derived from the "key" in extension/static/manifest.json; the daemon accepts WebSocket connections only from this origin. */
 export const EXTENSION_ID = "mmighnkhdbjchimcjjmadacfbkdkehlo";
 export const DEFAULT_PORT = 7878;
-/** Chrome native messaging host (`scraper61 install-native`): hands the extension the daemon token and port. */
+/** Chrome native messaging host (`hasat install-native`): hands the extension the daemon token and port. */
 export const NATIVE_HOST = "io.scraper61.daemon";
 
 export type Instance = "chrome" | "headless";

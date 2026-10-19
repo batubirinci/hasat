@@ -11,10 +11,10 @@ const cfg = loadConfig();
 
 if (cmd === "daemon") {
   const d = await startDaemon(cfg).catch((e: unknown) => {
-    console.error(`scraper61: ${e instanceof Error ? e.message : String(e)}`);
+    console.error(`hasat: ${e instanceof Error ? e.message : String(e)}`);
     process.exit(1);
   });
-  console.error(`scraper61 daemon listening on http://127.0.0.1:${cfg.port}`);
+  console.error(`Hasat daemon listening on http://127.0.0.1:${cfg.port}`);
   for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => void d.close().finally(() => process.exit(0)));
 } else if (cmd === "mcp") {
   await runMcp(cfg);
@@ -27,7 +27,7 @@ if (cmd === "daemon") {
     if (cmd === "install-native") {
       for (const f of installNative(o)) console.log(f);
       console.log(`Pinned SCRAPER61_HOME=${cfg.home} SCRAPER61_PORT=${cfg.port} — run install-native with the same SCRAPER61_HOME/SCRAPER61_PORT your daemon / MCP config uses.`);
-      console.log("Done — reload the scraper61 extension (chrome://extensions) and it pairs by itself.");
+      console.log("Done — reload the Hasat extension (chrome://extensions) and it pairs by itself.");
     } else {
       const { removed, kept } = uninstallNative(o);
       for (const f of removed) console.log(f);
@@ -35,15 +35,15 @@ if (cmd === "daemon") {
       console.log(removed.length ? "Removed." : "Nothing to remove.");
     }
   } catch (e) {
-    console.error(`scraper61: ${e instanceof Error ? e.message : String(e)}`);
+    console.error(`hasat: ${e instanceof Error ? e.message : String(e)}`);
     process.exit(1);
   }
 } else if (cmd === "token") {
   console.log(cfg.token);
 } else if (cmd === "stop") {
   const r = await fetch(`http://127.0.0.1:${cfg.port}/api/shutdown`, { method: "POST", headers: { authorization: `Bearer ${cfg.token}` } }).catch(() => null);
-  console.error(r?.ok ? "scraper61 daemon stopped" : "scraper61 daemon is not running");
+  console.error(r?.ok ? "Hasat daemon stopped" : "Hasat daemon is not running");
 } else {
-  console.error("usage: scraper61 <daemon|mcp|token|stop|install-native|uninstall-native>");
+  console.error("usage: hasat <daemon|mcp|token|stop|install-native|uninstall-native>");
   process.exit(cmd ? 1 : 0);
 }

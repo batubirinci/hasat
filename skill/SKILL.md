@@ -1,13 +1,13 @@
 ---
-name: scraper61
-description: Extract data from websites with the scraper61 MCP tools — lists across pages, detail pages, JSON APIs of SPAs, emails and social links, main text, images, Shopify stores and Google Maps — and save recipes that run on a schedule, diff their runs and deliver rows to files, webhooks or databases. Use when the user wants data scraped, monitored or exported from web pages.
+name: hasat
+description: Extract data from websites with the Hasat MCP tools — lists across pages, detail pages, JSON APIs of SPAs, emails and social links, main text, images, Shopify stores and Google Maps — and save recipes that run on a schedule, diff their runs and deliver rows to files, webhooks or databases. Use when the user wants data scraped, monitored or exported from web pages.
 ---
 
-# scraper61
+# Hasat
 
-scraper61 is a local scraper: a Chrome extension does the extraction, a daemon on `127.0.0.1:7878` keeps runs in SQLite, and its MCP tools are how you drive it. scraper61 itself sends data only to the sites being scraped, the sinks the user configured, and — if the user turned on the captcha solver — the page's origin + path and the captcha sitekey to their solver provider. Rows you read (`get_run`, `scrape`) go to your model provider like any tool output; for sensitive data, `export_run` to a file instead of reading rows.
+Hasat is a local scraper: a Chrome extension does the extraction, a daemon on `127.0.0.1:7878` keeps runs in SQLite, and its MCP tools are how you drive it. Hasat itself sends data only to the sites being scraped, the sinks the user configured, and — if the user turned on the captcha solver — the page's origin + path and the captcha sitekey to their solver provider. Rows you read (`get_run`, `scrape`) go to your model provider like any tool output; for sensitive data, `export_run` to a file instead of reading rows.
 
-If the tools are missing, tell the user to set it up (see the repository README): Node ≥ 22.13, `npm install && npm run build`, `npx playwright install chromium`, then `claude mcp add scraper61 -- node /absolute/path/to/scraper61/daemon/dist/cli.mjs mcp` (the path must be absolute).
+If the tools are missing, tell the user to set it up (see the repository README): Node ≥ 22.13, `npm install && npm run build`, `npx playwright install chromium`, then `claude mcp add hasat -- node /absolute/path/to/hasat/daemon/dist/cli.mjs mcp` (the path must be absolute).
 
 ## Pick the first tool
 
@@ -24,7 +24,7 @@ If the tools are missing, tell the user to set it up (see the repository README)
 | Places from Google Maps | `scrape` `mode: "maps"` with a Google Maps search URL |
 | A site that needs the user's login | `browser: "chrome"` (the user's own Chrome with the side panel paired), or `browser: "headless", use_session: true` (`use_session` applies to headless runs only; the call waits up to ~150 s while the user answers the consent prompt in Chrome — tell them to look there) |
 | The same scrape again later / every day | `save_recipe` with a `key` column and `schedule: {cron, enabled: true}`, `run_recipe` to try it, then `diff_runs` to see what changed |
-| A recipe file (scraper61 or Ultimate Web Scraper) | `import_recipe` with the file's text |
+| A recipe file (Hasat or Ultimate Web Scraper) | `import_recipe` with the file's text |
 
 Before a big run, try it small: `max_items: 20`, or `pagination.max_pages: 2`, and show the user the columns.
 
@@ -32,7 +32,7 @@ Before a big run, try it small: `max_items: 20`, or `pagination.max_pages: 2`, a
 
 - `scrape`, `run_recipe` and `discover_urls` (crawl) return a `run_id` after at most `wait_seconds` (default 25, max 240). The run keeps going: poll `get_run` every few seconds until `status` is not `running`.
 - Lost the id? `list_runs`. Wrong run? `cancel_run` keeps the rows so far.
-- `get_run` pages rows: `limit` ≤ 500, continue with `next_offset` until it is null. Do not pull thousands of rows into the conversation: summarise a page, and give the user a file with `export_run` (`csv`, `json`, `jsonl`, `xlsx`; written to `~/.scraper61/exports/`, never overwriting).
+- `get_run` pages rows: `limit` ≤ 500, continue with `next_offset` until it is null. Do not pull thousands of rows into the conversation: summarise a page, and give the user a file with `export_run` (`csv`, `json`, `jsonl`, `xlsx`; written to `~/.hasat/exports/`, never overwriting).
 - `urls` takes at most 5000 per run (`scrape`, `run_recipe`). To feed a column of a big run into the next one, page through `get_run` (≤ 500 rows per call) collecting that column, then start runs in batches of ≤ 5000 URLs.
 - `status: "partial"` means some rows came in before an error; rows with `_error` are pages that failed (`blocked:<category>` = a blocker the policy did not clear).
 
@@ -54,7 +54,7 @@ Before a big run, try it small: `max_items: 20`, or `pagination.max_pages: 2`, a
   Same name in both: `mode`, `item`, `candidate`, `fields`, `pagination.method`, `contacts`, `shopify`, `text`, `unblocker`, `browser`.
 - `key` names the column that identifies an item: the item link column for lists (e.g. `name_url` or `title_url`), `_url` for details/contacts, `Variant SKU` for Shopify. `diff_runs` uses it to report added, removed and changed rows; a key that repeats keeps its last row, and rows with an empty key are only counted (`unkeyed`). Shopify rows are one per variant plus image-only rows with the same `Handle`, so variants without a SKU cannot be matched, and `Handle` as key would only show products added or removed.
 - `diff_runs` with `recipe_id` compares the recipe's last two completed runs (partial and failed runs are skipped); pass `run_a` and `run_b` to compare others.
-- Sinks: names from `~/.scraper61/config.json` (webhook, postgres, sheets — their secrets live only there) or inline files `{type: "csv"}`. Never put URLs with credentials, tokens or passwords into a recipe; ask the user to add a named sink to `config.json` instead.
+- Sinks: names from `~/.hasat/config.json` (webhook, postgres, sheets — their secrets live only there) or inline files `{type: "csv"}`. Never put URLs with credentials, tokens or passwords into a recipe; ask the user to add a named sink to `config.json` instead.
 - After `sink_errors`, `export_run` with `sink: "<name>"` delivers again.
 
 ## Be a good citizen
@@ -71,11 +71,11 @@ Cookie banners are rejected, age gates confirmed and popups closed automatically
 
 | Error contains | Fix |
 |---|---|
-| `No Chrome with the scraper61 extension is connected` | ask the user to run `node daemon/dist/cli.mjs install-native` once in the scraper61 folder and reload the extension (macOS/Linux), or to paste the token from `node daemon/dist/cli.mjs token` in side panel → DAEMON; or use `browser: "headless"` |
+| `No Chrome with the Hasat extension is connected` | ask the user to run `node daemon/dist/cli.mjs install-native` once in the Hasat folder and reload the extension (macOS/Linux), or to paste the token from `node daemon/dist/cli.mjs token` in side panel → DAEMON; or use `browser: "headless"` |
 | `Executable doesn't exist` (Playwright) | ask the user to run `npx playwright install chromium` |
-| `extension build not found` | ask the user to run `npm run build` in the scraper61 folder |
+| `extension build not found` | ask the user to run `npm run build` in the Hasat folder |
 | `browser connected within` | the headless browser did not pair: retry once; if it repeats, ask the user to run `npm run build` and `node daemon/dist/cli.mjs stop` |
-| `scraper61 daemon did not start on port` | the port is taken or the daemon fails at start: ask the user to run `node daemon/dist/cli.mjs daemon` in a terminal and show you its error |
+| `Hasat daemon did not start on port` | the port is taken or the daemon fails at start: ask the user to run `node daemon/dist/cli.mjs daemon` in a terminal and show you its error |
 | `pagination.next_css is required` | use `pagination: {method: "auto"}` or pass `next_css` |
 | the wrong list was scraped | call `detect_lists` and pass the right candidate's `item` |
 | 0 rows on a SPA | `capture_api`, then `mode: "api"` |

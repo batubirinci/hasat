@@ -86,7 +86,7 @@ export function startServer(d: Deps, onShutdown: () => void): Promise<{ close():
 
   return new Promise((resolve, reject) => {
     server.once("error", (e: NodeJS.ErrnoException) =>
-      reject(e.code === "EADDRINUSE" ? new Error(`port ${d.cfg.port} is in use — is another scraper61 daemon running? (run \`node daemon/dist/cli.mjs stop\` in the scraper61 folder)`) : e),
+      reject(e.code === "EADDRINUSE" ? new Error(`port ${d.cfg.port} is in use — is another Hasat daemon running? (run \`node daemon/dist/cli.mjs stop\` in the Hasat folder)`) : e),
     );
     server.listen(d.cfg.port, "127.0.0.1", () =>
       resolve({

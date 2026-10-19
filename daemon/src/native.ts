@@ -97,7 +97,7 @@ export function installNative(o: NativeOpts): string[] {
   if (st.uid !== process.getuid?.() || st.mode & 0o022) throw new Error(`${home} must be owned by you and not writable by group or others (chmod 700 it)`);
   const env = `export SCRAPER61_HOME=${sq(home)}\nexport SCRAPER61_PORT=${sq(String(o.port))}\n`;
   writeNew(wrapper, `#!/bin/sh\n${env}exec ${sq(o.nodePath)} ${sq(o.cliPath)} native "$@"\n`, 0o755);
-  const manifest = { name: NATIVE_HOST, description: "scraper61 daemon pairing", path: wrapper, type: "stdio", allowed_origins: [ORIGIN] };
+  const manifest = { name: NATIVE_HOST, description: "Hasat daemon pairing", path: wrapper, type: "stdio", allowed_origins: [ORIGIN] };
   const written = dirs.map((d) => {
     mkdirSync(join(d, "NativeMessagingHosts"), { recursive: true });
     writeNew(manifestPath(d), `${JSON.stringify(manifest, null, 2)}\n`, 0o644);

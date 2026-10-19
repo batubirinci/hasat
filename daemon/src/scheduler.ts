@@ -10,7 +10,7 @@ export function createScheduler(fire: (id: string) => Promise<void>) {
       jobs.get(id)?.stop();
       jobs.delete(id);
       if (r?.schedule?.enabled)
-        jobs.set(id, new Cron(r.schedule.cron, { protect: true, catch: (e) => console.error(`scraper61: schedule ${id}: ${e instanceof Error ? e.message : String(e)}`) }, () => fire(id)));
+        jobs.set(id, new Cron(r.schedule.cron, { protect: true, catch: (e) => console.error(`hasat: schedule ${id}: ${e instanceof Error ? e.message : String(e)}`) }, () => fire(id)));
     },
     scheduled: () => [...jobs.keys()],
     stop() {

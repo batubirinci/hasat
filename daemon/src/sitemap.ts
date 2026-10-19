@@ -47,7 +47,7 @@ function get(u: URL, allowPrivate: boolean, signal: AbortSignal): Promise<Incomi
     const h = u.hostname.replace(/^\[|\]$/g, "");
     if (!allowPrivate && isIP(h) && privateAddress(h)) return reject(new Error(PRIVATE_SKIP)); // an IP literal is never looked up
     const lookup = allowPrivate ? undefined : publicLookup;
-    (u.protocol === "https:" ? httpsGet : httpGet)(u, { agent: false, signal, lookup, headers: { "user-agent": "scraper61" } }, resolve).on("error", reject);
+    (u.protocol === "https:" ? httpsGet : httpGet)(u, { agent: false, signal, lookup, headers: { "user-agent": "hasat" } }, resolve).on("error", reject);
   });
 }
 

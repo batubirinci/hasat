@@ -30,7 +30,7 @@ export function DaemonView() {
 
   async function save() {
     const t = token.trim();
-    if (!/^[a-f0-9]{64}$/.test(t)) return setErr("The token is 64 hex characters — run `node daemon/dist/cli.mjs token` in the scraper61 folder.");
+    if (!/^[a-f0-9]{64}$/.test(t)) return setErr("The token is 64 hex characters — run `node daemon/dist/cli.mjs token` in the Hasat folder.");
     const p = port.trim() ? Number(port) : undefined;
     if (p !== undefined && !(Number.isInteger(p) && p > 0 && p < 65536)) return setErr("Port must be 1–65535.");
     setErr("");
@@ -46,7 +46,7 @@ export function DaemonView() {
     const r: { ok?: boolean } | undefined = await chrome.runtime.sendMessage({ type: "pairNative" }).catch(() => undefined);
     void tick(); // the worker reconnected with the host's token: the dot above shows whether the daemon accepts it
     if (r?.ok) setNote("Got the token and port from the native host.");
-    else setErr("No answer from the native host — run `node daemon/dist/cli.mjs install-native` in the scraper61 folder, then reload the extension.");
+    else setErr("No answer from the native host — run `node daemon/dist/cli.mjs install-native` in the Hasat folder, then reload the extension.");
   }
 
   return (
@@ -57,12 +57,12 @@ export function DaemonView() {
         {TEXT[status] ?? status}
       </div>
       <p className="muted">
-        The daemon lets AI agents (MCP) drive scraper61 in this browser. 1 · In the scraper61 folder, start it with{" "}
+        The daemon lets AI agents (MCP) drive Hasat in this browser. 1 · In the Hasat folder, start it with{" "}
         <code>node daemon/dist/cli.mjs daemon</code> (MCP clients start it automatically). 2 · Run <code>node daemon/dist/cli.mjs token</code> there and
         paste the token here.
       </p>
       <p className="muted">
-        Or pair automatically: in the scraper61 folder run <code>node daemon/dist/cli.mjs install-native</code> once, then reload the extension.
+        Or pair automatically: in the Hasat folder run <code>node daemon/dist/cli.mjs install-native</code> once, then reload the extension.
       </p>
       <button onClick={() => void auto()}>Pair automatically</button>
       <input type="password" placeholder="Pairing token" value={token} onChange={(e) => setToken(e.target.value)} />

@@ -79,11 +79,12 @@ afterAll(async () => {
   rmSync(home, { recursive: true, force: true, maxRetries: 5 });
 });
 
-describe("scraper61 over MCP (headless)", () => {
+describe("Hasat over MCP (headless)", () => {
   let listRun = "";
   let item = "";
 
   it("exposes the tools", async () => {
+    expect(client.getServerVersion()?.name).toBe("hasat");
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       "cancel_run",

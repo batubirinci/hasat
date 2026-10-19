@@ -15,5 +15,5 @@ else
     .then(() => chrome.storage.local.set({ daemonToken: token, ...(rawPort ? { daemonPort: port } : {}) }))
     .then(() => {
       history.replaceState(null, "", location.pathname); // keep the token out of history
-      out.textContent = "Paired with the local scraper61 daemon. You can close this tab.";
+      out.textContent = "Paired with the local Hasat daemon. You can close this tab.";
     });

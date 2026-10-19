@@ -80,7 +80,7 @@ export function RecipesView() {
             if (f) void importFile(f);
           }}
         />
-        Import .recipe.json (scraper61 or Ultimate Web Scraper)
+        Import .recipe.json (Hasat or Ultimate Web Scraper)
       </label>
       {connected && recipes.length === 0 && <div className="muted">No recipes yet — use “Save as recipe” in a tool.</div>}
       {recipes.map((r) => (

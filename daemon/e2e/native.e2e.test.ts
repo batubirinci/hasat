@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import { EXTENSION_ID } from "@hasat/shared";
 import { encodeMessage, installNative, readMessage } from "../src/native";
 
-// The built cli behind the installed wrapper, as Chrome would start it — in temp dirs, never the user's browser or ~/.scraper61.
+// The built cli behind the installed wrapper, as Chrome would start it — in temp dirs, never the user's browser or ~/.hasat.
 it("install-native wrapper + built cli answer a framed pair request with the token and port", async () => {
   const homeDir = mkdtempSync(join(tmpdir(), "s61-native-e2e-"));
   mkdirSync(join(homeDir, "Library/Application Support/Google/Chrome"), { recursive: true });

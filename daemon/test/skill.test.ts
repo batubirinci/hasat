@@ -20,7 +20,7 @@ describe("skill example recipes", () => {
     ]);
   });
 
-  it.each(files)("%s is a valid scraper61 recipe with no id and no enabled schedule", (f) => {
+  it.each(files)("%s is a valid Hasat recipe with no id and no enabled schedule", (f) => {
     const raw = JSON.parse(readFileSync(join(SKILL, "recipes", f), "utf8"));
     expect(raw.kind).toBe("scraper61/recipe");
     expect(raw.id).toBeUndefined();
@@ -34,7 +34,7 @@ describe("SKILL.md", () => {
   const md = () => readFileSync(join(SKILL, "SKILL.md"), "utf8");
 
   it("starts with the frontmatter agents load it by", () => {
-    expect(md()).toMatch(/^---\nname: scraper61\ndescription: [^\n]{40,1024}\n---\n/);
+    expect(md()).toMatch(/^---\nname: hasat\ndescription: [^\n]{40,1024}\n---\n/);
   });
 
   it("names every MCP tool and every example recipe", () => {

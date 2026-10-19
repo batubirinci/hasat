@@ -51,7 +51,7 @@ export async function deliverAll(named: Record<string, SinkDef>, refs: SinkRef[]
     const label = typeof ref === "string" ? ref : ref.type;
     try {
       const def = typeof ref === "string" ? namedSink(named, ref) : ref;
-      if (!def) throw new Error(`no sink named "${label}" in ~/.scraper61/config.json`);
+      if (!def) throw new Error(`no sink named "${label}" in ~/.hasat/config.json`);
       await deliver(def, t);
     } catch (e) {
       errors.push(`${label}: ${e instanceof Error ? e.message : String(e)}`);
