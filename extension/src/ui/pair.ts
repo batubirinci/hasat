@@ -1,5 +1,8 @@
+import { initTheme } from "./theme";
+
 // Opened by the daemon for headless mode: pair.html#token=…&port=…&instance=headless.
 // Not listed in web_accessible_resources, so ordinary web pages cannot open it.
+void initTheme().catch(() => {}); // a pinned theme (Settings) applies here too
 const p = new URLSearchParams(location.hash.slice(1));
 const token = p.get("token") ?? "";
 const rawPort = p.get("port") ?? "";

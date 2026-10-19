@@ -36,14 +36,14 @@ Two themes, defined as CSS custom properties in one `extension/static/theme.css`
 | `--border` | `#E6D9BD` | `#2E2B23` | hairlines |
 | `--border-strong` | `#D9C49A` | `#3A362C` | secondary buttons |
 | `--text` | `#2A2418` | `#ECE5D3` | body |
-| `--text-2` | `#75664A` | `#8C8573` | secondary text |
+| `--text-2` | `#75664A` | `#8F8876` | secondary text |
 | `--accent` | `#9A6414` | `#E2B05A` | primary buttons, active states, icons |
 | `--on-accent` | `#FFF8EA` | `#1A1405` | text on accent |
 | `--ok` | `#4F7A3A` | `#86B06B` | completed, connected |
 | `--warn` | `#C99A2E` | `#E9C46A` | running, warnings |
 | `--danger` | `#A8432A` | `#E07A5F` | failed, errors |
 
-Text on a tinted chip uses the dark end of the same hue (light theme) or the light end (dark theme). Contrast of `--text`/`--text-2`/`--on-accent` against their backgrounds must meet WCAG AA (4.5:1 for body text); `--text-2` is used only for secondary text ≥ 12px.
+Text on a tinted chip uses the dark end of the same hue (light theme) or the light end (dark theme). Contrast of `--text`/`--text-2`/`--on-accent` against their backgrounds must meet WCAG AA (4.5:1 for body text); `--text-2` is used only for secondary text ≥ 12px. Dark `--text-2` (#8F8876): 5.17:1 on `--bg`, 4.77:1 on `--card`, 4.66:1 on `--surface`.
 
 ### 2.2 Type
 

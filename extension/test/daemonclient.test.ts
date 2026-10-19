@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { daemonCall } from "../src/ui/daemon";
+import { setLang } from "../src/ui/i18n";
 
 const TOKEN = "ab".repeat(32);
 let status = "connected";
@@ -26,7 +27,8 @@ describe("daemonCall", () => {
 
   it("never sends the token before the bridge has verified the daemon", async () => {
     status = "unauthorized";
-    await expect(daemonCall("list_recipes")).rejects.toThrow(/DAEMON tab/);
+    setLang("tr");
+    await expect(daemonCall("list_recipes")).rejects.toThrow("Daemon'a bağlı değil — Hasat'ın bağlantı ayarlarından eşleştirin.");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

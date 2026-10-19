@@ -2,10 +2,15 @@ import { useEffect, useState } from "react";
 import type { Recipe } from "@hasat/shared";
 import { daemonCall, daemonConnected } from "../daemon";
 import { t } from "../i18n";
-import { Button, Card, Chip, EmptyState, Toggle } from "../kit";
+import type { TableStatus } from "../../db";
+import { Button, Card, Chip, EmptyState, FileButton, Toggle } from "../kit";
 import { errMsg } from "../shared";
 
 type Summary = { id: string; name: string; mode: string; url?: string; schedule?: Recipe["schedule"]; last_run?: { status: string; row_count: number } };
+const STATUSES: string[] = ["running", "completed", "partial", "failed", "cancelled"] satisfies TableStatus[];
+/** A daemon run status in the UI language (an unknown one as it came). */
+const statusText = (s: string) => (STATUSES.includes(s) ? t(`status.${s as TableStatus}`) : s);
+
 type RunView = { status: string; row_count: number; error?: string; sink_errors?: string[] };
 
 /** Recipes live in the daemon (it runs their schedules): list, run now in this Chrome, toggle the schedule, delete, import. */
@@ -44,7 +49,7 @@ export function RecipesView({ onConnections }: { onConnections?: () => void }) {
     act(r.id, async () => {
       const v = await daemonCall<RunView>("run_recipe", { id: r.id, browser: "chrome", wait_seconds: 60 });
       const sinks = v.sink_errors?.length ? ` · ${t("recipes.sinkErrors", { errors: v.sink_errors.join("; ") })}` : "";
-      return `${t("recipes.ran", { name: r.name, status: v.status, count: v.row_count })}${v.error ? ` (${v.error})` : ""}${sinks}`;
+      return `${t("recipes.ran", { name: r.name, status: statusText(v.status), count: v.row_count })}${v.error ? ` (${v.error})` : ""}${sinks}`;
     });
   const toggle = (r: Summary) =>
     act(r.id, async () => {
@@ -82,19 +87,9 @@ export function RecipesView({ onConnections }: { onConnections?: () => void }) {
     <Card
       title={t("recipes.title")}
       actions={
-        <label className="btn btn-secondary">
-          <input
-            type="file"
-            accept=".json"
-            hidden
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.target.value = "";
-              if (f) void importFile(f);
-            }}
-          />
+        <FileButton accept=".json" onFile={(f) => void importFile(f)}>
           {t("recipes.import")}
-        </label>
+        </FileButton>
       }
     >
       {recipes.length === 0 && <EmptyState icon="recipe" text={t("recipes.empty")} />}
@@ -106,7 +101,7 @@ export function RecipesView({ onConnections }: { onConnections?: () => void }) {
               <Chip>{r.mode}</Chip>
             </div>
             <span className="muted mono ellipsis">{r.url ?? t("recipes.urlsAtRun")}</span>
-            {r.last_run && <span className="muted">{t("recipes.lastRun", { status: r.last_run.status, count: r.last_run.row_count })}</span>}
+            {r.last_run && <span className="muted">{t("recipes.lastRun", { status: statusText(r.last_run.status), count: r.last_run.row_count })}</span>}
             {r.schedule && <Toggle label={<>{t("recipes.schedule")} <code>{r.schedule.cron}</code></>} checked={r.schedule.enabled} disabled={busy !== null} onChange={() => void toggle(r)} />}
             <div className="actions">
               <Button disabled={busy !== null || !r.url} onClick={() => void runNow(r)}>

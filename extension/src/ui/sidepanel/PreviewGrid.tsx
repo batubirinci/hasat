@@ -11,19 +11,27 @@ export type Col = { name: string; from: string };
 
 /**
  * The editable preview: column chips (drag, rename, delete) above the first `limit` rows. With onRows, rows can also be
- * edited (double-click or Enter on a cell), reordered (drag the handle, or ↑/↓ on it) and deleted; indexes are those of
- * `rows`, so the caller applies the change to its full row list.
+ * edited (double-click or Enter on a cell), reordered (drag the handle, or ↑/↓ on it) and deleted. onRows gets the change
+ * as a function of the row list (indexes are those of `rows`), so the caller can apply it to the rows as they are now.
  */
-export function PreviewGrid<C extends Col>({ cols, rows, limit = 5, onCols, onRows }: { cols: C[]; rows: Row[]; limit?: number; onCols: (next: C[]) => void; onRows?: (next: Row[]) => void }) {
+export function PreviewGrid<C extends Col>({ cols, rows, limit = 5, onCols, onRows }: { cols: C[]; rows: Row[]; limit?: number; onCols: (next: C[]) => void; onRows?: (apply: (rows: Row[]) => Row[]) => void }) {
   const [edit, setEdit] = useState<{ i: number; col: Col } | null>(null);
   const [drag, setDrag] = useState<number | null>(null);
   const [over, setOver] = useState<number | null>(null);
   const shown = reshapeRows(rows.slice(0, limit), cols.map((c) => [c.from, c.name]));
   const reset = () => (setDrag(null), setOver(null));
+  // keys from the content (+ occurrence): a moved row keeps its key, so its handle keeps focus after ↑/↓
+  const seen = new Map<string, number>();
+  const keys = shown.map((r) => {
+    const k = JSON.stringify(r);
+    const n = seen.get(k) ?? 0;
+    seen.set(k, n + 1);
+    return `${k}#${n}`;
+  });
 
   function save(i: number, col: Col, v: string) {
     setEdit(null);
-    if (onRows && v !== (rows[i][col.from] ?? "")) onRows(rows.map((r, k) => (k === i ? { ...r, [col.from]: v } : r)));
+    if (onRows && v !== (rows[i][col.from] ?? "")) onRows((all) => all.map((r, k) => (k === i ? { ...r, [col.from]: v } : r)));
   }
 
   return (
@@ -48,12 +56,12 @@ export function PreviewGrid<C extends Col>({ cols, rows, limit = 5, onCols, onRo
           <tbody>
             {shown.map((r, i) => (
               <tr
-                key={i}
+                key={keys[i]}
                 className={drag !== null && over === i && drag !== i ? `drop-${drag < i ? "after" : "before"}` : undefined}
                 onDragOver={drag === null ? undefined : (e) => (e.preventDefault(), setOver(i))}
                 onDrop={(e) => {
                   e.preventDefault();
-                  if (onRows && drag !== null && drag !== i) onRows(moveItem(rows, drag, i));
+                  if (onRows && drag !== null && drag !== i) onRows((all) => moveItem(all, drag, i));
                   reset();
                 }}
               >
@@ -74,12 +82,12 @@ export function PreviewGrid<C extends Col>({ cols, rows, limit = 5, onCols, onRo
                       onKeyDown={(e) => {
                         if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
                         e.preventDefault();
-                        onRows(moveItem(rows, i, e.key === "ArrowUp" ? i - 1 : i + 1));
+                        onRows((all) => moveItem(all, i, e.key === "ArrowUp" ? i - 1 : i + 1));
                       }}
                     >
                       <Icon name="grip" size={14} />
                     </button>
-                    <button type="button" className="chip-btn" aria-label={t("preview.deleteRow", { n: i + 1 })} title={t("preview.deleteRow", { n: i + 1 })} onClick={() => onRows(rows.filter((_, k) => k !== i))}>
+                    <button type="button" className="chip-btn" aria-label={t("preview.deleteRow", { n: i + 1 })} title={t("preview.deleteRow", { n: i + 1 })} onClick={() => onRows((all) => all.filter((_, k) => k !== i))}>
                       <Icon name="trash" size={14} />
                     </button>
                   </td>

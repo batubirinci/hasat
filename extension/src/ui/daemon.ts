@@ -1,4 +1,5 @@
 import { DEFAULT_PORT, type Recipe } from "@hasat/shared";
+import { t } from "./i18n";
 
 /** True once the bridge has verified the daemon (mutual HMAC): only then does the panel send it the token over HTTP. */
 export const daemonConnected = (): Promise<boolean> =>
@@ -9,7 +10,7 @@ export const daemonConnected = (): Promise<boolean> =>
 
 /** Calls a daemon tool over its local HTTP API (extension pages are exempt from CORS through the host permission). */
 export async function daemonCall<T = unknown>(tool: string, args: object = {}): Promise<T> {
-  if (!(await daemonConnected())) throw new Error("Not connected to the daemon — pair it in the DAEMON tab.");
+  if (!(await daemonConnected())) throw new Error(t("err.noDaemon"));
   const { daemonToken, daemonPort } = await chrome.storage.local.get(["daemonToken", "daemonPort"]);
   const r = await fetch(`http://127.0.0.1:${Number(daemonPort) || DEFAULT_PORT}/api/${tool}`, {
     method: "POST",
@@ -21,7 +22,7 @@ export async function daemonCall<T = unknown>(tool: string, args: object = {}): 
   return body;
 }
 
-/** "Save as recipe" without a daemon: a .recipe.json download (import it in RECIPES later). */
+/** "Save as recipe" without a daemon: a .recipe.json download (import it in Recipes later). */
 export function downloadRecipe(r: Recipe): void {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(r, null, 2)], { type: "application/json" }));

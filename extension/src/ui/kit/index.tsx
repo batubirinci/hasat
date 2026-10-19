@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { Icon, type IconName } from "../icons";
 
 export { Logo } from "./Logo";
@@ -15,6 +15,27 @@ export function Button({ variant = "secondary", icon, label, className, children
       {icon && <Icon name={icon} />}
       {children}
     </button>
+  );
+}
+
+/** A button that opens a file chooser (a real <button>, so it is keyboard reachable); the input is reset, so the same file can be picked again. */
+export function FileButton({ accept, onFile, children }: { accept: string; onFile: (f: File) => void; children: ReactNode }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <input
+        ref={input}
+        type="file"
+        accept={accept}
+        hidden
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) onFile(f);
+        }}
+      />
+      <Button onClick={() => input.current?.click()}>{children}</Button>
+    </>
   );
 }
 

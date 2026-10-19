@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Row } from "@hasat/shared";
 import { reshapeRows } from "../../core/arrange";
 import { toCSV } from "../../core/export";
@@ -59,19 +59,25 @@ function Live({ p, t0, onStop }: { p: JobProgress; t0: number; onStop: () => voi
   );
 }
 
-/** The first rows of a finished run, editable in place; every change is written back to the run (IndexedDB). */
+const FIRST = 5;
+
+/**
+ * The first rows of a finished run, editable in place. Only those are kept here: every change is applied to the run's rows
+ * as they are in IndexedDB at that moment (the masa may have changed them since) and written back; changes run one at a time.
+ */
 function FirstRows({ id }: { id: number }) {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [cols, setCols] = useState<string[]>([]);
   const [name, setName] = useState("data");
   const [note, setNote] = useState("");
+  const queue = useRef(Promise.resolve());
   useEffect(() => {
     void (async () => {
       try {
         const [m, r] = await Promise.all([getTable(id), getRows(id)]);
         setCols(m?.columns.length ? m.columns : [...new Set(r.flatMap((x) => Object.keys(x)))]);
         if (m) setName(m.name);
-        setRows(r);
+        setRows(r.slice(0, FIRST));
       } catch (e) {
         setNote(errMsg(e));
         setRows([]);
@@ -79,23 +85,29 @@ function FirstRows({ id }: { id: number }) {
     })();
   }, [id]);
 
-  async function save(nextCols: string[], data: Row[]) {
-    setCols(nextCols);
-    setRows(data);
-    setNote("");
+  const save = (nextCols: string[], apply: (rows: Row[]) => Row[]) =>
+    (queue.current = queue.current.then(async () => {
+      setNote("");
+      try {
+        const data = apply(await getRows(id));
+        await replaceRows(id, data);
+        await updateTable(id, { columns: nextCols, rowCount: data.length });
+        setCols(nextCols);
+        setRows(data.slice(0, FIRST));
+      } catch (e) {
+        setNote(t("run.notSaved", { error: errMsg(e) }));
+      }
+    }));
+  async function csv() {
     try {
-      await replaceRows(id, data);
-      await updateTable(id, { columns: nextCols, rowCount: data.length });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([toCSV(cols, await getRows(id))], { type: "text/csv;charset=utf-8" }));
+      a.download = `${name.replace(/[^\w.-]+/g, "_").slice(0, 60) || "data"}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     } catch (e) {
-      setNote(t("run.notSaved", { error: errMsg(e) }));
+      setNote(errMsg(e));
     }
-  }
-  function csv() {
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([toCSV(cols, rows ?? [])], { type: "text/csv;charset=utf-8" }));
-    a.download = `${name.replace(/[^\w.-]+/g, "_").slice(0, 60) || "data"}.csv`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 
   if (!rows) return <p className="muted">{t("common.loading")}</p>;
@@ -104,7 +116,7 @@ function FirstRows({ id }: { id: number }) {
     <Card
       title={t("run.firstRows")}
       actions={
-        <Button icon="download" onClick={csv}>
+        <Button icon="download" onClick={() => void csv()}>
           CSV
         </Button>
       }
@@ -112,12 +124,28 @@ function FirstRows({ id }: { id: number }) {
       <PreviewGrid
         cols={cols.map((c) => ({ name: c, from: c }))}
         rows={rows}
-        onCols={(next) => void save(next.map((c) => c.name), reshapeRows(rows, next.map((c) => [c.from, c.name])))}
-        onRows={(next) => void save(cols, next)}
+        onCols={(next) => void save(next.map((c) => c.name), (all) => reshapeRows(all, next.map((c) => [c.from, c.name])))}
+        onRows={(apply) => void save(cols, apply)}
       />
       <p className="muted">{t("run.editHint")}</p>
       {note && <p className="error">{note}</p>}
     </Card>
+  );
+}
+
+/** The run's outcome; it takes the focus when Stop (gone with the live view) had it. */
+function Outcome({ status }: { status: TableStatus }) {
+  const h = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!document.activeElement || document.activeElement === document.body) h.current?.focus();
+  }, []);
+  return (
+    <div className={`outcome tone-${STATUS_TONE[status]}`} role="status">
+      <Icon name={STATUS_ICON[status]} size={22} />
+      <h3 ref={h} tabIndex={-1}>
+        {t(`status.${status}` as const)}
+      </h3>
+    </div>
   );
 }
 
@@ -129,10 +157,7 @@ export function RunStep({ run, onStop, recipe, onAgain, onHome }: { run: RunStat
   return (
     <>
       <Card>
-        <div className={`outcome tone-${STATUS_TONE[r.status]}`} role="status">
-          <Icon name={STATUS_ICON[r.status]} size={22} />
-          <strong>{t(`status.${r.status}` as const)}</strong>
-        </div>
+        <Outcome status={r.status} />
         <div className="stats">
           <Stat label={t("run.rows")} value={num(r.count)} />
           <Stat label={t("run.elapsed")} value={duration(r.ms / 1000)} />

@@ -11,7 +11,6 @@ let lang: Lang = "en";
 /** A pinned setting wins; "auto" (or nothing stored) = Chrome's UI language: Turkish for tr*, English otherwise. */
 export const pickLang = (setting: unknown, uiLanguage: string): Lang => (setting === "tr" || setting === "en" ? setting : uiLanguage.toLowerCase().startsWith("tr") ? "tr" : "en");
 
-export const getLang = (): Lang => lang;
 export function setLang(l: Lang): void {
   lang = l;
   document.documentElement.lang = l;

@@ -249,7 +249,7 @@ export function MapsTool({ run, onRun, onStop, onHome }: ToolProps) {
       const tab = await activeTab();
       if (!isMapsUrl(tab.url ?? "")) throw new Error(t("maps.notMaps"));
       setStep(3);
-      onRun(modeJob(`Maps · ${tab.title ?? "places"}`, tab.url!, { mode: "maps", url: tab.url!, options: { ...DEFAULT_OPTIONS, maxItems: max } }, tab.id));
+      onRun(modeJob(`Maps · ${tab.title ?? t("maps.untitled")}`, tab.url!, { mode: "maps", url: tab.url!, options: { ...DEFAULT_OPTIONS, maxItems: max } }, tab.id));
     } catch (e) {
       setErr(errMsg(e));
     }

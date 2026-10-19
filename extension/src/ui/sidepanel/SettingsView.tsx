@@ -7,7 +7,11 @@ import type { ThemeSetting } from "../theme";
 
 const ACTIONS: BlockerAction[] = ["handle", "warn", "error"];
 
-/** Settings in chrome.storage.local: language and theme (applied at once), the unblocker policy ("unblocker") and the opt-in captcha solver ("solver", key included). */
+/**
+ * Settings in chrome.storage.local: the theme (applied at once), and on Save the language ("lang"; a change reloads the panel,
+ * so it is saved with everything else rather than on its own), the unblocker policy ("unblocker") and the opt-in captcha
+ * solver ("solver", key included).
+ */
 export function SettingsView() {
   const [lang, setLang] = useState<LangSetting>("auto");
   const [theme, setTheme] = useState<ThemeSetting>("system");
@@ -25,7 +29,7 @@ export function SettingsView() {
   async function save() {
     if (solver.enabled && !solver.key.trim()) return setMsg(t("settings.needKey"));
     if (solver.endpoint && !okEndpoint(solver.endpoint)) return setMsg(t("settings.badEndpoint"));
-    await chrome.storage.local.set({ unblocker: policy, solver: { ...solver, key: solver.key.trim() } });
+    await chrome.storage.local.set({ lang, unblocker: policy, solver: { ...solver, key: solver.key.trim() } });
     setMsg(t("settings.saved"));
   }
   return (
@@ -39,7 +43,7 @@ export function SettingsView() {
               { value: "tr", label: "Türkçe" },
               { value: "en", label: "English" },
             ]}
-            onChange={(v) => (setLang(v), void chrome.storage.local.set({ lang: v }))}
+            onChange={setLang}
           />
         </Field>
         <Field label={t("settings.theme")}>

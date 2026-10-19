@@ -1,5 +1,5 @@
-// Tabler Icons, outline set — MIT License, Copyright (c) 2020-2026 Paweł Kuna, https://tabler.io/icons.
-// Path data copied from @tabler/icons 3.48.0 (each icon's <path> elements joined into one d; the empty frame path dropped).
+/*! Tabler Icons, outline set (https://tabler.io/icons) — MIT License, Copyright (c) 2020-2024 Paweł Kuna. Full text: icons/LICENSE-tabler.txt
+ * Path data copied from @tabler/icons 3.48.0 (each icon's <path> elements joined into one d; the empty frame path dropped). */
 const PATHS = {
   list: "M13 5h8M13 9h5M13 15h8M13 19h5M3 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4M3 15a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -4",
   pages: "M15 3v4a1 1 0 0 0 1 1h4M18 17h-7a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2h4l5 5v7a2 2 0 0 1 -2 2M16 17v2a2 2 0 0 1 -2 2h-7a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2h2",

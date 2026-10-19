@@ -20,16 +20,20 @@ export const TOOLS: { id: ToolId; icon: IconName }[] = [
   { id: "maps", icon: "maps" },
 ];
 
-// per panel session: a store is asked once per origin; aborted (late) answers are not kept
+// per panel session: a store is asked once per origin. A failed or aborted (late) check is dropped, so the next probe asks
+// again — shopifyInfo answers null when its fetch was aborted, which must not be kept as "not a store".
 const shops = new Map<string, Promise<ShopInfo | null>>();
-const liveProbes = (tabId: number): Probes => ({
+export const liveProbes = (tabId: number): Probes => ({
   shopify(origin, signal) {
     let p = shops.get(origin);
     if (!p) {
-      p = shopifyInfo(origin, signal).catch((e: unknown) => {
-        shops.delete(origin);
-        throw e;
-      });
+      p = shopifyInfo(origin, signal).then(
+        (r) => (signal.aborted && shops.delete(origin), r),
+        (e: unknown) => {
+          shops.delete(origin);
+          throw e;
+        },
+      );
       shops.set(origin, p);
     }
     return p;
@@ -41,7 +45,10 @@ const liveProbes = (tabId: number): Probes => ({
   },
 });
 
-/** Re-probes on panel open, tab switch and finished navigation; a newer probe wins over a slower older one. */
+/** An update of the active tab that changes what it shows: a finished load, or a new URL (in-page navigation never "completes"). */
+export const reprobe = (info: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab): boolean => !!tab.active && (info.status === "complete" || !!info.url);
+
+/** Re-probes on panel open, tab switch and navigation (see reprobe); a newer probe wins over a slower older one. */
 function useSuggestion(): Suggestion | "loading" {
   const [s, setS] = useState<Suggestion | "loading">("loading");
   useEffect(() => {
@@ -54,7 +61,7 @@ function useSuggestion(): Suggestion | "loading" {
       if (n === seq) setS(r);
     };
     const onActivated = () => void check();
-    const onUpdated = (_id: number, info: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => void (tab.active && info.status === "complete" && check());
+    const onUpdated = (_id: number, info: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => void (reprobe(info, tab) && check());
     void check();
     chrome.tabs.onActivated.addListener(onActivated);
     chrome.tabs.onUpdated.addListener(onUpdated);

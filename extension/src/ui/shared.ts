@@ -65,14 +65,19 @@ export function startJob(job: Job, on: (m: JobProgress | JobResult) => void): ()
 }
 
 /**
- * Opens the masa, or focuses its tab when one is open; id = show that run. Until the masa exists (milestone C) this is the
- * data page, table.html. getContexts finds our own tabs without the "tabs" permission.
+ * Opens the masa, or focuses its tab when one is open; id = show that run (without one, the open tab keeps what it shows).
+ * Until the masa exists (milestone C) this is the data page, table.html. getContexts finds our own tabs without the "tabs"
+ * permission. Never rejects: every caller fires and forgets, so a failure is logged here.
  */
 export async function openMasa(id?: number): Promise<void> {
-  const base = chrome.runtime.getURL("table.html");
-  const url = id ? `${base}?id=${id}` : base;
-  const open = (await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.TAB] })).find((c) => c.documentUrl?.startsWith(base) && c.tabId >= 0);
-  if (!open) return void (await chrome.tabs.create({ url }));
-  await chrome.tabs.update(open.tabId, { active: true, ...(open.documentUrl === url ? {} : { url }) });
-  await chrome.windows.update(open.windowId, { focused: true });
+  try {
+    const base = chrome.runtime.getURL("table.html");
+    const url = id ? `${base}?id=${id}` : base;
+    const open = (await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.TAB] })).find((c) => c.documentUrl?.startsWith(base) && c.tabId >= 0);
+    if (!open) return void (await chrome.tabs.create({ url }));
+    await chrome.tabs.update(open.tabId, { active: true, ...(id && open.documentUrl !== url ? { url } : {}) });
+    await chrome.windows.update(open.windowId, { focused: true });
+  } catch (e) {
+    console.error("Hasat: could not open the masa", e);
+  }
 }

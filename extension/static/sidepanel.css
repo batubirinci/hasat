@@ -25,7 +25,7 @@ html,body{min-width:0}
 .meter{height:4px;border-radius:2px;background:var(--border);overflow:hidden}
 .meter span{display:block;height:100%;background:var(--accent);transition:width .3s}
 .outcome{display:flex;align-items:center;justify-content:center;gap:8px;color:var(--tone);font-size:15px}
-.outcome strong{color:var(--text);font-weight:500}
+.outcome h3{color:var(--text);font-size:15px}
 .preview{display:flex;flex-direction:column;gap:8px;min-width:0}
 .preview-scroll{overflow:auto;max-height:240px;border:1px solid var(--border);border-radius:8px}
 .preview table{border-collapse:collapse;font-size:12px;width:max-content;min-width:100%}

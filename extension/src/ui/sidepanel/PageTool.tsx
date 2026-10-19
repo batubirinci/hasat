@@ -5,7 +5,7 @@ import { getRows, listTables, type TableMeta } from "../../db";
 import type { PickedField } from "../../messages";
 import { FieldChips } from "../edit";
 import { t } from "../i18n";
-import { Button, Card, Field as FieldRow, Select, Toggle } from "../kit";
+import { Button, Card, Field as FieldRow, FileButton, Select, Toggle } from "../kit";
 import { Stepper, useStepper } from "../kit/Stepper";
 import { activeTab, cancelPick, errMsg, pick } from "../shared";
 import { RunStep, type ToolProps } from "./RunStep";
@@ -20,10 +20,9 @@ export function UrlsCard({ text, setText, count, children }: { text: string; set
     <Card title={t("urls.title")} actions={<span className="muted">{t("urls.count", { count })}</span>}>
       <textarea className="input mono" rows={5} aria-label={t("urls.title")} placeholder={t("urls.placeholder")} value={text} onChange={(e) => setText(e.target.value)} />
       <div className="actions">
-        <label className="btn btn-secondary">
-          <input type="file" accept=".csv,.txt" hidden onChange={(e) => e.target.files?.[0] && void e.target.files[0].text().then((s) => setText(parseUrls(s).join("\n")))} />
+        <FileButton accept=".csv,.txt" onFile={(f) => void f.text().then((s) => setText(parseUrls(s).join("\n")))}>
           {t("urls.file")}
-        </label>
+        </FileButton>
       </div>
       {children}
     </Card>

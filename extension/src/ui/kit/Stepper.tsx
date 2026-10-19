@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../i18n";
 import { Button } from "./index";
 
@@ -21,11 +21,15 @@ export function useStepper(onHome: () => void, running: boolean): [Step, (s: Ste
 /** The shared Seç → Ayarla → Çalıştır frame: back arrow, tool name, "2 / 3", a thin progress bar and the step names. */
 export function Stepper({ title, step, running = false, onBack, children }: { title: string; step: Step; running?: boolean; onBack: () => void; children: ReactNode }) {
   const names = [t("step.pick"), t("step.setup"), t("step.run")];
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), [step]); // the previous step's controls are gone; start the new step at its heading
   return (
     <div className="stepper">
       <div className="stepper-head">
         <Button variant="ghost" icon="back" label={t("common.back")} disabled={backFrom(step, running) === step} onClick={onBack} />
-        <h2>{title}</h2>
+        <h2 ref={heading} tabIndex={-1}>
+          {title}
+        </h2>
         <span className="stepper-count">{t("step.count", { step, total: 3 })}</span>
       </div>
       <div className="stepper-bar" role="progressbar" aria-label={t("step.progress")} aria-valuemin={1} aria-valuemax={3} aria-valuenow={step} aria-valuetext={names[step - 1]}>

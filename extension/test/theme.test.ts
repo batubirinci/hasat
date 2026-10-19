@@ -8,7 +8,7 @@ import { applyTheme, themeAttr } from "../src/ui/theme";
 const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../static/theme.css"), "utf8");
 // spec §2.1, in table order
 const LIGHT = { bg: "#FBF7EF", surface: "#F3EBDB", card: "#FFFDF8", border: "#E6D9BD", "border-strong": "#D9C49A", text: "#2A2418", "text-2": "#75664A", accent: "#9A6414", "on-accent": "#FFF8EA", ok: "#4F7A3A", warn: "#C99A2E", danger: "#A8432A" };
-const DARK = { bg: "#17150F", surface: "#221F17", card: "#1F1D17", border: "#2E2B23", "border-strong": "#3A362C", text: "#ECE5D3", "text-2": "#8C8573", accent: "#E2B05A", "on-accent": "#1A1405", ok: "#86B06B", warn: "#E9C46A", danger: "#E07A5F" };
+const DARK = { bg: "#17150F", surface: "#221F17", card: "#1F1D17", border: "#2E2B23", "border-strong": "#3A362C", text: "#ECE5D3", "text-2": "#8F8876", accent: "#E2B05A", "on-accent": "#1A1405", ok: "#86B06B", warn: "#E9C46A", danger: "#E07A5F" };
 
 /** The token values declared in the first rule whose selector matches. */
 function tokens(selector: RegExp): Record<string, string> {

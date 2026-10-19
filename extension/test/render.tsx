@@ -4,13 +4,14 @@ import { createRoot } from "react-dom/client";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 /** Renders into a fresh container with react-dom (no testing library); returns it and an unmount. */
-export function render(ui: ReactElement): { el: HTMLElement; unmount: () => void } {
+export function render(ui: ReactElement): { el: HTMLElement; unmount: () => void; rerender: (ui: ReactElement) => void } {
   const el = document.createElement("div");
   document.body.append(el);
   const root = createRoot(el);
   act(() => root.render(ui));
   return {
     el,
+    rerender: (next) => act(() => root.render(next)),
     unmount: () => {
       act(() => root.unmount());
       el.remove();
