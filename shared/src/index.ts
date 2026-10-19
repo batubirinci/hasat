@@ -27,5 +27,6 @@ export const DEFAULT_DELAYS: PaginationDelays = { navigationMs: 1000, pageLoadMs
 
 export * from "./clean";
 export * from "./export";
+export * from "./modes";
 export * from "./protocol";
 export * from "./recipe";
