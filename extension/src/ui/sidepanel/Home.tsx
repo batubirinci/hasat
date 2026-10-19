@@ -1,0 +1,180 @@
+import { useEffect, useState } from "react";
+import { shopifyInfo, type ShopInfo } from "../../core/shopify";
+import { listTables, type TableMeta } from "../../db";
+import type { PageFacts } from "../../messages";
+import { t } from "../i18n";
+import { Icon, type IconName } from "../icons";
+import { Button, Card, EmptyState, StatusDot } from "../kit";
+import { openMasa, toContent } from "../shared";
+import { suggest, type Probes, type Suggestion } from "./probe";
+import { STATUS_TONE } from "./RunStep";
+
+export type ToolId = "list" | "pages" | "contacts" | "text" | "images" | "shopify" | "maps";
+export const TOOLS: { id: ToolId; icon: IconName }[] = [
+  { id: "list", icon: "list" },
+  { id: "pages", icon: "pages" },
+  { id: "contacts", icon: "contacts" },
+  { id: "text", icon: "text" },
+  { id: "images", icon: "images" },
+  { id: "shopify", icon: "shopify" },
+  { id: "maps", icon: "maps" },
+];
+
+// per panel session: a store is asked once per origin; aborted (late) answers are not kept
+const shops = new Map<string, Promise<ShopInfo | null>>();
+const liveProbes = (tabId: number): Probes => ({
+  shopify(origin, signal) {
+    let p = shops.get(origin);
+    if (!p) {
+      p = shopifyInfo(origin, signal).catch((e: unknown) => {
+        shops.delete(origin);
+        throw e;
+      });
+      shops.set(origin, p);
+    }
+    return p;
+  },
+  async page() {
+    const r = await toContent<PageFacts | { error: string }>(tabId, { cmd: "probe" });
+    if ("error" in r) throw new Error(r.error);
+    return r;
+  },
+});
+
+/** Re-probes on panel open, tab switch and finished navigation; a newer probe wins over a slower older one. */
+function useSuggestion(): Suggestion | "loading" {
+  const [s, setS] = useState<Suggestion | "loading">("loading");
+  useEffect(() => {
+    let seq = 0;
+    const check = async () => {
+      const n = ++seq;
+      setS("loading");
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+      const r = await suggest(tab?.url, liveProbes(tab?.id ?? -1));
+      if (n === seq) setS(r);
+    };
+    const onActivated = () => void check();
+    const onUpdated = (_id: number, info: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => void (tab.active && info.status === "complete" && check());
+    void check();
+    chrome.tabs.onActivated.addListener(onActivated);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    return () => {
+      seq++;
+      chrome.tabs.onActivated.removeListener(onActivated);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+    };
+  }, []);
+  return s;
+}
+
+const OFFER: Record<"maps" | "shopify" | "list" | "text", { tool: ToolId; icon: IconName }> = {
+  maps: { tool: "maps", icon: "maps" },
+  shopify: { tool: "shopify", icon: "shopify" },
+  list: { tool: "list", icon: "list" },
+  text: { tool: "text", icon: "text" },
+};
+
+function describe(s: Exclude<Suggestion, { kind: "unsupported" | "none" }>): [string, string] {
+  if (s.kind === "maps") return [t("page.maps"), t("page.mapsHint")];
+  if (s.kind === "shopify") return [t("page.shopify"), s.name];
+  if (s.kind === "list") return [t("page.list", { count: s.count }), s.next ? t("page.listMore") : t("page.listOne")];
+  return [t("page.text"), t("page.words", { count: s.words })];
+}
+
+export function ThisPage({ suggestion, onOpen }: { suggestion: Suggestion | "loading"; onOpen: (tool: ToolId) => void }) {
+  if (suggestion === "loading")
+    return (
+      <Card title={t("page.title")} className="this-page">
+        <p className="muted row">
+          <Icon name="spinner" /> {t("page.looking")}
+        </p>
+      </Card>
+    );
+  if (suggestion.kind === "none") return null;
+  if (suggestion.kind === "unsupported")
+    return (
+      <Card title={t("page.title")} className="this-page">
+        <EmptyState icon="offline" text={<><strong>{t("page.cant")}</strong> {t("page.cantWhy")}</>} />
+      </Card>
+    );
+  const offer = OFFER[suggestion.kind];
+  const [what, detail] = describe(suggestion);
+  return (
+    <Card title={t("page.title")} className="this-page">
+      <div className="offer">
+        <span className="offer-icon">
+          <Icon name={offer.icon} size={22} />
+        </span>
+        <span className="offer-text">
+          <strong>{what}</strong>
+          <span className="muted">{detail}</span>
+        </span>
+        <Button variant="primary" onClick={() => onOpen(offer.tool)}>
+          {t(`page.go.${suggestion.kind}` as const)}
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+export function ToolGrid({ onOpen }: { onOpen: (tool: ToolId) => void }) {
+  return (
+    <nav className="tool-grid" aria-label={t("home.tools")}>
+      {TOOLS.map((x) => (
+        <button key={x.id} type="button" className="tool-tile" onClick={() => onOpen(x.id)}>
+          <Icon name={x.icon} size={22} />
+          <span>{t(`tool.${x.id}` as const)}</span>
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+export function RecentRuns({ runs }: { runs: TableMeta[] | null }) {
+  return (
+    <Card
+      title={t("home.recent")}
+      actions={
+        <Button variant="ghost" onClick={() => void openMasa()}>
+          {t("home.allRuns")}
+        </Button>
+      }
+    >
+      {runs === null ? (
+        <p className="muted">{t("common.loading")}</p>
+      ) : runs.length === 0 ? (
+        <p className="muted">{t("home.noRuns")}</p>
+      ) : (
+        <ul className="runs">
+          {runs.map((r) => (
+            <li key={r.id}>
+              <button type="button" className="run-row" onClick={() => void openMasa(r.id)}>
+                <StatusDot tone={STATUS_TONE[r.status]} label={t(`status.${r.status}` as const)} />
+                <span className="run-name">{r.name}</span>
+                <span className="muted">{t("home.rows", { count: r.rowCount })}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+/** The panel's home: what this page offers, the seven tools, the last three runs. */
+export function Home({ onOpen }: { onOpen: (tool: ToolId) => void }) {
+  const suggestion = useSuggestion();
+  const [runs, setRuns] = useState<TableMeta[] | null>(null);
+  useEffect(() => {
+    listTables()
+      .then((all) => setRuns(all.sort((a, b) => b.createdAt - a.createdAt).slice(0, 3)))
+      .catch(() => setRuns([]));
+  }, []);
+  return (
+    <>
+      <ThisPage suggestion={suggestion} onOpen={onOpen} />
+      <ToolGrid onOpen={onOpen} />
+      <RecentRuns runs={runs} />
+    </>
+  );
+}
