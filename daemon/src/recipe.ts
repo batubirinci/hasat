@@ -109,6 +109,8 @@ export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   const p = r.pagination;
   if (p && (p.method === "navigate" || p.method === "click_button") && !p.next && !p.nextCss) bad(`pagination ${p.method} needs next (picked) or nextCss`);
   if (r.list && (r.item !== undefined || r.candidate !== undefined)) bad("give either list (picked) or item/candidate (detect_lists), not both");
+  if (r.mode === "details" && (r.list || r.item !== undefined || r.candidate !== undefined || p)) bad("details recipes take no list, item, candidate or pagination");
+  if (r.schedule?.enabled && !r.start.urls?.length) bad("a scheduled recipe needs start.urls (urls given to run_recipe apply to that run only)");
 });
 
 /** The job for one run of r; urls (run_recipe) replace start.urls. */

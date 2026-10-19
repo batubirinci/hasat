@@ -45,7 +45,7 @@ export function importLegacy(j: Json): { raw: Json; warnings: string[] } {
         if (typeof j.context?.url === "string") raw.start = { urls: [j.context.url] };
       }
     } else if (type === "LOAD_MORE") {
-      const method = LOAD_MORE[a.method];
+      const method = Object.hasOwn(LOAD_MORE, a.method) ? LOAD_MORE[a.method] : undefined;
       const next = selectorSet(a.buttonSelectors, a.expectedByteSize);
       if (!method) unsupported.push(`LOAD_MORE method "${a.method}"`);
       else if (method !== "scroll" && !next) unsupported.push(`LOAD_MORE ${a.method} without buttonSelectors`);
@@ -75,6 +75,8 @@ export function importLegacy(j: Json): { raw: Json; warnings: string[] } {
       warnings.push("page extractor recipes carry no URLs: pass urls to run_recipe");
     } else unsupported.push(PHASE4.includes(type) ? `${type} (arrives in phase 4)` : type);
   }
+  const types = new Set(actions.map((a) => a?.type));
+  if (types.has("EXTRACT_LIST") && types.has("EXTRACT_PAGES")) unsupported.push("EXTRACT_LIST together with EXTRACT_PAGES (a list feeding a page extractor: import them as two recipes)");
   if (!raw.mode && !unsupported.length) unsupported.push("no EXTRACT_LIST or EXTRACT_PAGES action");
   if (unsupported.length) throw new Error(`cannot import this recipe — unsupported: ${unsupported.join("; ")}`);
   return { raw, warnings };

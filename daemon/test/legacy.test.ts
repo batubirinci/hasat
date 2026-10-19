@@ -79,4 +79,15 @@ describe("importLegacy", () => {
     expect(() => importLegacy(legacy([{ type: "EXTRACT_PAGES", steps: [{ kind: "elements", elements: [] }] }]))).toThrow(/element steps/);
     expect(() => importLegacy(legacy([]))).toThrow(/no EXTRACT_LIST or EXTRACT_PAGES/);
   });
+
+  it("refuses a list that feeds a page extractor rather than dropping the list", () => {
+    const pages = { type: "EXTRACT_PAGES", steps: [{ kind: "action", actionId: "json_ld" }] };
+    expect(() => importLegacy(legacy([LIST, NEXT, pages]))).toThrow(/unsupported: EXTRACT_LIST together with EXTRACT_PAGES/);
+    expect(() => importLegacy(legacy([pages, LIST]))).toThrow(/EXTRACT_LIST together with EXTRACT_PAGES/);
+  });
+
+  it("method names are looked up as own keys only", () => {
+    for (const method of ["constructor", "__proto__", "toString"])
+      expect(() => importLegacy(legacy([LIST, { ...NEXT, method }]))).toThrow(`LOAD_MORE method "${method}"`);
+  });
 });

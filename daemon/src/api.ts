@@ -263,6 +263,12 @@ export function importRecipe(d: Deps, raw: unknown) {
     if (j.schemaVersion !== 1) throw new Error(`unsupported Ultimate Web Scraper recipe version ${String(j.schemaVersion)} (v1 only)`);
     ({ raw: input, warnings } = importLegacy(j));
   } else if (j?.kind !== "scraper61/recipe") throw new Error('not a recipe: kind must be "scraper61/recipe" or "ultimate-web-scraper/recipe"');
+  // a file from elsewhere must not start running on its own
+  const schedule = (input as { schedule?: { enabled?: unknown } }).schedule;
+  if (schedule?.enabled) {
+    input = { ...(input as object), schedule: { ...schedule, enabled: false } };
+    warnings.push("schedule imported disabled — enable it in RECIPES or with save_recipe");
+  }
   const saved = saveRecipe(d, input);
   return { recipe: saved.recipe, warnings: [...warnings, ...saved.warnings] };
 }
@@ -292,17 +298,35 @@ async function deliverSinks(d: Deps, runId: string, r: Recipe): Promise<void> {
   d.store.setSinkErrors(runId, await deliverAll(d.cfg.sinks ?? {}, r.sinks, t));
 }
 
-/** The scheduler's run: never overlaps a running run of the recipe; recorded as skipped when it needs a session and no Chrome is connected. */
+/**
+ * A scheduled run that could not start, recorded as a failed run on browser "none" (the daemon's output goes nowhere).
+ * One record per streak of the same error — a seconds cron fires every second — whose finished_at moves on.
+ */
+function notStarted(d: Deps, r: Recipe, error: string) {
+  const last = d.store.recipeRuns(r.id, 1)[0];
+  if (last?.status === "failed" && last.browser === "none" && last.error === error) return d.store.finishRun(last.id, "failed", error);
+  const runId = randomUUID();
+  d.store.createRun(runId, "none", JSON.stringify({ mode: r.mode, recipe: r.name, url: r.start.urls?.[0] }), r.id);
+  d.store.finishRun(runId, "failed", error);
+}
+
+/** The scheduler's run: never overlaps a running run of the recipe; recorded as skipped when it needs Chrome and none is connected. */
 export async function runScheduled(d: Deps, id: string): Promise<void> {
   const r = d.store.getRecipe(id);
   if (!r || d.store.recipeRuns(id, 1, "running").length) return;
-  if (r.requiresSession && !d.hub.pick("chrome")) {
-    const runId = randomUUID();
-    d.store.createRun(runId, "none", JSON.stringify({ mode: r.mode, recipe: r.name, url: r.start.urls?.[0] }), id);
-    d.store.finishRun(runId, "failed", "skipped: the recipe needs a logged-in session and no Chrome with scraper61 is connected");
-    return;
+  const skip = r.requiresSession
+    ? "skipped: the recipe needs a logged-in session and no Chrome with scraper61 is connected"
+    : r.browser === "chrome"
+      ? 'skipped: the recipe runs in Chrome (browser: "chrome") and no Chrome with scraper61 is connected'
+      : undefined;
+  if (skip && !d.hub.pick("chrome")) return notStarted(d, r, skip);
+  let started: Started;
+  try {
+    started = await launchRecipe(d, r);
+  } catch (e) {
+    return notStarted(d, r, errorText(e));
   }
-  await (await launchRecipe(d, r)).done;
+  await started.done;
 }
 
 export async function runRecipe(d: Deps, raw: unknown) {
@@ -339,6 +363,7 @@ export function diffRuns(d: Deps, raw: unknown) {
   const a = diffArgs.parse(raw);
   let runA = a.run_a;
   let runB = a.run_b;
+  if (a.recipe_id && (runA || runB)) throw new Error("pass recipe_id or run_a and run_b, not both");
   if (a.recipe_id) {
     const [newer, older] = d.store.recipeRuns(a.recipe_id, 2, "completed");
     if (!older) throw new Error(`recipe ${a.recipe_id} has fewer than two completed runs`);
@@ -351,7 +376,12 @@ export function diffRuns(d: Deps, raw: unknown) {
   const recipeId = a.recipe_id ?? B.recipe_id ?? A.recipe_id;
   const key = a.key ?? (recipeId ? d.store.getRecipe(recipeId)?.key : undefined);
   if (!key) throw new Error("no key column: pass key, or save the recipe with key (a column that identifies an item, e.g. title_url)");
-  const r = diffRows(d.store.rows(runA), d.store.rows(runB), key);
+  const rowsA = d.store.rows(runA);
+  const rowsB = d.store.rows(runB);
+  const all = [...rowsA, ...rowsB];
+  // a misspelt key would otherwise diff as "nothing changed"
+  if (all.length && !all.some((x) => x[key])) throw new Error(`no row has column "${key}"; columns: ${[...new Set(all.flatMap((x) => Object.keys(x)))].join(", ")}`);
+  const r = diffRows(rowsA, rowsB, key);
   const lists = [r.added, r.removed, r.changed];
   return {
     run_a: runA,

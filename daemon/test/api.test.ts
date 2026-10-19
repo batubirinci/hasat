@@ -174,6 +174,16 @@ describe("recipes", () => {
     expect(listRecipes(d, {}).recipes).toHaveLength(2);
   });
 
+  it("import_recipe saves a schedule disabled and says so", () => {
+    const d = deps([]);
+    const synced: boolean[] = [];
+    d.scheduler = { sync: (_id, r) => void synced.push(!!r?.schedule?.enabled) };
+    const r = importRecipe(d, { json: { kind: "scraper61/recipe", ...listRecipe, schedule: { cron: "* * * * *", enabled: true } } });
+    expect(r.recipe.schedule).toEqual({ cron: "* * * * *", enabled: false });
+    expect(r.warnings).toEqual(["schedule imported disabled — enable it in RECIPES or with save_recipe"]);
+    expect(synced).toEqual([false]);
+  });
+
   it("run_recipe runs the recipe's job, links the run and cleans as the recipe says", async () => {
     const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: "1", e: "" }] }, { type: "done", status: "completed" }]);
     const { recipe } = saveRecipe(d, { ...listRecipe, cleaning: false });
@@ -222,6 +232,14 @@ describe("diff_runs", () => {
     expect(() => diffRuns(d, { run_a: a.run_id, run_b: b.run_id })).toThrow(/no key column/);
     expect(diffRuns(d, { run_a: a.run_id, run_b: b.run_id, key: "x" }).counts).toEqual({ added: 0, removed: 0, changed: 0, unkeyed: 0 });
     expect(() => diffRuns(d, { run_a: a.run_id })).toThrow(/run_a and run_b, or recipe_id/);
+    expect(() => diffRuns(d, { recipe_id: recipe.id, run_a: a.run_id, run_b: b.run_id })).toThrow(/not both/);
+  });
+
+  it("a key column that no row has is an error, not an empty diff", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ u: "1", p: "a" }] }, { type: "done", status: "completed" }]);
+    const a = await scrape(d, { url: "https://a.test" });
+    const b = await scrape(d, { url: "https://a.test" });
+    expect(() => diffRuns(d, { run_a: a.run_id, run_b: b.run_id, key: "url" })).toThrow('no row has column "url"; columns: u, p');
   });
 });
 
@@ -249,7 +267,29 @@ describe("scheduled runs", () => {
     const d = deps([]);
     const { recipe } = saveRecipe(d, { ...listRecipe, requiresSession: true });
     await runScheduled(d, recipe.id);
+    await runScheduled(d, recipe.id); // one record per streak (a seconds cron fires every second)
     expect(d.store.recipeRuns(recipe.id, 5)).toEqual([expect.objectContaining({ status: "failed", browser: "none", error: expect.stringMatching(/^skipped: /) })]);
+  });
+
+  it('skip a browser: "chrome" recipe while no Chrome is connected', async () => {
+    const d = deps([]);
+    const { recipe } = saveRecipe(d, { ...listRecipe, browser: "chrome" });
+    await runScheduled(d, recipe.id);
+    expect(d.store.recipeRuns(recipe.id, 5)).toEqual([expect.objectContaining({ status: "failed", browser: "none", error: expect.stringMatching(/^skipped: .*browser: "chrome"/) })]);
+  });
+
+  it("record a failed run when the launch fails, once per streak of the same error", async () => {
+    const d = deps([]);
+    const { recipe } = saveRecipe(d, { name: "Pages", mode: "details" });
+    await runScheduled(d, recipe.id);
+    await runScheduled(d, recipe.id);
+    expect(d.store.recipeRuns(recipe.id, 5)).toEqual([expect.objectContaining({ status: "failed", browser: "none", error: expect.stringMatching(/no start urls/) })]);
+    d.instance = async () => {
+      throw new Error("extension build not found");
+    };
+    saveRecipe(d, { ...listRecipe, id: recipe.id });
+    await runScheduled(d, recipe.id);
+    expect(d.store.recipeRuns(recipe.id, 5).map((r) => r.error)).toEqual(["extension build not found", expect.stringMatching(/no start urls/)]);
   });
 
   it("never overlap a running run of the same recipe", async () => {

@@ -38,6 +38,14 @@ describe("recipeSchema", () => {
     expect(parse({ pagination: { method: "navigate", nextCss: "a.next" } }).pagination).toMatchObject({ nextCss: "a.next" });
     expect(issues({ item: "div.card", list: { container: { candidates: [{ type: "css", value: "#g" }] }, fields: "auto" } })).toMatch(/either list/);
   });
+
+  it("details take no list, item or pagination; an enabled schedule needs start urls", () => {
+    const det = { mode: "details", start: {} };
+    expect(issues({ ...det, item: "div.card" })).toMatch(/details recipes take no list/);
+    expect(issues({ ...det, pagination: { method: "scroll" } })).toMatch(/details recipes take no list/);
+    expect(issues({ ...det, schedule: { cron: "0 8 * * *", enabled: true } })).toMatch(/start\.urls/);
+    expect(issues({ ...det, schedule: { cron: "0 8 * * *", enabled: false } })).toBe("");
+  });
 });
 
 describe("recipeToJob", () => {
