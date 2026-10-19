@@ -2,14 +2,17 @@ import { SOCIAL_PLATFORMS, type ContactsOptions, type Row, type SocialPlatform }
 import { visibleText } from "./structured";
 
 // The original's 5 patterns: plain, "(at)", "[at]", "at … dot", "AT … DOT"; dots may be "(dot)", "[dot]" or ".".
+// Parts are bounded and a local part starts only where its run starts (lookbehind): linear time on long texts, where
+// unbounded runs backtrack quadratically.
 const EMAIL_PATTERNS = [
-  /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi,
-  /[a-z0-9._%+-]+\s*\(\s*at\s*\)\s*[a-z0-9-]+(?:\s*(?:\(\s*dot\s*\)|\.)\s*[a-z0-9-]+)+/gi,
-  /[a-z0-9._%+-]+\s*\[\s*at\s*\]\s*[a-z0-9-]+(?:\s*(?:\[\s*dot\s*\]|\.)\s*[a-z0-9-]+)+/gi,
+  /(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+/gi,
+  /(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,64}\s*\(\s*at\s*\)\s*[a-z0-9-]{1,63}(?:\s*(?:\(\s*dot\s*\)|\.)\s*[a-z0-9-]{1,63})+/gi,
+  /(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,64}\s*\[\s*at\s*\]\s*[a-z0-9-]{1,63}(?:\s*(?:\[\s*dot\s*\]|\.)\s*[a-z0-9-]{1,63})+/gi,
   // ponytail: the bare-word forms also match prose like "look at example dot com"; validation keeps only email-shaped results
-  /[a-z0-9._%+-]+\s+at\s+[a-z0-9-]+(?:\s+dot\s+[a-z0-9-]+)+/g,
-  /[A-Za-z0-9._%+-]+\s+AT\s+[A-Za-z0-9-]+(?:\s+DOT\s+[A-Za-z0-9-]+)+/g,
+  /(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,64}\s+at\s+[a-z0-9-]{1,63}(?:\s+dot\s+[a-z0-9-]{1,63})+/g,
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}\s+AT\s+[A-Za-z0-9-]{1,63}(?:\s+DOT\s+[A-Za-z0-9-]{1,63})+/g,
 ];
+const MAX_TEXT = 2_000_000; // a second guard: the text scanned per page
 const VALID = /^[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}$/;
 const FILE_TLD = /\.(png|jpe?g|gif|webp|svg|css|js)$/; // "logo@2x.png" is a file, not an address
 
@@ -24,7 +27,7 @@ const deobfuscate = (m: string) =>
 export function findEmails(text: string, domains: string[] = []): string[] {
   const out = new Set<string>();
   for (const re of EMAIL_PATTERNS)
-    for (const m of text.matchAll(re)) {
+    for (const m of text.slice(0, MAX_TEXT).matchAll(re)) {
       const e = deobfuscate(m[0]);
       if (!VALID.test(e) || FILE_TLD.test(e) || e.split("@")[0].length > 64) continue;
       const host = e.split("@")[1];
@@ -64,7 +67,18 @@ export function socialLinks(hrefs: string[], o: Pick<ContactsOptions, "platforms
   return out;
 }
 
-export type PageContacts = { emails: string[]; social: Record<string, string[]>; links: string[] };
+/**
+ * Inline text is joined without a space, so "<a>info@x.com</a><span>Call</span>" reads "info@x.comCall": the addresses
+ * found with text nodes kept apart win over glued ones containing them; glued-only ones ("info<b>@</b>x.com") stay.
+ */
+function pageEmails(root: Element, mailto: string[], domains?: string[]): string[] {
+  const apart = findEmails(`${visibleText(root, " ")}\n${mailto.join("\n")}`, domains);
+  const glued = findEmails(visibleText(root), domains).filter((e) => !apart.some((a) => a !== e && e.includes(a)));
+  return [...new Set([...apart, ...glued])];
+}
+
+export type PageEmails = { emails: string[]; social: Record<string, string[]> };
+export type PageContacts = PageEmails & { links: string[] };
 
 /** One page: its emails (text + mailto:), its social links and every http(s) link (for the sub-page scan). */
 export function pageContacts(doc: Document, o: ContactsOptions): PageContacts {
@@ -77,7 +91,7 @@ export function pageContacts(doc: Document, o: ContactsOptions): PageContacts {
     }
   });
   return {
-    emails: o.emails ? findEmails(`${visibleText(doc.body ?? doc.documentElement)}\n${mailto.join("\n")}`, o.domainFilters) : [],
+    emails: o.emails ? pageEmails(doc.body ?? doc.documentElement, mailto, o.domainFilters) : [],
     social: o.social ? socialLinks(links, o) : {},
     links,
   };
@@ -111,7 +125,7 @@ export function subPages(links: string[], start: string, o: ContactsOptions, see
 }
 
 /** The row of one start URL: its emails and each platform's links joined with "; ", and how many pages were scanned. */
-export function contactsRow(url: string, pages: PageContacts[], o: ContactsOptions): Row {
+export function contactsRow(url: string, pages: PageEmails[], o: ContactsOptions): Row {
   const row: Row = { _url: url };
   if (o.emails) row.emails = [...new Set(pages.flatMap((p) => p.emails))].join("; ");
   if (o.social)

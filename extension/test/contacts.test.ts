@@ -17,6 +17,13 @@ describe("findEmails", () => {
     expect(findEmails("logo@2x.png icon@3x.webp me@localhost x@y.c")).toEqual([]);
     expect(findEmails("a@shop.test b@mail.shop.test c@other.test", ["shop.test"])).toEqual(["a@shop.test", "b@mail.shop.test"]);
   });
+
+  it("stays fast on long runs without an address; a local part over 64 chars is no address (not its tail)", () => {
+    const t = Date.now();
+    expect(findEmails("a1".repeat(100_000))).toEqual([]);
+    expect(Date.now() - t).toBeLessThan(500);
+    expect(findEmails(`${"a".repeat(70)}@x.com`)).toEqual([]);
+  });
 });
 
 describe("socialLinks", () => {
@@ -64,6 +71,11 @@ describe("pageContacts / subPages / contactsRow", () => {
     expect(r.links).toContain("https://shop.test/about");
   });
 
+  it("an address is not glued to the inline text around it; one split over inline elements is still found", () => {
+    const doc = parse(`<body><p><a href="/c">info@x.com</a><span>Call</span> <b>Mail</b><i>sales@x.com</i></p><p>ops<span>@</span>x.com</p></body>`);
+    expect(pageContacts(doc, DEFAULT_CONTACTS).emails.sort()).toEqual(["info@x.com", "ops@x.com", "sales@x.com"]);
+  });
+
   it("sub-pages: same site, no logout/assets, contact-like first, capped, each once", () => {
     const seen = new Set<string>();
     const links = ["https://shop.test/a", "https://www.shop.test/contact#top", "https://other.test/x", "https://shop.test/logout", "https://shop.test/account?action=delete", "https://shop.test/a"];
@@ -99,8 +111,10 @@ describe("runContacts", () => {
       remove: async () => {},
       sendMessage: async (_t: number, m: { cmd: string; options?: typeof DEFAULT_CONTACTS }) => {
         if (m.cmd !== "contacts") return {}; // unblock: nothing to clear
-        if (!site[url]) return { error: "page load failed" };
-        const doc = parse(`<body>${site[url]}</body>`);
+        // /gen/… pages each link to 50 new pages: an endless site
+        const html = site[url] ?? (url.startsWith(`${B}/gen`) ? Array.from({ length: 50 }, (_, k) => `<a href="${url}/${k}">p</a>`).join("") : undefined);
+        if (!html) return { error: "page load failed" };
+        const doc = parse(`<body>${html}</body>`);
         const r = pageContacts(doc, m.options!);
         return { ...r, links: r.links.map((l) => new URL(new URL(l).pathname, B).href) }; // DOMParser documents resolve links against the test page
       },
@@ -109,10 +123,10 @@ describe("runContacts", () => {
     storage: { session: { set: async () => {}, remove: async () => {} }, local: { get: async () => ({}) } },
   });
 
-  async function run(urls: string[], maxDepth: number): Promise<Row[]> {
+  async function run(urls: string[], maxDepth: number, maxLinksPerPage = 10): Promise<Row[]> {
     const rows: Row[] = [];
     opened.length = 0;
-    const job = { mode: "contacts" as const, urls, contacts: { ...DEFAULT_CONTACTS, maxDepth }, options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 1 } };
+    const job = { mode: "contacts" as const, urls, contacts: { ...DEFAULT_CONTACTS, maxDepth, maxLinksPerPage }, options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 1 } };
     await runContacts(job, { rows: async (r) => void rows.push(...r), progress: () => {} }, new AbortController().signal);
     return rows;
   }
@@ -126,5 +140,10 @@ describe("runContacts", () => {
   it("depth 0 = the start page only; a failing start page is an _error row", async () => {
     expect((await run([`${B}/`], 0))[0]).toMatchObject({ emails: "", pages_scanned: "1" });
     expect((await run([`${B}/gone`], 1))[0]).toEqual({ _url: `${B}/gone`, _error: "page load failed" });
+  });
+
+  it("stops at 100 pages per start URL", async () => {
+    expect((await run([`${B}/gen`], 3, 50))[0]).toMatchObject({ pages_scanned: "100" });
+    expect(opened).toHaveLength(100);
   });
 });

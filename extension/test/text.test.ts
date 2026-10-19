@@ -28,4 +28,14 @@ describe("mainText", () => {
     expect(r.text).toContain("Sponsored offer");
     expect(Object.keys(r)).toEqual(["title", "text", "word_count"]);
   });
+
+  it("an ad-like class on a wrapper holding the article or most of the text keeps it; a small ad block still goes", () => {
+    const para = "<p>A paragraph of the article that is long enough to count as real content here.</p>";
+    const a = mainText(parse(`<body><div class="social-share-enabled"><article><h1>T</h1>${para.repeat(4)}</article></div><div class="share-bar">Share this</div></body>`), DEFAULT_TEXT);
+    expect(a.text).toContain("A paragraph of the article");
+    expect(a.text).not.toContain("Share this");
+    const b = mainText(parse(`<body><div id="has-cookie-banner"><div class="content">${para.repeat(4)}</div></div><div class="promo">Buy now</div></body>`), DEFAULT_TEXT);
+    expect(b.text).toContain("A paragraph of the article");
+    expect(b.text).not.toContain("Buy now");
+  });
 });

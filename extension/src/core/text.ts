@@ -32,7 +32,12 @@ export function mainText(doc: Document, o: TextOptions): Row {
   const body = (doc.body ?? doc.documentElement).cloneNode(true) as Element;
   body.querySelectorAll(NOISE).forEach((e) => e.remove());
   if (o.removeNavigation) body.querySelectorAll(NAV).forEach((e) => e.remove());
-  if (o.removeAds) body.querySelectorAll("[class], [id]").forEach((e) => (AD.test(`${e.getAttribute("class") ?? ""} ${e.id}`) ? e.remove() : undefined));
+  if (o.removeAds) {
+    // an ad-like class on a page wrapper ("social-share-enabled", "has-cookie-banner") must not take the article with it
+    const half = (body.textContent ?? "").length / 2;
+    for (const e of body.querySelectorAll("[class], [id]"))
+      if (AD.test(`${e.getAttribute("class") ?? ""} ${e.id}`) && !e.querySelector("article, main, [role='main']") && (e.textContent ?? "").length <= half) e.remove();
+  }
   const main = mainElement(body);
   if (o.cleanText) {
     // a line per block: whitespace inside a text node (source line breaks) is just a space

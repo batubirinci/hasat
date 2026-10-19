@@ -28,6 +28,10 @@ describe("collectImages", () => {
     expect(largestSrc("a.jpg 320w, b.jpg 1024w, c.jpg 640w")).toBe("b.jpg");
     expect(largestSrc("a.jpg")).toBe("a.jpg");
     expect(largestSrc(null)).toBe("");
+    expect(largestSrc("a.jpg 320w,b.jpg 1024w")).toBe("b.jpg");
+    expect(largestSrc("https://cdn.test/w_320,h_200/a.jpg 320w, https://cdn.test/w_1024,h_640/a.jpg 1024w")).toBe("https://cdn.test/w_1024,h_640/a.jpg");
+    expect(largestSrc("a.jpg, b.jpg 2x")).toBe("b.jpg");
+    expect(largestSrc("a.jpg,, b.jpg")).toBe("a.jpg");
   });
 });
 

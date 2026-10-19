@@ -24,8 +24,14 @@ export async function inject(tabId: number): Promise<void> {
   await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
 }
 
-export async function send<T>(tabId: number, msg: ContentMsg): Promise<T> {
-  const r: unknown = await chrome.tabs.sendMessage(tabId, msg);
+/**
+ * One command to the tab's content script. The slowest waits ≤ 8 s for content and ≤ 3 s measuring images: a page that
+ * has not answered in timeoutMs (a hung page) fails the command, so the run moves on instead of stalling.
+ */
+export async function send<T>(tabId: number, msg: ContentMsg, timeoutMs = 60000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, fail) => (timer = setTimeout(() => fail(new Error(`page did not answer "${msg.cmd}" in ${timeoutMs / 1000} s`)), timeoutMs)));
+  const r: unknown = await Promise.race([chrome.tabs.sendMessage(tabId, msg), late]).finally(() => clearTimeout(timer));
   if (r && typeof r === "object" && "error" in r) throw new Error(String((r as { error: unknown }).error));
   return r as T;
 }

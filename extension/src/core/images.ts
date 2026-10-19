@@ -3,14 +3,17 @@ import { abs, norm } from "./dom";
 
 export type FoundImage = { url: string; width: number; height: number; alt: string; source: "img" | "background" | "meta" };
 
-/** The largest candidate of a srcset (by its w or x descriptor; the first when there are none). */
+/**
+ * The largest candidate of a srcset (by its w or x descriptor; the first when there are none). Parsed like the HTML spec:
+ * a URL is a run of non-spaces (commas inside it, as in CDN URLs, are kept; trailing ones end it), its descriptors go to
+ * the next comma.
+ */
 export function largestSrc(srcset: string | null): string {
   let best = "";
   let size = -1;
-  for (const part of (srcset ?? "").split(/,\s+/)) {
-    const [url, d = ""] = part.trim().split(/\s+/);
+  for (const [, url, d = ""] of (srcset ?? "").matchAll(/([^\s,]\S*?)(?:,+(?=\s|$)|(?=\s|$)([^,]*))/g)) {
     const n = parseFloat(d) || 0;
-    if (url && n > size) [best, size] = [url, n];
+    if (n > size) [best, size] = [url, n];
   }
   return best;
 }

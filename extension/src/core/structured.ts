@@ -147,8 +147,11 @@ const NON_TEXT = "script,style,noscript,template";
 
 const BLOCK = "p,div,li,ul,ol,tr,td,th,table,section,article,header,footer,nav,aside,main,form,blockquote,pre,address,dl,dt,dd,h1,h2,h3,h4,h5,h6";
 
-/** Visible text under root; a newline only at block / cell / <br> boundaries, so inline pieces ("+90" + " 212 555") stay together. */
-export function visibleText(root: Element): string {
+/**
+ * Visible text under root; a newline only at block / cell / <br> boundaries, so inline pieces ("+90" + " 212 555") stay
+ * together. nodeSep goes between the text nodes of one block instead.
+ */
+export function visibleText(root: Element, nodeSep = ""): string {
   let out = "";
   let prev: Element | null = null;
   const w = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
@@ -160,7 +163,7 @@ export function visibleText(root: Element): string {
     const el = n.parentElement;
     if (!el || el.closest(NON_TEXT)) continue;
     const block = el.closest(BLOCK) ?? root;
-    if (prev && block !== prev) out += "\n";
+    if (prev) out += block !== prev ? "\n" : nodeSep;
     prev = block;
     out += n.textContent ?? "";
   }
