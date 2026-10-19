@@ -256,7 +256,7 @@ The skill tells the agent which tool to call first:
 
 - List pages: `detect_lists` → `scrape` → `get_run` → `export_run`.
 - SPA or empty DOM: `capture_api` first, then `scrape mode:"api"`.
-- Detail pages: `scrape mode:"details"` with `urlsFrom` a previous run.
+- Detail pages: `scrape mode:"details"` with `urls` from a previous run's `*_url` column.
 - Logged-in sites: `browser:"chrome"`.
 - Recurring work: `save_recipe` with `schedule` and `key`; follow up with `diff_runs`.
 - Rate-limit defaults, respecting robots/ToS, and paging large results with `get_run`.

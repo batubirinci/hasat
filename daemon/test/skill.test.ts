@@ -42,4 +42,19 @@ describe("SKILL.md", () => {
     for (const tool of Object.keys(TOOLS)) expect(text, tool).toContain(`\`${tool}\``);
     for (const f of files) expect(text, f).toContain(`recipes/${f}`);
   });
+
+  it("quotes in its error table only messages the code really produces", () => {
+    const src = ["daemon/src", "extension/src"]
+      .flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f)).map((f) => readFileSync(join(dir, f), "utf8")))
+      .join("\n");
+    const table = md().split("## When something fails")[1].split("\n## ")[0];
+    const quoted = table
+      .split("\n")
+      .filter((l) => l.startsWith("|"))
+      .slice(2) // header + separator
+      .flatMap((l) => [...l.split("|")[1].matchAll(/`([^`]+)`/g)].map((m) => m[1]))
+      .filter((q) => q !== "Executable doesn't exist"); // Playwright's message
+    expect(quoted.length).toBeGreaterThan(5);
+    for (const q of quoted) expect(src.includes(q), q).toBe(true);
+  });
 });

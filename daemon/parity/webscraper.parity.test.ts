@@ -60,15 +60,22 @@ beforeAll(async () => {
 
 afterAll(async () => {
   console.log(`\n| Scenario | Rows | Seconds |\n|---|---|---|\n${timings.map(([s, n, t]) => `| ${s} | ${n} | ${t} |`).join("\n")}\n`);
-  const token = readFileSync(join(home, "token"), "utf8").trim();
-  await fetch(`http://127.0.0.1:${port}/api/shutdown`, { method: "POST", headers: { authorization: `Bearer ${token}` } }).catch(() => {});
-  await client.close();
-  for (let i = 0; i < 50 && (await fetch(`http://127.0.0.1:${port}/health`).then(() => true, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
-  rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  try {
+    const token = readFileSync(join(home, "token"), "utf8").trim();
+    await fetch(`http://127.0.0.1:${port}/api/shutdown`, { method: "POST", headers: { authorization: `Bearer ${token}` } }).catch(() => {});
+    await client.close();
+    for (let i = 0; i < 50 && (await fetch(`http://127.0.0.1:${port}/health`).then(() => true, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+  } finally {
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  }
 });
 
 describe("parity on webscraper.io (headless, network)", () => {
   let productUrls: string[] = [];
+  const needUrls = () => {
+    if (productUrls.length !== LAPTOPS) throw new Error("needs the product URLs from the static list test");
+    return productUrls;
+  };
 
   it("list, next-page links (static, 20 pages): 117 items", async () => {
     const { run, rows } = await timed("List, next page (static, 20 pages)", () =>
@@ -97,9 +104,9 @@ describe("parity on webscraper.io (headless, network)", () => {
   });
 
   it("details over the 117 product URLs: 117/117 with name and price", async () => {
-    expect(productUrls).toHaveLength(LAPTOPS);
+    const urls = needUrls();
     const { run, rows } = await timed("Details, 117 product URLs (json_ld, 3 tabs)", () =>
-      call("scrape", { mode: "details", urls: productUrls, browser: "headless", wait_seconds: 5 }),
+      call("scrape", { mode: "details", urls, browser: "headless", wait_seconds: 5 }),
     );
     expect(run.status).toBe("completed");
     expect(rows).toHaveLength(LAPTOPS);
@@ -122,13 +129,14 @@ describe("parity on webscraper.io (headless, network)", () => {
   });
 
   it("example recipe: details chain over 5 product URLs", async () => {
+    const urls = needUrls().slice(0, 5);
     const recipe = await importRecipe("details-chain.recipe.json");
     const { run, rows } = await timed("Recipe: details-chain (5 URLs)", () =>
-      call("run_recipe", { id: recipe.id, urls: productUrls.slice(0, 5), browser: "headless", wait_seconds: 5 }),
+      call("run_recipe", { id: recipe.id, urls, browser: "headless", wait_seconds: 5 }),
     );
     expect(run.status).toBe("completed");
     expect(rows).toHaveLength(5);
     expect(rows.filter((r) => r._error)).toEqual([]);
-    expect(rows.map((r) => String(r._url)).sort()).toEqual(productUrls.slice(0, 5).sort());
+    expect(rows.map((r) => String(r._url)).sort()).toEqual([...urls].sort());
   });
 });

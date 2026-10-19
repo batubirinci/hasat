@@ -2,7 +2,7 @@
 
 Open-source (MIT), local-first web scraper: a Chrome extension, a local daemon with an MCP server so AI agents can drive it, and an agent skill that tells them how (see [the design spec](docs/superpowers/specs/2026-10-19-scraper61-design.md)).
 
-No account, no limits, no telemetry. Every run is stored in your browser's IndexedDB.
+No account, no limits, no telemetry. Runs started in the side panel are stored in your browser's IndexedDB; runs started over MCP or from recipes are stored in `~/.scraper61` (SQLite).
 
 ## Build & load
 
@@ -55,9 +55,11 @@ The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
 
 ## Agent skill
 
-[`skill/SKILL.md`](skill/SKILL.md) tells an agent which scraper61 tool to call first, how to handle long runs and large results, recipes and sinks, blockers, and common errors. Install it for Claude Code:
+[`skill/SKILL.md`](skill/SKILL.md) tells an agent which scraper61 tool to call first, how to handle long runs and large results, recipes and sinks, blockers, and common errors. Install it for Claude Code (run in the scraper61 folder; it replaces an older copy):
 
-    cp -R skill ~/.claude/skills/scraper61
+```bash
+mkdir -p ~/.claude/skills && rm -rf ~/.claude/skills/scraper61 && cp -R skill ~/.claude/skills/scraper61
+```
 
 It ships five example recipes in [`skill/recipes`](skill/recipes) — paginated list, infinite scroll, details chain, Shopify catalogue, contacts crawl. Load one with `import_recipe` (or RECIPES → Import in the side panel); the list ones run as is against the webscraper.io test sites, the others need your URLs.
 
@@ -68,7 +70,7 @@ A recipe is a saved extraction that the daemon can run again: now (`run_recipe`,
 - **From an agent:** `save_recipe` takes the `item` from `detect_lists`.
 - **Imports:** recipe files from Ultimate Web Scraper (list extractor, page extractor) import via `import_recipe` or RECIPES → Import.
 
-`diff_runs` compares a recipe's last two runs by its `key` column (added, removed and changed rows).
+`diff_runs` compares a recipe's last two completed runs (partial and failed runs are skipped) by its `key` column (added, removed and changed rows), or any two runs given as `run_a` and `run_b`.
 
 Sinks receive a recipe run's rows when the run ends. Secrets never go into recipes. Named sinks live in `~/.scraper61/config.json`, which is kept at mode 0600 and read when the daemon starts:
 
