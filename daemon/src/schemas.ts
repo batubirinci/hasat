@@ -25,7 +25,9 @@ const isRegex = (s: string) => {
     return false;
   }
 };
-const domain = z.string().regex(/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i, "a domain like example.com");
+export const domain = z.string().regex(/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i, "a domain like example.com");
+// the columns a contacts row always has (extension core/contacts.ts contactsRow): a custom pattern must not overwrite them
+const CONTACTS_COLUMNS = new Set<string>(["emails", "pages_scanned", ...SOCIAL_PLATFORMS]);
 
 // Phase-4 option objects use the recipe's own (camelCase) names in scrape too, so they copy into save_recipe as is.
 export const contactsOptions = z
@@ -34,7 +36,15 @@ export const contactsOptions = z
     social: z.boolean().default(true),
     platforms: z.array(z.enum(SOCIAL_PLATFORMS)).min(1).optional().describe("default all: linkedin, twitter (x.com too), facebook, instagram, youtube, tiktok, github, pinterest"),
     customPatterns: z
-      .array(z.object({ name: z.string().regex(/^[a-z][a-z0-9_]{0,30}$/, "a lowercase column name"), pattern: z.string().min(1).max(500).refine(isRegex, "must be a valid regular expression") }))
+      .array(
+        z.object({
+          name: z
+            .string()
+            .regex(/^[a-z][a-z0-9_]{0,30}$/, "a lowercase column name")
+            .refine((n) => !CONTACTS_COLUMNS.has(n), "a reserved column name (emails, pages_scanned or a platform)"),
+          pattern: z.string().min(1).max(500).refine(isRegex, "must be a valid regular expression"),
+        }),
+      )
       .max(20)
       .optional()
       .describe('extra columns {name, pattern}: the links matching a regex, e.g. {name: "mastodon", pattern: "^https://mastodon\\.social/@"}'),

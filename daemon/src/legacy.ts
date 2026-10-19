@@ -1,4 +1,5 @@
 import { SOCIAL_PLATFORMS, type SelectorCandidate, type SelectorSet } from "@scraper61/shared";
+import { domain } from "./schemas";
 
 // legacy files are untyped JSON
 type Json = Record<string, any>;
@@ -24,6 +25,11 @@ function selectorSet(list: unknown, byteSize: unknown): SelectorSet | null {
 const clamp = (v: unknown, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : undefined);
 const defined = (o: Json): Json => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 const flag = (v: unknown) => (typeof v === "boolean" ? v : undefined);
+/** "@Shop.test", "https://www.b.test/contact", "c.test:8080" → the bare lowercase domain; anything else → null. */
+const bareDomain = (v: unknown) => {
+  const d = typeof v === "string" ? v.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/^.*@/, "").split(/[/:?#]/)[0] : "";
+  return domain.safeParse(d).success ? d : null;
+};
 
 /** A page extractor's config → run options (the page tools share it). */
 const pageOptions = (c: Json): Json =>
@@ -81,6 +87,9 @@ export function importLegacy(j: Json): { raw: Json; warnings: string[] } {
       // ponytail: the settings may sit on the action or in its config; both are read (the config wins)
       const c: Json = { ...a, ...(a.config ?? {}) };
       raw.mode = "contacts";
+      const given: unknown[] = Array.isArray(c.domainFilters) ? c.domainFilters.slice(0, 50) : [];
+      const filters = given.map(bareDomain).filter((d): d is string => d !== null);
+      const dropped = given.filter((d) => bareDomain(d) === null);
       const platforms = c.socialMediaPlatforms && typeof c.socialMediaPlatforms === "object" ? SOCIAL_PLATFORMS.filter((p) => c.socialMediaPlatforms[p] === true) : undefined;
       raw.contacts = defined({
         social: flag(c.enableSocialMediaDetection),
@@ -88,8 +97,9 @@ export function importLegacy(j: Json): { raw: Json; warnings: string[] } {
         maxDepth: c.enableSubPageScanning === false ? 0 : clamp(c.maxDepth, 0, 3),
         maxLinksPerPage: clamp(c.maxLinksPerPage, 1, 50),
         stayOnDomain: flag(c.stayOnDomain),
-        domainFilters: Array.isArray(c.domainFilters) && c.domainFilters.length ? c.domainFilters.filter((d: unknown) => typeof d === "string") : undefined,
+        domainFilters: filters.length ? [...new Set(filters)] : undefined,
       });
+      if (dropped.length) warnings.push(`domain filters dropped (not a domain): ${dropped.map((d) => JSON.stringify(d)).join(", ")}`);
       raw.options = pageOptions(c);
       if (Array.isArray(c.customSocialMediaPatterns) && c.customSocialMediaPatterns.length) warnings.push("custom social media patterns are not imported: add them as contacts.customPatterns");
       warnings.push("email extractor recipes carry no URLs: pass urls to run_recipe");

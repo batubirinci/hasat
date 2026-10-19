@@ -7,7 +7,7 @@ import { writeExport } from "./exportfile";
 import type { Hub, HubConn } from "./hub";
 import { importLegacy } from "./legacy";
 import { recipeSchema, recipeToJob } from "./recipe";
-import { deliver, deliverAll, namedSink, slug } from "./sinks";
+import { deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { Store } from "./store";
@@ -189,15 +189,16 @@ export async function exportRun(d: Deps, raw: unknown) {
   const run = d.store.getRun(a.run_id);
   if (!run) throw new Error(`unknown run_id ${a.run_id}`);
   const rows = d.store.rows(a.run_id);
+  const spec = JSON.parse(run.spec) as SinkTarget["spec"];
   if (a.sink) {
     const def = namedSink(d.cfg.sinks, a.sink);
     if (!def) throw new Error(`no sink named "${a.sink}" in ~/.scraper61/config.json`);
     const recipe = run.recipe_id ? d.store.getRecipe(run.recipe_id) : undefined;
-    const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id) });
+    const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id), spec });
     return { run_id: a.run_id, sink: a.sink, result, rows: rows.length };
   }
   if (a.format === "images_dir") {
-    const result = await deliver({ type: "images_dir", template: a.template }, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(a.run_id) });
+    const result = await deliver({ type: "images_dir", template: a.template }, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(a.run_id), spec });
     return { run_id: a.run_id, format: a.format, result, rows: rows.length };
   }
   const path = writeExport(rows, a.format, join(d.cfg.home, "exports"), a.path ?? `${a.run_id}.${a.format}`);
@@ -313,7 +314,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
 async function deliverSinks(d: Deps, runId: string, r: Recipe): Promise<void> {
   const run = d.store.getRun(runId);
   if (!r.sinks?.length || !run || (run.status !== "completed" && run.status !== "partial")) return;
-  const t = { runId, rows: d.store.rows(runId), exportsDir: join(d.cfg.home, "exports"), base: slug(r.name) };
+  const t = { runId, rows: d.store.rows(runId), exportsDir: join(d.cfg.home, "exports"), base: slug(r.name), spec: JSON.parse(run.spec) as SinkTarget["spec"] };
   d.store.setSinkErrors(runId, await deliverAll(d.cfg.sinks ?? {}, r.sinks, t));
 }
 

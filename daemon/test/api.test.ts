@@ -422,6 +422,7 @@ describe("contacts, images and text", () => {
     expect(() => toRemoteJob(scrapeArgs.parse({ mode: "contacts" }))).toThrow(/contacts mode needs urls/);
     expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { customPatterns: [{ name: "x", pattern: "(" }] } })).toThrow(/regular expression/);
     expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { maxDepth: 9 } })).toThrow();
+    for (const name of ["emails", "linkedin", "pages_scanned"]) expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { customPatterns: [{ name, pattern: "x" }] } })).toThrow(/reserved/);
   });
 
   it("the fixed-column modes keep their columns unless clean is true", async () => {
@@ -436,5 +437,13 @@ describe("export_run images_dir", () => {
     const d = deps([{ type: "rows", startIdx: 0, rows: [{ url: "http://127.0.0.1:1/a.png", page: "http://127.0.0.1:1/" }] }, { type: "done", status: "completed" }]);
     const r = await scrape(d, { mode: "images", urls: ["http://127.0.0.1:1/"] });
     await expect(exportRun(d, { run_id: r.run_id, format: "images_dir" })).rejects.toThrow(/no image could be saved/);
+  });
+
+  it("is refused for a run of another mode (an api run's rows are the site's JSON), as format or as a named sink", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ url: "http://192.168.1.1/x", page: "http://127.0.0.1/" }] }, { type: "done", status: "completed" }]);
+    d.cfg.sinks = { pics: { type: "images_dir" } };
+    const r = await scrape(d, { mode: "api", url: "https://a.test/", api: { url_pattern: "/x", items_path: "items" } });
+    await expect(exportRun(d, { run_id: r.run_id, format: "images_dir" })).rejects.toThrow(/images_dir needs an images run/);
+    await expect(exportRun(d, { run_id: r.run_id, sink: "pics" })).rejects.toThrow(/images_dir needs an images run/);
   });
 });

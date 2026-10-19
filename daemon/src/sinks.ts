@@ -9,8 +9,8 @@ import { fetchBody, privateHost } from "./sitemap";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 
-/** One run's rows for a sink; base names the files (the recipe's name, slugged). */
-export type SinkTarget = { runId: string; rows: Row[]; exportsDir: string; base: string };
+/** One run's rows for a sink; base names the files (the recipe's name, slugged); spec = the run's stored spec (mode, start url(s)). */
+export type SinkTarget = { runId: string; rows: Row[]; exportsDir: string; base: string; spec: { mode?: string; url?: string; urls?: string[] } };
 const BATCH = 500;
 const stamp = () => new Date().toISOString().replace(/[:.]/g, "-");
 export const slug = (s: string) =>
@@ -72,46 +72,62 @@ const MAX_IMAGES = 2000;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const TYPE_EXT: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "image/avif": "avif", "image/svg+xml": "svg" };
 
+export type ImageBudget = { concurrency: number; deadlineMs: number; maxBytes: number };
+// under the MCP client's 300 s timeout, so an export_run call returns instead of being retried while it still downloads
+const BUDGET: ImageBudget = { concurrency: 4, deadlineMs: 240_000, maxBytes: 2 * 1024 ** 3 };
+
+/** Whether every start URL of the run is on a private address (local development): the rows (site data) never decide it. */
+async function startIsPrivate(spec: SinkTarget["spec"]): Promise<boolean> {
+  const hosts = [...new Set((spec.urls ?? (spec.url ? [spec.url] : [])).filter((u) => URL.canParse(u)).map((u) => new URL(u).hostname))];
+  return hosts.length > 0 && (await Promise.all(hosts.map((h) => privateHost(h).catch(() => false)))).every(Boolean);
+}
+
 /**
- * images_dir: downloads the url column of an images run (≤ 2000 images, ≤ 20 MB and 30 s each) into a new folder
- * <base>-images-<time> in the exports dir, named by template (default "{index}-{name}"). http(s) only; a private address
- * (redirect hops included) only when the image's page is on one too (local development, like discover_urls sitemap).
- * Files are created with "wx". A failed image is skipped; the delivery fails only when no image could be saved.
+ * images_dir (images runs only): downloads the url column (≤ 2000 images, ≤ 20 MB and 30 s each, 4 at a time, 240 s and 2 GB in
+ * all) into a new folder <base>-images-<time> in the exports dir, named by template (default "{index}-{name}"). http(s) only;
+ * a private address only when the run's own start URL is on one too (local development, like discover_urls sitemap).
+ * Files are created with "wx". A failed or non-image response is skipped; the delivery fails only when no image could be saved.
  */
-export async function toImagesDir(def: { template?: string }, t: SinkTarget): Promise<string> {
+export async function toImagesDir(def: { template?: string }, t: SinkTarget, b = BUDGET): Promise<string> {
+  if (t.spec.mode !== "images") throw new Error(`images_dir needs an images run (this is a ${t.spec.mode ?? "list"} run)`);
+  const allowPrivate = await startIsPrivate(t.spec);
   const dir = join(exportsRoot(t.exportsDir), `${t.base}-images-${stamp()}`);
   mkdirSync(dir, { mode: 0o700 }); // fails if it exists
-  const local = new Map<string, Promise<boolean>>();
-  const pageIsLocal = (page: string) => {
-    const host = URL.canParse(page) ? new URL(page).hostname : "";
-    if (!local.has(host)) local.set(host, host ? privateHost(host).catch(() => false) : Promise.resolve(false));
-    return local.get(host)!;
-  };
+  const template = def.template ?? "{index}-{name}";
   const rows = t.rows.filter((r) => /^https?:\/\//i.test(r.url ?? "")).slice(0, MAX_IMAGES);
+  const deadline = Date.now() + b.deadlineMs;
   let saved = 0;
+  let bytes = 0;
+  let skipped = 0;
+  let next = 0;
   const errors: string[] = [];
-  for (const [k, r] of rows.entries()) {
+  const save = async (r: Row, k: number) => {
+    const left = deadline - Date.now();
+    if (left <= 0 || bytes >= b.maxBytes) return void skipped++; // ponytail: 4 downloads in flight may overshoot maxBytes by ≤ 80 MB
+    const { body, type } = await fetchBody(r.url, { allowPrivate, maxBytes: Math.min(MAX_IMAGE_BYTES, b.maxBytes - bytes), timeoutMs: Math.min(30_000, left) });
+    const mime = type.split(";")[0].trim().toLowerCase();
+    if (!mime.startsWith("image/")) throw new Error(`${r.url}: not an image (${mime || "no content-type"})`);
+    let name = imageFileName(template, r, k + 1, TYPE_EXT[mime]);
     try {
-      const allowPrivate = await pageIsLocal(r.page ?? "");
-      const check = async (u: URL) => {
-        if (!allowPrivate && (await privateHost(u.hostname))) throw new Error("skipped: private address");
-      };
-      const { body, type } = await fetchBody(r.url, check, MAX_IMAGE_BYTES, 30_000);
-      let name = imageFileName(def.template ?? "{index}-{name}", r, k + 1, TYPE_EXT[type.split(";")[0].trim()]);
-      try {
-        writeFileSync(join(dir, name), body, { flag: "wx", mode: 0o600 });
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-        name = imageFileName(`${def.template ?? "{index}-{name}"}-{index}`, r, k + 1, TYPE_EXT[type.split(";")[0].trim()]); // a template without {index} repeats
-        writeFileSync(join(dir, name), body, { flag: "wx", mode: 0o600 });
-      }
-      saved++;
+      writeFileSync(join(dir, name), body, { flag: "wx", mode: 0o600 });
     } catch (e) {
-      errors.push(e instanceof Error ? e.message : String(e));
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      name = name.replace(/(\.[^.]+)$/, `-${k + 1}$1`); // a template without {index} repeats
+      writeFileSync(join(dir, name), body, { flag: "wx", mode: 0o600 });
     }
-  }
-  if (!saved && rows.length) throw new Error(`no image could be saved (${errors[0]})`);
-  return `${saved} images → ${dir}${errors.length ? ` (${errors.length} failed, e.g. ${errors[0]})` : ""}`;
+    bytes += body.length;
+    saved++;
+  };
+  const worker = async () => {
+    while (next < rows.length) {
+      const k = next++;
+      await save(rows[k], k).catch((e) => errors.push(e instanceof Error ? e.message : String(e)));
+    }
+  };
+  await Promise.all(Array.from({ length: b.concurrency }, worker));
+  const notes = [errors.length && `${errors.length} failed, e.g. ${errors[0]}`, skipped && `${skipped} skipped: over the time or size budget`].filter(Boolean);
+  if (!saved && rows.length) throw new Error(`no image could be saved (${errors[0] ?? notes[0]})`);
+  return `${saved} images → ${dir}${notes.length ? ` (${notes.join("; ")})` : ""}`;
 }
 
 /** One <recipe>.db per recipe in the exports dir; each run appends (run_id, idx, data JSON, scraped_at), never twice. */

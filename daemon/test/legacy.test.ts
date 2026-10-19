@@ -110,6 +110,12 @@ describe("importLegacy (email and text extractors)", () => {
     expect(recipeSchema.parse(importLegacy(legacy([{ type: "EXTRACT_PAGES_TEXT", config: { removeAds: false } }])).raw)).toMatchObject({ mode: "text", text: { removeAds: false, cleanText: true } });
   });
 
+  it("legacy domain filters are normalized (@, scheme, path); invalid ones are dropped with a warning", () => {
+    const { raw, warnings } = importLegacy(legacy([{ ...email, config: { domainFilters: ["@Shop.test", "https://www.b.test/contact", "c.test:8080", "not a domain", 3] } }]));
+    expect(recipeSchema.parse(raw).contacts?.domainFilters).toEqual(["shop.test", "www.b.test", "c.test"]);
+    expect(warnings).toContain('domain filters dropped (not a domain): "not a domain", 3');
+  });
+
   it("a list feeding one of them, or two page extractors, are refused", () => {
     expect(() => importLegacy(legacy([LIST, email]))).toThrow(/EXTRACT_LIST together with EXTRACT_PAGES_EMAIL/);
     expect(() => importLegacy(legacy([email, { type: "EXTRACT_PAGES_TEXT" }]))).toThrow(/more than one page extractor/);

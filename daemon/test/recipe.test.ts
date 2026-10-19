@@ -103,5 +103,6 @@ describe("images_dir inline sink", () => {
   it("a recipe may name it with a template, never a path", () => {
     expect(parse({ mode: "images", sinks: [{ type: "images_dir", template: "{index}" }] }).sinks).toEqual([{ type: "images_dir", template: "{index}" }]);
     expect(issues({ sinks: [{ type: "images_dir", path: "/etc" }] })).toMatch(/^sinks/);
+    expect(issues({ mode: "api", api: { urlPattern: "/x", itemsPath: "items" }, sinks: [{ type: "images_dir" }] })).toMatch(/images_dir sinks need an images recipe/);
   });
 });
