@@ -360,3 +360,31 @@ describe("capture and discovery over MCP (headless)", () => {
     expect(r).toMatchObject({ status: "completed", count: 8, tree: { "/product": 8 } });
   });
 });
+
+describe("phase-4 tools over MCP (headless)", () => {
+  it("contacts: obfuscated emails and profiles from sub-pages, the logout link never opened", async () => {
+    const r = await call("scrape", { mode: "contacts", urls: [`${base}/company`], browser: "headless", wait_seconds: 120 });
+    expect(r).toMatchObject({ status: "completed", row_count: 1 });
+    const row = r.rows[0];
+    expect(row.emails.split("; ").sort()).toEqual(["ceo@company.test", "info@company.test", "sales@company.test"]);
+    expect(row).toMatchObject({ _url: `${base}/company`, linkedin: "https://www.linkedin.com/company/acme-co", twitter: "https://x.com/acme_co", facebook: "", pages_scanned: "6" }); // + the fixture's nav: /, /a, /b
+    expect(fx!.hits).toContain("/company/team");
+    expect(fx!.hits).not.toContain("/company/logout");
+  });
+
+  it("text: the article without navigation and share blocks, with word count and metadata", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/article`], browser: "headless" });
+    expect(r.rows[0]).toMatchObject({ _url: `${base}/article`, title: "An article", description: "An article about text", word_count: "17" });
+    expect(r.rows[0].text).toBe("Readable text\nThe first paragraph has exactly ten words in it, see.\nThe second paragraph is short.");
+  });
+
+  it("images: rows for img, lazy data-src, CSS background and og:image; export_run images_dir downloads them", async () => {
+    const r = await call("scrape", { mode: "images", urls: [`${base}/gallery`], browser: "headless" });
+    expect(r.rows.map((x: Record<string, string>) => x.url).sort()).toEqual(["a", "b", "bg", "og"].map((n) => `${base}/img/${n}.png`));
+    expect(r.rows[0]).toMatchObject({ page: `${base}/gallery`, width: "1", height: "1", group: "1x1", size: "icon" });
+    const e = await call("export_run", { run_id: r.run_id, format: "images_dir", template: "{index}-{name}" });
+    const dir = e.result.split(" → ")[1];
+    expect(e.result).toBe(`4 images → ${dir}`);
+    expect(readdirSync(dir).sort()).toEqual(["1-a.png", "2-b.png", "3-bg.png", "4-og.png"]);
+  });
+});

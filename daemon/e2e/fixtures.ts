@@ -59,6 +59,25 @@ function route(path: string, query: URLSearchParams): string | null {
         `addEventListener("scroll",()=>{if(busy||n>=3)return;busy=true;const x=new XMLHttpRequest();x.open("GET","/api/items?page="+(++n));` +
         `x.responseType="json";x.onload=()=>{render(x.response);busy=false};x.send()})</script>`,
     );
+  // contacts: a site whose emails and profiles sit on sub-pages, obfuscated; its logout link must never be opened
+  if (path === "/company") return page("Company", `<p>Welcome to Company.</p><a href="/company/contact">Contact us</a><a href="/company/logout">Log out</a><a href="/company/team">Team</a>`);
+  if (path === "/company/contact")
+    return page("Contact", `<p>Write to sales (at) company (dot) test</p><a href="mailto:Info@Company.test">mail us</a><a href="https://www.linkedin.com/company/acme-co">LinkedIn</a>`);
+  if (path === "/company/team") return page("Team", `<p>CEO: ceo AT company DOT test</p><a href="https://twitter.com/intent/tweet?text=hi">share</a><a href="https://x.com/acme_co">X</a>`);
+  if (path === "/company/logout") return page("Bye", "<p>logged out</p>");
+  if (path === "/article")
+    return page(
+      "An article",
+      `<header><a href="/">Home</a> <a href="/blog">Blog</a></header><article><h1>Readable text</h1><p>The first paragraph has exactly ten words in it, see.</p>` +
+        `<div class="share-buttons">Share on social</div><p>The second paragraph is short.</p></article><footer>© Footer text</footer>`,
+      '<meta name="description" content="An article about text">',
+    );
+  if (path === "/gallery")
+    return page(
+      "Gallery",
+      `<img src="/img/a.png" alt="Red shoe"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="/img/b.png" alt="lazy"><div style="width:50px;height:50px;background-image:url('/img/bg.png')"></div>`,
+      '<meta property="og:image" content="/img/og.png">',
+    );
   const m = /^\/product\/(\d+)$/.exec(path);
   if (m) {
     const ld = {
@@ -80,8 +99,11 @@ function route(path: string, query: URLSearchParams): string | null {
   return null;
 }
 
-/** Non-HTML routes as [content-type, body]: the SPA's JSON API, robots.txt and sitemaps. */
-function data(path: string, query: URLSearchParams, base: string): [string, string] | null {
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+
+/** Non-HTML routes as [content-type, body]: the SPA's JSON API, robots.txt, sitemaps and images. */
+function data(path: string, query: URLSearchParams, base: string): [string, string | Buffer] | null {
+  if (/^\/img\/\w+\.png$/.test(path)) return ["image/png", PNG];
   if (path === "/api/items") {
     const n = Math.min(3, Math.max(1, Number(query.get("page")) || 1));
     const items = range(4 * n - 3, 4 * n).map((i) => ({ id: i, name: `Item ${i}`, price: 10 + i, meta: { sku: `SKU-${i}` } }));
@@ -104,8 +126,10 @@ export type Hook = { headers: IncomingHttpHeaders; body: string };
 
 export async function fixtureServer() {
   const hooks: Hook[] = [];
+  const hits: string[] = []; // every path requested
   const server = createServer((req, res) => {
     const u = new URL(req.url ?? "/", "http://x");
+    hits.push(u.pathname);
     if (req.method === "POST" && u.pathname === "/hook") {
       const chunks: Buffer[] = [];
       req.on("data", (c: Buffer) => chunks.push(c));
@@ -131,6 +155,7 @@ export async function fixtureServer() {
   return {
     base: `http://127.0.0.1:${port}`,
     hooks,
+    hits,
     setVersion: (v: number) => void (state.v = v),
     close: () => new Promise<void>((r) => server.close(() => r())),
   };
