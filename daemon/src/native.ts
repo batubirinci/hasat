@@ -67,8 +67,16 @@ function browserDirs(o: NativeOpts): string[] {
   return b[1].map((d) => join(o.homeDir, ...b[0], d));
 }
 
-const manifestPath = (dir: string) => join(dir, "NativeMessagingHosts", `${NATIVE_HOST}.json`);
+const manifestPath = (dir: string, host = NATIVE_HOST) => join(dir, "NativeMessagingHosts", `${host}.json`);
 const wrapperPath = (o: NativeOpts) => join(resolve(o.scraperHome), "native-host"); // Chrome needs an absolute manifest `path`
+/** The `path` a host manifest points at; undefined when it is not readable JSON. */
+const manifestTarget = (f: string): unknown => {
+  try {
+    return (JSON.parse(readFileSync(f, "utf8")) as { path?: unknown }).path;
+  } catch {
+    return undefined;
+  }
+};
 const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 // A new file in the same dir, renamed over the target: rename replaces a planted symlink instead of writing through it.
@@ -95,7 +103,7 @@ export function installNative(o: NativeOpts): string[] {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const st = statSync(home);
   if (st.uid !== process.getuid?.() || st.mode & 0o022) throw new Error(`${home} must be owned by you and not writable by group or others (chmod 700 it)`);
-  const env = `export SCRAPER61_HOME=${sq(home)}\nexport SCRAPER61_PORT=${sq(String(o.port))}\n`;
+  const env = `export HASAT_HOME=${sq(home)}\nexport HASAT_PORT=${sq(String(o.port))}\n`;
   writeNew(wrapper, `#!/bin/sh\n${env}exec ${sq(o.nodePath)} ${sq(o.cliPath)} native "$@"\n`, 0o755);
   const manifest = { name: NATIVE_HOST, description: "Hasat daemon pairing", path: wrapper, type: "stdio", allowed_origins: [ORIGIN] };
   const written = dirs.map((d) => {
@@ -109,15 +117,23 @@ export function installNative(o: NativeOpts): string[] {
 /** Removes the manifests that point at this install's wrapper, and the wrapper; `kept` = our host name registered by another install. */
 export function uninstallNative(o: NativeOpts): { removed: string[]; kept: string[] } {
   const wrapper = wrapperPath(o);
-  const ours = (f: string) => {
-    try {
-      return (JSON.parse(readFileSync(f, "utf8")) as { path?: unknown }).path === wrapper;
-    } catch {
-      return false;
-    }
-  };
-  const manifests = browserDirs(o).map(manifestPath).filter((f) => existsSync(f));
-  const removed = [...manifests.filter(ours), ...(existsSync(wrapper) ? [wrapper] : [])];
+  const manifests = browserDirs(o)
+    .map((d) => manifestPath(d))
+    .filter((f) => existsSync(f));
+  const removed = [...manifests.filter((f) => manifestTarget(f) === wrapper), ...(existsSync(wrapper) ? [wrapper] : [])];
   for (const f of removed) rmSync(f);
   return { removed, kept: manifests.filter((f) => !removed.includes(f)) };
+}
+
+/**
+ * Removes the pre-rename host (io.scraper61.daemon) of this install: its manifests whose `path` is our wrapper before the
+ * data dir moved (~/.scraper61/native-host), after it (~/.hasat/native-host) or in an explicit home. Returns the files removed.
+ */
+export function removeLegacyNative(o: NativeOpts): string[] {
+  const ours = [wrapperPath(o), join(o.homeDir, ".scraper61", "native-host"), join(o.homeDir, ".hasat", "native-host")];
+  const removed = browserDirs(o)
+    .map((d) => manifestPath(d, "io.scraper61.daemon"))
+    .filter((f) => ours.includes(manifestTarget(f) as string));
+  for (const f of removed) rmSync(f);
+  return removed;
 }

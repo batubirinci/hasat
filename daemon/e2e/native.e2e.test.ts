@@ -10,7 +10,7 @@ import { encodeMessage, installNative, readMessage } from "../src/native";
 it("install-native wrapper + built cli answer a framed pair request with the token and port", async () => {
   const homeDir = mkdtempSync(join(tmpdir(), "s61-native-e2e-"));
   mkdirSync(join(homeDir, "Library/Application Support/Google/Chrome"), { recursive: true });
-  const home = join(homeDir, ".scraper61");
+  const home = join(homeDir, ".hasat");
   const cliPath = join(process.cwd(), "daemon/dist/cli.mjs");
   const [wrapper] = installNative({ platform: "darwin", homeDir, scraperHome: home, port: 17979, nodePath: process.execPath, cliPath });
   const child = spawn(wrapper, [`chrome-extension://${EXTENSION_ID}/`], { stdio: ["pipe", "pipe", "inherit"], env: {} });

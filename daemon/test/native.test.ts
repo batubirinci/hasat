@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { EXTENSION_ID, NATIVE_HOST } from "@hasat/shared";
-import { encodeMessage, installNative, readMessage, runNativeHost, stableNodePath, uninstallNative } from "../src/native";
+import { encodeMessage, installNative, readMessage, removeLegacyNative, runNativeHost, stableNodePath, uninstallNative } from "../src/native";
 
 const ORIGIN = `chrome-extension://${EXTENSION_ID}/`;
 const cfg = { token: "ab".repeat(32), port: 17878 };
@@ -69,7 +69,7 @@ describe("installNative / uninstallNative", () => {
     const homeDir = tmp();
     const base = platform === "darwin" ? join(homeDir, "Library", "Application Support") : join(homeDir, ".config");
     for (const b of browsers) mkdirSync(join(base, b), { recursive: true });
-    const scraperHome = join(homeDir, ".scraper61");
+    const scraperHome = join(homeDir, ".hasat");
     return { base, opts: { platform, homeDir, scraperHome, port, nodePath: "/opt/node's bin/node", cliPath: "/repo dir/daemon/dist/cli.mjs" } };
   }
 
@@ -84,8 +84,8 @@ describe("installNative / uninstallNative", () => {
     expect(sh.startsWith("#!/bin/sh\n")).toBe(true);
     expect(sh).toContain(`exec '/opt/node'\\''s bin/node' '/repo dir/daemon/dist/cli.mjs' native "$@"`);
     // always pinned: the host must read the same home and port as the daemon, whatever env Chrome starts it with
-    expect(sh).toContain(`export SCRAPER61_HOME='${opts.scraperHome}'\n`);
-    expect(sh).toContain(`export SCRAPER61_PORT='7878'\n`);
+    expect(sh).toContain(`export HASAT_HOME='${opts.scraperHome}'\n`);
+    expect(sh).toContain(`export HASAT_PORT='7878'\n`);
     for (const m of manifests)
       expect(JSON.parse(readFileSync(m, "utf8"))).toEqual({
         name: NATIVE_HOST,
@@ -106,8 +106,8 @@ describe("installNative / uninstallNative", () => {
     expect(written).toEqual([join(abs, "native-host"), manifest]);
     expect(JSON.parse(readFileSync(manifest, "utf8")).path).toBe(join(abs, "native-host"));
     const sh = readFileSync(join(abs, "native-host"), "utf8");
-    expect(sh).toContain(`export SCRAPER61_HOME='${abs.replace(/'/g, `'\\''`)}'\n`);
-    expect(sh).toContain(`export SCRAPER61_PORT='17878'\n`);
+    expect(sh).toContain(`export HASAT_HOME='${abs.replace(/'/g, `'\\''`)}'\n`);
+    expect(sh).toContain(`export HASAT_PORT='17878'\n`);
     expect(sh).not.toContain("PATH");
   });
 
@@ -149,12 +149,30 @@ describe("installNative / uninstallNative", () => {
   it("uninstall keeps and reports a manifest that points at another install's wrapper", () => {
     const { base, opts } = setup("darwin", ["Google/Chrome", "Chromium"]);
     const [wrapper, chrome, chromium] = installNative(opts);
-    const foreign = `${JSON.stringify({ name: NATIVE_HOST, path: "/elsewhere/.scraper61/native-host" })}\n`;
+    const foreign = `${JSON.stringify({ name: NATIVE_HOST, path: "/elsewhere/.hasat/native-host" })}\n`;
     writeFileSync(chromium, foreign);
     expect(chromium).toBe(join(base, "Chromium", "NativeMessagingHosts", `${NATIVE_HOST}.json`));
     expect(uninstallNative(opts)).toEqual({ removed: [chrome, wrapper], kept: [chromium] });
     expect(readFileSync(chromium, "utf8")).toBe(foreign);
     expect(existsSync(chrome)).toBe(false);
+  });
+
+  it("removeLegacyNative removes the io.scraper61.daemon manifests that point at our old or migrated wrapper, nothing else", () => {
+    const { base, opts } = setup("darwin", ["Google/Chrome", "Chromium", "Microsoft Edge", "BraveSoftware/Brave-Browser"]);
+    const legacy = (b: string) => join(base, b, "NativeMessagingHosts", "io.scraper61.daemon.json");
+    const write = (b: string, path: string) => {
+      mkdirSync(dirname(legacy(b)), { recursive: true });
+      writeFileSync(legacy(b), JSON.stringify({ name: "io.scraper61.daemon", path }));
+    };
+    write("Google/Chrome", join(opts.homeDir, ".scraper61", "native-host")); // before the data dir moved
+    write("Chromium", join(opts.homeDir, ".hasat", "native-host")); // the same wrapper after the move
+    write("Microsoft Edge", "/elsewhere/.scraper61/native-host"); // another install
+    write("BraveSoftware/Brave-Browser", "/custom/home/native-host"); // an explicit SCRAPER61_HOME
+    expect(removeLegacyNative(opts).sort()).toEqual([legacy("Chromium"), legacy("Google/Chrome")].sort());
+    expect(existsSync(legacy("Microsoft Edge"))).toBe(true);
+    expect(removeLegacyNative({ ...opts, scraperHome: "/custom/home" })).toEqual([legacy("BraveSoftware/Brave-Browser")]);
+    expect(removeLegacyNative(opts)).toEqual([]);
+    expect(existsSync(legacy("Microsoft Edge"))).toBe(true);
   });
 
   it("no browser installed: says which dirs it checked", () => {
@@ -179,7 +197,7 @@ process.stdin.on("data", (c) => {
   b = Buffer.concat([b, c]);
   if (b.length < 4 || b.length < 4 + b.readUInt32LE(0)) return;
   const got = JSON.parse(b.subarray(4, 4 + b.readUInt32LE(0)).toString());
-  const body = Buffer.from(JSON.stringify({ args: process.argv.slice(2), home: process.env.SCRAPER61_HOME, got }));
+  const body = Buffer.from(JSON.stringify({ args: process.argv.slice(2), home: process.env.HASAT_HOME, got }));
   const h = Buffer.alloc(4); h.writeUInt32LE(body.length);
   process.stdout.write(Buffer.concat([h, body]), () => process.exit(0));
 });`,

@@ -142,7 +142,7 @@ describe("native pairing", () => {
 
   it("unpaired: asks the host once per worker start and stores its token and port", async () => {
     const b = await boot({}, async () => ({ token: NEW, port: 17878 }));
-    expect(native).toHaveBeenCalledWith("io.scraper61.daemon", { type: "pair" });
+    expect(native).toHaveBeenCalledWith("io.hasat.daemon", { type: "pair" });
     expect(local).toMatchObject({ daemonToken: NEW, daemonPort: 17878 });
     delete local.daemonToken;
     await b.connectBridge(); // an alarm tick / storage change in the same worker: no second host start

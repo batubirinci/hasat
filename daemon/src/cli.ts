@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config";
 import { startDaemon } from "./daemon";
 import { runMcp } from "./mcp";
-import { installNative, runNativeHost, stableNodePath, uninstallNative } from "./native";
+import { installNative, removeLegacyNative, runNativeHost, stableNodePath, uninstallNative } from "./native";
 
 const cmd = process.argv[2];
 const cfg = loadConfig();
@@ -25,8 +25,9 @@ if (cmd === "daemon") {
   const o = { platform: process.platform, homeDir: homedir(), scraperHome: cfg.home, port: cfg.port, nodePath: stableNodePath(process.execPath), cliPath: fileURLToPath(import.meta.url) };
   try {
     if (cmd === "install-native") {
+      for (const f of removeLegacyNative(o)) console.log(`removed ${f} (the old scraper61 host)`);
       for (const f of installNative(o)) console.log(f);
-      console.log(`Pinned SCRAPER61_HOME=${cfg.home} SCRAPER61_PORT=${cfg.port} — run install-native with the same SCRAPER61_HOME/SCRAPER61_PORT your daemon / MCP config uses.`);
+      console.log(`Pinned HASAT_HOME=${cfg.home} HASAT_PORT=${cfg.port} — run install-native with the same HASAT_HOME/HASAT_PORT your daemon / MCP config uses.`);
       console.log("Done — reload the Hasat extension (chrome://extensions) and it pairs by itself.");
     } else {
       const { removed, kept } = uninstallNative(o);

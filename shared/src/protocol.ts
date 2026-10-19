@@ -6,7 +6,7 @@ import type { RecipeList } from "./recipe";
 export const EXTENSION_ID = "mmighnkhdbjchimcjjmadacfbkdkehlo";
 export const DEFAULT_PORT = 7878;
 /** Chrome native messaging host (`hasat install-native`): hands the extension the daemon token and port. */
-export const NATIVE_HOST = "io.scraper61.daemon";
+export const NATIVE_HOST = "io.hasat.daemon";
 
 export type Instance = "chrome" | "headless";
 /** A field given as plain CSS (by an agent): relative to the list item in list mode, to the document in details mode. */
