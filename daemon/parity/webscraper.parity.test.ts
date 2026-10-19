@@ -53,7 +53,7 @@ beforeAll(async () => {
     new StdioClientTransport({
       command: process.execPath,
       args: [CLI, "mcp"],
-      env: { ...process.env, SCRAPER61_HOME: home, SCRAPER61_PORT: String(port) } as Record<string, string>,
+      env: { ...process.env, HASAT_HOME: home, HASAT_PORT: String(port) } as Record<string, string>,
     }),
   );
 });

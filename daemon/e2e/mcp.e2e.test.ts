@@ -45,8 +45,8 @@ beforeAll(async () => {
   );
   const env = {
     ...process.env,
-    SCRAPER61_HOME: home,
-    SCRAPER61_PORT: String(port),
+    HASAT_HOME: home,
+    HASAT_PORT: String(port),
   } as Record<string, string>;
   await client.connect(
     new StdioClientTransport({

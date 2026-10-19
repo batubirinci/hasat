@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type BrowserContext } from "playwright";
 import { EXTENSION_ID, type SessionCookie } from "@hasat/shared";
-import type { Config } from "./config";
+import { env, type Config } from "./config";
 import type { Hub, HubConn } from "./hub";
 
 const SAME_SITE = { no_restriction: "None", lax: "Lax", strict: "Strict", unspecified: "Lax" } as const;
@@ -70,7 +70,7 @@ export function createHeadless(cfg: Config, hub: Hub) {
   let ctx: BrowserContext | null = null;
   let starting: Promise<HubConn> | null = null;
   let idle: NodeJS.Timeout | undefined;
-  const idleMs = Number(process.env.SCRAPER61_HEADLESS_IDLE_MS) || 5 * 60_000;
+  const idleMs = Number(env("HEADLESS_IDLE_MS")) || 5 * 60_000;
   const cookies = sessionCookies(() => ctx);
 
   function arm() {

@@ -1,6 +1,5 @@
-import { join } from "node:path";
 import { runScheduled, type Deps } from "./api";
-import { loadFileConfig, type Config } from "./config";
+import { dbFile, loadFileConfig, type Config } from "./config";
 import { createHeadless } from "./headless";
 import { createHub } from "./hub";
 import { createScheduler } from "./scheduler";
@@ -12,7 +11,7 @@ const NO_CHROME =
 
 export async function startDaemon(base: Config): Promise<{ close(): Promise<void> }> {
   const cfg: Config = { ...base, ...loadFileConfig(base.home) }; // a bad config.json stops the start with a clear error
-  const store = openStore(join(cfg.home, "scraper61.db"));
+  const store = openStore(dbFile(cfg.home));
   const hub = createHub();
   const headless = createHeadless(cfg, hub);
   const deps: Deps = {

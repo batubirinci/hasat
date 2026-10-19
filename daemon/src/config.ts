@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,9 +47,38 @@ const fileConfig = z
 /** sinks and proxy come from config.json, which only the daemon reads (loadFileConfig): `token` and `stop` never fail on a bad config. */
 export type Config = { home: string; port: number; token: string; extensionDir: string; sinks?: Record<string, SinkDef>; proxy?: ProxyConfig };
 
-/** ~/.hasat (override: SCRAPER61_HOME), token file 0600, port (SCRAPER61_PORT), built extension (SCRAPER61_EXTENSION). */
+/** HASAT_<name>, else the pre-rename SCRAPER61_<name> (still read until a later release drops it). */
+export const env = (name: string): string | undefined => process.env[`HASAT_${name}`] ?? process.env[`SCRAPER61_${name}`];
+
+/** renameSync that accepts losing the race to another process doing the same move. */
+function move(from: string, to: string): void {
+  try {
+    renameSync(from, to);
+  } catch (e) {
+    if (existsSync(from) || !existsSync(to)) throw e;
+  }
+}
+
+/** One-time move of the default home from scraper61: ~/.scraper61 → ~/.hasat (one atomic rename), scraper61.db (+ WAL files) → hasat.db. */
+function migrateDefaultHome(home: string): void {
+  const legacy = join(homedir(), ".scraper61");
+  if (!existsSync(home) && existsSync(legacy)) move(legacy, home);
+  const [from, to] = [join(home, "scraper61.db"), join(home, "hasat.db")];
+  // the db itself last: an interrupted rename is finished by the next start
+  if (existsSync(from) && !existsSync(to)) for (const s of ["-wal", "-shm", ""]) if (existsSync(from + s)) move(from + s, to + s);
+}
+
+/** The SQLite file: hasat.db. An explicit home is used as is, so one that holds only a scraper61.db keeps using that. */
+export function dbFile(home: string): string {
+  const legacy = join(home, "scraper61.db");
+  return !existsSync(join(home, "hasat.db")) && existsSync(legacy) ? legacy : join(home, "hasat.db");
+}
+
+/** ~/.hasat (override: HASAT_HOME), token file 0600, port (HASAT_PORT), built extension (HASAT_EXTENSION); see env() for the old names. */
 export function loadConfig(): Config {
-  const home = resolve(process.env.SCRAPER61_HOME ?? join(homedir(), ".scraper61")); // absolute: install-native pins it
+  const explicit = env("HOME");
+  const home = resolve(explicit ?? join(homedir(), ".hasat")); // absolute: install-native pins it
+  if (explicit === undefined) migrateDefaultHome(home);
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const tokenFile = join(home, "token");
   const read = () => (existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : "");
@@ -66,9 +95,9 @@ export function loadConfig(): Config {
     }
   }
   chmodSync(tokenFile, 0o600);
-  const port = Number(process.env.SCRAPER61_PORT) || DEFAULT_PORT;
+  const port = Number(env("PORT")) || DEFAULT_PORT;
   // bundled at daemon/dist/cli.mjs → repo/extension/dist
-  const extensionDir = process.env.SCRAPER61_EXTENSION ?? fileURLToPath(new URL("../../extension/dist", import.meta.url));
+  const extensionDir = env("EXTENSION") ?? fileURLToPath(new URL("../../extension/dist", import.meta.url));
   return { home, port, token, extensionDir };
 }
 
