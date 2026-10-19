@@ -388,3 +388,20 @@ describe("phase-4 tools over MCP (headless)", () => {
     expect(readdirSync(dir).sort()).toEqual(["1-a.png", "2-b.png", "3-bg.png", "4-og.png"]);
   });
 });
+
+describe("shopify and maps over MCP (headless)", () => {
+  it("shopify: products.json + detail pass as Shopify import rows, in-stock variants only", async () => {
+    const r = await call("scrape", { mode: "shopify", url: `${base}/`, shopify: { detailPass: true, inStockOnly: true }, browser: "headless" });
+    expect(r).toMatchObject({ status: "completed", row_count: 5 });
+    expect(r.columns.slice(0, 3)).toEqual(["Handle", "Title", "Body (HTML)"]);
+    // shoe-1: two variants and its third image; shoe-2's second variant is out of stock
+    expect(r.rows.map((x: Record<string, string>) => `${x.Handle}|${x["Variant SKU"]}|${x["Image Position"]}`)).toEqual(["shoe-1|P1-1|1", "shoe-1|P1-2|2", "shoe-1||3", "shoe-2|P2-1|1", "shoe-3|P3-1|1"]);
+    expect(r.rows[0]).toMatchObject({ Title: "Shoe 1", "Variant Barcode": "40011", "Image Src": "https://cdn.shop.test/1a.jpg", "Variant Price": "19.00" });
+  });
+
+  it("maps: scrolls the results feed to its end and extracts every place (a static look-alike — live Google Maps is not tested)", async () => {
+    const r = await call("scrape", { mode: "maps", url: `${base}/maps/search/cafes`, browser: "headless", wait_seconds: 120 });
+    expect(r).toMatchObject({ status: "completed", row_count: 5 });
+    expect(r.rows[0]).toMatchObject({ name: "Cafe 1", rating: "4.1", review_count: "110", category: "Coffee shop", address: "Street 1, Berlin", latitude: "52.51", longitude: "13.41", phone: "+493012341", website: "https://cafe1.test/" });
+  });
+});
