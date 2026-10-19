@@ -107,3 +107,91 @@ describe("bridge handshake", () => {
     expect(ws.sent.at(-1)).toEqual({ type: "reply", reqId: "q1", ok: true, result: [{ url_pattern: "https://a.test/api" }] });
   });
 });
+
+describe("native pairing", () => {
+  const NEW = "ef".repeat(32);
+  let local: Record<string, unknown>;
+  let native: ReturnType<typeof vi.fn>;
+  async function boot(stored: Record<string, unknown>, answer: () => Promise<unknown>) {
+    vi.resetModules();
+    FakeWS.all = [];
+    session = {};
+    local = { ...stored };
+    native = vi.fn(answer);
+    vi.stubGlobal("WebSocket", FakeWS);
+    vi.stubGlobal("chrome", {
+      runtime: { getManifest: () => ({ version: "t" }), sendNativeMessage: native },
+      storage: {
+        local: {
+          get: async (ks: string[]) => Object.fromEntries(ks.map((k) => [k, local[k]])),
+          set: async (o: Record<string, unknown>) => void Object.assign(local, o),
+        },
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (o: Record<string, unknown>) => void Object.assign(session, o),
+          remove: async (k: string) => void delete session[k],
+        },
+      },
+    });
+    const b = await import("../src/sw/bridge");
+    await b.connectBridge();
+    await tick();
+    return b;
+  }
+  afterAll(() => void vi.unstubAllGlobals());
+
+  it("unpaired: asks the host once per worker start and stores its token and port", async () => {
+    const b = await boot({}, async () => ({ token: NEW, port: 17878 }));
+    expect(native).toHaveBeenCalledWith("io.scraper61.daemon", { type: "pair" });
+    expect(local).toMatchObject({ daemonToken: NEW, daemonPort: 17878 });
+    delete local.daemonToken;
+    await b.connectBridge(); // an alarm tick / storage change in the same worker: no second host start
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(FakeWS.all.length).toBe(0); // connecting is left to the storage change
+  });
+
+  it("no host installed: stays unpaired, does not throw", async () => {
+    const b = await boot({}, async () => Promise.reject(new Error("Specified native messaging host not found.")));
+    expect(b.bridgeStatus()).toBe("unpaired");
+    expect(await b.pairNative()).toBe(false);
+    expect(local.daemonToken).toBeUndefined();
+  });
+
+  it("the headless instance never asks the host", async () => {
+    const b = await boot({ instance: "headless" }, async () => ({ token: NEW, port: 7878 }));
+    expect(await b.pairNative()).toBe(false);
+    expect(native).not.toHaveBeenCalled();
+  });
+
+  it("after the user unpaired, a worker start does not pair again by itself; the button does", async () => {
+    const b = await boot({ autoPairOff: true }, async () => ({ token: NEW, port: 7878 }));
+    expect(native).not.toHaveBeenCalled();
+    expect(await b.pairNative()).toBe(true);
+    expect(local.daemonToken).toBe(NEW);
+  });
+
+  it("ignores a malformed answer", async () => {
+    for (const bad of [{ token: "XYZ", port: 7878 }, { token: NEW, port: 0 }, { token: NEW, port: "7878" }, null, { error: "unknown caller" }]) {
+      const b = await boot({}, async () => bad);
+      expect(await b.pairNative()).toBe(false);
+      expect(local.daemonToken).toBeUndefined();
+    }
+  });
+
+  it("a rejected token: takes a rotated one from the host, stays unauthorized when the host has the same", async () => {
+    const b = await boot({ daemonToken: TOKEN }, async () => ({ token: NEW, port: 7878 }));
+    const ws = FakeWS.all[0];
+    ws.onclose?.({ code: 4401 });
+    await tick();
+    expect(b.bridgeStatus()).toBe("unauthorized");
+    expect(local.daemonToken).toBe(NEW);
+
+    const b2 = await boot({ daemonToken: TOKEN }, async () => ({ token: TOKEN, port: 7878 }));
+    const set = vi.spyOn(chrome.storage.local, "set");
+    FakeWS.all[0].onclose?.({ code: 4401 });
+    await tick();
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(set).not.toHaveBeenCalled();
+    expect(b2.bridgeStatus()).toBe("unauthorized");
+  });
+});

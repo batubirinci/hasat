@@ -13,6 +13,7 @@ export function DaemonView() {
   const [token, setToken] = useState("");
   const [port, setPort] = useState("");
   const [err, setErr] = useState("");
+  const [note, setNote] = useState("");
 
   useEffect(() => {
     const tick = () =>
@@ -33,8 +34,17 @@ export function DaemonView() {
     if (p !== undefined && !(Number.isInteger(p) && p > 0 && p < 65536)) return setErr("Port must be 1–65535.");
     setErr("");
     setToken("");
-    if (p === undefined) await chrome.storage.local.remove("daemonPort");
+    await chrome.storage.local.remove(p === undefined ? ["daemonPort", "autoPairOff"] : "autoPairOff");
     await chrome.storage.local.set({ daemonToken: t, instance: "chrome", ...(p === undefined ? {} : { daemonPort: p }) });
+  }
+
+  async function auto() {
+    setErr("");
+    setNote("");
+    await chrome.storage.local.remove("autoPairOff");
+    const r: { ok?: boolean } | undefined = await chrome.runtime.sendMessage({ type: "pairNative" }).catch(() => undefined);
+    if (r?.ok) setNote("Paired with the local daemon.");
+    else setErr("No answer from the native host — run `node daemon/dist/cli.mjs install-native` in the scraper61 folder, then reload the extension.");
   }
 
   return (
@@ -49,13 +59,18 @@ export function DaemonView() {
         <code>node daemon/dist/cli.mjs daemon</code> (MCP clients start it automatically). 2 · Run <code>node daemon/dist/cli.mjs token</code> there and
         paste the token here.
       </p>
+      <p className="muted">
+        Or pair automatically: in the scraper61 folder run <code>node daemon/dist/cli.mjs install-native</code> once, then reload the extension.
+      </p>
+      <button onClick={() => void auto()}>Pair automatically</button>
       <input type="password" placeholder="Pairing token" value={token} onChange={(e) => setToken(e.target.value)} />
       <input type="number" placeholder="Port (default 7878)" value={port} onChange={(e) => setPort(e.target.value)} />
       {err && <div className="error">{err}</div>}
+      {note && <div className="muted">{note}</div>}
       <button className="primary" onClick={() => void save()}>
         Pair
       </button>
-      {status !== "unpaired" && <button onClick={() => void chrome.storage.local.remove(["daemonToken"])}>Unpair</button>}
+      {status !== "unpaired" && <button onClick={() => void chrome.storage.local.set({ autoPairOff: true }).then(() => chrome.storage.local.remove(["daemonToken"]))}>Unpair</button>}
     </div>
   );
 }

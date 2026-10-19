@@ -1,4 +1,4 @@
-import { DEFAULT_PORT, type ToDaemon, type ToExtension } from "@scraper61/shared";
+import { DEFAULT_PORT, NATIVE_HOST, type ToDaemon, type ToExtension } from "@scraper61/shared";
 import { captureRemote } from "./capture";
 import { askCookies } from "./cookies";
 import { hmac } from "./hmac";
@@ -16,20 +16,55 @@ const REJECTED = "bridgeUnauthorized";
 function reject(): void {
   status = "unauthorized";
   void chrome.storage.session.set({ [REJECTED]: true }).catch(() => {});
+  void pairNative(); // the token may have been rotated; a new one clears the rejection (storage change), the same one changes nothing
 }
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export const bridgeStatus = (): BridgeStatus => status;
 
+let pairing: Promise<boolean> | null = null;
+let triedNative = false;
+/**
+ * Asks the native host (`scraper61 install-native`) for the daemon's token and port and stores them when they differ;
+ * the storage change reconnects. True when the host answered with a valid pairing. No host / any error → false.
+ */
+export const pairNative = (): Promise<boolean> => (pairing ??= askNative().finally(() => (pairing = null)));
+
+async function askNative(): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const { daemonToken, daemonPort, instance } = await chrome.storage.local.get(["daemonToken", "daemonPort", "instance"]);
+    if (instance === "headless") return false; // paired by the daemon that launched it (pair.html)
+    const r = (await Promise.race([
+      chrome.runtime.sendNativeMessage(NATIVE_HOST, { type: "pair" }),
+      new Promise((_, no) => (timer = setTimeout(() => no(new Error("native host timeout")), 5000))),
+    ])) as { token?: unknown; port?: unknown } | null;
+    const { token, port } = r ?? {};
+    if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) return false;
+    if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return false;
+    if (token !== daemonToken || port !== (Number(daemonPort) || DEFAULT_PORT)) await chrome.storage.local.set({ daemonToken: token, daemonPort: port });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Connects to the local daemon if paired; safe to call repeatedly (alarm, startup, storage change). */
 export async function connectBridge(): Promise<void> {
   if (ws || status === "unauthorized") return;
-  const [{ daemonToken, daemonPort, instance }, rejected] = await Promise.all([
-    chrome.storage.local.get(["daemonToken", "daemonPort", "instance"]),
+  const [{ daemonToken, daemonPort, instance, autoPairOff }, rejected] = await Promise.all([
+    chrome.storage.local.get(["daemonToken", "daemonPort", "instance", "autoPairOff"]),
     chrome.storage.session.get(REJECTED),
   ]);
   if (typeof daemonToken !== "string" || !daemonToken) {
     status = "unpaired";
+    // once per worker start (not per alarm tick); a stored token reconnects through the storage change. autoPairOff = the user unpaired.
+    if (!triedNative && !autoPairOff) {
+      triedNative = true;
+      void pairNative();
+    }
     return;
   }
   if (rejected[REJECTED]) return void (status = "unauthorized");

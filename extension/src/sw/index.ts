@@ -1,7 +1,7 @@
 import { getRows, listTables, updateTable } from "../db";
 import type { Job, JobResult } from "../jobs";
 import type { NetRecord } from "../core/netapi";
-import { bridgeStatus, connectBridge, reconnectBridge } from "./bridge";
+import { bridgeStatus, connectBridge, pairNative, reconnectBridge } from "./bridge";
 import { clearStaleCaptures, recordNet } from "./capture";
 import { cookieAnswer } from "./cookies";
 import { runJob } from "./job";
@@ -63,6 +63,10 @@ chrome.runtime.onMessage.addListener((m: { type?: string; tableId?: number; rec?
   // only the confirmation window may answer (content scripts message the worker too)
   if (m?.type === "cookieAnswer") return void (sender.url?.startsWith(chrome.runtime.getURL("confirm.html")) && cookieAnswer(String(m.id), m.allow === true));
   if (m?.type === "bridgeStatus") return void reply({ status: bridgeStatus() });
+  if (m?.type === "pairNative") {
+    void pairNative().then((ok) => reply({ ok }));
+    return true; // the reply comes later
+  }
   if (m?.type !== "cancelJob") return;
   running.get(m.tableId ?? -1)?.ac.abort();
   reply({ ok: true });
