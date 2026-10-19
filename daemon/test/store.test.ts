@@ -37,6 +37,8 @@ describe("store", () => {
     s.createRun("b", "headless", "{}");
     s.close();
     const s2 = openStore(f);
+    expect(s2.getRun("a")).toMatchObject({ status: "running" }); // opening alone must not touch a live daemon's runs
+    s2.recoverOrphans();
     expect(s2.getRun("a")).toMatchObject({ status: "partial", row_count: 1 });
     expect(s2.getRun("b")).toMatchObject({ status: "failed", row_count: 0 });
   });

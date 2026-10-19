@@ -2,19 +2,20 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { getRun, scrape, toRemoteJob, type Deps } from "../src/api";
+import { exportRun, getRun, scrape, toRemoteJob, type Deps } from "../src/api";
 import type { Hub, HubConn, RunEvent } from "../src/hub";
 import { detectArgs, scrapeArgs } from "../src/schemas";
 import { openStore } from "../src/store";
 
 function deps(events: RunEvent[], delayMs = 0): Deps {
-  const store = openStore(join(mkdtempSync(join(tmpdir(), "s61-api-")), "t.db"));
+  const home = mkdtempSync(join(tmpdir(), "s61-api-"));
+  const store = openStore(join(home, "t.db"));
   const conn = { id: "c1", kind: "headless" } as HubConn;
   const hub = {
     run: (_c: HubConn, _id: string, _job: unknown, on: (e: RunEvent) => void) => void setTimeout(() => events.forEach(on), delayMs),
     detect: async () => [],
   } as unknown as Hub;
-  return { cfg: { home: tmpdir(), port: 0, token: "t", extensionDir: "" }, store, hub, instance: async () => conn };
+  return { cfg: { home, port: 0, token: "t", extensionDir: "" }, store, hub, instance: async () => conn };
 }
 
 describe("toRemoteJob", () => {
@@ -39,6 +40,10 @@ describe("toRemoteJob", () => {
     }
     expect(scrapeArgs.parse({ url: "http://127.0.0.1:8080/x" }).url).toBe("http://127.0.0.1:8080/x");
   });
+  it("wait_seconds is at most 240", () => {
+    expect(() => scrapeArgs.parse({ url: "https://a.test", wait_seconds: 241 })).toThrow();
+    expect(scrapeArgs.parse({ url: "https://a.test", wait_seconds: 240 }).wait_seconds).toBe(240);
+  });
   it("details need urls", () => {
     expect(() => toRemoteJob(scrapeArgs.parse({ mode: "details" }))).toThrow(/urls/);
   });
@@ -61,5 +66,35 @@ describe("scrape", () => {
     expect(r.status).toBe("running");
     await new Promise((res) => setTimeout(res, 400));
     expect(getRun(d, { run_id: r.run_id, offset: 1, limit: 1 })).toMatchObject({ status: "completed", row_count: 3, rows: [{ a: "2" }], next_offset: 2 });
+  });
+
+  it("a list run that finishes empty hints at detect_lists", async () => {
+    const r = await scrape(deps([{ type: "done", status: "completed" }]), { url: "https://a.test" });
+    expect(r).toMatchObject({ status: "completed", row_count: 0, hint: expect.stringMatching(/detect_lists/) });
+    const ok = await scrape(deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }]), { url: "https://a.test" });
+    expect(ok.hint).toBeUndefined();
+  });
+
+  it("caps a response at ~1 MB of rows and marks it truncated", async () => {
+    const big = "x".repeat(400_000);
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: big }, { a: big }, { a: big }, { a: big }] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { url: "https://a.test" });
+    expect(r).toMatchObject({ row_count: 4, next_offset: 2, truncated: true });
+    expect(r.rows).toHaveLength(2);
+    expect(getRun(d, { run_id: r.run_id, offset: 2 })).toMatchObject({ next_offset: null, truncated: undefined });
+    // a single row over the cap is still returned, so paging always advances
+    const huge = deps([{ type: "rows", startIdx: 0, rows: [{ a: "y".repeat(1_100_000) }] }, { type: "done", status: "completed" }]);
+    expect((await scrape(huge, { url: "https://a.test" })).rows).toHaveLength(1);
+  });
+});
+
+describe("export_run", () => {
+  it("export_run writes under <home>/exports only", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { url: "https://a.test" });
+    expect(exportRun(d, { run_id: r.run_id })).toMatchObject({ path: join(d.cfg.home, "exports", `${r.run_id}.csv`), rows: 1 });
+    expect(exportRun(d, { run_id: r.run_id, format: "json", path: "laptops.json" }).path).toBe(join(d.cfg.home, "exports", "laptops.json"));
+    expect(() => exportRun(d, { run_id: r.run_id, path: "/tmp/x.csv" })).toThrow(/file name/);
+    expect(() => exportRun(d, { run_id: r.run_id, path: "../x.csv" })).toThrow(/file name/);
   });
 });

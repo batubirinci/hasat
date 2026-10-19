@@ -11,7 +11,8 @@ export const errorText = (e: unknown) =>
   e instanceof z.ZodError ? e.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ") : e instanceof Error ? e.message : String(e);
 
 export const hmac = (key: string, msg: string) => createHmac("sha256", key).update(msg).digest("hex");
-const sameHex = (a: unknown, b: string) => typeof a === "string" && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+// both sides are 64 hex chars (token, HMAC-SHA256): anything else is rejected before timingSafeEqual, which throws on unequal lengths
+const sameHex = (a: unknown, b: string) => typeof a === "string" && /^[a-f0-9]{64}$/.test(a) && timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
 
 function json(res: ServerResponse, code: number, body: unknown) {
   res.writeHead(code, { "content-type": "application/json" });
@@ -40,10 +41,14 @@ export function startServer(d: Deps, onShutdown: () => void): Promise<{ close():
 
   const server = createServer((req, res) => {
     void (async () => {
-      if (req.method === "GET" && req.url === "/health") return json(res, 200, { ok: true, instances: d.hub.list() });
+      // DNS rebinding: a web page's request to evil.test that resolves to 127.0.0.1 still carries Host: evil.test
+      if (req.headers.host !== `127.0.0.1:${d.cfg.port}` && req.headers.host !== `localhost:${d.cfg.port}`) return json(res, 403, { error: "forbidden host" });
+      const auth = req.headers.authorization ?? "";
+      const authorized = auth.startsWith("Bearer ") && sameHex(auth.slice(7), d.cfg.token);
+      if (req.method === "GET" && req.url === "/health") return json(res, 200, authorized ? { ok: true, instances: d.hub.list() } : { ok: true });
       const m = /^\/api\/([a-z_]+)$/.exec(req.url ?? "");
       if (req.method !== "POST" || !m) return json(res, 404, { error: "not found" });
-      if (req.headers.authorization !== `Bearer ${d.cfg.token}`) return json(res, 401, { error: "unauthorized" });
+      if (!authorized) return json(res, 401, { error: "unauthorized" });
       if (m[1] === "shutdown") {
         json(res, 200, { ok: true });
         return void setImmediate(onShutdown);
@@ -64,7 +69,7 @@ export function startServer(d: Deps, onShutdown: () => void): Promise<{ close():
     wss.handleUpgrade(req, socket, head, (ws) => {
       const nonce = randomBytes(32).toString("hex");
       ws.send(JSON.stringify({ type: "challenge", nonce }));
-      const timer = setTimeout(() => ws.close(4401, "hello timeout"), 5000);
+      const timer = setTimeout(() => ws.close(4408, "hello timeout"), 5000);
       ws.once("message", (raw) => {
         clearTimeout(timer);
         let m: ToDaemon | null = null;
@@ -81,7 +86,7 @@ export function startServer(d: Deps, onShutdown: () => void): Promise<{ close():
 
   return new Promise((resolve, reject) => {
     server.once("error", (e: NodeJS.ErrnoException) =>
-      reject(e.code === "EADDRINUSE" ? new Error(`port ${d.cfg.port} is in use — is another scraper61 daemon running? (npx scraper61 stop)`) : e),
+      reject(e.code === "EADDRINUSE" ? new Error(`port ${d.cfg.port} is in use — is another scraper61 daemon running? (run \`node daemon/dist/cli.mjs stop\` in the scraper61 folder)`) : e),
     );
     server.listen(d.cfg.port, "127.0.0.1", () =>
       resolve({

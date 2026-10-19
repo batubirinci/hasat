@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createHub, type RunEvent } from "../src/hub";
 
 class FakeSock extends EventEmitter {
@@ -58,6 +58,22 @@ describe("hub", () => {
     owner.close();
     expect(got.at(-1)).toEqual({ type: "done", status: "failed", error: "browser extension disconnected" });
     expect(hub.busy("headless")).toBe(false);
+  });
+
+  it("survives garbage frames and a throwing run listener", () => {
+    const hub = createHub();
+    const s = new FakeSock();
+    const c = hub.attach(s, "headless", "m");
+    hub.run(c, "r1", job, () => {
+      throw new Error("db closed");
+    });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const raw of ["null", "5", '"x"', "{}", '{"type":"reply"}', '{"type":"rows","runId":"r1","rows":null}']) s.emit("message", Buffer.from(raw));
+    s.reply({ type: "rows", runId: "r1", startIdx: 0, rows: [] });
+    s.reply({ type: "ping" });
+    expect(s.sent.at(-1)).toEqual({ type: "pong" });
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
   });
 
   it("waitFor resolves when a browser attaches and times out otherwise", async () => {

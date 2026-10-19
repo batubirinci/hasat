@@ -20,15 +20,25 @@ export function createHeadless(cfg: Config, hub: Hub) {
 
   async function launch(): Promise<HubConn> {
     if (!existsSync(join(cfg.extensionDir, "manifest.json"))) throw new Error(`extension build not found at ${cfg.extensionDir} — run npm run build`);
-    ctx = await chromium.launchPersistentContext(join(cfg.home, "headless-profile"), {
+    const c = await chromium.launchPersistentContext(join(cfg.home, "headless-profile"), {
       channel: "chromium", // full Chromium in new headless mode: the headless shell cannot load extensions
       headless: true,
+      chromiumSandbox: true,
       args: [`--disable-extensions-except=${cfg.extensionDir}`, `--load-extension=${cfg.extensionDir}`],
     });
-    ctx.on("close", () => (ctx = null));
-    const page = await ctx.newPage();
-    await page.goto(`chrome-extension://${EXTENSION_ID}/pair.html#token=${cfg.token}&port=${cfg.port}&instance=headless`);
-    return hub.waitFor("headless", 30_000);
+    ctx = c;
+    c.on("close", () => {
+      if (ctx === c) ctx = null;
+    });
+    try {
+      const page = await c.newPage();
+      await page.goto(`chrome-extension://${EXTENSION_ID}/pair.html#token=${cfg.token}&port=${cfg.port}&instance=headless`);
+      return await hub.waitFor("headless", 30_000);
+    } catch (e) {
+      if (ctx === c) ctx = null; // pairing failed: don't leave a Chromium behind
+      await c.close().catch(() => {});
+      throw e;
+    }
   }
 
   async function close() {

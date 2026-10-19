@@ -17,13 +17,17 @@ export function createHub() {
   const send = (c: HubConn, m: ToExtension) => c.sock.send(JSON.stringify(m));
   const pick = (kind: Instance) => [...conns.values()].find((c) => c.kind === kind);
 
+  /** Never throws: a bad frame or a failing listener (store write) must not take the daemon down. */
   function onMessage(conn: HubConn, raw: unknown) {
-    let m: ToDaemon;
     try {
-      m = JSON.parse(String(raw));
-    } catch {
-      return;
+      handle(conn, JSON.parse(String(raw)));
+    } catch (e) {
+      console.error(`scraper61: dropped a message from the ${conn.kind} extension: ${e instanceof Error ? e.message : String(e)}`);
     }
+  }
+
+  function handle(conn: HubConn, m: ToDaemon) {
+    if (!m || typeof m !== "object") return;
     if (m.type === "ping") return send(conn, { type: "pong" });
     if (m.type === "reply") {
       const p = pending.get(m.reqId);

@@ -57,4 +57,39 @@ describe("extension handshake", () => {
       expect(await c.closed).toBe(4401);
     }
   });
+
+  it("closes 4401 on a non-hex mac and keeps running", async () => {
+    const c = connect();
+    await c.next();
+    c.ws.send(JSON.stringify({ type: "hello", mac: "é".repeat(64), instance: "chrome", version: "t" }));
+    expect(await c.closed).toBe(4401);
+    expect((await fetch(`http://127.0.0.1:${port}/health`)).ok).toBe(true);
+  });
+});
+
+describe("http", () => {
+  const url = (p: string) => `http://127.0.0.1:${port}${p}`;
+  const auth = { authorization: `Bearer ${TOKEN}` };
+
+  it("health lists instances only with the bearer token", async () => {
+    expect(await (await fetch(url("/health"))).json()).toEqual({ ok: true });
+    expect(await (await fetch(url("/health"), { headers: auth })).json()).toMatchObject({ ok: true, instances: expect.any(Array) });
+    expect((await fetch(`http://localhost:${port}/health`)).status).toBe(200);
+  });
+
+  it("rejects a foreign Host header (DNS rebinding)", async () => {
+    // fetch forbids overriding Host: use node:http
+    const { request } = await import("node:http");
+    const status = await new Promise<number>((r) =>
+      request({ host: "127.0.0.1", port, path: "/health", headers: { host: `evil.test:${port}` } }, (res) => r(res.statusCode!)).end(),
+    );
+    expect(status).toBe(403);
+  });
+
+  it("bearer check: wrong, non-hex or missing token is 401", async () => {
+    for (const authorization of [`Bearer ${"cd".repeat(32)}`, `Bearer ${"é".repeat(64)}`, "Bearer ", TOKEN, ""]) {
+      expect((await fetch(url("/api/nope"), { method: "POST", headers: { authorization } })).status).toBe(401);
+    }
+    expect((await fetch(url("/api/nope"), { method: "POST", headers: auth })).status).toBe(404);
+  });
 });

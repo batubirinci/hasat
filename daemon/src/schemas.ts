@@ -29,13 +29,13 @@ export const scrapeShape = {
   concurrency: z.number().int().min(1).max(10).optional().describe("details mode: parallel tabs (default 3)"),
   browser,
   clean: z.boolean().optional().describe("drop empty and duplicate columns (default true)"),
-  wait_seconds: z.number().int().min(0).max(600).optional().describe("how long to wait before returning (default 120); the run continues"),
+  wait_seconds: z.number().int().min(0).max(240).optional().describe("how long to wait before returning (default 25, max 240); the run continues — poll get_run with the run_id"),
 };
 export const getRunShape = { run_id: z.string().uuid(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(500).default(100) };
 export const exportShape = {
   run_id: z.string().uuid(),
   format: z.enum(["csv", "json", "jsonl", "xlsx"]).default("csv"),
-  path: z.string().optional().describe("absolute file path (default ~/.scraper61/exports/<run_id>.<format>)"),
+  path: z.string().optional().describe("file NAME only, e.g. laptops.csv — no folders; must end with .<format>; written to ~/.scraper61/exports/, never overwrites (default <run_id>.<format>)"),
 };
 
 export const detectArgs = z.object(detectShape);

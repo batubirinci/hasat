@@ -7,7 +7,7 @@ import { startServer } from "./server";
 import { openStore } from "./store";
 
 const NO_CHROME =
-  'No Chrome with the scraper61 extension is connected. Open Chrome → scraper61 side panel → DAEMON and paste the token from `npx scraper61 token`, or use browser: "headless".';
+  'No Chrome with the scraper61 extension is connected. Open Chrome → scraper61 side panel → DAEMON and paste the token from `node daemon/dist/cli.mjs token` (run in the scraper61 folder), or use browser: "headless".';
 
 export async function startDaemon(cfg: Config): Promise<{ close(): Promise<void> }> {
   const store = openStore(join(cfg.home, "scraper61.db"));
@@ -40,5 +40,6 @@ export async function startDaemon(cfg: Config): Promise<{ close(): Promise<void>
     store.close();
     throw e;
   }
+  store.recoverOrphans(); // only now: a second daemon that fails to bind must not touch the live one's runs
   return { close };
 }

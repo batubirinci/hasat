@@ -47,14 +47,19 @@ export async function runMcp(cfg: Config) {
   );
   server.tool(
     "scrape",
-    'Extract data. mode "list": the list on url — pass item (and candidate) from detect_lists; without them the best list is used, optionally across pages — pagination.method "auto" finds a next/load-more control and falls back to infinite scroll. Fields are auto-detected unless you pass fields [{name, css, attr?}] (CSS relative to each item). mode "details": visit urls (e.g. a *_url column of a previous run from get_run) and extract schema.org/JSON-LD (actions ["json_ld"], default), "page_metadata", "phone", and/or fields with page-level CSS. Waits up to wait_seconds (default 120) and returns status, row_count and the first 20 rows; longer runs continue — page them with get_run.',
+    'Extract data. mode "list": the list on url — pass item (and candidate) from detect_lists; without them the best list is used, optionally across pages — pagination.method "auto" finds a next/load-more control and falls back to infinite scroll. Fields are auto-detected unless you pass fields [{name, css, attr?}] (CSS relative to each item). mode "details": visit urls (e.g. a *_url column of a previous run from get_run) and extract schema.org/JSON-LD (actions ["json_ld"], default), "page_metadata", "phone", and/or fields with page-level CSS. Returns the run_id quickly: waits up to wait_seconds (default 25, max 240) and returns status, row_count and the first 20 rows; longer runs continue — poll get_run with the run_id.',
     scrapeShape,
     (a) => call("scrape", a),
   );
-  server.tool("get_run", "Status, progress and a page of rows of a run (offset/limit, limit ≤ 500). next_offset is null on the last page.", getRunShape, (a) => call("get_run", a));
+  server.tool(
+    "get_run",
+    "Status, progress and a page of rows of a run (offset/limit, limit ≤ 500; a page stops at ~1 MB and says truncated: true). next_offset is null on the last page.",
+    getRunShape,
+    (a) => call("get_run", a),
+  );
   server.tool(
     "export_run",
-    "Write all rows of a run to a file: csv (UTF-8 BOM, formula-safe), json, jsonl or xlsx. Default path ~/.scraper61/exports/<run_id>.<format>; a custom path must be absolute.",
+    "Write all rows of a run to a file: csv (UTF-8 BOM, formula-safe), json, jsonl or xlsx. Files go to ~/.scraper61/exports/: path is an optional file name (no folders, must end with .<format>, default <run_id>.<format>); an existing file is never overwritten.",
     exportShape,
     (a) => call("export_run", a),
   );

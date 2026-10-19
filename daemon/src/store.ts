@@ -10,16 +10,10 @@ export type RunRecord = { id: string; status: RunStatus; browser: string; starte
 export function openStore(file: string) {
   const db = new DatabaseSync(file);
   db.exec(`PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, status TEXT NOT NULL, browser TEXT NOT NULL, started_at INTEGER NOT NULL,
       finished_at INTEGER, row_count INTEGER NOT NULL DEFAULT 0, error TEXT, spec TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS rows (run_id TEXT NOT NULL, idx INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run_id, idx));`);
-  // a freshly started daemon owns no live run: anything still "running" was orphaned
-  db.prepare(
-    `UPDATE runs SET row_count = (SELECT count(*) FROM rows WHERE run_id = runs.id),
-       status = CASE WHEN (SELECT count(*) FROM rows WHERE run_id = runs.id) > 0 THEN 'partial' ELSE 'failed' END,
-       finished_at = ?, error = coalesce(error, 'daemon restarted during the run') WHERE status = 'running'`,
-  ).run(Date.now());
-
   const insert = db.prepare("INSERT OR REPLACE INTO rows (run_id, idx, data) VALUES (?, ?, ?)");
   const tx = (fn: () => void) => {
     db.exec("BEGIN");
@@ -36,6 +30,14 @@ export function openStore(file: string) {
     (db.prepare("SELECT data FROM rows WHERE run_id = ? ORDER BY idx LIMIT ? OFFSET ?").all(runId, limit, offset) as { data: string }[]).map((r) => JSON.parse(r.data));
 
   return {
+    /** Call only once this daemon owns the port: then nothing else can be running, and anything still "running" was orphaned. */
+    recoverOrphans() {
+      db.prepare(
+        `UPDATE runs SET row_count = (SELECT count(*) FROM rows WHERE run_id = runs.id),
+           status = CASE WHEN (SELECT count(*) FROM rows WHERE run_id = runs.id) > 0 THEN 'partial' ELSE 'failed' END,
+           finished_at = ?, error = coalesce(error, 'daemon restarted during the run') WHERE status = 'running'`,
+      ).run(Date.now());
+    },
     createRun(id: string, browser: string, spec: string) {
       db.prepare("INSERT INTO runs (id, status, browser, started_at, spec) VALUES (?, 'running', ?, ?, ?)").run(id, browser, Date.now(), spec);
     },

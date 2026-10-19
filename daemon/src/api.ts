@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { clean, DEFAULT_OPTIONS, type DetailsAction, type RemoteJob, type RemoteStatus } from "@scraper61/shared";
+import { clean, DEFAULT_OPTIONS, type DetailsAction, type RemoteJob, type RemoteStatus, type Row } from "@scraper61/shared";
 import type { Config } from "./config";
 import { writeExport } from "./exportfile";
 import type { Hub, HubConn } from "./hub";
@@ -10,6 +10,8 @@ import type { Store } from "./store";
 export type Deps = { cfg: Config; store: Store; hub: Hub; instance(browser: "auto" | "chrome" | "headless"): Promise<HubConn> };
 
 const progress = new Map<string, { done: number; total?: number; message?: string }>();
+const MAX_RESPONSE_BYTES = 1_000_000; // rows per response; the rest via next_offset
+const EMPTY_HINT = "No rows — call detect_lists to see the lists on this page and pass item";
 
 export function toRemoteJob(a: ScrapeArgs): RemoteJob {
   const options = { ...DEFAULT_OPTIONS, ...(a.concurrency ? { concurrency: a.concurrency } : {}), ...(a.max_items ? { maxItems: a.max_items } : {}) };
@@ -36,7 +38,18 @@ function view(d: Deps, runId: string, offset: number, limit: number) {
   const r = d.store.getRun(runId);
   if (!r) throw new Error(`unknown run_id ${runId}`);
   const rowCount = r.status === "running" ? d.store.countRows(runId) : r.row_count;
-  const rows = d.store.rows(runId, offset, limit);
+  const rows: Row[] = [];
+  let bytes = 0;
+  let truncated: true | undefined;
+  for (const row of d.store.rows(runId, offset, limit)) {
+    bytes += Buffer.byteLength(JSON.stringify(row));
+    if (rows.length && bytes > MAX_RESPONSE_BYTES) {
+      truncated = true;
+      break;
+    }
+    rows.push(row);
+  }
+  const listMode = (JSON.parse(r.spec) as { mode?: string }).mode !== "details";
   return {
     run_id: runId,
     status: r.status,
@@ -47,6 +60,8 @@ function view(d: Deps, runId: string, offset: number, limit: number) {
     columns: [...new Set(rows.flatMap((x) => Object.keys(x)))],
     rows,
     next_offset: offset + rows.length < rowCount ? offset + rows.length : null,
+    truncated,
+    hint: listMode && rowCount === 0 && r.status !== "running" && r.status !== "cancelled" ? EMPTY_HINT : undefined,
   };
 }
 
@@ -73,7 +88,7 @@ export async function scrape(d: Deps, raw: unknown) {
       }
     }),
   );
-  await Promise.race([finished, new Promise((r) => setTimeout(r, (a.wait_seconds ?? 120) * 1000).unref())]);
+  await Promise.race([finished, new Promise((r) => setTimeout(r, (a.wait_seconds ?? 25) * 1000).unref())]);
   return view(d, runId, 0, 20);
 }
 
@@ -86,8 +101,13 @@ export function exportRun(d: Deps, raw: unknown) {
   const a = exportArgs.parse(raw);
   if (!d.store.getRun(a.run_id)) throw new Error(`unknown run_id ${a.run_id}`);
   const rows = d.store.rows(a.run_id);
-  const path = writeExport(rows, a.format, a.path ?? join(d.cfg.home, "exports", `${a.run_id}.${a.format}`));
+  const path = writeExport(rows, a.format, join(d.cfg.home, "exports"), a.path ?? `${a.run_id}.${a.format}`);
   return { run_id: a.run_id, format: a.format, path, rows: rows.length };
 }
 
-export const TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = { detect_lists: detectLists, scrape, get_run: getRun, export_run: exportRun };
+export const TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
+  detect_lists: detectLists,
+  scrape,
+  get_run: getRun,
+  export_run: exportRun,
+};
