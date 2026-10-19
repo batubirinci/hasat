@@ -10,6 +10,7 @@
   "scripts": {
     "test": "vitest run --passWithNoTests",
     "test:e2e": "npm run build && vitest run -c vitest.e2e.config.ts",
+    "test:parity": "npm run build && vitest run -c vitest.parity.config.ts",
     "typecheck": "tsc -p extension/tsconfig.json && tsc -p daemon/tsconfig.json",
     "build": "npm run build -w @scraper61/extension && npm run build -w @scraper61/daemon"
   },
