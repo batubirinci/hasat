@@ -1,10 +1,10 @@
 import { z } from "zod";
 
 const browser = z.enum(["auto", "chrome", "headless"]).optional().describe('"chrome" = the user\'s Chrome (logged-in sessions), "headless" = background Chromium, "auto" (default) prefers chrome');
-const field = z.object({ name: z.string().min(1), css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
+export const field = z.object({ name: z.string().min(1), css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
 
 // the extension opens these in the user's browser: never file:, chrome:, javascript:, extension pages…
-const httpUrl = z
+export const httpUrl = z
   .string()
   .url()
   .refine((u) => /^https?:$/.test(new URL(u).protocol), "must be an http(s) URL");

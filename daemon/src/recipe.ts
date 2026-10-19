@@ -1,0 +1,120 @@
+import { Cron } from "croner";
+import { z } from "zod";
+import { DEFAULT_OPTIONS, type DetailsAction, type Recipe, type RemoteJob } from "@scraper61/shared";
+import { field as cssField, httpUrl } from "./schemas";
+
+const ms = z.number().int().min(0).max(60_000);
+const selectorSet = z.object({
+  candidates: z.array(z.object({ type: z.enum(["css", "xpath"]), value: z.string().min(1).max(2000) })).min(1).max(20),
+  byteSize: z.number().int().positive().optional(),
+  text: z.string().max(500).optional(),
+});
+/** A field picked in the side panel: a full SelectorSet (null = the item itself). */
+const pickedField = z.object({
+  name: z.string().min(1).max(100),
+  selector: selectorSet.nullable(),
+  attr: z.string().min(1).max(100).default("text"),
+  type: z.enum(["text", "number", "price", "link", "image", "date", "email", "phone"]).default("text"),
+});
+const cron = z.string().refine((c) => {
+  try {
+    new Cron(c, { paused: true }).stop();
+    return true;
+  } catch {
+    return false;
+  }
+}, "invalid cron expression (5 fields, or 6 with seconds first)");
+
+/** The recipe's fields (MCP save_recipe publishes this shape); recipeSchema adds the cross-field rules. */
+export const recipeObject = z.object({
+  kind: z.literal("scraper61/recipe").default("scraper61/recipe"),
+  schemaVersion: z.literal(1).default(1),
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, _ and - only").optional().describe("omit to create; pass an existing id to replace that recipe"),
+  name: z.string().min(1).max(200),
+  mode: z.enum(["list", "details"]),
+  start: z.object({ urls: z.array(httpUrl).min(1).max(5000).optional() }).default({}).describe("list: [the page]; details: the pages (or pass urls to run_recipe)"),
+  list: z
+    .object({ container: selectorSet, item: z.string().min(1).optional(), fields: z.union([z.literal("auto"), z.array(pickedField).min(1)]), deep: z.boolean().optional() })
+    .optional()
+    .describe("a list picked in the side panel or imported; agents use item instead"),
+  item: z.string().min(1).optional().describe("list mode: the item signature from detect_lists"),
+  candidate: z.number().int().min(0).optional().describe("list mode: the candidate index from detect_lists (default 0)"),
+  fields: z.array(cssField).optional().describe("CSS fields: relative to each list item (list) or to the page (details)"),
+  pagination: z
+    .object({
+      method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]),
+      next: selectorSet.optional(),
+      nextCss: z.string().min(1).optional(),
+      maxPages: z.number().int().positive().optional(),
+      delays: z.object({ navigationMs: ms, pageLoadMs: ms, contentLoadMs: ms }).partial().optional(),
+    })
+    .optional(),
+  details: z
+    .object({
+      steps: z
+        .array(z.union([z.object({ kind: z.literal("elements"), fields: z.array(pickedField).min(1) }), z.object({ kind: z.literal("action"), action: z.enum(["json_ld", "page_metadata", "phone"]) })]))
+        .min(1),
+    })
+    .optional(),
+  options: z
+    .object({
+      concurrency: z.number().int().min(1).max(10),
+      delayMs: ms,
+      jitterPct: z.number().int().min(0).max(100),
+      timeoutMs: z.number().int().min(1000).max(120_000),
+      maxItems: z.number().int().positive(),
+    })
+    .partial()
+    .default({})
+    .transform((o) => ({ ...DEFAULT_OPTIONS, ...o })),
+  cleaning: z
+    .union([
+      z.literal(false),
+      z
+        .object({
+          removeEmptyRows: z.boolean(),
+          removeEmptyColumns: z.boolean(),
+          removeDuplicateColumns: z.boolean(),
+          removeSparseColumns: z.boolean(),
+          removeRepeatingColumns: z.boolean(),
+          sortColumnsByDensity: z.boolean(),
+          sparseThreshold: z.number().min(0).max(1),
+          repeatingThreshold: z.number().min(0).max(1),
+        })
+        .partial()
+        .strict(),
+    ])
+    .optional()
+    .describe("false keeps rows as scraped; default drops empty rows/columns and duplicate columns"),
+  key: z.string().min(1).optional().describe("the column that identifies an item, for diff_runs (e.g. title_url)"),
+  requiresSession: z.boolean().optional().describe("needs the user's logged-in Chrome"),
+  browser: z.enum(["auto", "chrome", "headless"]).optional(),
+  // a name refers to ~/.scraper61/config.json (secrets live only there); an inline sink is a secret-free file (strict: no url/secret/path keys)
+  sinks: z
+    .array(z.union([z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), z.object({ type: z.enum(["csv", "json", "jsonl", "xlsx", "sqlite"]) }).strict()]))
+    .max(10)
+    .optional()
+    .describe('sink names from ~/.scraper61/config.json, or {type: "csv"|"json"|"jsonl"|"xlsx"|"sqlite"} written to ~/.scraper61/exports'),
+  schedule: z.object({ cron, enabled: z.boolean() }).optional().describe('e.g. {cron: "0 8 * * *", enabled: true}'),
+});
+
+export const recipeSchema = recipeObject.superRefine((r, ctx) => {
+  const bad = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+  if (r.mode === "list" && r.start.urls?.length !== 1) bad("list recipes need exactly one start url (start.urls)");
+  const p = r.pagination;
+  if (p && (p.method === "navigate" || p.method === "click_button") && !p.next && !p.nextCss) bad(`pagination ${p.method} needs next (picked) or nextCss`);
+  if (r.list && (r.item !== undefined || r.candidate !== undefined)) bad("give either list (picked) or item/candidate (detect_lists), not both");
+});
+
+/** The job for one run of r; urls (run_recipe) replace start.urls. */
+export function recipeToJob(r: Recipe, urls?: string[]): RemoteJob {
+  const u = urls ?? r.start.urls ?? [];
+  if (!u.length) throw new Error(`recipe "${r.name}" has no start urls — pass urls to run_recipe`);
+  if (r.mode === "details") {
+    const actions: DetailsAction[] = r.details || r.fields?.length ? [] : ["json_ld"];
+    return { mode: "details", urls: u, fields: r.fields, actions, steps: r.details?.steps, options: r.options };
+  }
+  if (u.length !== 1) throw new Error(`${r.mode} recipes run on one url (got ${u.length})`);
+  const pagination = r.pagination ?? { method: "none" as const };
+  return { mode: "list", url: u[0], candidate: r.candidate ?? 0, item: r.item, list: r.list, fields: r.fields, pagination, options: r.options };
+}

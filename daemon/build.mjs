@@ -9,6 +9,6 @@ await esbuild.build({
   target: "node22",
   outdir: "dist",
   outExtension: { ".js": ".mjs" },
-  external: ["@modelcontextprotocol/sdk", "playwright", "playwright-core", "ws", "xlsx", "zod"],
+  external: ["@modelcontextprotocol/sdk", "croner", "playwright", "playwright-core", "ws", "xlsx", "zod"],
   logLevel: "info",
 });

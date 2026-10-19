@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_OPTIONS, type Recipe } from "@scraper61/shared";
+import { recipeSchema, recipeToJob } from "../src/recipe";
+
+const base = { name: "Laptops", mode: "list", start: { urls: ["https://a.test/list"] } };
+const parse = (x: object) => recipeSchema.parse({ ...base, ...x }) as Recipe;
+const issues = (x: object) => {
+  const r = recipeSchema.safeParse({ ...base, ...x });
+  return r.success ? "" : r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+};
+
+describe("recipeSchema", () => {
+  it("fills kind, version and run options", () => {
+    expect(parse({})).toMatchObject({ kind: "scraper61/recipe", schemaVersion: 1, options: DEFAULT_OPTIONS });
+    expect(parse({ options: { concurrency: 5 } }).options).toEqual({ ...DEFAULT_OPTIONS, concurrency: 5 });
+  });
+
+  it("accepts 5-field and seconds cron, rejects garbage", () => {
+    expect(parse({ schedule: { cron: "0 8 * * *", enabled: true } }).schedule!.cron).toBe("0 8 * * *");
+    expect(parse({ schedule: { cron: "*/2 * * * * *", enabled: true } }).schedule!.cron).toBe("*/2 * * * * *");
+    expect(issues({ schedule: { cron: "every day", enabled: true } })).toMatch(/schedule\.cron: invalid cron/);
+  });
+
+  it("keeps secrets out: sinks are config names or secret-free file sinks", () => {
+    expect(parse({ sinks: ["warehouse", { type: "csv" }] }).sinks).toEqual(["warehouse", { type: "csv" }]);
+    expect(issues({ sinks: [{ type: "webhook", url: "https://h.test", secret: "s" }] })).toMatch(/^sinks/);
+    expect(issues({ sinks: [{ type: "csv", path: "/etc/x" }] })).toMatch(/^sinks/);
+  });
+
+  it("only http(s) start urls; a list recipe has exactly one", () => {
+    expect(issues({ start: { urls: ["file:///etc/passwd"] } })).toMatch(/http/);
+    expect(issues({ start: { urls: ["https://a.test/1", "https://a.test/2"] } })).toMatch(/exactly one/);
+    expect(issues({ start: {} })).toMatch(/exactly one/);
+  });
+
+  it("navigate/click_button need a next button; list and item exclude each other", () => {
+    expect(issues({ pagination: { method: "navigate" } })).toMatch(/needs next/);
+    expect(parse({ pagination: { method: "navigate", nextCss: "a.next" } }).pagination).toMatchObject({ nextCss: "a.next" });
+    expect(issues({ item: "div.card", list: { container: { candidates: [{ type: "css", value: "#g" }] }, fields: "auto" } })).toMatch(/either list/);
+  });
+});
+
+describe("recipeToJob", () => {
+  const picked = { container: { candidates: [{ type: "css" as const, value: "#grid" }], byteSize: 900 }, item: "div.card", fields: "auto" as const };
+  const next = { candidates: [{ type: "xpath" as const, value: '//a[.="›"]' }], text: "›" };
+
+  it("a picked list runs as is with its picked next button", () => {
+    expect(recipeToJob(parse({ list: picked, pagination: { method: "navigate", next } }))).toMatchObject({
+      mode: "list",
+      url: "https://a.test/list",
+      list: picked,
+      pagination: { method: "navigate", next },
+    });
+  });
+
+  it("an agent list re-detects by item; no pagination by default", () => {
+    expect(recipeToJob(parse({ item: "div.card", fields: [{ name: "t", css: "h3" }] }))).toEqual({
+      mode: "list",
+      url: "https://a.test/list",
+      candidate: 0,
+      item: "div.card",
+      list: undefined,
+      fields: [{ name: "t", css: "h3" }],
+      pagination: { method: "none" },
+      options: DEFAULT_OPTIONS,
+    });
+  });
+
+  it("details: json_ld by default, picked steps when given, urls at run time", () => {
+    const d = parse({ mode: "details", start: {} });
+    expect(() => recipeToJob(d)).toThrow(/no start urls/);
+    expect(recipeToJob(d, ["https://a.test/1"])).toMatchObject({ mode: "details", urls: ["https://a.test/1"], actions: ["json_ld"] });
+    const steps = [{ kind: "action", action: "phone" }];
+    expect(recipeToJob(parse({ mode: "details", start: { urls: ["https://a.test/1"] }, details: { steps } }))).toMatchObject({ actions: [], steps });
+  });
+});
