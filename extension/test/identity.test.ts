@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -19,6 +19,13 @@ describe("extension identity", () => {
       const messages = JSON.parse(readFileSync(join(STATIC, "_locales", lang, "messages.json"), "utf8"));
       expect(messages.extDescription.message, lang).toMatch(/\S{3}/);
     }
+  });
+  it("has the h monogram as toolbar and extension icon (16/32/48/128 PNGs) and ships the Fraunces licence", () => {
+    for (const set of [manifest.icons, manifest.action.default_icon]) {
+      expect(Object.keys(set)).toEqual(["16", "32", "48", "128"]);
+      for (const file of Object.values(set) as string[]) expect(existsSync(join(STATIC, file)), file).toBe(true);
+    }
+    expect(readFileSync(join(STATIC, "fonts/OFL.txt"), "utf8")).toContain("SIL OPEN FONT LICENSE");
   });
   it("manifest key produces EXTENSION_ID", () => {
     const hex = createHash("sha256").update(Buffer.from(manifest.key, "base64")).digest("hex").slice(0, 32);
