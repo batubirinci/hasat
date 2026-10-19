@@ -106,3 +106,13 @@ describe("images_dir inline sink", () => {
     expect(issues({ mode: "api", api: { urlPattern: "/x", itemsPath: "items" }, sinks: [{ type: "images_dir" }] })).toMatch(/images_dir sinks need an images recipe/);
   });
 });
+
+describe("shopify and maps recipes", () => {
+  it("exactly one start url; no list options", () => {
+    expect(issues({ mode: "shopify", start: { urls: ["https://a.test/1", "https://a.test/2"] } })).toMatch(/exactly one/);
+    expect(issues({ mode: "maps", item: "div.x" })).toMatch(/maps recipes take no list/);
+    expect(recipeToJob(parse({ mode: "shopify" }))).toEqual({ mode: "shopify", url: "https://a.test/list", shopify: DEFAULT_SHOPIFY, options: DEFAULT_OPTIONS });
+    expect(recipeToJob(parse({ mode: "maps" }))).toEqual({ mode: "maps", url: "https://a.test/list", options: DEFAULT_OPTIONS });
+    expect(parse({ mode: "details", start: {}, details: { steps: [{ kind: "action", action: "google_maps" }] } }).details).toEqual({ steps: [{ kind: "action", action: "google_maps" }] });
+  });
+});

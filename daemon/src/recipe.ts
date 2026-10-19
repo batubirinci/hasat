@@ -1,7 +1,7 @@
 import { Cron } from "croner";
 import { z } from "zod";
-import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@scraper61/shared";
-import { contactsOptions, field as cssField, httpUrl, textOptions } from "./schemas";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@scraper61/shared";
+import { contactsOptions, field as cssField, httpUrl, shopifyOptions, textOptions } from "./schemas";
 
 const ms = z.number().int().min(0).max(60_000);
 const selectorSet = z.object({
@@ -31,11 +31,11 @@ export const recipeObject = z.object({
   schemaVersion: z.literal(1).default(1),
   id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, _ and - only").optional().describe("omit to create; pass an existing id to replace that recipe"),
   name: z.string().min(1).max(200),
-  mode: z.enum(["list", "details", "api", "contacts", "images", "text"]),
+  mode: z.enum(["list", "details", "api", "contacts", "images", "text", "shopify", "maps"]),
   start: z
     .object({ urls: z.array(httpUrl).min(1).max(5000).optional() })
     .default({})
-    .describe("list, api: [the page]; details, contacts, images, text: the pages (or pass urls to run_recipe)"),
+    .describe("list, api, shopify, maps: [the page / store / search]; details, contacts, images, text: the pages (or pass urls to run_recipe)"),
   list: z
     .object({ container: selectorSet, item: z.string().min(1).optional(), fields: z.union([z.literal("auto"), z.array(pickedField).min(1)]), deep: z.boolean().optional() })
     .optional()
@@ -55,7 +55,7 @@ export const recipeObject = z.object({
   details: z
     .object({
       steps: z
-        .array(z.union([z.object({ kind: z.literal("elements"), fields: z.array(pickedField).min(1) }), z.object({ kind: z.literal("action"), action: z.enum(["json_ld", "page_metadata", "phone"]) })]))
+        .array(z.union([z.object({ kind: z.literal("elements"), fields: z.array(pickedField).min(1) }), z.object({ kind: z.literal("action"), action: z.enum(["json_ld", "page_metadata", "phone", "google_maps"]) })]))
         .min(1),
     })
     .optional(),
@@ -64,6 +64,7 @@ export const recipeObject = z.object({
     .optional()
     .describe("api mode: an endpoint from capture_api (urlPattern = its url_pattern, itemsPath = its items_path)"),
   contacts: contactsOptions.optional().describe("contacts mode options"),
+  shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
   options: z
     .object({
@@ -115,7 +116,8 @@ export const recipeObject = z.object({
 
 export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   const bad = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message });
-  if ((r.mode === "list" || r.mode === "api") && r.start.urls?.length !== 1) bad(`${r.mode} recipes need exactly one start url (start.urls)`);
+  const single = r.mode === "list" || r.mode === "api" || r.mode === "shopify" || r.mode === "maps";
+  if (single && r.start.urls?.length !== 1) bad(`${r.mode} recipes need exactly one start url (start.urls)`);
   if (r.mode === "api" && !r.api) bad("api recipes need api {urlPattern, itemsPath} (from capture_api)");
   const p = r.pagination;
   if (p && (p.method === "navigate" || p.method === "click_button") && !p.next && !p.nextCss) bad(`pagination ${p.method} needs next (picked) or nextCss`);
@@ -137,6 +139,8 @@ export function recipeToJob(r: Recipe, urls?: string[]): RemoteJob {
   if (r.mode === "contacts") return { mode: "contacts", urls: u, contacts: r.contacts ?? DEFAULT_CONTACTS, options: r.options };
   if (r.mode === "images") return { mode: "images", urls: u, options: r.options };
   if (u.length !== 1) throw new Error(`${r.mode} recipes run on one url (got ${u.length})`);
+  if (r.mode === "shopify") return { mode: "shopify", url: u[0], shopify: r.shopify ?? DEFAULT_SHOPIFY, options: r.options };
+  if (r.mode === "maps") return { mode: "maps", url: u[0], options: r.options };
   const pagination = r.pagination ?? { method: "none" as const };
   if (r.mode === "api") {
     if (!r.api) throw new Error(`recipe "${r.name}" has no api endpoint`);

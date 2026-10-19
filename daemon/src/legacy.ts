@@ -5,7 +5,7 @@ import { domain } from "./schemas";
 type Json = Record<string, any>;
 
 const LOAD_MORE: Record<string, "scroll" | "navigate" | "click_button"> = { scroll: "scroll", infinite_scroll: "scroll", navigate: "navigate", click_button: "click_button" };
-const ACTIONS = ["json_ld", "page_metadata", "phone"];
+const ACTIONS = ["json_ld", "page_metadata", "phone", "google_maps"];
 const PAGES = ["EXTRACT_PAGES", "EXTRACT_PAGES_EMAIL", "EXTRACT_PAGES_TEXT", "EXTRACT_PAGES_GOOGLE_MAPS"];
 
 /** A legacy selector: {type: "selector" | "xpath", value} or a bare string (an XPath when it starts with / or (). */
@@ -74,9 +74,9 @@ export function importLegacy(j: Json): { raw: Json; warnings: string[] } {
           delays: Object.keys(delays).length ? delays : undefined,
         });
       }
-    } else if (type === "EXTRACT_PAGES") {
+    } else if (type === "EXTRACT_PAGES" || type === "EXTRACT_PAGES_GOOGLE_MAPS") {
       raw.mode = "details";
-      const steps: Json[] = [];
+      const steps: Json[] = type === "EXTRACT_PAGES_GOOGLE_MAPS" ? [{ kind: "action", action: "google_maps" }] : [];
       for (const s of Array.isArray(a.steps) ? a.steps : [])
         if (s?.kind === "action" && ACTIONS.includes(s.actionId)) steps.push({ kind: "action", action: s.actionId });
         else unsupported.push(s?.kind === "action" ? `EXTRACT_PAGES action "${s.actionId}"` : "EXTRACT_PAGES element steps (re-pick the fields in the side panel)");

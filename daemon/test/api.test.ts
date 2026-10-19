@@ -447,3 +447,16 @@ describe("export_run images_dir", () => {
     await expect(exportRun(d, { run_id: r.run_id, sink: "pics" })).rejects.toThrow(/images_dir needs an images run/);
   });
 });
+
+describe("shopify and maps", () => {
+  it("take one url; shopify options get their defaults", () => {
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "shopify", url: "https://s.test", shopify: { detailPass: true } }))).toEqual({ mode: "shopify", url: "https://s.test", shopify: { detailPass: true, inStockOnly: false }, options: DEFAULT_OPTIONS });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "maps", url: "https://www.google.com/maps/search/cafe", max_items: 20 }))).toEqual({ mode: "maps", url: "https://www.google.com/maps/search/cafe", options: { ...DEFAULT_OPTIONS, maxItems: 20 } });
+    expect(() => toRemoteJob(scrapeArgs.parse({ mode: "maps" }))).toThrow(/maps mode needs url/);
+    expect(() => scrapeArgs.parse({ mode: "shopify", url: "https://s.test", shopify: { collections: ["../x"] } })).toThrow(/collection handle/);
+  });
+
+  it("an empty maps run hints at the search URL", async () => {
+    expect((await scrape(deps([{ type: "done", status: "completed" }]), { mode: "maps", url: "https://www.google.com/maps" })).hint).toMatch(/maps\/search/);
+  });
+});

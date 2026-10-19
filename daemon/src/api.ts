@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { clean, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie } from "@scraper61/shared";
+import { clean, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie } from "@scraper61/shared";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
 import { writeExport } from "./exportfile";
@@ -29,6 +29,7 @@ const MAX_RESPONSE_BYTES = 1_000_000; // rows per response; the rest via next_of
 const HINTS: Record<string, string> = {
   list: "No rows — call detect_lists to see the lists on this page and pass item",
   api: "No rows — call capture_api to see the JSON endpoints this page calls and pass their url_pattern and items_path",
+  maps: "No places — pass a Google Maps search URL (https://www.google.com/maps/search/…)",
 };
 /** Modes with fixed columns (Shopify's import template, image and contact columns): cleaning would drop or reorder them. */
 const FIXED_COLUMNS = new Set(["contacts", "images", "text", "shopify", "maps"]);
@@ -63,6 +64,8 @@ export function toRemoteJob(a: ScrapeArgs): RemoteJob {
     return { mode: "details", urls, fields: a.fields, actions, options };
   }
   if (!a.url) throw new Error(`${a.mode} mode needs url`);
+  if (a.mode === "shopify") return { mode: "shopify", url: a.url, shopify: a.shopify ?? DEFAULT_SHOPIFY, options };
+  if (a.mode === "maps") return { mode: "maps", url: a.url, options };
   const p = a.pagination ?? { method: "none" as const };
   if ((p.method === "navigate" || p.method === "click_button") && !p.next_css)
     throw new Error(`pagination.next_css is required for method "${p.method}" — or use method "auto" to detect the next/load-more control`);

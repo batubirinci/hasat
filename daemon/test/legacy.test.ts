@@ -121,3 +121,11 @@ describe("importLegacy (email and text extractors)", () => {
     expect(() => importLegacy(legacy([email, { type: "EXTRACT_PAGES_TEXT" }]))).toThrow(/more than one page extractor/);
   });
 });
+
+describe("importLegacy (Google Maps extractor)", () => {
+  it("→ details with the google_maps action; urls at run time", () => {
+    const { raw, warnings } = importLegacy(legacy([{ type: "EXTRACT_PAGES_GOOGLE_MAPS", config: { maxConcurrentTabs: 2 } }]));
+    expect(recipeSchema.parse(raw)).toMatchObject({ mode: "details", details: { steps: [{ kind: "action", action: "google_maps" }] }, options: { concurrency: 2 } });
+    expect(warnings).toEqual([expect.stringMatching(/run_recipe/)]);
+  });
+});

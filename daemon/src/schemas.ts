@@ -54,14 +54,21 @@ export const contactsOptions = z
     domainFilters: z.array(domain).max(50).optional().describe("keep only emails at these domains (and their subdomains)"),
   })
   .strict();
+export const shopifyOptions = z
+  .object({
+    detailPass: z.boolean().default(false).describe("also fetch /products/{handle}.js per product (barcodes, inventory): one more request per product"),
+    inStockOnly: z.boolean().default(false),
+    collections: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,254}$/, "a collection handle")).max(50).optional().describe("only these collection handles (default: the whole store)"),
+  })
+  .strict();
 export const textOptions = z
   .object({ cleanText: z.boolean().default(true), removeAds: z.boolean().default(true), removeNavigation: z.boolean().default(true), includeMetadata: z.boolean().default(true) })
   .strict();
 
 export const detectShape = { url: httpUrl, browser };
 export const scrapeShape = {
-  mode: z.enum(["list", "details", "api", "contacts", "images", "text"]).default("list"),
-  url: httpUrl.optional().describe("list/api: the page"),
+  mode: z.enum(["list", "details", "api", "contacts", "images", "text", "shopify", "maps"]).default("list"),
+  url: httpUrl.optional().describe("list/api: the page; shopify: the store; maps: a Google Maps search URL"),
   urls: z.array(httpUrl).max(5000).optional().describe("details, contacts, images, text: pages to visit"),
   item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists — pass it: it finds the same list even if the ranking changes"),
   candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best); used when item is absent or to pick among lists with the same item"),
@@ -76,6 +83,7 @@ export const scrapeShape = {
   actions: z.array(z.enum(["json_ld", "page_metadata", "phone"])).optional().describe("details mode extractors (default json_ld when no fields)"),
   api: z.object({ url_pattern: z.string().min(1), items_path: z.string().min(1) }).optional().describe("api mode: url_pattern and items_path of an endpoint from capture_api"),
   contacts: contactsOptions.optional().describe("contacts mode options"),
+  shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
   max_items: z.number().int().positive().optional(),
   concurrency: z.number().int().min(1).max(10).optional().describe("details mode: parallel tabs (default 3)"),
