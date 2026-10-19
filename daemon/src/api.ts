@@ -21,7 +21,7 @@ export type Deps = {
   /** set by the daemon: re-schedules a recipe after save/delete */
   scheduler?: { sync(id: string, r?: Recipe): void };
   /** set by the daemon: in-memory session cookies for the headless browser (use_session) */
-  session?: { add(cookies: SessionCookie[]): Promise<void>; clear(domain: string): Promise<void> };
+  session?: { add(cookies: SessionCookie[]): Promise<void>; remove(cookies: SessionCookie[]): Promise<void> };
 };
 
 const progress = new Map<string, { done: number; total?: number; message?: string }>();
@@ -53,8 +53,9 @@ async function useSession(d: Deps, url: string): Promise<() => Promise<void>> {
   const domain = registrableDomain(new URL(url).hostname);
   const r = await d.hub.request<{ granted: boolean; cookies?: SessionCookie[] }>(chrome, { type: "cookies", domain }, 150_000);
   if (!r.granted) throw new Error(`the user did not allow using the ${domain} session (or did not answer within 2 minutes)`);
-  await session.add(r.cookies ?? []);
-  return () => session.clear(domain);
+  const cookies = r.cookies ?? [];
+  await session.add(cookies);
+  return () => session.remove(cookies); // exactly these: a concurrent run on the same site keeps its own
 }
 
 export function toRemoteJob(a: ScrapeArgs): RemoteJob {
@@ -103,6 +104,27 @@ function startRun(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOp
   );
   const after = o.after;
   return { runId, done: after ? ended.then(() => after(runId)).catch((e) => console.error(`scraper61: after run ${runId}: ${errorText(e)}`)) : ended };
+}
+
+/**
+ * startRun for a run holding use_session cookies: they are dropped when the run ends, or at once when it cannot start.
+ * A failing cleanup is logged and never skips `after` (the recipe's sinks).
+ */
+async function startWithSession(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOpts, cleanup?: () => Promise<void>): Promise<Started> {
+  if (!cleanup) return startRun(d, conn, job, spec, o);
+  const drop = () => cleanup().catch((e) => console.error(`scraper61: dropping the session cookies: ${errorText(e)}`));
+  try {
+    return startRun(d, conn, job, spec, {
+      ...o,
+      after: async (runId) => {
+        await drop();
+        await o.after?.(runId);
+      },
+    });
+  } catch (e) {
+    await drop();
+    throw e;
+  }
 }
 
 /** Waits up to wait_seconds for the run, then returns its view (the run continues in the background). */
@@ -156,7 +178,7 @@ export async function scrape(d: Deps, raw: unknown) {
   const job = toRemoteJob(a);
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  return waitView(d, startRun(d, conn, job, a, { cleaning: a.clean === false ? false : undefined, after: cleanup }), a.wait_seconds);
+  return waitView(d, await startWithSession(d, conn, job, a, { cleaning: a.clean === false ? false : undefined }, cleanup), a.wait_seconds);
 }
 
 export function getRun(d: Deps, raw: unknown) {
@@ -283,11 +305,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const spec = { mode: r.mode, recipe: r.name, ...(job.mode === "details" ? { urls: job.urls } : { url: job.url }) };
-  const after = async (runId: string) => {
-    await cleanup?.();
-    await deliverSinks(d, runId, r);
-  };
-  return startRun(d, conn, job, spec, { cleaning: r.cleaning, recipeId: r.id, after });
+  return startWithSession(d, conn, job, spec, { cleaning: r.cleaning, recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
 /** After a recipe run with a result (completed or partial): every sink gets the rows; failures are recorded on the run. */

@@ -18,6 +18,39 @@ export const toPlaywrightCookie = (c: SessionCookie) => ({
   expires: -1,
 });
 
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const bare = (domain: string) => domain.replace(/^\./, "");
+type CookieContext = Pick<BrowserContext, "addCookies" | "clearCookies">;
+
+/**
+ * use_session cookies in the one headless context that concurrent runs share: each run removes exactly the cookies it
+ * added (name + domain + path), and a cookie that another running run also added stays until that run is done too.
+ */
+export function sessionCookies(context: () => CookieContext | null) {
+  const refs = new Map<string, number>();
+  const key = (c: SessionCookie) => JSON.stringify([c.name, bare(c.domain), c.path]);
+  return {
+    async add(cookies: SessionCookie[]) {
+      const ctx = context();
+      if (!ctx) throw new Error("the headless browser is not running");
+      await ctx.addCookies(cookies.map(toPlaywrightCookie));
+      for (const c of cookies) refs.set(key(c), (refs.get(key(c)) ?? 0) + 1);
+    },
+    async remove(cookies: SessionCookie[]) {
+      for (const c of cookies) {
+        const n = (refs.get(key(c)) ?? 1) - 1;
+        if (n > 0) {
+          refs.set(key(c), n);
+          continue;
+        }
+        refs.delete(key(c));
+        // Chromium may store a host cookie with a leading dot: match both spellings, nothing else
+        await context()?.clearCookies({ name: c.name, domain: new RegExp(`^\\.?${esc(bare(c.domain))}$`), path: c.path });
+      }
+    },
+  };
+}
+
 /**
  * Playwright options for the headless profile. The proxy (config.json headless.proxy) is read when the daemon starts, so
  * changing it needs `scraper61 stop`. Chromium sends loopback (the daemon's WebSocket) around the proxy.
@@ -38,6 +71,7 @@ export function createHeadless(cfg: Config, hub: Hub) {
   let starting: Promise<HubConn> | null = null;
   let idle: NodeJS.Timeout | undefined;
   const idleMs = Number(process.env.SCRAPER61_HEADLESS_IDLE_MS) || 5 * 60_000;
+  const cookies = sessionCookies(() => ctx);
 
   function arm() {
     clearTimeout(idle);
@@ -78,15 +112,8 @@ export function createHeadless(cfg: Config, hub: Hub) {
       arm();
       return conn;
     },
-    /** use_session: the user's cookies for one run, in memory only (see toPlaywrightCookie). */
-    async addCookies(cookies: SessionCookie[]) {
-      if (!ctx) throw new Error("the headless browser is not running");
-      await ctx.addCookies(cookies.map(toPlaywrightCookie));
-    },
-    /** Drops domain's (and its subdomains') cookies from the context after the run. */
-    async clearCookies(domain: string) {
-      await ctx?.clearCookies({ domain: new RegExp(`(^|\\.)${domain.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) });
-    },
+    /** use_session: the user's cookies for one run, in memory only (see toPlaywrightCookie); remove drops that run's cookies. */
+    session: cookies,
     close,
   };
 }

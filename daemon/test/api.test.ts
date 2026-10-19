@@ -365,23 +365,51 @@ describe("use_session", () => {
       request: async (_c: HubConn, m: unknown) => (requests.push(m), { granted: true, cookies: [cookie] }),
     });
     const added: unknown[] = [];
-    const cleared: string[] = [];
-    d.session = { add: async (c) => void added.push(...c), clear: async (dm) => void cleared.push(dm) };
+    const removed: unknown[] = [];
+    d.session = { add: async (c) => void added.push(...c), remove: async (c) => void removed.push(...c) };
     const r = await scrape(d, { url: "https://www.shop.test/account/orders", use_session: true });
     expect(r.status).toBe("completed");
     expect(requests).toEqual([{ type: "cookies", domain: "shop.test" }]);
     expect(added).toEqual([cookie]);
-    expect(cleared).toEqual(["shop.test"]);
+    expect(removed).toEqual([cookie]);
     expect(JSON.stringify(d.store.getRun(r.run_id))).not.toContain("SECRETVALUE");
   });
 
   it("needs a connected Chrome and the user's yes", async () => {
     const none = deps([]);
-    none.session = { add: async () => {}, clear: async () => {} };
+    none.session = { add: async () => {}, remove: async () => {} };
     await expect(scrape(none, { url: "https://shop.test", use_session: true })).rejects.toThrow(/Chrome with scraper61 connected/);
     const denied = deps([], 0, { pick: () => chromeConn, request: async () => ({ granted: false }) });
-    denied.session = { add: async () => {}, clear: async () => {} };
+    denied.session = { add: async () => {}, remove: async () => {} };
     await expect(scrape(denied, { url: "https://shop.test", use_session: true })).rejects.toThrow(/did not allow/);
+  });
+
+  const granting = (events: RunEvent[]) =>
+    deps(events, 0, { pick: (k: string) => (k === "chrome" ? chromeConn : undefined), request: async () => ({ granted: true, cookies: [cookie] }) });
+
+  it("drops the cookies when the run cannot start", async () => {
+    const d = granting([]);
+    const removed: unknown[] = [];
+    d.session = { add: async () => {}, remove: async (c) => void removed.push(...c) };
+    d.store.createRun = () => {
+      throw new Error("disk full");
+    };
+    await expect(scrape(d, { url: "https://shop.test", use_session: true })).rejects.toThrow(/disk full/);
+    expect(removed).toEqual([cookie]);
+  });
+
+  it("a failing cleanup never skips the recipe's sinks", async () => {
+    const d = granting([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }]);
+    d.session = {
+      add: async () => {},
+      remove: async () => {
+        throw new Error("browser closed");
+      },
+    };
+    const { recipe } = saveRecipe(d, { ...listRecipe, name: "Orders", sinks: [{ type: "json" }] });
+    const v = await runRecipe(d, { id: recipe.id, use_session: true });
+    expect(v).toMatchObject({ status: "completed", sink_errors: undefined });
+    expect(readdirSync(join(d.cfg.home, "exports")).filter((f) => /^orders-.*\.json$/.test(f))).toHaveLength(1);
   });
 
   it("registrableDomain (heuristic)", () => {

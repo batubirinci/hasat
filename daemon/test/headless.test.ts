@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { launchOptions, toPlaywrightCookie } from "../src/headless";
+import { launchOptions, sessionCookies, toPlaywrightCookie } from "../src/headless";
 
 describe("headless", () => {
   it("session cookies have no expiry (memory only) and Playwright's sameSite", () => {
@@ -21,5 +21,31 @@ describe("headless", () => {
     expect(launchOptions(cfg)).not.toHaveProperty("proxy");
     const proxy = { server: "socks5://p.test:1080", username: "u", password: "pw" };
     expect(launchOptions({ ...cfg, proxy }).proxy).toEqual(proxy);
+  });
+
+  it("use_session: a run removes only the cookies it added; one a concurrent run also added stays until that run ends", async () => {
+    const added: string[] = [];
+    const cleared: { name: string; domain: RegExp; path: string }[] = [];
+    const ctx = {
+      addCookies: async (cs: { name: string }[]) => void added.push(...cs.map((c) => c.name)),
+      clearCookies: async (f: { name: string; domain: RegExp; path: string }) => void cleared.push(f),
+    };
+    let live: typeof ctx | null = null;
+    const jar = sessionCookies(() => live as never);
+    const c = (name: string, domain: string) => ({ name, value: "v", domain, path: "/", secure: true, httpOnly: true, sameSite: "lax" as const });
+    await expect(jar.add([c("sid", ".shop.test")])).rejects.toThrow(/not running/);
+    live = ctx;
+    const runA = [c("sid", ".shop.test"), c("pref", "shop.test")];
+    const runB = [c("sid", ".shop.test")];
+    await jar.add(runA);
+    await jar.add(runB);
+    expect(added).toEqual(["sid", "pref", "sid"]);
+    await jar.remove(runA);
+    expect(cleared.map((f) => f.name)).toEqual(["pref"]);
+    await jar.remove(runB);
+    expect(cleared.map((f) => f.name)).toEqual(["pref", "sid"]);
+    const sid = cleared[1];
+    expect(sid.path).toBe("/");
+    expect(["shop.test", ".shop.test", "evilshop.test", ".a.shop.test"].map((dm) => sid.domain.test(dm))).toEqual([true, true, false, false]);
   });
 });
