@@ -1,5 +1,5 @@
-:root{--bg:#0b0f14;--panel:#121821;--line:#1f2a37;--text:#e6edf3;--muted:#8b98a5;--accent:#22d3a6;--accent-ink:#04221a;--danger:#f87171;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color-scheme:dark}
-@media (prefers-color-scheme: light){:root{--bg:#f7f9fb;--panel:#fff;--line:#dfe5ec;--text:#0f1720;--muted:#5b6b7a;--accent:#0f9f7a;--accent-ink:#fff;color-scheme:light}}
+/* Pages not yet redesigned (table, pair, confirm): their old variable names, mapped onto theme.css (loaded first). */
+:root{--panel:var(--card);--line:var(--border);--muted:var(--text-2);--accent-ink:var(--on-accent);font:14px/1.45 var(--sans)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text)}
 a{color:var(--accent)}

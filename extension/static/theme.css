@@ -1,0 +1,45 @@
+/* Hasat design tokens (spec §2.1): Tarla (light) and Gece tarlası (dark). "system" = no data-theme attribute. */
+@font-face{font-family:"Fraunces";font-style:normal;font-weight:400;font-display:swap;src:url(fonts/fraunces-latin-400.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Fraunces";font-style:normal;font-weight:400;font-display:swap;src:url(fonts/fraunces-latin-ext-400.woff2) format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Fraunces";font-style:normal;font-weight:500;font-display:swap;src:url(fonts/fraunces-latin-500.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Fraunces";font-style:normal;font-weight:500;font-display:swap;src:url(fonts/fraunces-latin-ext-500.woff2) format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+
+:root{
+  color-scheme:light;
+  --bg:#FBF7EF;--surface:#F3EBDB;--card:#FFFDF8;--border:#E6D9BD;--border-strong:#D9C49A;
+  --text:#2A2418;--text-2:#75664A;--accent:#9A6414;--on-accent:#FFF8EA;
+  --ok:#4F7A3A;--warn:#C99A2E;--danger:#A8432A;
+  --logo-tile:#2A2418;--logo-letter:#FBF7EF;--logo-leaf:#E2B05A;
+  --serif:"Fraunces",Georgia,serif;
+  --sans:system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --bg:#17150F;--surface:#221F17;--card:#1F1D17;--border:#2E2B23;--border-strong:#3A362C;
+    --text:#ECE5D3;--text-2:#8C8573;--accent:#E2B05A;--on-accent:#1A1405;
+    --ok:#86B06B;--warn:#E9C46A;--danger:#E07A5F;
+    --logo-tile:#ECE5D3;--logo-letter:#17150F;--logo-leaf:#B7791F;
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#17150F;--surface:#221F17;--card:#1F1D17;--border:#2E2B23;--border-strong:#3A362C;
+  --text:#ECE5D3;--text-2:#8C8573;--accent:#E2B05A;--on-accent:#1A1405;
+  --ok:#86B06B;--warn:#E9C46A;--danger:#E07A5F;
+  --logo-tile:#ECE5D3;--logo-letter:#17150F;--logo-leaf:#B7791F;
+}
+
+/* base elements */
+*{box-sizing:border-box}
+html{font:13px/1.45 var(--sans);color:var(--text);background:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--text)}
+h1,h2,h3{font-family:var(--serif);font-weight:500;margin:0;line-height:1.2}
+h2{font-size:17px}h3{font-size:15px}
+a{color:var(--accent)}
+code,.mono{font-family:var(--mono);font-size:.92em}
+button,input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
