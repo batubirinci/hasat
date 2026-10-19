@@ -6,9 +6,20 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { EXTENSION_ID } from "@hasat/shared";
 
-const manifest = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../static/manifest.json"), "utf8"));
+const STATIC = join(dirname(fileURLToPath(import.meta.url)), "../static");
+const manifest = JSON.parse(readFileSync(join(STATIC, "manifest.json"), "utf8"));
 
 describe("extension identity", () => {
+  it("is named Hasat; the description is localized (en default, tr)", () => {
+    expect(manifest.name).toBe("Hasat");
+    expect(manifest.action.default_title).toBe("Hasat");
+    expect(manifest.default_locale).toBe("en");
+    expect(manifest.description).toBe("__MSG_extDescription__");
+    for (const lang of ["en", "tr"]) {
+      const messages = JSON.parse(readFileSync(join(STATIC, "_locales", lang, "messages.json"), "utf8"));
+      expect(messages.extDescription.message, lang).toMatch(/\S{3}/);
+    }
+  });
   it("manifest key produces EXTENSION_ID", () => {
     const hex = createHash("sha256").update(Buffer.from(manifest.key, "base64")).digest("hex").slice(0, 32);
     const id = [...hex].map((h) => String.fromCharCode(97 + parseInt(h, 16))).join("");

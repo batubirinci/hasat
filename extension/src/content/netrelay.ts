@@ -3,8 +3,8 @@ import { NET_TAG } from "../core/nethook";
 
 // ISOLATED world, registered next to nethook.js: forwards its records to the service worker, which keeps the capture tab's only.
 const w = window as unknown as Record<string, boolean>;
-if (!w.__scraper61relay) {
-  w.__scraper61relay = true;
+if (!w.__hasatrelay) {
+  w.__hasatrelay = true;
   addEventListener("message", (e: MessageEvent) => {
     const d = e.data as Record<string, unknown> | null;
     if (e.source !== window || !d || d[NET_TAG] !== true) return;

@@ -17,7 +17,7 @@ import { clickableOf, startPick } from "./picker";
 
 declare global {
   interface Window {
-    __scraper61?: boolean;
+    __hasat?: boolean;
   }
 }
 
@@ -146,8 +146,8 @@ async function handle(m: ContentMsg): Promise<unknown> {
 }
 
 // executeScript re-injects this file before every command; register the listener once per page
-if (!window.__scraper61) {
-  window.__scraper61 = true;
+if (!window.__hasat) {
+  window.__hasat = true;
   chrome.runtime.onMessage.addListener((m: ContentMsg, _sender, reply) => {
     handle(m).then(reply, (e: unknown) => reply({ error: e instanceof Error ? e.message : String(e) }));
     return true;

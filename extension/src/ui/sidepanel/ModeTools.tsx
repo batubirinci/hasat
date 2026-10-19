@@ -182,7 +182,7 @@ export function ImagesTool({ onRun }: { onRun: Run }) {
     try {
       // first: the click is the gesture permissions.request needs
       if (!(await chrome.permissions.request({ permissions: ["downloads"] }))) throw new Error("Downloading needs the downloads permission.");
-      const folder = `scraper61-${host(page) || "images"}-${new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
+      const folder = `hasat-${host(page) || "images"}-${new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
       for (const [k, r] of chosen.entries()) await chrome.downloads.download({ url: r.url, filename: `${folder}/${imageFileName(template, r, k + 1)}`, conflictAction: "uniquify" });
       setMsg(`${chosen.length} downloads started → Downloads/${folder}`);
     } catch (e) {

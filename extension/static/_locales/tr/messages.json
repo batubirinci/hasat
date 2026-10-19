@@ -1,0 +1,6 @@
+{
+  "extDescription": {
+    "message": "Açık kaynaklı, verisini yerelde tutan web kazıyıcı.",
+    "description": "Extension description shown in chrome://extensions and the Chrome Web Store."
+  }
+}

@@ -1,5 +1,5 @@
 /** Marks the hook's postMessage records, and a window that is already hooked. */
-export const NET_TAG = "__scraper61net";
+export const NET_TAG = "__hasatnet";
 export const MAX_BODY = 1_000_000;
 const MAX_RECORDS = 200;
 

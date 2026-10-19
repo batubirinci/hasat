@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "scraper61",
+  "name": "Hasat",
   "version": "1.0.0",
-  "description": "Open-source, local-first web scraper.",
+  "description": "__MSG_extDescription__",
+  "default_locale": "en",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAiwleRc0neFG/MwRv58KlNR8EuotLZotIab68CIYeJBbupcs9bGzrvvNH7ZIDS3Nptkxp4pgoTLIk5GpeApZ0QQZn/DgRU4G3L699cuJbtf0ySt022Lwyjs6r4gzk/fShsQCmU5Ru/fTlFOlfz1BVmSpyTHJlEH5LlY9zG0p53lGZjrKhVjMuQMPx0TClArwM+uMfvCcDKsqT6FJAebq20aTcB4izJVaYj4OGbXXgBNy1GSaxwcuXT1QI04VuzxPwxAOhA6CTLsfZGLjka7ICJGRJh6FYS+gtXpCKpoiDX/lGHmGNVHvocs55TyKOsY/XOwrmNYnXSJe7Ajll1+K3gQIDAQAB",
   "minimum_chrome_version": "120",
   "permissions": ["sidePanel", "scripting", "storage", "clipboardWrite", "alarms", "nativeMessaging"],
@@ -10,5 +11,5 @@
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "sw.js", "type": "module" },
   "side_panel": { "default_path": "sidepanel.html" },
-  "action": { "default_title": "scraper61" }
+  "action": { "default_title": "Hasat" }
 }

@@ -1,0 +1,6 @@
+{
+  "extDescription": {
+    "message": "Open-source, local-first web scraper.",
+    "description": "Extension description shown in chrome://extensions and the Chrome Web Store."
+  }
+}
