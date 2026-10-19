@@ -1,4 +1,5 @@
-import type { DetailsAction, PaginationMethod, Row, RunOptions } from "./index";
+import type { DetailsAction, DetailsStep, PaginationDelays, PaginationMethod, Row, RunOptions, SelectorSet } from "./index";
+import type { RecipeList } from "./recipe";
 
 /** Derived from the "key" in extension/static/manifest.json; the daemon accepts WebSocket connections only from this origin. */
 export const EXTENSION_ID = "mmighnkhdbjchimcjjmadacfbkdkehlo";
@@ -7,11 +8,16 @@ export const DEFAULT_PORT = 7878;
 export type Instance = "chrome" | "headless";
 /** A field given as plain CSS (by an agent): relative to the list item in list mode, to the document in details mode. */
 export type CssField = { name: string; css: string; attr?: string };
-export type RemotePagination = { method: PaginationMethod | "auto"; nextCss?: string; maxPages?: number };
+/** next = a picked SelectorSet (panel recipes, legacy imports); nextCss = an agent's CSS. */
+export type RemotePagination = { method: PaginationMethod | "auto"; nextCss?: string; next?: SelectorSet; maxPages?: number; delays?: Partial<PaginationDelays> };
 export type RemoteJob =
-  /** item (from detect_lists) picks the list by its item signature; candidate (index) is the fallback and the tiebreak. */
-  | { mode: "list"; url: string; candidate: number; item?: string; fields?: CssField[]; pagination: RemotePagination; options: RunOptions }
-  | { mode: "details"; urls: string[]; fields?: CssField[]; actions: DetailsAction[]; options: RunOptions };
+  /**
+   * list (recipes) = use this list, no detection. Otherwise item (from detect_lists) picks the list by its item signature;
+   * candidate (index) is the fallback and the tiebreak.
+   */
+  | { mode: "list"; url: string; candidate: number; item?: string; list?: RecipeList; fields?: CssField[]; pagination: RemotePagination; options: RunOptions }
+  /** steps (recipes) come first, then fields, then actions. */
+  | { mode: "details"; urls: string[]; fields?: CssField[]; actions: DetailsAction[]; steps?: DetailsStep[]; options: RunOptions };
 /** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
 export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[] };
 export type RemoteStatus = "completed" | "failed" | "cancelled";
