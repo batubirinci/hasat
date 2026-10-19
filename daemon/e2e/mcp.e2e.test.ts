@@ -211,9 +211,9 @@ describe("recipes over MCP (headless)", () => {
     });
     expect(r.sink_errors).toBeUndefined();
     const hook = fx!.hooks.at(-1)!;
-    const ts = String(hook.headers["x-scraper61-timestamp"]);
+    const ts = String(hook.headers["x-hasat-timestamp"]);
     expect(Math.abs(Number(ts) - Date.now() / 1000)).toBeLessThan(300);
-    expect(hook.headers["x-scraper61-signature"]).toBe(
+    expect(hook.headers["x-hasat-signature"]).toBe(
       `sha256=${createHmac("sha256", "e2e-secret").update(`${ts}.${hook.body}`).digest("hex")}`,
     );
     expect(JSON.parse(hook.body)).toMatchObject({

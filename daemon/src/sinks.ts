@@ -150,15 +150,15 @@ function toSqlite(t: SinkTarget): string {
 }
 
 /**
- * POSTs {run_id, offset, total, rows} in batches of ≤500 with x-scraper61-timestamp (unix seconds). With a secret:
- * x-scraper61-signature: sha256=HMAC(secret, `${timestamp}.${body}`), so a receiver can refuse replays; the secret is never sent.
+ * POSTs {run_id, offset, total, rows} in batches of ≤500 with x-hasat-timestamp (unix seconds). With a secret:
+ * x-hasat-signature: sha256=HMAC(secret, `${timestamp}.${body}`), so a receiver can refuse replays; the secret is never sent.
  */
 async function toWebhook(def: { url: string; secret?: string }, t: SinkTarget): Promise<string> {
   for (let i = 0; i < Math.max(1, t.rows.length); i += BATCH) {
     const body = JSON.stringify({ run_id: t.runId, offset: i, total: t.rows.length, rows: t.rows.slice(i, i + BATCH) });
     const ts = String(Math.floor(Date.now() / 1000));
-    const headers: Record<string, string> = { "content-type": "application/json", "x-scraper61-timestamp": ts };
-    if (def.secret) headers["x-scraper61-signature"] = `sha256=${createHmac("sha256", def.secret).update(`${ts}.${body}`).digest("hex")}`;
+    const headers: Record<string, string> = { "content-type": "application/json", "x-hasat-timestamp": ts };
+    if (def.secret) headers["x-hasat-signature"] = `sha256=${createHmac("sha256", def.secret).update(`${ts}.${body}`).digest("hex")}`;
     // no redirects: a redirect would hand the rows to another host
     const r = await fetch(def.url, { method: "POST", headers, body, redirect: "error", signal: AbortSignal.timeout(30_000) });
     if (!r.ok) throw new Error(`HTTP ${r.status} at offset ${i}`);

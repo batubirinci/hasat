@@ -72,9 +72,9 @@ describe("webhook sink", () => {
     expect(await deliver({ type: "webhook", url, secret: "s3cret" }, target(1001))).toBe(`1001 rows → ${new URL(url).origin}`);
     expect(got.map((g) => JSON.parse(g.body).rows.length)).toEqual([500, 500, 1]);
     for (const g of got) {
-      const ts = String(g.headers["x-scraper61-timestamp"]);
+      const ts = String(g.headers["x-hasat-timestamp"]);
       expect(Math.abs(Number(ts) - now)).toBeLessThan(60);
-      expect(g.headers["x-scraper61-signature"]).toBe(`sha256=${createHmac("sha256", "s3cret").update(`${ts}.${g.body}`).digest("hex")}`);
+      expect(g.headers["x-hasat-signature"]).toBe(`sha256=${createHmac("sha256", "s3cret").update(`${ts}.${g.body}`).digest("hex")}`);
       expect(JSON.stringify(g)).not.toContain("s3cret");
     }
     expect(JSON.parse(got[2].body)).toMatchObject({ run_id: "run-1", offset: 1000, total: 1001 });
