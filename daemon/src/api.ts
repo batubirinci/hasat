@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { clean, DEFAULT_OPTIONS, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie } from "@scraper61/shared";
+import { clean, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie } from "@scraper61/shared";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
 import { writeExport } from "./exportfile";
@@ -30,6 +30,9 @@ const HINTS: Record<string, string> = {
   list: "No rows — call detect_lists to see the lists on this page and pass item",
   api: "No rows — call capture_api to see the JSON endpoints this page calls and pass their url_pattern and items_path",
 };
+/** Modes with fixed columns (Shopify's import template, image and contact columns): cleaning would drop or reorder them. */
+const FIXED_COLUMNS = new Set(["contacts", "images", "text", "shopify", "maps"]);
+export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | false) => given ?? (FIXED_COLUMNS.has(mode) ? false : undefined);
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with scraper61 connected (side panel → DAEMON) — none is connected; or run with browser: "chrome"';
 const jobUrl = (job: RemoteJob) => ("urls" in job ? job.urls[0] : job.url);
@@ -50,9 +53,12 @@ async function useSession(d: Deps, url: string): Promise<() => Promise<void>> {
 
 export function toRemoteJob(a: ScrapeArgs): RemoteJob {
   const options = { ...DEFAULT_OPTIONS, ...(a.concurrency ? { concurrency: a.concurrency } : {}), ...(a.max_items ? { maxItems: a.max_items } : {}) };
-  if (a.mode === "details") {
+  if (a.mode === "details" || a.mode === "contacts" || a.mode === "images" || a.mode === "text") {
     const urls = a.urls ?? (a.url ? [a.url] : []);
-    if (!urls.length) throw new Error("details mode needs urls (or url)");
+    if (!urls.length) throw new Error(`${a.mode} mode needs urls (or url)`);
+    if (a.mode === "contacts") return { mode: "contacts", urls, contacts: a.contacts ?? DEFAULT_CONTACTS, options };
+    if (a.mode === "images") return { mode: "images", urls, options };
+    if (a.mode === "text") return { mode: "details", urls, actions: [], steps: [{ kind: "text", options: a.text ?? DEFAULT_TEXT }], options };
     const actions: DetailsAction[] = a.actions ?? (a.fields?.length ? [] : ["json_ld"]);
     return { mode: "details", urls, fields: a.fields, actions, options };
   }
@@ -168,7 +174,8 @@ export async function scrape(d: Deps, raw: unknown) {
   const job = toRemoteJob(a);
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  return waitView(d, await startWithSession(d, conn, job, a, { cleaning: a.clean === false ? false : undefined }, cleanup), a.wait_seconds);
+  const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
+  return waitView(d, await startWithSession(d, conn, job, a, { cleaning }, cleanup), a.wait_seconds);
 }
 
 export function getRun(d: Deps, raw: unknown) {
@@ -295,7 +302,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const spec = { mode: r.mode, recipe: r.name, ...("urls" in job ? { urls: job.urls } : { url: job.url }) };
-  return startWithSession(d, conn, job, spec, { cleaning: r.cleaning, recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
+  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
 /** After a recipe run with a result (completed or partial): every sink gets the rows; failures are recorded on the run. */

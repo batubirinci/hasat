@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_OPTIONS, type RemoteJob } from "@scraper61/shared";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type RemoteJob } from "@scraper61/shared";
 import {
   cancelRun,
   captureApi,
@@ -409,5 +409,24 @@ describe("use_session", () => {
     const v = await runRecipe(d, { id: recipe.id, use_session: true });
     expect(v).toMatchObject({ status: "completed", sink_errors: undefined });
     expect(readdirSync(join(d.cfg.home, "exports")).filter((f) => /^orders-.*\.json$/.test(f))).toHaveLength(1);
+  });
+});
+
+describe("contacts, images and text", () => {
+  const u = ["https://a.test/1"];
+  it("take urls (or url); their options get the defaults", () => {
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "contacts", urls: u }))).toEqual({ mode: "contacts", urls: u, contacts: DEFAULT_CONTACTS, options: DEFAULT_OPTIONS });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "contacts", url: u[0], contacts: { maxDepth: 0 } }))).toMatchObject({ urls: u, contacts: { ...DEFAULT_CONTACTS, maxDepth: 0 } });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "images", urls: u }))).toEqual({ mode: "images", urls: u, options: DEFAULT_OPTIONS });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "text", urls: u }))).toEqual({ mode: "details", urls: u, actions: [], steps: [{ kind: "text", options: DEFAULT_TEXT }], options: DEFAULT_OPTIONS });
+    expect(() => toRemoteJob(scrapeArgs.parse({ mode: "contacts" }))).toThrow(/contacts mode needs urls/);
+    expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { customPatterns: [{ name: "x", pattern: "(" }] } })).toThrow(/regular expression/);
+    expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { maxDepth: 9 } })).toThrow();
+  });
+
+  it("the fixed-column modes keep their columns unless clean is true", async () => {
+    const events: RunEvent[] = [{ type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/1", emails: "", linkedin: "" }] }, { type: "done", status: "completed" }];
+    expect((await scrape(deps(events), { mode: "contacts", urls: u })).columns).toEqual(["_url", "emails", "linkedin"]);
+    expect((await scrape(deps(events), { mode: "contacts", urls: u, clean: true })).columns).toEqual(["_url"]);
   });
 });

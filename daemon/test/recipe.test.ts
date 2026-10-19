@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_OPTIONS, type Recipe } from "@scraper61/shared";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type Recipe } from "@scraper61/shared";
 import { recipeSchema, recipeToJob } from "../src/recipe";
 
 const base = { name: "Laptops", mode: "list", start: { urls: ["https://a.test/list"] } };
@@ -86,5 +86,15 @@ describe("recipeToJob", () => {
     expect(issues({ mode: "api" })).toMatch(/api recipes need api/);
     const r = parse({ mode: "api", api: { urlPattern: "https://a.test/api/items", itemsPath: "$.data.items" }, pagination: { method: "scroll" } });
     expect(recipeToJob(r)).toEqual({ mode: "api", url: "https://a.test/list", api: r.api, pagination: { method: "scroll" }, options: DEFAULT_OPTIONS });
+  });
+});
+
+describe("contacts, images and text recipes", () => {
+  const urls = ["https://a.test/1", "https://a.test/2"];
+  it("many urls (or urls at run time) and their options", () => {
+    expect(recipeToJob(parse({ mode: "contacts", start: { urls }, contacts: { maxDepth: 2 } }))).toEqual({ mode: "contacts", urls, contacts: { ...DEFAULT_CONTACTS, maxDepth: 2 }, options: DEFAULT_OPTIONS });
+    expect(recipeToJob(parse({ mode: "images", start: {} }), urls)).toEqual({ mode: "images", urls, options: DEFAULT_OPTIONS });
+    expect(recipeToJob(parse({ mode: "text", start: { urls } }))).toEqual({ mode: "details", urls, actions: [], steps: [{ kind: "text", options: DEFAULT_TEXT }], options: DEFAULT_OPTIONS });
+    expect(issues({ mode: "text", start: { urls }, item: "div.x" })).toMatch(/text recipes take no list/);
   });
 });

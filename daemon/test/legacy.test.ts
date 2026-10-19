@@ -74,8 +74,8 @@ describe("importLegacy", () => {
 
   it("lists everything it cannot convert in one error", () => {
     expect(() =>
-      importLegacy(legacy([LIST, { type: "LOAD_MORE", method: "event" }, { type: "LOAD_MORE", method: "bulk_extraction" }, { type: "EXTRACT_PAGES_EMAIL" }])),
-    ).toThrow(/unsupported: LOAD_MORE method "event"; LOAD_MORE method "bulk_extraction"; EXTRACT_PAGES_EMAIL \(arrives in phase 4\)/);
+      importLegacy(legacy([LIST, { type: "LOAD_MORE", method: "event" }, { type: "LOAD_MORE", method: "bulk_extraction" }, { type: "EXTRACT_PAGES_PHONE" }])),
+    ).toThrow(/unsupported: LOAD_MORE method "event"; LOAD_MORE method "bulk_extraction"; EXTRACT_PAGES_PHONE/);
     expect(() => importLegacy(legacy([{ type: "EXTRACT_PAGES", steps: [{ kind: "elements", elements: [] }] }]))).toThrow(/element steps/);
     expect(() => importLegacy(legacy([]))).toThrow(/no EXTRACT_LIST or EXTRACT_PAGES/);
   });
@@ -89,5 +89,29 @@ describe("importLegacy", () => {
   it("method names are looked up as own keys only", () => {
     for (const method of ["constructor", "__proto__", "toString"])
       expect(() => importLegacy(legacy([LIST, { ...NEXT, method }]))).toThrow(`LOAD_MORE method "${method}"`);
+  });
+});
+
+describe("importLegacy (email and text extractors)", () => {
+  const email = {
+    type: "EXTRACT_PAGES_EMAIL",
+    config: { maxConcurrentTabs: 2, maxDepth: 2, maxLinksPerPage: 5, stayOnDomain: false, domainFilters: ["shop.test"], enableSocialMediaDetection: true, socialMediaPlatforms: { linkedin: true, github: true, twitter: false } },
+  };
+
+  it("email extractor → contacts; text extractor → text; urls at run time", () => {
+    const { raw, warnings } = importLegacy(legacy([email]));
+    expect(recipeSchema.parse(raw)).toMatchObject({
+      mode: "contacts",
+      contacts: { emails: true, social: true, platforms: ["linkedin", "github"], maxDepth: 2, maxLinksPerPage: 5, stayOnDomain: false, domainFilters: ["shop.test"] },
+      options: { concurrency: 2 },
+    });
+    expect(warnings).toEqual([expect.stringMatching(/run_recipe/)]);
+    expect(importLegacy(legacy([{ ...email, config: { enableSubPageScanning: false } }])).raw.contacts).toEqual({ maxDepth: 0 });
+    expect(recipeSchema.parse(importLegacy(legacy([{ type: "EXTRACT_PAGES_TEXT", config: { removeAds: false } }])).raw)).toMatchObject({ mode: "text", text: { removeAds: false, cleanText: true } });
+  });
+
+  it("a list feeding one of them, or two page extractors, are refused", () => {
+    expect(() => importLegacy(legacy([LIST, email]))).toThrow(/EXTRACT_LIST together with EXTRACT_PAGES_EMAIL/);
+    expect(() => importLegacy(legacy([email, { type: "EXTRACT_PAGES_TEXT" }]))).toThrow(/more than one page extractor/);
   });
 });

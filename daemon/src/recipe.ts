@@ -1,7 +1,7 @@
 import { Cron } from "croner";
 import { z } from "zod";
-import { DEFAULT_OPTIONS, type DetailsAction, type Recipe, type RemoteJob } from "@scraper61/shared";
-import { field as cssField, httpUrl } from "./schemas";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@scraper61/shared";
+import { contactsOptions, field as cssField, httpUrl, textOptions } from "./schemas";
 
 const ms = z.number().int().min(0).max(60_000);
 const selectorSet = z.object({
@@ -31,8 +31,11 @@ export const recipeObject = z.object({
   schemaVersion: z.literal(1).default(1),
   id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, _ and - only").optional().describe("omit to create; pass an existing id to replace that recipe"),
   name: z.string().min(1).max(200),
-  mode: z.enum(["list", "details", "api"]),
-  start: z.object({ urls: z.array(httpUrl).min(1).max(5000).optional() }).default({}).describe("list: [the page]; details: the pages (or pass urls to run_recipe)"),
+  mode: z.enum(["list", "details", "api", "contacts", "images", "text"]),
+  start: z
+    .object({ urls: z.array(httpUrl).min(1).max(5000).optional() })
+    .default({})
+    .describe("list, api: [the page]; details, contacts, images, text: the pages (or pass urls to run_recipe)"),
   list: z
     .object({ container: selectorSet, item: z.string().min(1).optional(), fields: z.union([z.literal("auto"), z.array(pickedField).min(1)]), deep: z.boolean().optional() })
     .optional()
@@ -60,6 +63,8 @@ export const recipeObject = z.object({
     .object({ urlPattern: z.string().min(1), itemsPath: z.string().min(1) })
     .optional()
     .describe("api mode: an endpoint from capture_api (urlPattern = its url_pattern, itemsPath = its items_path)"),
+  contacts: contactsOptions.optional().describe("contacts mode options"),
+  text: textOptions.optional().describe("text mode options"),
   options: z
     .object({
       concurrency: z.number().int().min(1).max(10),
@@ -89,7 +94,7 @@ export const recipeObject = z.object({
         .strict(),
     ])
     .optional()
-    .describe("false keeps rows as scraped; default drops empty rows/columns and duplicate columns"),
+    .describe("false keeps rows as scraped; default drops empty rows/columns and duplicate columns (list, details, api) — the fixed-column modes default to false"),
   key: z.string().min(1).optional().describe("the column that identifies an item, for diff_runs (e.g. title_url)"),
   requiresSession: z.boolean().optional().describe("needs the user's logged-in Chrome"),
   browser: z.enum(["auto", "chrome", "headless"]).optional(),
@@ -109,7 +114,7 @@ export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   const p = r.pagination;
   if (p && (p.method === "navigate" || p.method === "click_button") && !p.next && !p.nextCss) bad(`pagination ${p.method} needs next (picked) or nextCss`);
   if (r.list && (r.item !== undefined || r.candidate !== undefined)) bad("give either list (picked) or item/candidate (detect_lists), not both");
-  if (r.mode === "details" && (r.list || r.item !== undefined || r.candidate !== undefined || p)) bad("details recipes take no list, item, candidate or pagination");
+  if (r.mode !== "list" && r.mode !== "api" && (r.list || r.item !== undefined || r.candidate !== undefined || p)) bad(`${r.mode} recipes take no list, item, candidate or pagination`);
   if (r.schedule?.enabled && !r.start.urls?.length) bad("a scheduled recipe needs start.urls (urls given to run_recipe apply to that run only)");
 });
 
@@ -121,6 +126,9 @@ export function recipeToJob(r: Recipe, urls?: string[]): RemoteJob {
     const actions: DetailsAction[] = r.details || r.fields?.length ? [] : ["json_ld"];
     return { mode: "details", urls: u, fields: r.fields, actions, steps: r.details?.steps, options: r.options };
   }
+  if (r.mode === "text") return { mode: "details", urls: u, actions: [], steps: [{ kind: "text", options: r.text ?? DEFAULT_TEXT }], options: r.options };
+  if (r.mode === "contacts") return { mode: "contacts", urls: u, contacts: r.contacts ?? DEFAULT_CONTACTS, options: r.options };
+  if (r.mode === "images") return { mode: "images", urls: u, options: r.options };
   if (u.length !== 1) throw new Error(`${r.mode} recipes run on one url (got ${u.length})`);
   const pagination = r.pagination ?? { method: "none" as const };
   if (r.mode === "api") {
