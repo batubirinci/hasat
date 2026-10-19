@@ -2,23 +2,31 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { cancelRun, exportRun, getRun, listRuns, scrape, toRemoteJob, type Deps } from "../src/api";
+import { DEFAULT_OPTIONS, type RemoteJob } from "@scraper61/shared";
+import { cancelRun, deleteRecipe, exportRun, getRecipe, getRun, importRecipe, listRecipes, listRuns, runRecipe, saveRecipe, scrape, toRemoteJob, type Deps } from "../src/api";
 import type { Hub, HubConn, RunEvent } from "../src/hub";
 import { detectArgs, scrapeArgs } from "../src/schemas";
 import { openStore } from "../src/store";
 
 const cancelled: string[] = [];
-function deps(events: RunEvent[], delayMs = 0): Deps {
+const jobs: RemoteJob[] = [];
+function deps(events: RunEvent[], delayMs = 0, hubExtra: object = {}): Deps {
   const home = mkdtempSync(join(tmpdir(), "s61-api-"));
   const store = openStore(join(home, "t.db"));
   const conn = { id: "c1", kind: "headless" } as HubConn;
   const hub = {
-    run: (_c: HubConn, _id: string, _job: unknown, on: (e: RunEvent) => void) => void setTimeout(() => events.forEach(on), delayMs),
+    run: (_c: HubConn, _id: string, job: RemoteJob, on: (e: RunEvent) => void) => {
+      jobs.push(job);
+      setTimeout(() => events.forEach(on), delayMs);
+    },
     detect: async () => [],
     cancel: (id: string) => cancelled.push(id),
+    pick: () => undefined,
+    ...hubExtra,
   } as unknown as Hub;
   return { cfg: { home, port: 0, token: "t", extensionDir: "" }, store, hub, instance: async () => conn };
 }
+const listRecipe = { name: "Laptops", mode: "list", start: { urls: ["https://a.test/list"] }, item: "div.card", key: "title_url" };
 
 describe("toRemoteJob", () => {
   it("list defaults: candidate 0, no pagination", () => {
@@ -116,5 +124,53 @@ describe("list_runs / cancel_run / export_run", () => {
     expect(exportRun(d, { run_id: r.run_id, format: "json", path: "laptops.json" }).path).toBe(join(d.cfg.home, "exports", "laptops.json"));
     expect(() => exportRun(d, { run_id: r.run_id, path: "/tmp/x.csv" })).toThrow(/file name/);
     expect(() => exportRun(d, { run_id: r.run_id, path: "../x.csv" })).toThrow(/file name/);
+  });
+});
+
+describe("recipes", () => {
+  it("save_recipe assigns an id; get/list return it; delete removes it", () => {
+    const d = deps([]);
+    const { recipe } = saveRecipe(d, listRecipe);
+    expect(recipe).toMatchObject({ kind: "scraper61/recipe", schemaVersion: 1, id: expect.stringMatching(/^rcp_/), options: DEFAULT_OPTIONS });
+    expect(getRecipe(d, { id: recipe.id }).recipe).toEqual(recipe);
+    expect(listRecipes(d, {}).recipes).toEqual([expect.objectContaining({ id: recipe.id, name: "Laptops", mode: "list", url: "https://a.test/list", key: "title_url" })]);
+    expect(saveRecipe(d, { ...recipe, name: "Renamed" }).recipe.id).toBe(recipe.id);
+    expect(listRecipes(d, {}).recipes).toHaveLength(1);
+    expect(deleteRecipe(d, { id: recipe.id })).toEqual({ deleted: true });
+    expect(() => getRecipe(d, { id: recipe.id })).toThrow(/unknown recipe id/);
+  });
+
+  it("import_recipe saves our format and converts legacy files", () => {
+    const d = deps([]);
+    expect(importRecipe(d, { json: JSON.stringify({ kind: "scraper61/recipe", schemaVersion: 1, ...listRecipe }) }).recipe).toMatchObject({ name: "Laptops", item: "div.card" });
+    const legacy = {
+      kind: "ultimate-web-scraper/recipe",
+      schemaVersion: 1,
+      name: "Old",
+      context: { url: "https://a.test/l" },
+      automation: { actions: [{ type: "EXTRACT_LIST", allSelectors: [{ type: "selector", value: "div.grid" }] }] },
+    };
+    expect(importRecipe(d, { json: legacy }).recipe).toMatchObject({ name: "Old", mode: "list", list: { fields: "auto" } });
+    expect(() => importRecipe(d, { json: { kind: "other" } })).toThrow(/not a recipe/);
+    expect(listRecipes(d, {}).recipes).toHaveLength(2);
+  });
+
+  it("run_recipe runs the recipe's job, links the run and cleans as the recipe says", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: "1", e: "" }] }, { type: "done", status: "completed" }]);
+    const { recipe } = saveRecipe(d, { ...listRecipe, cleaning: false });
+    const v = await runRecipe(d, { id: recipe.id });
+    expect(v).toMatchObject({ status: "completed", recipe_id: recipe.id, columns: ["a", "e"] });
+    expect(jobs.at(-1)).toMatchObject({ mode: "list", url: "https://a.test/list", item: "div.card" });
+    expect(listRuns(d, {}).runs[0]).toMatchObject({ recipe_id: recipe.id, mode: "list", url: "https://a.test/list" });
+    await expect(runRecipe(d, { id: "nope" })).rejects.toThrow(/unknown recipe id/);
+  });
+
+  it("a recipe that needs a session runs in the user's Chrome", async () => {
+    const d = deps([{ type: "done", status: "completed" }]);
+    const asked: string[] = [];
+    d.instance = async (b) => (asked.push(b), { id: "c2", kind: "chrome" } as HubConn);
+    const { recipe } = saveRecipe(d, { ...listRecipe, requiresSession: true, browser: "auto" });
+    await runRecipe(d, { id: recipe.id });
+    expect(asked).toEqual(["chrome"]);
   });
 });

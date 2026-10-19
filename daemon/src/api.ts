@@ -1,17 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { clean, DEFAULT_OPTIONS, type DetailsAction, type RemoteJob, type RemoteStatus, type Row } from "@scraper61/shared";
+import { clean, DEFAULT_OPTIONS, type CleanOptions, type DetailsAction, type Recipe, type RemoteJob, type RemoteStatus, type Row } from "@scraper61/shared";
 import type { Config } from "./config";
 import { writeExport } from "./exportfile";
 import type { Hub, HubConn } from "./hub";
-import { detectArgs, exportArgs, getRunArgs, runIdArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
+import { importLegacy } from "./legacy";
+import { recipeSchema, recipeToJob } from "./recipe";
+import { detectArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { Store } from "./store";
 
-export type Deps = { cfg: Config; store: Store; hub: Hub; instance(browser: "auto" | "chrome" | "headless"): Promise<HubConn> };
+type Browser = "auto" | "chrome" | "headless";
+export type Deps = { cfg: Config; store: Store; hub: Hub; instance(browser: Browser): Promise<HubConn> };
 
 const progress = new Map<string, { done: number; total?: number; message?: string }>();
 const MAX_RESPONSE_BYTES = 1_000_000; // rows per response; the rest via next_offset
 const EMPTY_HINT = "No rows — call detect_lists to see the lists on this page and pass item";
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function toRemoteJob(a: ScrapeArgs): RemoteJob {
   const options = { ...DEFAULT_OPTIONS, ...(a.concurrency ? { concurrency: a.concurrency } : {}), ...(a.max_items ? { maxItems: a.max_items } : {}) };
@@ -28,10 +32,38 @@ export function toRemoteJob(a: ScrapeArgs): RemoteJob {
   return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, pagination: { method: p.method, nextCss: p.next_css, maxPages: p.max_pages }, options };
 }
 
-function finish(d: Deps, runId: string, status: RemoteStatus, error: string | undefined, doClean: boolean) {
+function finish(d: Deps, runId: string, status: RemoteStatus, error: string | undefined, cleaning: Partial<CleanOptions> | false | undefined) {
   const n = d.store.countRows(runId);
-  if (doClean && n) d.store.replaceRows(runId, clean(d.store.rows(runId)).rows);
+  if (cleaning !== false && n) d.store.replaceRows(runId, clean(d.store.rows(runId), { ...clean.defaults, ...cleaning }).rows);
   d.store.finishRun(runId, status === "failed" && n > 0 ? "partial" : status, error ?? null);
+}
+
+type Started = { runId: string; done: Promise<void> };
+type RunOpts = { cleaning?: Partial<CleanOptions> | false; recipeId?: string; after?: (runId: string) => Promise<void> };
+
+/** Creates the run and streams its rows into SQLite. done resolves once the run has ended and `after` (sinks, cleanup) has run. */
+function startRun(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOpts = {}): Started {
+  const runId = randomUUID();
+  d.store.createRun(runId, conn.kind, JSON.stringify(spec), o.recipeId ?? null);
+  const ended = new Promise<void>((resolve) =>
+    d.hub.run(conn, runId, job, (e) => {
+      if (e.type === "rows") d.store.addRows(runId, e.startIdx, e.rows);
+      else if (e.type === "progress") progress.set(runId, e);
+      else {
+        finish(d, runId, e.status, e.error, o.cleaning);
+        progress.delete(runId);
+        resolve();
+      }
+    }),
+  );
+  const after = o.after;
+  return { runId, done: after ? ended.then(() => after(runId)).catch((e) => console.error(`scraper61: after run ${runId}: ${errorText(e)}`)) : ended };
+}
+
+/** Waits up to wait_seconds for the run, then returns its view (the run continues in the background). */
+async function waitView(d: Deps, s: Started, waitSeconds = 25) {
+  await Promise.race([s.done, new Promise((r) => setTimeout(r, waitSeconds * 1000).unref())]);
+  return view(d, s.runId, 0, 20);
 }
 
 function view(d: Deps, runId: string, offset: number, limit: number) {
@@ -56,6 +88,8 @@ function view(d: Deps, runId: string, offset: number, limit: number) {
     browser: r.browser,
     row_count: rowCount,
     error: r.error ?? undefined,
+    recipe_id: r.recipe_id ?? undefined,
+    sink_errors: r.sink_errors ? (JSON.parse(r.sink_errors) as string[]) : undefined,
     progress: progress.get(runId),
     columns: [...new Set(rows.flatMap((x) => Object.keys(x)))],
     rows,
@@ -75,21 +109,7 @@ export async function scrape(d: Deps, raw: unknown) {
   const a = scrapeArgs.parse(raw);
   const job = toRemoteJob(a);
   const conn = await d.instance(a.browser ?? "auto");
-  const runId = randomUUID();
-  d.store.createRun(runId, conn.kind, JSON.stringify(a));
-  const finished = new Promise<void>((resolve) =>
-    d.hub.run(conn, runId, job, (e) => {
-      if (e.type === "rows") d.store.addRows(runId, e.startIdx, e.rows);
-      else if (e.type === "progress") progress.set(runId, e);
-      else {
-        finish(d, runId, e.status, e.error, a.clean ?? true);
-        progress.delete(runId);
-        resolve();
-      }
-    }),
-  );
-  await Promise.race([finished, new Promise((r) => setTimeout(r, (a.wait_seconds ?? 25) * 1000).unref())]);
-  return view(d, runId, 0, 20);
+  return waitView(d, startRun(d, conn, job, a, { cleaning: a.clean === false ? false : undefined }), a.wait_seconds);
 }
 
 export function getRun(d: Deps, raw: unknown) {
@@ -118,6 +138,7 @@ export function listRuns(d: Deps, _raw: unknown) {
         mode: spec.mode ?? "list",
         url: spec.url ?? spec.urls?.[0],
         url_count: spec.urls?.length,
+        recipe_id: r.recipe_id ?? undefined,
       };
     }),
   };
@@ -131,6 +152,75 @@ export function cancelRun(d: Deps, raw: unknown) {
   return v;
 }
 
+/** Creates or replaces (same id) a recipe. */
+export function saveRecipe(d: Deps, raw: unknown) {
+  const p = recipeSchema.parse(raw);
+  const recipe = { ...p, id: p.id ?? `rcp_${randomUUID()}` } as Recipe;
+  d.store.saveRecipe(recipe);
+  const warnings: string[] = [];
+  return { recipe, warnings };
+}
+
+export function listRecipes(d: Deps, _raw: unknown) {
+  return {
+    recipes: d.store.listRecipes().map((r) => {
+      const last = d.store.recipeRuns(r.id, 1)[0];
+      return {
+        id: r.id,
+        name: r.name,
+        mode: r.mode,
+        url: r.start.urls?.[0],
+        url_count: r.start.urls?.length,
+        key: r.key,
+        schedule: r.schedule,
+        sinks: r.sinks,
+        last_run: last && { run_id: last.id, status: last.status, row_count: last.row_count, started_at: new Date(last.started_at).toISOString() },
+      };
+    }),
+  };
+}
+
+export function getRecipe(d: Deps, raw: unknown) {
+  const a = recipeIdArgs.parse(raw);
+  const recipe = d.store.getRecipe(a.id);
+  if (!recipe) throw new Error(`unknown recipe id ${a.id} — list_recipes shows the saved ones`);
+  return { recipe };
+}
+
+/** Its runs are kept. */
+export function deleteRecipe(d: Deps, raw: unknown) {
+  const a = recipeIdArgs.parse(raw);
+  return { deleted: d.store.deleteRecipe(a.id) };
+}
+
+/** A scraper61 recipe or an Ultimate Web Scraper v1 file → saved recipe + warnings. */
+export function importRecipe(d: Deps, raw: unknown) {
+  const a = importArgs.parse(raw);
+  const j = (typeof a.json === "string" ? JSON.parse(a.json) : a.json) as Record<string, unknown> | null;
+  let input: unknown = j;
+  let warnings: string[] = [];
+  if (j?.kind === "ultimate-web-scraper/recipe") {
+    if (j.schemaVersion !== 1) throw new Error(`unsupported Ultimate Web Scraper recipe version ${String(j.schemaVersion)} (v1 only)`);
+    ({ raw: input, warnings } = importLegacy(j));
+  } else if (j?.kind !== "scraper61/recipe") throw new Error('not a recipe: kind must be "scraper61/recipe" or "ultimate-web-scraper/recipe"');
+  const saved = saveRecipe(d, input);
+  return { recipe: saved.recipe, warnings: [...warnings, ...saved.warnings] };
+}
+
+/** One run of r (run_recipe, the scheduler). A recipe that needs a session runs in the user's Chrome. */
+export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser } = {}): Promise<Started> {
+  const job = recipeToJob(r, o.urls);
+  const conn = await d.instance(r.requiresSession ? "chrome" : (o.browser ?? r.browser ?? "auto"));
+  const spec = { mode: r.mode, recipe: r.name, ...(job.mode === "details" ? { urls: job.urls } : { url: job.url }) };
+  return startRun(d, conn, job, spec, { cleaning: r.cleaning, recipeId: r.id });
+}
+
+export async function runRecipe(d: Deps, raw: unknown) {
+  const a = runRecipeArgs.parse(raw);
+  const { recipe } = getRecipe(d, { id: a.id });
+  return waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser }), a.wait_seconds);
+}
+
 export const TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
   detect_lists: detectLists,
   scrape,
@@ -138,4 +228,10 @@ export const TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
   export_run: exportRun,
   list_runs: listRuns,
   cancel_run: cancelRun,
+  save_recipe: saveRecipe,
+  list_recipes: listRecipes,
+  get_recipe: getRecipe,
+  delete_recipe: deleteRecipe,
+  import_recipe: importRecipe,
+  run_recipe: runRecipe,
 };

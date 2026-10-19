@@ -3,7 +3,8 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { Config } from "./config";
-import { detectShape, exportShape, getRunShape, listRunsShape, runIdShape, scrapeShape } from "./schemas";
+import { recipeObject } from "./recipe";
+import { detectShape, exportShape, getRunShape, importShape, listRunsShape, recipeIdShape, runIdShape, runRecipeShape, scrapeShape } from "./schemas";
 
 const healthy = (cfg: Config) =>
   fetch(`http://127.0.0.1:${cfg.port}/health`, { signal: AbortSignal.timeout(1000) })
@@ -22,7 +23,7 @@ async function ensureDaemon(cfg: Config) {
 }
 
 export async function runMcp(cfg: Config) {
-  const server = new McpServer({ name: "scraper61", version: "0.2.0" });
+  const server = new McpServer({ name: "scraper61", version: "0.3.0" });
   const call = async (tool: string, args: unknown) => {
     try {
       await ensureDaemon(cfg);
@@ -64,6 +65,28 @@ export async function runMcp(cfg: Config) {
     "Write all rows of a run to a file: csv (UTF-8 BOM, formula-safe), json, jsonl or xlsx. Files go to ~/.scraper61/exports/: path is an optional file name (no folders, must end with .<format>, default <run_id>.<format>); an existing file is never overwritten.",
     exportShape,
     (a) => call("export_run", a),
+  );
+
+  server.tool(
+    "save_recipe",
+    'Save a recipe (create, or replace by id) that the daemon can run now (run_recipe) and on a schedule. mode "list": start.urls = [the page] and either item/candidate from detect_lists (+ optional fields [{name, css, attr?}] and pagination {method: "auto"}) or a list picked in the side panel. mode "details": details.steps or fields; the urls may also be given to run_recipe. key = the column that identifies an item (for diff_runs). schedule = {cron, enabled} (5 fields, or 6 with seconds first). sinks = names from ~/.scraper61/config.json (webhook, postgres, sheets: their secrets live only there) or inline files {type: "csv"|"json"|"jsonl"|"xlsx"|"sqlite"} written to ~/.scraper61/exports. Returns the recipe with its id, plus warnings.',
+    recipeObject.shape,
+    (a) => call("save_recipe", a),
+  );
+  server.tool("list_recipes", "All saved recipes: id, name, mode, start url, key, schedule, sinks and the last run.", {}, (a) => call("list_recipes", a));
+  server.tool("get_recipe", "The full recipe JSON by id.", recipeIdShape, (a) => call("get_recipe", a));
+  server.tool("delete_recipe", "Delete a recipe and its schedule; its runs are kept.", recipeIdShape, (a) => call("delete_recipe", a));
+  server.tool(
+    "import_recipe",
+    'Import a recipe file and save it: scraper61 (kind "scraper61/recipe") or Ultimate Web Scraper v1 (kind "ultimate-web-scraper/recipe": list extractor with scroll / next page / load more, page extractor with json_ld / page_metadata / phone). Returns the recipe and warnings; parts it cannot convert are listed in the error.',
+    importShape,
+    (a) => call("import_recipe", a),
+  );
+  server.tool(
+    "run_recipe",
+    "Run a saved recipe now, in the recipe's browser (default auto) or the one given. urls replaces start.urls for this run. Waits up to wait_seconds (default 25) like scrape, then poll get_run. When the run ends its rows go to the recipe's sinks; failures show as sink_errors on the run.",
+    runRecipeShape,
+    (a) => call("run_recipe", a),
   );
 
   await server.connect(new StdioServerTransport());

@@ -9,6 +9,9 @@ export const httpUrl = z
   .url()
   .refine((u) => /^https?:$/.test(new URL(u).protocol), "must be an http(s) URL");
 
+const waitSeconds = z.number().int().min(0).max(240).optional().describe("how long to wait before returning (default 25, max 240); the run continues — poll get_run with the run_id");
+const recipeId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "a recipe id from list_recipes");
+
 export const detectShape = { url: httpUrl, browser };
 export const scrapeShape = {
   mode: z.enum(["list", "details"]).default("list"),
@@ -29,7 +32,7 @@ export const scrapeShape = {
   concurrency: z.number().int().min(1).max(10).optional().describe("details mode: parallel tabs (default 3)"),
   browser,
   clean: z.boolean().optional().describe("drop empty and duplicate columns (default true)"),
-  wait_seconds: z.number().int().min(0).max(240).optional().describe("how long to wait before returning (default 25, max 240); the run continues — poll get_run with the run_id"),
+  wait_seconds: waitSeconds,
 };
 export const getRunShape = { run_id: z.string().uuid(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(500).default(100) };
 export const exportShape = {
@@ -39,6 +42,17 @@ export const exportShape = {
 };
 export const runIdShape = { run_id: z.string().uuid() };
 export const listRunsShape = {};
+export const recipeIdShape = { id: recipeId };
+export const runRecipeShape = {
+  id: recipeId,
+  urls: z.array(httpUrl).min(1).max(5000).optional().describe("replace the recipe's start.urls for this run (details recipes)"),
+  browser,
+  wait_seconds: waitSeconds,
+};
+export const importShape = { json: z.union([z.string().min(2).max(5_000_000), z.record(z.unknown())]).describe("the recipe file: its JSON text or the parsed object") };
+export const recipeIdArgs = z.object(recipeIdShape);
+export const runRecipeArgs = z.object(runRecipeShape);
+export const importArgs = z.object(importShape);
 
 export const detectArgs = z.object(detectShape);
 export const scrapeArgs = z.object(scrapeShape);
