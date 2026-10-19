@@ -8,7 +8,7 @@ import type { Hub, HubConn } from "./hub";
 import { importLegacy } from "./legacy";
 import { recipeSchema, recipeToJob } from "./recipe";
 import { deliver, deliverAll, namedSink, slug } from "./sinks";
-import { pathTree, sitemapUrls } from "./sitemap";
+import { pathTree, registrableDomain, sitemapUrls } from "./sitemap";
 import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { Store } from "./store";
 
@@ -33,15 +33,6 @@ const HINTS: Record<string, string> = {
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with scraper61 connected (side panel → DAEMON) — none is connected; or run with browser: "chrome"';
 const jobUrl = (job: RemoteJob) => (job.mode === "details" ? job.urls[0] : job.url);
-const SLD = /^(co|com|net|org|gov|edu|ac|or|ne|go)$/;
-
-/** ponytail: the registrable domain without the Public Suffix List — the last two labels, three after a co.uk-style suffix. */
-export function registrableDomain(host: string): string {
-  if (!host.includes(".") || /^[\d.]+$/.test(host)) return host;
-  const parts = host.split(".");
-  return parts.slice(parts.length > 2 && parts.at(-1)!.length === 2 && SLD.test(parts.at(-2)!) ? -3 : -2).join(".");
-}
-
 /**
  * use_session for a headless run: the connected Chrome asks the user, then hands over the site's cookies. They go into the
  * headless context in memory only (never SQLite, files or logs). Returns the cleanup that drops them after the run.

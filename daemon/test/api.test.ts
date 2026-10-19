@@ -15,7 +15,6 @@ import {
   importRecipe,
   listRecipes,
   listRuns,
-  registrableDomain,
   runRecipe,
   runScheduled,
   saveRecipe,
@@ -410,14 +409,5 @@ describe("use_session", () => {
     const v = await runRecipe(d, { id: recipe.id, use_session: true });
     expect(v).toMatchObject({ status: "completed", sink_errors: undefined });
     expect(readdirSync(join(d.cfg.home, "exports")).filter((f) => /^orders-.*\.json$/.test(f))).toHaveLength(1);
-  });
-
-  it("registrableDomain (heuristic)", () => {
-    expect(registrableDomain("www.shop.test")).toBe("shop.test");
-    expect(registrableDomain("a.b.example.co.uk")).toBe("example.co.uk");
-    expect(registrableDomain("shop.com.tr")).toBe("shop.com.tr");
-    expect(registrableDomain("x.y.io")).toBe("y.io");
-    expect(registrableDomain("127.0.0.1")).toBe("127.0.0.1");
-    expect(registrableDomain("localhost")).toBe("localhost");
   });
 });
