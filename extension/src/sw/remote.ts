@@ -9,6 +9,7 @@ import { runCrawl } from "./crawl";
 import { runDetails } from "./details";
 import { runImages } from "./images";
 import { runList } from "./list";
+import { runMaps } from "./maps";
 import { pagingFor } from "./paging";
 import { runShopify } from "./shopify";
 import { assertHttp, closeTab, inject, openTab, send, waitLoaded } from "./tabs";
@@ -74,6 +75,7 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
   if (job.mode === "contacts") return runContacts(job, emit, signal);
   if (job.mode === "images") return runImages(job, emit, signal);
   if (job.mode === "shopify") return runShopify(job, emit, signal);
+  if (job.mode === "maps") return runMaps(job, emit, signal, tabId);
   if (job.mode === "api") return runApi(job, emit, signal);
   if (job.mode === "crawl") return runCrawl(job, emit, signal);
   if (job.mode === "details") {

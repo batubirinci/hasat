@@ -6,6 +6,7 @@ import { norm } from "../core/dom";
 import { extractList, extractRow } from "../core/extract";
 import { autoFields, checkCss, fieldsForElement } from "../core/fields";
 import { collectImages } from "../core/images";
+import { mapsFeed, mapsPlace } from "../core/maps";
 import { resolve, selectorSetFor } from "../core/selectors";
 import { automaticExtract, pageMetadata, phones } from "../core/structured";
 import { mainText } from "../core/text";
@@ -59,6 +60,7 @@ async function extractPage(steps: DetailsStep[]): Promise<Row> {
     else if (s.kind === "text") Object.assign(row, mainText(document, s.options));
     else if (s.action === "json_ld") Object.assign(row, automaticExtract(document));
     else if (s.action === "page_metadata") Object.assign(row, pageMetadata(document));
+    else if (s.action === "google_maps") Object.assign(row, mapsPlace(document));
     else Object.assign(row, phones(document));
   }
   return row;
@@ -134,6 +136,9 @@ async function handle(m: ContentMsg): Promise<unknown> {
     case "images":
       await waitForContent(document, 8000, 400, 2);
       return { images: await collectImages(document) };
+    case "mapsFeed":
+      await waitForContent(document, 8000, 400, 2); // the feed renders after load
+      return mapsFeed(document);
   }
 }
 

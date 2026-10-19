@@ -28,7 +28,9 @@ export type RemoteJob =
   /** every image of each url: one row per image (url, width, height, alt, page, group, size, source) */
   | { mode: "images"; urls: string[]; options: RunOptions }
   /** a Shopify store's products (fetched, not rendered) as Shopify import CSV rows, one per variant */
-  | { mode: "shopify"; url: string; shopify: ShopifyOptions; options: RunOptions };
+  | { mode: "shopify"; url: string; shopify: ShopifyOptions; options: RunOptions }
+  /** a Google Maps search URL: every place of its results feed (or one place URL), extracted from its place page */
+  | { mode: "maps"; url: string; options: RunOptions };
 /** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
 export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[] };
 export type RemoteStatus = "completed" | "failed" | "cancelled";

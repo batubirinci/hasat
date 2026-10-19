@@ -15,7 +15,8 @@ export type ContentMsg =
   | { cmd: "resolveList"; list: RecipeList }
   | { cmd: "links" }
   | { cmd: "contacts"; options: ContactsOptions }
-  | { cmd: "images" };
+  | { cmd: "images" }
+  | { cmd: "mapsFeed" };
 
 export type PickedList = { type: "picked"; id: string; kind: "list"; list: ConcreteList; count: number; sample: Row[] };
 export type PickedButton = { type: "picked"; id: string; kind: "button"; selector: SelectorSet; text: string };
