@@ -11,6 +11,10 @@ export const httpUrl = z
 
 const waitSeconds = z.number().int().min(0).max(240).optional().describe("how long to wait before returning (default 25, max 240); the run continues — poll get_run with the run_id");
 const recipeId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "a recipe id from list_recipes");
+const useSession = z
+  .boolean()
+  .optional()
+  .describe("headless runs: borrow the user's logged-in session for this site from their Chrome (the user is asked to allow it; the cookies stay in memory for this run)");
 
 export const detectShape = { url: httpUrl, browser };
 export const scrapeShape = {
@@ -33,6 +37,7 @@ export const scrapeShape = {
   concurrency: z.number().int().min(1).max(10).optional().describe("details mode: parallel tabs (default 3)"),
   browser,
   clean: z.boolean().optional().describe("drop empty and duplicate columns (default true)"),
+  use_session: useSession,
   wait_seconds: waitSeconds,
 };
 export const getRunShape = { run_id: z.string().uuid(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(500).default(100) };
@@ -49,6 +54,7 @@ export const runRecipeShape = {
   id: recipeId,
   urls: z.array(httpUrl).min(1).max(5000).optional().describe("replace the recipe's start.urls for this run (details recipes)"),
   browser,
+  use_session: useSession,
   wait_seconds: waitSeconds,
 };
 export const importShape = { json: z.union([z.string().min(2).max(5_000_000), z.record(z.unknown())]).describe("the recipe file: its JSON text or the parsed object") };

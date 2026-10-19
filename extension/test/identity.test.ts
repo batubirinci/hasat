@@ -19,4 +19,8 @@ describe("extension identity", () => {
     expect(manifest.web_accessible_resources).toBeUndefined();
     expect(Number(manifest.minimum_chrome_version)).toBeGreaterThanOrEqual(120); // 30-s alarms
   });
+  it("cookies only as an optional permission, asked when the user allows a session", () => {
+    expect(manifest.permissions).not.toContain("cookies");
+    expect(manifest.optional_permissions).toEqual(["cookies"]);
+  });
 });

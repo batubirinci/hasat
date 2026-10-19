@@ -3,7 +3,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_OPTIONS, type RemoteJob } from "@scraper61/shared";
-import { cancelRun, captureApi, deleteRecipe, diffRuns, discoverUrls, exportRun, getRecipe, getRun, importRecipe, listRecipes, listRuns, runRecipe, runScheduled, saveRecipe, scrape, toRemoteJob, type Deps } from "../src/api";
+import {
+  cancelRun,
+  captureApi,
+  deleteRecipe,
+  diffRuns,
+  discoverUrls,
+  exportRun,
+  getRecipe,
+  getRun,
+  importRecipe,
+  listRecipes,
+  listRuns,
+  registrableDomain,
+  runRecipe,
+  runScheduled,
+  saveRecipe,
+  scrape,
+  toRemoteJob,
+  type Deps,
+} from "../src/api";
 import type { Hub, HubConn, RunEvent } from "../src/hub";
 import { detectArgs, scrapeArgs } from "../src/schemas";
 import { openStore } from "../src/store";
@@ -290,5 +309,45 @@ describe("discover_urls crawl", () => {
     expect(jobs.at(-1)).toMatchObject({ mode: "crawl", url: "https://a.test/", depth: 2, max: 200, pattern: "/p/" });
     await expect(discoverUrls(d, { url: "https://a.test/", source: "crawl", max: 501 })).rejects.toThrow(/500/);
     await expect(discoverUrls(d, { url: "https://a.test/", source: "sitemap", pattern: "(" })).rejects.toThrow(/regular expression/);
+  });
+});
+
+describe("use_session", () => {
+  const cookie = { name: "sid", value: "SECRETVALUE", domain: ".shop.test", path: "/", secure: true, httpOnly: true, sameSite: "lax" as const };
+  const chromeConn = { id: "c2", kind: "chrome" } as HubConn;
+
+  it("borrows the site's cookies from Chrome for a headless run, then drops them", async () => {
+    const requests: unknown[] = [];
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }], 0, {
+      pick: (k: string) => (k === "chrome" ? chromeConn : undefined),
+      request: async (_c: HubConn, m: unknown) => (requests.push(m), { granted: true, cookies: [cookie] }),
+    });
+    const added: unknown[] = [];
+    const cleared: string[] = [];
+    d.session = { add: async (c) => void added.push(...c), clear: async (dm) => void cleared.push(dm) };
+    const r = await scrape(d, { url: "https://www.shop.test/account/orders", use_session: true });
+    expect(r.status).toBe("completed");
+    expect(requests).toEqual([{ type: "cookies", domain: "shop.test" }]);
+    expect(added).toEqual([cookie]);
+    expect(cleared).toEqual(["shop.test"]);
+    expect(JSON.stringify(d.store.getRun(r.run_id))).not.toContain("SECRETVALUE");
+  });
+
+  it("needs a connected Chrome and the user's yes", async () => {
+    const none = deps([]);
+    none.session = { add: async () => {}, clear: async () => {} };
+    await expect(scrape(none, { url: "https://shop.test", use_session: true })).rejects.toThrow(/Chrome with scraper61 connected/);
+    const denied = deps([], 0, { pick: () => chromeConn, request: async () => ({ granted: false }) });
+    denied.session = { add: async () => {}, clear: async () => {} };
+    await expect(scrape(denied, { url: "https://shop.test", use_session: true })).rejects.toThrow(/did not allow/);
+  });
+
+  it("registrableDomain (heuristic)", () => {
+    expect(registrableDomain("www.shop.test")).toBe("shop.test");
+    expect(registrableDomain("a.b.example.co.uk")).toBe("example.co.uk");
+    expect(registrableDomain("shop.com.tr")).toBe("shop.com.tr");
+    expect(registrableDomain("x.y.io")).toBe("y.io");
+    expect(registrableDomain("127.0.0.1")).toBe("127.0.0.1");
+    expect(registrableDomain("localhost")).toBe("localhost");
   });
 });

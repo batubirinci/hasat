@@ -1,9 +1,22 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type BrowserContext } from "playwright";
-import { EXTENSION_ID } from "@scraper61/shared";
+import { EXTENSION_ID, type SessionCookie } from "@scraper61/shared";
 import type { Config } from "./config";
 import type { Hub, HubConn } from "./hub";
+
+const SAME_SITE = { no_restriction: "None", lax: "Lax", strict: "Strict", unspecified: "Lax" } as const;
+/** A Chrome cookie as a Playwright session cookie: no expiry, so Chromium keeps it in memory and never writes it to the profile. */
+export const toPlaywrightCookie = (c: SessionCookie) => ({
+  name: c.name,
+  value: c.value,
+  domain: c.domain,
+  path: c.path,
+  secure: c.secure || c.sameSite === "no_restriction",
+  httpOnly: c.httpOnly,
+  sameSite: SAME_SITE[c.sameSite] ?? "Lax",
+  expires: -1,
+});
 
 /** Chromium with the scraper61 extension, paired via pair.html; closes itself after an idle period. */
 export function createHeadless(cfg: Config, hub: Hub) {
@@ -55,6 +68,15 @@ export function createHeadless(cfg: Config, hub: Hub) {
       const conn = ready ?? (await starting!);
       arm();
       return conn;
+    },
+    /** use_session: the user's cookies for one run, in memory only (see toPlaywrightCookie). */
+    async addCookies(cookies: SessionCookie[]) {
+      if (!ctx) throw new Error("the headless browser is not running");
+      await ctx.addCookies(cookies.map(toPlaywrightCookie));
+    },
+    /** Drops domain's (and its subdomains') cookies from the context after the run. */
+    async clearCookies(domain: string) {
+      await ctx?.clearCookies({ domain: new RegExp(`(^|\\.)${domain.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) });
     },
     close,
   };

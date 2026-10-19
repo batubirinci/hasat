@@ -3,6 +3,7 @@ import type { Job, JobResult } from "../jobs";
 import type { NetRecord } from "../core/netapi";
 import { bridgeStatus, connectBridge, reconnectBridge } from "./bridge";
 import { clearStaleCaptures, recordNet } from "./capture";
+import { cookieAnswer } from "./cookies";
 import { runJob } from "./job";
 import { closeOrphanTabs } from "./tabs";
 
@@ -53,8 +54,10 @@ const running = new Map<number, { ac: AbortController; tabId?: number }>();
 const busyTabs = new Set<number>(); // reserved synchronously so two quick starts on one tab can't both pass
 const failed = (error: string): JobResult => ({ finished: true, tableId: 0, status: "failed", count: 0, ms: 0, error });
 
-chrome.runtime.onMessage.addListener((m: { type?: string; tableId?: number; rec?: NetRecord }, sender, reply) => {
+chrome.runtime.onMessage.addListener((m: { type?: string; tableId?: number; rec?: NetRecord; id?: string; allow?: boolean }, sender, reply) => {
   if (m?.type === "net" && m.rec) return void recordNet(sender.tab?.id, m.rec);
+  // only the confirmation window may answer (content scripts message the worker too)
+  if (m?.type === "cookieAnswer") return void (sender.url?.startsWith(chrome.runtime.getURL("confirm.html")) && cookieAnswer(String(m.id), m.allow === true));
   if (m?.type === "bridgeStatus") return void reply({ status: bridgeStatus() });
   if (m?.type !== "cancelJob") return;
   running.get(m.tableId ?? -1)?.ac.abort();

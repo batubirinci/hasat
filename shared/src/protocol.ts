@@ -38,6 +38,8 @@ export type Endpoint = {
   item_shape: Record<string, string>;
   sample: Row[];
 };
+/** A cookie of the user's Chrome handed to one headless run (use_session); the daemon keeps it in memory only. */
+export type SessionCookie = { name: string; value: string; domain: string; path: string; secure: boolean; httpOnly: boolean; sameSite: "no_restriction" | "lax" | "strict" | "unspecified" };
 
 /**
  * Handshake (the token never crosses the wire): daemon → challenge{nonce}; extension → hello{mac = HMAC(token, "ext|"+nonce)};
@@ -59,5 +61,6 @@ export type ToExtension =
   | { type: "pong" }
   | { type: "detect"; reqId: string; url: string }
   | { type: "capture"; reqId: string; url: string; actions: CaptureAction[] }
+  | { type: "cookies"; reqId: string; domain: string }
   | { type: "run"; runId: string; job: RemoteJob }
   | { type: "cancel"; runId: string };

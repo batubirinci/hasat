@@ -19,6 +19,7 @@ export async function startDaemon(base: Config): Promise<{ close(): Promise<void
     cfg,
     store,
     hub,
+    session: { add: (c) => headless.addCookies(c), clear: (domain) => headless.clearCookies(domain) },
     async instance(browser) {
       if (browser !== "headless") {
         const c = hub.pick("chrome");

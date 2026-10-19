@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { clean, DEFAULT_OPTIONS, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row } from "@scraper61/shared";
+import { clean, DEFAULT_OPTIONS, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie } from "@scraper61/shared";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
 import { writeExport } from "./exportfile";
@@ -20,6 +20,8 @@ export type Deps = {
   instance(browser: Browser): Promise<HubConn>;
   /** set by the daemon: re-schedules a recipe after save/delete */
   scheduler?: { sync(id: string, r?: Recipe): void };
+  /** set by the daemon: in-memory session cookies for the headless browser (use_session) */
+  session?: { add(cookies: SessionCookie[]): Promise<void>; clear(domain: string): Promise<void> };
 };
 
 const progress = new Map<string, { done: number; total?: number; message?: string }>();
@@ -29,6 +31,31 @@ const HINTS: Record<string, string> = {
   api: "No rows — call capture_api to see the JSON endpoints this page calls and pass their url_pattern and items_path",
 };
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with scraper61 connected (side panel → DAEMON) — none is connected; or run with browser: "chrome"';
+const jobUrl = (job: RemoteJob) => (job.mode === "details" ? job.urls[0] : job.url);
+const SLD = /^(co|com|net|org|gov|edu|ac|or|ne|go)$/;
+
+/** ponytail: the registrable domain without the Public Suffix List — the last two labels, three after a co.uk-style suffix. */
+export function registrableDomain(host: string): string {
+  if (!host.includes(".") || /^[\d.]+$/.test(host)) return host;
+  const parts = host.split(".");
+  return parts.slice(parts.length > 2 && parts.at(-1)!.length === 2 && SLD.test(parts.at(-2)!) ? -3 : -2).join(".");
+}
+
+/**
+ * use_session for a headless run: the connected Chrome asks the user, then hands over the site's cookies. They go into the
+ * headless context in memory only (never SQLite, files or logs). Returns the cleanup that drops them after the run.
+ */
+async function useSession(d: Deps, url: string): Promise<() => Promise<void>> {
+  const chrome = d.hub.pick("chrome");
+  const session = d.session;
+  if (!chrome || !session) throw new Error(NO_SESSION);
+  const domain = registrableDomain(new URL(url).hostname);
+  const r = await d.hub.request<{ granted: boolean; cookies?: SessionCookie[] }>(chrome, { type: "cookies", domain }, 150_000);
+  if (!r.granted) throw new Error(`the user did not allow using the ${domain} session (or did not answer within 2 minutes)`);
+  await session.add(r.cookies ?? []);
+  return () => session.clear(domain);
+}
 
 export function toRemoteJob(a: ScrapeArgs): RemoteJob {
   const options = { ...DEFAULT_OPTIONS, ...(a.concurrency ? { concurrency: a.concurrency } : {}), ...(a.max_items ? { maxItems: a.max_items } : {}) };
@@ -128,7 +155,8 @@ export async function scrape(d: Deps, raw: unknown) {
   const a = scrapeArgs.parse(raw);
   const job = toRemoteJob(a);
   const conn = await d.instance(a.browser ?? "auto");
-  return waitView(d, startRun(d, conn, job, a, { cleaning: a.clean === false ? false : undefined }), a.wait_seconds);
+  const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
+  return waitView(d, startRun(d, conn, job, a, { cleaning: a.clean === false ? false : undefined, after: cleanup }), a.wait_seconds);
 }
 
 export function getRun(d: Deps, raw: unknown) {
@@ -239,12 +267,21 @@ export function importRecipe(d: Deps, raw: unknown) {
   return { recipe: saved.recipe, warnings: [...warnings, ...saved.warnings] };
 }
 
-/** One run of r (run_recipe, the scheduler). A recipe that needs a session runs in the user's Chrome. */
-export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser } = {}): Promise<Started> {
+/**
+ * One run of r (run_recipe, the scheduler). A recipe that needs a session runs in the user's Chrome, or, when told to run
+ * headless, with the user's cookies for the site (use_session: the user is asked).
+ */
+export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean } = {}): Promise<Started> {
   const job = recipeToJob(r, o.urls);
-  const conn = await d.instance(r.requiresSession ? "chrome" : (o.browser ?? r.browser ?? "auto"));
+  const browser = o.browser ?? r.browser ?? "auto";
+  const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
+  const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const spec = { mode: r.mode, recipe: r.name, ...(job.mode === "details" ? { urls: job.urls } : { url: job.url }) };
-  return startRun(d, conn, job, spec, { cleaning: r.cleaning, recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) });
+  const after = async (runId: string) => {
+    await cleanup?.();
+    await deliverSinks(d, runId, r);
+  };
+  return startRun(d, conn, job, spec, { cleaning: r.cleaning, recipeId: r.id, after });
 }
 
 /** After a recipe run with a result (completed or partial): every sink gets the rows; failures are recorded on the run. */
@@ -271,7 +308,7 @@ export async function runScheduled(d: Deps, id: string): Promise<void> {
 export async function runRecipe(d: Deps, raw: unknown) {
   const a = runRecipeArgs.parse(raw);
   const { recipe } = getRecipe(d, { id: a.id });
-  return waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser }), a.wait_seconds);
+  return waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session }), a.wait_seconds);
 }
 
 /** The JSON endpoints a page calls (fetch/XHR), for scrape mode "api". */
