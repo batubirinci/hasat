@@ -80,14 +80,14 @@ A failed delivery shows up as `sink_errors` on the run. `export_run {run_id, sin
 
 - `capture_api {url, actions?}` lists the JSON endpoints a page calls. Then `scrape {mode: "api", url, api: {url_pattern, items_path}, pagination}` turns those responses into rows. Use this for SPAs.
 - `discover_urls {url, source: "sitemap" | "crawl", pattern?}` returns a site's URLs:
-  - `sitemap` reads robots.txt and the sitemaps.
-  - `crawl` follows same-origin links in the browser, up to 2 hops and 500 URLs.
+  - `sitemap` reads robots.txt and the sitemaps of the start URL's site. Sitemaps on other sites, private addresses (unless the start URL is one) and redirects to other sites are skipped. The daemon fetches these directly, not through `headless.proxy`, so they come from your IP.
+  - `crawl` follows same-origin links in the browser (the origin the start page redirects to), up to 2 hops and 500 matching URLs. Logout-, delete- and unsubscribe-like links are listed but never opened.
 
 ## Logged-in sites and proxies
 
 - `browser: "chrome"` runs in your own Chrome, with its sessions.
-- For a headless run on a logged-in site, pass `use_session: true`, or save the recipe with `requiresSession`. Your Chrome then asks: "Allow the headless scraper to use your example.com session?" With **Allow once**, the cookies for that site go to the daemon. They are kept in memory for that run only and never written to disk.
-- A proxy applies to headless runs only (`headless.proxy` in `config.json`). After changing it, run `node daemon/dist/cli.mjs stop`; the next MCP call starts the daemon again.
+- For a headless run on a logged-in site, pass `use_session: true`, or save the recipe with `requiresSession`. Your Chrome then asks: "Allow the headless scraper to use your www.example.com session?" With **Allow once**, exactly the cookies your Chrome would send to the target URL (`chrome.cookies.getAll({url})`) go to the daemon. They are kept in memory for that run only and never written to disk.
+- A proxy applies to headless runs only (`headless.proxy` in `config.json`), not to the daemon's own sitemap fetches. After changing it, run `node daemon/dist/cli.mjs stop`; the next MCP call starts the daemon again.
 
 ## Parity with Ultimate Web Scraper (webscraper.io test sites)
 
@@ -107,7 +107,8 @@ A failed delivery shows up as `sink_errors` on the run. `export_run {run_id, sin
 - Phone detection is regex-based.
 - Cleaning removes empty rows, empty columns and duplicate columns. It keeps constant and sparse columns.
 - `capture_api` hooks every tab of the captured site for the few seconds the capture runs (only the capture tab's responses are kept).
-- `use_session` picks the site's cookies by its registrable domain, found with a heuristic (no Public Suffix List).
+- `use_session` borrows the cookies for one URL (in details mode, the first one). Cookies scoped to another path or subdomain of the site are not included.
+- The sitemap same-site check uses a registrable-domain heuristic (no Public Suffix List): on shared hosts such as `*.github.io`, sibling sites count as the same site.
 - The Google Sheets sink writes the header row once. Later runs follow that header and drop new columns.
 
 ## Develop

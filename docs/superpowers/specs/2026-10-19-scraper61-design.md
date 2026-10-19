@@ -67,7 +67,7 @@ scraper61/                     npm workspaces monorepo, TypeScript, Node ≥ 22
 | `extract/maps.ts` | Google Maps results feed: scrolls the results panel and opens each place. Extracts name, rating, review count, category, address, coordinates, phone, website, hours and image URLs. Selectors live in one isolated file because Maps DOM changes often. |
 | `extract/images.ts` | Collects `img`, `srcset`, CSS backgrounds and `og:image`; groups by dimensions (±15%) and size category; downloads through `chrome.downloads` with multi-column filename templates. |
 | `extract/text.ts` | Readability-style main-content text plus metadata and word count. Options: `cleanText`, `removeAds`, `removeNavigation`. |
-| `nethook/` (MAIN world) | Wraps `fetch` and XHR and records JSON responses: url, method, status, bytes, body. Limits: ≤ 1 MB per body, ≤ 200 responses per page. Hands records to the isolated content script via `postMessage`. |
+| `nethook/` (MAIN world) | Wraps `fetch` and XHR and records JSON responses: url, method, status, body. Limits: ≤ 1 MB per body, ≤ 200 responses per page. Hands records to the isolated content script via `postMessage`. |
 | `unblocker/` | Detects and handles blockers per category before and during extraction (§3.2.2). |
 | `solver/` | Opt-in captcha solving through a provider HTTP API (2Captcha or CapSolver) with the user's key. Supports reCAPTCHA v2, hCaptcha and Turnstile: reads the sitekey, submits it, polls, injects the token. Off by default; the key is stored only in `chrome.storage.local`. |
 | `clean.ts` | Data cleaning. Default: remove empty rows/columns and duplicate columns; sort columns by density. Opt-in (the original's defaults): sparse columns (≥ 70% empty) and repeating columns (≥ 0.999 identical). These are off by default because the parity run showed them dropping real data (currency="USD", type="Product"). |
@@ -113,7 +113,7 @@ The categories and defaults mirror the original. Each category is set to one of 
 | `scheduler.ts` | `croner` jobs from `recipes.schedule`. Recipes with `requiresSession` are skipped and logged when no chrome instance is connected. |
 | `diff.ts` | Compares two runs of one recipe by `recipe.key`: added, removed, changed (field-level). |
 | `sinks/` | `csv`, `xlsx`, `jsonl` (into `~/.scraper61/exports/`), `sqlite` (path), `postgres` (`pg`, auto-creates the table with a JSONB column), `webhook` (POST JSON batches; optional secret header), `sheets` (Google service-account JSON; JWT signed with `node:crypto`, then the Sheets REST API), `images_dir` (downloads the image-URL column of an `images` run into a folder, named with the filename template). In daemon runs `mode:images` only returns rows (url, width, height, alt, page); downloading is always done by this sink. |
-| `cookies.ts` | For headless runs that need a session: asks the chrome instance for the cookies of one domain. The extension shows a confirmation prompt before sending them. The cookies are then injected into the headless context. |
+| `cookies.ts` | For headless runs that need a session: asks the chrome instance for the cookies it would send to the target URL (`chrome.cookies.getAll({url})`). The extension shows a confirmation prompt before sending them. The cookies are then injected into the headless context. |
 | `proxy` | Headless only: `headless.proxy {server, username?, password?}` in `~/.scraper61/config.json`, applied when Chromium launches (restart the daemon to change it). No per-recipe or per-run proxy. |
 
 ## 4. Recipe (shared contract)
@@ -177,7 +177,7 @@ At run time, the first candidate whose `byteSize` (±25%) and, for buttons, `tex
 - `sinks` are names of sinks in `~/.scraper61/config.json` (0600) or inline secret-free file sinks. A recipe never holds a secret.
 - Recipes are validated by zod in the daemon (`shared` holds the TS types). The legacy importer lives in the daemon. Legacy `EXTRACT_PAGES_EMAIL`, `EXTRACT_PAGES_TEXT`, `EXTRACT_PAGES_GOOGLE_MAPS` and `EXTRACT_PAGES` element steps are import errors until Phase 4.
 - Every recipe run, scheduled or `run_recipe`, delivers to the recipe's sinks. A scheduled run that cannot start (it needs a session and no Chrome is connected) is recorded as `failed` with `skipped: …`.
-- `discover_urls source:"crawl"` is a run (job mode `crawl`). `source:"sitemap"` is fetched by the daemon (≤ 50 files, 10 MB and 10 s each).
+- `discover_urls source:"crawl"` is a run (job mode `crawl`). `source:"sitemap"` is fetched by the daemon directly, not through the headless proxy (≤ 50 files, 10 MB and 10 s each; only the start URL's site, no private addresses unless the start is one, redirects ≤ 3 and same-site only).
 - `use_session` cookies are added to the headless context as session cookies (no expiry), so Chromium never writes them to the profile, and are cleared when the run ends.
 
 ## 5. WS protocol (daemon ⇄ extension)
@@ -193,7 +193,7 @@ d→ext  run { runId, job }           ext→d  progress { runId, done, total?, m
 d→ext  cancel { runId }
 d→ext  detect { reqId, url }        ext→d  reply { reqId, ok, result?, error? }   (detect_lists; generic request/response)
 d→ext  capture { reqId, url, actions }   ext→d reply { … endpoints[] }           (capture_api)
-d→ext  cookies { reqId, domain }    ext→d  reply { … granted, cookies? }          (use_session; the user confirms in an extension window)
+d→ext  cookies { reqId, url }       ext→d  reply { … granted, cookies? }          (use_session; the user confirms in an extension window)
 ext→d  ping / d→ext pong every 20s
 ```
 
