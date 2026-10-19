@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apiRows, findItemsPath, flatten, getPath, pathTemplate, summarize, type NetRecord } from "../src/core/netapi";
+import { apiRows, findItemsPath, flatten, getPath, netRecord, pathTemplate, summarize, type NetRecord } from "../src/core/netapi";
 
 const rec = (url: string, body: unknown, method = "GET"): NetRecord => ({ url, method, status: 200, body });
 const items = (n: number, from = 1) => Array.from({ length: n }, (_, k) => ({ id: from + k, name: `Item ${from + k}`, meta: { sku: `S${from + k}`, tags: ["a"] }, price: null }));
@@ -44,5 +44,18 @@ describe("netapi", () => {
       sample: [flatten(items(1)[0]), flatten(items(1, 2)[0])],
     });
     expect(eps[1]).toMatchObject({ url_pattern: "https://s.test/api/me", items_path: null, item_count: 0 });
+  });
+
+  it("summarize describes a group by its response with the most items (GraphQL, ?action=)", () => {
+    const [ep] = summarize([rec("https://s.test/graphql", { data: { me: { id: 1 } } }, "POST"), rec("https://s.test/graphql", { data: { search: { items: items(3) } } }, "POST")]);
+    expect(ep).toMatchObject({ url_pattern: "https://s.test/graphql", count: 2, items_path: "$.data.search.items", item_count: 3 });
+    expect(ep.sample).toHaveLength(2);
+  });
+
+  it("netRecord: the relay forwards JSON objects/arrays ≤ 1 MB only", () => {
+    expect(netRecord({ url: "https://s.test/a", method: "GET", status: 200, body: { a: 1 } })).toEqual({ url: "https://s.test/a", method: "GET", status: 200, body: { a: 1 } });
+    expect(netRecord({ url: "u", method: "GET", status: 200, body: [1] })).not.toBeNull();
+    for (const body of ["str", 1, null, { a: "x".repeat(1_000_001) }]) expect(netRecord({ url: "u", method: "GET", status: 200, body })).toBeNull();
+    expect(netRecord(null)).toBeNull();
   });
 });

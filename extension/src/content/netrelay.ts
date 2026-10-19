@@ -1,3 +1,4 @@
+import { netRecord } from "../core/netapi";
 import { NET_TAG } from "../core/nethook";
 
 // ISOLATED world, registered next to nethook.js: forwards its records to the service worker, which keeps the capture tab's only.
@@ -7,6 +8,7 @@ if (!w.__scraper61relay) {
   addEventListener("message", (e: MessageEvent) => {
     const d = e.data as Record<string, unknown> | null;
     if (e.source !== window || !d || d[NET_TAG] !== true) return;
-    void chrome.runtime.sendMessage({ type: "net", rec: { url: String(d.url), method: String(d.method), status: Number(d.status), body: d.body } }).catch(() => {});
+    const rec = netRecord(d); // the page can post look-alikes: JSON objects/arrays ≤ 1 MB only
+    if (rec) void chrome.runtime.sendMessage({ type: "net", rec }).catch(() => {});
   });
 }

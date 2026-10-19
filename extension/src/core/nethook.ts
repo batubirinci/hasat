@@ -1,6 +1,6 @@
 /** Marks the hook's postMessage records, and a window that is already hooked. */
 export const NET_TAG = "__scraper61net";
-const MAX_BODY = 1_000_000;
+export const MAX_BODY = 1_000_000;
 const MAX_RECORDS = 200;
 
 /**
@@ -8,6 +8,25 @@ const MAX_RECORDS = 200;
  * for the ISOLATED relay (content/netrelay.ts). Runs in the MAIN world at document_start, before the page's own scripts.
  * The page gets its responses unchanged: fetch hands it the original and reads a clone.
  */
+/** The body as text, or "" once it passes MAX_BODY bytes (the read is cancelled: a tee'd clone must not buffer the rest). */
+async function cappedText(body: ReadableStream<Uint8Array> | null): Promise<string> {
+  if (!body) return "";
+  const reader = body.getReader();
+  const dec = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + dec.decode();
+    size += value.length;
+    if (size > MAX_BODY) {
+      await reader.cancel();
+      return "";
+    }
+    text += dec.decode(value, { stream: true });
+  }
+}
+
 export function installNetHook(win: Window & typeof globalThis): void {
   const flags = win as unknown as Record<string, boolean>;
   if (flags[NET_TAG]) return;
@@ -39,10 +58,7 @@ export function installNetHook(win: Window & typeof globalThis): void {
     const method = (init?.method ?? req?.method ?? "GET").toUpperCase();
     const url = res.url || abs(typeof input === "string" ? input : req ? req.url : String(input));
     if (Number(res.headers.get("content-length") ?? 0) <= MAX_BODY)
-      res
-        .clone()
-        .text()
-        .then((t) => report(url, method, res.status, t), () => {});
+      cappedText(res.clone().body).then((t) => report(url, method, res.status, t), () => {});
     return res;
   }) as typeof fetch;
 
@@ -55,12 +71,18 @@ export function installNetHook(win: Window & typeof globalThis): void {
     return (open0 as (...a: unknown[]) => void).call(this, method, url, ...rest);
   } as typeof proto.open;
   proto.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
-    this.addEventListener("loadend", () => {
+    const onEnd = () => {
       const m = meta.get(this);
       if (!m) return;
       const t = this.responseType === "" || this.responseType === "text" ? this.responseText : this.responseType === "json" ? JSON.stringify(this.response) : "";
       report(this.responseURL || m.url, m.method, this.status, t ?? "");
-    });
-    return send0.call(this, body);
+    };
+    this.addEventListener("loadend", onEnd, { once: true }); // once per send: a reused XHR must not report twice
+    try {
+      return send0.call(this, body);
+    } catch (e) {
+      this.removeEventListener("loadend", onEnd);
+      throw e;
+    }
   };
 }

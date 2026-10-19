@@ -1,4 +1,5 @@
 import type { Endpoint, Row } from "@scraper61/shared";
+import { MAX_BODY } from "./nethook";
 
 /** A JSON response recorded on a page by the MAIN-world hook. */
 export type NetRecord = { url: string; method: string; status: number; body: unknown };
@@ -62,6 +63,17 @@ export function apiRows(records: NetRecord[], api: { urlPattern: string; itemsPa
     });
 }
 
+/** The relay's check on a posted hook record (the page can post anything): a JSON object or array of ≤ 1 MB, else null. */
+export function netRecord(d: unknown): NetRecord | null {
+  if (!isObj(d) || !d.body || typeof d.body !== "object") return null;
+  try {
+    if (JSON.stringify(d.body).length > MAX_BODY) return null;
+  } catch {
+    return null;
+  }
+  return { url: String(d.url), method: String(d.method), status: Number(d.status), body: d.body };
+}
+
 /** capture_api: responses grouped by method + url pattern, the endpoint with the most items first. */
 export function summarize(records: NetRecord[]): Endpoint[] {
   const groups = new Map<string, NetRecord[]>();
@@ -71,11 +83,15 @@ export function summarize(records: NetRecord[]): Endpoint[] {
   }
   return [...groups.values()]
     .map((rs) => {
-      const first = rs[0];
-      const items_path = findItemsPath(first.body);
-      const items = items_path ? (getPath(first.body, items_path) as unknown[]).filter(isObj) : [];
+      // the response with the most items: one GraphQL / ?action= endpoint answers many different queries
+      const { r, items_path, items } = rs
+        .map((r) => {
+          const items_path = findItemsPath(r.body);
+          return { r, items_path, items: items_path ? (getPath(r.body, items_path) as unknown[]).filter(isObj) : [] };
+        })
+        .reduce((a, b) => (b.items.length > a.items.length ? b : a));
       const item_shape = Object.fromEntries(Object.entries(items[0] ?? {}).map(([k, v]) => [k, Array.isArray(v) ? "array" : v === null ? "null" : typeof v]));
-      return { url_pattern: pathTemplate(first.url), method: first.method, count: rs.length, status: first.status, items_path, item_count: items.length, item_shape, sample: items.slice(0, 2).map(flatten) };
+      return { url_pattern: pathTemplate(r.url), method: r.method, count: rs.length, status: r.status, items_path, item_count: items.length, item_shape, sample: items.slice(0, 2).map(flatten) };
     })
     .sort((a, b) => b.item_count - a.item_count);
 }

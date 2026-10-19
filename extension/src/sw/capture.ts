@@ -4,10 +4,11 @@ import { sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { paginate } from "./list";
 import { cssSet, pagingFor } from "./paging";
-import { assertHttp, closeTab, inject, navigateTo, openTab, send } from "./tabs";
+import { assertHttp, closeTab, inject, navigateTo, openTab, send, waitLoaded } from "./tabs";
 
 const MAX_RECORDS = 200;
 const PREFIX = "s61net-";
+const CAPTURE_MS = 90_000; // under the daemon's 120 s request timeout
 const buffers = new Map<number, NetRecord[]>();
 
 /** {type: "net"} from the relay: kept only for tabs under capture (other tabs on the same host are ignored). */
@@ -24,25 +25,37 @@ export async function clearStaleCaptures(): Promise<void> {
 
 /**
  * Opens url in a background tab with the fetch/XHR hook registered (MAIN world, document_start) for its host only while
- * fn runs; take() drains the JSON responses recorded so far.
+ * fn runs; take() drains the JSON responses recorded so far. A redirect to another host hooks that host too and reloads once.
  * ponytail: the registration covers every tab on that host for the duration (recordNet ignores the others); a per-tab hook
  * would need the "debugger" permission.
  */
 export async function withCapture<T>(url: string, timeoutMs: number, fn: (tabId: number, take: () => NetRecord[]) => Promise<T>): Promise<T> {
   assertHttp(url);
-  const u = new URL(url);
-  const id = `${PREFIX}${crypto.randomUUID()}`;
-  const matches = [`${u.protocol}//${u.hostname}/*`]; // no port in a match pattern: it covers every port
-  await chrome.scripting.registerContentScripts([
-    { id: `${id}-main`, js: ["nethook.js"], matches, runAt: "document_start", world: "MAIN", persistAcrossSessions: false },
-    { id: `${id}-relay`, js: ["netrelay.js"], matches, runAt: "document_start", persistAcrossSessions: false },
-  ]);
+  const ids: string[] = [];
+  const hook = async (u: URL) => {
+    const id = `${PREFIX}${crypto.randomUUID()}`;
+    const matches = [`${u.protocol}//${u.hostname}/*`]; // no port in a match pattern: it covers every port
+    await chrome.scripting.registerContentScripts([
+      { id: `${id}-main`, js: ["nethook.js"], matches, runAt: "document_start", world: "MAIN", persistAcrossSessions: false },
+      { id: `${id}-relay`, js: ["netrelay.js"], matches, runAt: "document_start", persistAcrossSessions: false },
+    ]);
+    ids.push(`${id}-main`, `${id}-relay`);
+  };
+  const host = new URL(url).hostname;
+  await hook(new URL(url));
   let tabId: number | undefined;
   try {
     tabId = await openTab("about:blank"); // the buffer exists before the page's first request
     const t = tabId;
     buffers.set(t, []);
     await navigateTo(t, url, timeoutMs);
+    const final = (await chrome.tabs.get(t)).url ?? url;
+    if (/^https?:/.test(final) && new URL(final).hostname !== host) {
+      await hook(new URL(final)); // the page's requests ran unhooked on the redirect target
+      buffers.set(t, []);
+      await chrome.tabs.reload(t);
+      await waitLoaded(t, timeoutMs, final);
+    }
     await inject(t);
     return await fn(t, () => buffers.get(t)?.splice(0) ?? []);
   } finally {
@@ -50,25 +63,36 @@ export async function withCapture<T>(url: string, timeoutMs: number, fn: (tabId:
       buffers.delete(tabId);
       await closeTab(tabId);
     }
-    await chrome.scripting.unregisterContentScripts({ ids: [`${id}-main`, `${id}-relay`] }).catch(() => {});
+    await chrome.scripting.unregisterContentScripts({ ids }).catch(() => {});
   }
 }
 
-/** capture_api: load the page, replay the actions, summarise the JSON endpoints it called. */
-export function captureRemote(url: string, actions: CaptureAction[]): Promise<Endpoint[]> {
-  return withCapture(url, 30000, async (tabId, take) => {
-    await sleep(DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
-    for (const a of actions) {
-      if (a.type === "wait") await sleep(Math.min(a.ms, 10000));
-      else {
-        await inject(tabId); // a click may have navigated
-        if (a.type === "scroll") await send(tabId, { cmd: "scrollBottom" });
-        else await send(tabId, { cmd: "click", target: cssSet(a.css) }).catch(() => {}); // a click that navigates drops the reply
-      }
-      await sleep(DEFAULT_DELAYS.contentLoadMs);
-    }
+/**
+ * capture_api: load the page, replay the actions, summarise the JSON endpoints it called. The whole capture is capped at
+ * budgetMs: past it the remaining actions are dropped and what was recorded so far is summarised.
+ */
+export function captureRemote(url: string, actions: CaptureAction[], budgetMs = CAPTURE_MS): Promise<Endpoint[]> {
+  const end = Date.now() + budgetMs;
+  return withCapture(url, Math.min(30000, budgetMs), async (tabId, take) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeUp = new Promise<void>((r) => (timer = setTimeout(r, Math.max(0, end - Date.now()))));
+    await Promise.race([replay(tabId, actions, end), timeUp]).finally(() => clearTimeout(timer));
     return summarize(take());
   });
+}
+
+async function replay(tabId: number, actions: CaptureAction[], end: number): Promise<void> {
+  await sleep(DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
+  for (const a of actions) {
+    if (Date.now() >= end) return; // the budget ran out: the tab is closed already
+    if (a.type === "wait") await sleep(Math.min(a.ms, 10000));
+    else {
+      await inject(tabId); // a click may have navigated
+      if (a.type === "scroll") await send(tabId, { cmd: "scrollBottom" });
+      else await send(tabId, { cmd: "click", target: cssSet(a.css) }).catch(() => {}); // a click that navigates drops the reply
+    }
+    await sleep(DEFAULT_DELAYS.contentLoadMs);
+  }
 }
 
 /** mode "api": the items of the page's JSON responses that match api.urlPattern, paged like a list (scroll / click / navigate). */

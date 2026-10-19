@@ -26,4 +26,51 @@ describe("installNetHook", () => {
     expect(posted.mock.calls.map((c) => c[0])).toEqual([{ [NET_TAG]: true, url: "https://shop.test/api/items?page=1", method: "GET", status: 200, body: { data: { items: [{ id: 1 }] } } }]);
     posted.mockRestore();
   });
+
+  // a fresh fake window per test: the hook installs once per window
+  const fakeWin = (fetch: typeof window.fetch, XMLHttpRequest: unknown) =>
+    ({ location: { href: "https://shop.test/" }, fetch, XMLHttpRequest, postMessage: vi.fn() }) as unknown as Window & typeof globalThis & { postMessage: ReturnType<typeof vi.fn> };
+
+  it("a reused XMLHttpRequest reports each response once", () => {
+    class FakeXHR extends EventTarget {
+      responseType = "";
+      responseText = "";
+      responseURL = "";
+      status = 200;
+      open() {}
+      send() {
+        this.responseText = '{"n":1}';
+        this.dispatchEvent(new Event("loadend"));
+      }
+    }
+    const win = fakeWin(window.fetch, FakeXHR);
+    installNetHook(win);
+    const x = new (win.XMLHttpRequest as unknown as typeof FakeXHR)() as unknown as XMLHttpRequest;
+    for (let i = 0; i < 3; i++) {
+      x.open("GET", "/api/n");
+      x.send();
+    }
+    expect(win.postMessage).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops reading a fetch clone past 1 MB without content-length; the page still gets the whole body", async () => {
+    const chunk = new Uint8Array(64 * 1024).fill(32);
+    let pulls = 0;
+    const big = () =>
+      new Response(
+        new ReadableStream({
+          pull(c) {
+            if (++pulls > 80) c.close(); // 5 MB, chunked
+            else c.enqueue(chunk);
+          },
+        }),
+      );
+    const win = fakeWin((async () => big()) as typeof fetch, class {});
+    installNetHook(win);
+    const res = await win.fetch("https://shop.test/api/big");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(pulls).toBeLessThan(40);
+    expect((await res.arrayBuffer()).byteLength).toBe(80 * chunk.length);
+    expect(win.postMessage).not.toHaveBeenCalled();
+  });
 });
