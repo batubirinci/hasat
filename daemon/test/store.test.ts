@@ -1,7 +1,9 @@
 import { mkdtempSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { DEFAULT_OPTIONS, type Recipe } from "@scraper61/shared";
 import { openStore } from "../src/store";
 
 const file = () => join(mkdtempSync(join(tmpdir(), "s61-store-")), "t.db");
@@ -41,5 +43,36 @@ describe("store", () => {
     s2.recoverOrphans();
     expect(s2.getRun("a")).toMatchObject({ status: "partial", row_count: 1 });
     expect(s2.getRun("b")).toMatchObject({ status: "failed", row_count: 0 });
+  });
+
+  it("keeps recipes and links runs to them", () => {
+    const s = openStore(file());
+    const r = { kind: "scraper61/recipe", schemaVersion: 1, id: "rcp1", name: "A", mode: "list", start: { urls: ["https://a.test"] }, options: DEFAULT_OPTIONS } as Recipe;
+    s.saveRecipe(r);
+    s.saveRecipe({ ...r, name: "B" });
+    expect(s.listRecipes()).toEqual([{ ...r, name: "B" }]);
+    s.createRun("x", "headless", "{}", "rcp1");
+    s.finishRun("x", "completed", null);
+    s.createRun("y", "headless", "{}", "rcp1");
+    expect(s.recipeRuns("rcp1", 5).map((x) => x.id)).toEqual(["y", "x"]);
+    expect(s.recipeRuns("rcp1", 5, "running").map((x) => x.id)).toEqual(["y"]);
+    s.setSinkErrors("x", ["hook: HTTP 500"]);
+    expect(s.getRun("x")).toMatchObject({ recipe_id: "rcp1", sink_errors: '["hook: HTTP 500"]' });
+    expect(s.deleteRecipe("rcp1")).toBe(true);
+    expect(s.deleteRecipe("rcp1")).toBe(false);
+    expect(s.getRecipe("rcp1")).toBeUndefined();
+  });
+
+  it("adds the recipe columns to a Phase-2 database", () => {
+    const f = file();
+    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+    const old = new DatabaseSync(f);
+    old.exec(
+      "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT NOT NULL, browser TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER, row_count INTEGER NOT NULL DEFAULT 0, error TEXT, spec TEXT NOT NULL)",
+    );
+    old.close();
+    const s = openStore(f);
+    s.createRun("r", "chrome", "{}", "rcp");
+    expect(s.getRun("r")).toMatchObject({ recipe_id: "rcp", sink_errors: null });
   });
 });

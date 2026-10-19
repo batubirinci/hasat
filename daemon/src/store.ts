@@ -1,11 +1,23 @@
 import { createRequire } from "node:module";
-import type { Row } from "@scraper61/shared";
+import type { Recipe, Row } from "@scraper61/shared";
 
 // loaded via require: Vite 5 (vitest 2) doesn't know node:sqlite and strips the "node:" prefix on a static import
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 
 export type RunStatus = "running" | "completed" | "partial" | "failed" | "cancelled";
-export type RunRecord = { id: string; status: RunStatus; browser: string; started_at: number; finished_at: number | null; row_count: number; error: string | null; spec: string };
+export type RunRecord = {
+  id: string;
+  status: RunStatus;
+  browser: string;
+  started_at: number;
+  finished_at: number | null;
+  row_count: number;
+  error: string | null;
+  spec: string;
+  recipe_id: string | null;
+  /** JSON string[] of failed sink deliveries */
+  sink_errors: string | null;
+};
 
 export function openStore(file: string) {
   const db = new DatabaseSync(file);
@@ -13,7 +25,12 @@ export function openStore(file: string) {
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, status TEXT NOT NULL, browser TEXT NOT NULL, started_at INTEGER NOT NULL,
       finished_at INTEGER, row_count INTEGER NOT NULL DEFAULT 0, error TEXT, spec TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS rows (run_id TEXT NOT NULL, idx INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run_id, idx));`);
+    CREATE TABLE IF NOT EXISTS rows (run_id TEXT NOT NULL, idx INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (run_id, idx));
+    CREATE TABLE IF NOT EXISTS recipes (id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);`);
+  // databases created by Phase 2 lack the Phase-3 run columns
+  const cols = (db.prepare("PRAGMA table_info(runs)").all() as { name: string }[]).map((c) => c.name);
+  if (!cols.includes("recipe_id")) db.exec("ALTER TABLE runs ADD COLUMN recipe_id TEXT");
+  if (!cols.includes("sink_errors")) db.exec("ALTER TABLE runs ADD COLUMN sink_errors TEXT");
   const insert = db.prepare("INSERT OR REPLACE INTO rows (run_id, idx, data) VALUES (?, ?, ?)");
   const tx = (fn: () => void) => {
     db.exec("BEGIN");
@@ -38,8 +55,8 @@ export function openStore(file: string) {
            finished_at = ?, error = coalesce(error, 'daemon restarted during the run') WHERE status = 'running'`,
       ).run(Date.now());
     },
-    createRun(id: string, browser: string, spec: string) {
-      db.prepare("INSERT INTO runs (id, status, browser, started_at, spec) VALUES (?, 'running', ?, ?, ?)").run(id, browser, Date.now(), spec);
+    createRun(id: string, browser: string, spec: string, recipeId: string | null = null) {
+      db.prepare("INSERT INTO runs (id, status, browser, started_at, spec, recipe_id) VALUES (?, 'running', ?, ?, ?, ?)").run(id, browser, Date.now(), spec, recipeId);
     },
     addRows(runId: string, startIdx: number, batch: Row[]) {
       tx(() => batch.forEach((r, k) => insert.run(runId, startIdx + k, JSON.stringify(r))));
@@ -55,11 +72,33 @@ export function openStore(file: string) {
     finishRun(id: string, status: RunStatus, error: string | null) {
       db.prepare("UPDATE runs SET status = ?, error = ?, finished_at = ?, row_count = ? WHERE id = ?").run(status, error, Date.now(), countRows(id), id);
     },
+    setSinkErrors(id: string, errors: string[]) {
+      db.prepare("UPDATE runs SET sink_errors = ? WHERE id = ?").run(errors.length ? JSON.stringify(errors) : null, id);
+    },
     getRun(id: string): RunRecord | undefined {
       return db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as unknown as RunRecord | undefined;
     },
     listRuns(limit: number): RunRecord[] {
       return db.prepare("SELECT * FROM runs ORDER BY started_at DESC, rowid DESC LIMIT ?").all(limit) as unknown as RunRecord[];
+    },
+    /** A recipe's runs, newest first, optionally of one status. */
+    recipeRuns(recipeId: string, limit: number, status?: RunStatus): RunRecord[] {
+      const where = status ? "recipe_id = ? AND status = ?" : "recipe_id = ?";
+      const args = status ? [recipeId, status, limit] : [recipeId, limit];
+      return db.prepare(`SELECT * FROM runs WHERE ${where} ORDER BY started_at DESC, rowid DESC LIMIT ?`).all(...args) as unknown as RunRecord[];
+    },
+    saveRecipe(r: Recipe) {
+      db.prepare("INSERT OR REPLACE INTO recipes (id, data, updated_at) VALUES (?, ?, ?)").run(r.id, JSON.stringify(r), Date.now());
+    },
+    getRecipe(id: string): Recipe | undefined {
+      const r = db.prepare("SELECT data FROM recipes WHERE id = ?").get(id) as { data: string } | undefined;
+      return r && (JSON.parse(r.data) as Recipe);
+    },
+    listRecipes(): Recipe[] {
+      return (db.prepare("SELECT data FROM recipes ORDER BY updated_at DESC, rowid DESC").all() as { data: string }[]).map((r) => JSON.parse(r.data) as Recipe);
+    },
+    deleteRecipe(id: string): boolean {
+      return Number(db.prepare("DELETE FROM recipes WHERE id = ?").run(id).changes) > 0;
     },
     close: () => db.close(),
   };
