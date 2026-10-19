@@ -1,13 +1,13 @@
-import type { Candidate, DetailsStep, PaginationSpec, RemoteJob, SelectorSet, ToDaemon } from "@scraper61/shared";
-import type { DetectedList, NextButton } from "../core/autodetect";
+import type { Candidate, DetailsStep, RemoteJob, SelectorSet, ToDaemon } from "@scraper61/shared";
+import type { DetectedList } from "../core/autodetect";
 import type { ConcreteList } from "../core/extract";
 import { cssFields } from "../core/fields";
 import type { Emit } from "../jobs";
 import { runDetails } from "./details";
 import { runList } from "./list";
+import { pagingFor } from "./paging";
 import { closeTab, inject, openTab, send, waitLoaded } from "./tabs";
 
-const cssSet = (css: string): SelectorSet => ({ candidates: [{ type: "css", value: css }] });
 const firstCss = (s: SelectorSet) => s.candidates.find((c) => c.type === "css")?.value ?? "";
 
 /** Agent-supplied URLs are opened in the user's browser: only http(s), never file:, chrome:, javascript:… */
@@ -41,6 +41,26 @@ export function detectRemote(url: string): Promise<Candidate[]> {
   });
 }
 
+/** The job's list on the open page: a recipe's list as is, else the detected candidate (by item signature, then index). */
+async function listFor(tabId: number, job: Extract<RemoteJob, { mode: "list" }>): Promise<ConcreteList> {
+  if (job.list) {
+    const { list } = await send<{ list: ConcreteList | null }>(tabId, { cmd: "resolveList", list: job.list });
+    if (!list) throw new Error(`the recipe's list was not found on ${job.url} — the page changed; pick the list again`);
+    return list;
+  }
+  const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" });
+  // by item signature when given (the index shifts when the page changes); the index breaks ties between same-signature lists
+  const byIndex = lists[job.candidate];
+  const found = job.item === undefined ? byIndex : byIndex?.list.item === job.item ? byIndex : lists.find((l) => l.list.item === job.item);
+  if (!found)
+    throw new Error(
+      job.item === undefined
+        ? `No list #${job.candidate} on ${job.url} (found ${lists.length}). Call detect_lists to see the candidates.`
+        : `list ${job.item} not found on page; call detect_lists again`,
+    );
+  return found.list;
+}
+
 /** Runs a daemon job with the Phase-1 runners; rows/progress are streamed in batches of ≤50. Throws on failure; returns early when cancelled. */
 export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon) => void, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return;
@@ -54,32 +74,17 @@ export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon
   };
   if (job.mode === "details") {
     job.urls.forEach(assertHttp);
-    const steps: DetailsStep[] = [];
+    const steps: DetailsStep[] = [...(job.steps ?? [])];
     if (job.fields?.length) steps.push({ kind: "elements", fields: cssFields(job.fields) });
     for (const action of job.actions) steps.push({ kind: "action", action });
     await runDetails({ kind: "details", title: "", url: job.urls[0], urls: job.urls, steps, options: job.options, clean: false }, emit, signal);
     return;
   }
   await withTab(job.url, job.options.timeoutMs, async (tabId) => {
-    const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" });
-    // by item signature when given (the index shifts when the page changes); the index breaks ties between same-signature lists
-    const byIndex = lists[job.candidate];
-    const found = job.item === undefined ? byIndex : byIndex?.list.item === job.item ? byIndex : lists.find((l) => l.list.item === job.item);
-    if (!found)
-      throw new Error(
-        job.item === undefined
-          ? `No list #${job.candidate} on ${job.url} (found ${lists.length}). Call detect_lists to see the candidates.`
-          : `list ${job.item} not found on page; call detect_lists again`,
-      );
+    const found = await listFor(tabId, job);
     if (signal.aborted) return;
-    const list: ConcreteList = job.fields?.length ? { ...found.list, fields: cssFields(job.fields) } : found.list;
-    const p = job.pagination;
-    let pagination: PaginationSpec;
-    if (p.method === "auto") {
-      const { next } = await send<{ next: NextButton | null }>(tabId, { cmd: "findNext", container: firstCss(found.list.container) });
-      // no next/load-more control: try infinite scroll (it stops by itself after two scrolls without new rows)
-      pagination = next ? { method: next.navigates ? "navigate" : "click_button", next: next.selector, maxPages: p.maxPages } : { method: "scroll", maxPages: p.maxPages };
-    } else pagination = { method: p.method, next: p.nextCss ? cssSet(p.nextCss) : undefined, maxPages: p.maxPages };
+    const list: ConcreteList = job.fields?.length ? { ...found, fields: cssFields(job.fields) } : found;
+    const pagination = await pagingFor(tabId, job.pagination, firstCss(found.container));
     await runList({ kind: "list", title: "", url: job.url, tabId, list, pagination, options: job.options, clean: false }, emit, signal);
   });
 }

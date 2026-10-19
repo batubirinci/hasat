@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_OPTIONS, type RemoteJob } from "@scraper61/shared";
+import { DEFAULT_OPTIONS, type DetailsStep, type RemoteJob } from "@scraper61/shared";
 
 const runList = vi.fn(async (..._a: unknown[]) => {});
 vi.mock("../src/sw/list", () => ({ runList: (...a: unknown[]) => runList(...a) }));
+const runDetails = vi.fn(async (..._a: unknown[]) => {});
+vi.mock("../src/sw/details", () => ({ runDetails: (...a: unknown[]) => runDetails(...a) }));
 import { detectRemote, runRemote } from "../src/sw/remote";
 
 const lists = [
@@ -11,7 +13,9 @@ const lists = [
 ];
 const session: Record<string, unknown> = {};
 const sent: { cmd: string; container?: string }[] = [];
-const tabs = { create: vi.fn(async () => ({ id: 7 })), get: async () => ({ status: "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), m.cmd === "detectLists" ? { lists } : { next: null }) };
+let resolved: unknown = null; // the content script's answer to resolveList
+const answer = (cmd: string) => (cmd === "detectLists" ? { lists } : cmd === "resolveList" ? { list: resolved } : { next: null });
+const tabs = { create: vi.fn(async () => ({ id: 7 })), get: async () => ({ status: "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), answer(m.cmd)) };
 vi.stubGlobal("chrome", {
   tabs,
   scripting: { executeScript: async () => [] },
@@ -24,6 +28,7 @@ const run = (j: RemoteJob, signal = new AbortController().signal) => runRemote("
 describe("runRemote / detectRemote", () => {
   beforeEach(() => {
     runList.mockClear();
+    runDetails.mockClear();
     tabs.create.mockClear();
     sent.length = 0;
   });
@@ -59,5 +64,24 @@ describe("runRemote / detectRemote", () => {
     await detectRemote("https://a.test");
     expect(tabs.remove).toHaveBeenCalledWith(7);
     expect(session).toEqual({});
+  });
+
+  it("runs a recipe list as is: no detection, its picked next button and delays", async () => {
+    resolved = { container: { candidates: [{ type: "css", value: "#r" }] }, item: "li.r", fields: [] };
+    const next = { candidates: [{ type: "xpath" as const, value: "//a[.='›']" }], byteSize: 40 };
+    await run(job({ list: { container: { candidates: [{ type: "css", value: "#r" }] }, fields: "auto" }, pagination: { method: "navigate", next, delays: { pageLoadMs: 5 } } }));
+    expect(sent.map((m) => m.cmd)).toEqual(["resolveList"]);
+    expect(runList.mock.calls[0][0]).toMatchObject({ list: { item: "li.r" }, pagination: { method: "navigate", next, delays: { pageLoadMs: 5 } } });
+  });
+
+  it("fails clearly when a recipe's list is gone", async () => {
+    resolved = null;
+    await expect(run(job({ list: { container: { candidates: [{ type: "css", value: "#gone" }] }, fields: "auto" } }))).rejects.toThrow(/recipe's list was not found/);
+  });
+
+  it("puts a recipe's detail steps before fields and actions", async () => {
+    const step: DetailsStep = { kind: "elements", fields: [{ name: "t", selector: null, attr: "text", type: "text" }] };
+    await run({ mode: "details", urls: ["https://a.test/1"], steps: [step], fields: [{ name: "h", css: "h1" }], actions: ["json_ld"], options: DEFAULT_OPTIONS });
+    expect(runDetails.mock.calls[0][0]).toMatchObject({ steps: [step, { kind: "elements", fields: [{ name: "h" }] }, { kind: "action", action: "json_ld" }] });
   });
 });

@@ -1,4 +1,4 @@
-import type { DetailsStep, Field, Row, SelectorSet } from "@scraper61/shared";
+import type { DetailsStep, Field, RecipeList, Row, SelectorSet } from "@scraper61/shared";
 import type { ConcreteList } from "./core/extract";
 
 export type PickKind = "list" | "button" | "field";
@@ -11,7 +11,8 @@ export type ContentMsg =
   | { cmd: "click"; target: SelectorSet }
   | { cmd: "extractPage"; steps: DetailsStep[] }
   | { cmd: "detectLists" }
-  | { cmd: "findNext"; container?: string };
+  | { cmd: "findNext"; container?: string }
+  | { cmd: "resolveList"; list: RecipeList };
 
 export type PickedList = { type: "picked"; id: string; kind: "list"; list: ConcreteList; count: number; sample: Row[] };
 export type PickedButton = { type: "picked"; id: string; kind: "button"; selector: SelectorSet; text: string };

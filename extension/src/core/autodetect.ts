@@ -1,9 +1,9 @@
-import type { Row, SelectorSet } from "@scraper61/shared";
-import { deepItemsOf, isRich, levelAt, type ListPick } from "./detect";
+import type { RecipeList, Row, SelectorSet } from "@scraper61/shared";
+import { deepItemsOf, isRich, itemsOf, levelAt, type ListPick } from "./detect";
 import { norm } from "./dom";
 import { extractRow, type ConcreteList } from "./extract";
 import { autoFields } from "./fields";
-import { queryAll, selectorSetFor } from "./selectors";
+import { queryAll, resolve, selectorSetFor } from "./selectors";
 
 export type DetectedList = { list: ConcreteList; count: number; sample: Row[] };
 export type NextButton = { selector: SelectorSet; navigates: boolean };
@@ -133,4 +133,18 @@ export function findNextButton(doc: Document, container?: Element | null, visibl
   // a text/aria candidate can first match an earlier look-alike (e.g. a "Next" story link above the list): keep only those that land on hit
   selector.candidates = selector.candidates.filter((c) => queryAll(doc, c)[0] === hit);
   return { selector, navigates: hit.tagName === "A" && href !== "" && !href.startsWith("#") && !/^javascript:/i.test(href) };
+}
+
+/**
+ * A recipe's list on this page, or null when its container (or every item) is gone. item omitted (legacy imports) = the most
+ * common item signature among the container's children; fields "auto" = detected now.
+ */
+export function concreteList(doc: Document, l: RecipeList): ConcreteList | null {
+  const container = resolve(doc, l.container);
+  if (!container) return null;
+  const item = l.item ?? [...container.children].map((c) => levelAt(c)).sort((a, b) => (b?.items.length ?? 0) - (a?.items.length ?? 0))[0]?.item;
+  if (!item) return null;
+  const items = l.deep ? deepItemsOf(container, item) : itemsOf(container, item);
+  if (!items.length) return null;
+  return { container: l.container, item, fields: l.fields === "auto" ? autoFields(items) : l.fields, ...(l.deep ? { deep: true } : {}) };
 }

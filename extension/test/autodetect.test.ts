@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { load } from "./load";
-import { detectLists, findNextButton } from "../src/core/autodetect";
+import { concreteList, detectLists, findNextButton } from "../src/core/autodetect";
 import { extractList } from "../src/core/extract";
 import { resolve } from "../src/core/selectors";
 
@@ -105,5 +105,25 @@ describe("findNextButton", () => {
   it("prefers a control after the list container", () => {
     document.body.innerHTML = `<a href="/story-2">Next</a><div class="grid">${cards(12)}</div><a href="?page=2">Next</a>`;
     expect(pick(findNextButton(document, document.querySelector(".grid")!, all))?.getAttribute("href")).toBe("?page=2");
+  });
+});
+
+describe("concreteList", () => {
+  const set = (css: string) => ({ candidates: [{ type: "css" as const, value: css }] });
+
+  it("derives the item and the fields of an imported list from its container", () => {
+    document.body.innerHTML = `<main><div class="grid">${cards(5)}<div class="ad">Ad</div></div></main>`;
+    const l = concreteList(document, { container: set("div.grid"), fields: "auto" });
+    expect(l).toMatchObject({ item: "div.card", container: set("div.grid") });
+    expect(l!.fields.map((f) => f.name)).toContain("price");
+    expect(extractList(document, l!)).toHaveLength(5);
+  });
+
+  it("keeps a picked item and fields; null when the container or its items are gone", () => {
+    document.body.innerHTML = `<div class="grid">${cards(3)}</div>`;
+    const fields = [{ name: "t", selector: set("h3"), attr: "text", type: "text" as const }];
+    expect(concreteList(document, { container: set("div.grid"), item: "div.card", fields })).toEqual({ container: set("div.grid"), item: "div.card", fields });
+    expect(concreteList(document, { container: set("#nope"), fields: "auto" })).toBeNull();
+    expect(concreteList(document, { container: set("div.grid"), item: "li.x", fields })).toBeNull();
   });
 });
