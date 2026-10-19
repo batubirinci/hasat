@@ -1,4 +1,4 @@
-import type { CssField, Field, FieldType } from "@scraper61/shared";
+import type { CssField, Field, FieldType } from "@hasat/shared";
 import { readValue } from "./dom";
 import { relSelector, selectorSetFor, stableClasses } from "./selectors";
 import { columnType, valueType } from "./valuetype";

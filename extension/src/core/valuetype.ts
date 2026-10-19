@@ -1,4 +1,4 @@
-import type { FieldType } from "@scraper61/shared";
+import type { FieldType } from "@hasat/shared";
 
 const CUR = "[$€£¥₺₹]|USD|EUR|GBP|TRY|TL";
 const PRICE = new RegExp(`^(?:${CUR})\\s?\\d[\\d.,\\s]*$|^\\d[\\d.,\\s]*\\s?(?:${CUR})$`, "i");

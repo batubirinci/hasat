@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Recipe } from "@scraper61/shared";
+import type { Recipe } from "@hasat/shared";
 import { daemonCall, daemonConnected, downloadRecipe } from "../daemon";
 import { errMsg } from "../shared";
 

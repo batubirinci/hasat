@@ -1,4 +1,4 @@
-import type { RemoteJob, Row } from "@scraper61/shared";
+import type { RemoteJob, Row } from "@hasat/shared";
 import { DESTRUCTIVE } from "../core/dom";
 import { jitter, sleep } from "../core/pool";
 import type { Emit } from "../jobs";

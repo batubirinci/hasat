@@ -1,5 +1,5 @@
 {
-  "name": "scraper61",
+  "name": "hasat",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -13,7 +13,7 @@
     "test:e2e": "npm run build && vitest run -c vitest.e2e.config.ts",
     "test:parity": "npm run build && vitest run -c vitest.parity.config.ts",
     "typecheck": "tsc -p extension/tsconfig.json && tsc -p daemon/tsconfig.json",
-    "build": "npm run build -w @scraper61/extension && npm run build -w @scraper61/daemon"
+    "build": "npm run build -w @hasat/extension && npm run build -w @hasat/daemon"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.287",

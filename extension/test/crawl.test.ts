@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_OPTIONS, type Row } from "@scraper61/shared";
+import { DEFAULT_OPTIONS, type Row } from "@hasat/shared";
 import { DESTRUCTIVE, runCrawl } from "../src/sw/crawl";
 import { send } from "../src/sw/tabs";
 

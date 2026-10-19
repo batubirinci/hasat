@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_UNBLOCKER } from "@scraper61/shared";
+import { DEFAULT_UNBLOCKER } from "@hasat/shared";
 import { norm } from "../src/core/dom";
 import { detectCaptcha, detectOverlay, unblockPage } from "../src/core/unblock";
 

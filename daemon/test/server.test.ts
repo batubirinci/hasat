@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { EXTENSION_ID } from "@scraper61/shared";
+import { EXTENSION_ID } from "@hasat/shared";
 import type { Deps } from "../src/api";
 import { createHub } from "../src/hub";
 import { startServer } from "../src/server";

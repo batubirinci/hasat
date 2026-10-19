@@ -1,4 +1,4 @@
-import type { Row } from "@scraper61/shared";
+import type { Row } from "@hasat/shared";
 
 /** Shopify's product-import CSV columns, in its template's order. */
 export const SHOPIFY_COLUMNS = [

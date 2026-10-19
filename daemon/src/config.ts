@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { DEFAULT_PORT } from "@scraper61/shared";
+import { DEFAULT_PORT } from "@hasat/shared";
 import { httpUrl } from "./schemas";
 
 /** A named sink in config.json. Secrets (DB URLs, webhook secrets, key files) live only here; recipes only name the sink. */

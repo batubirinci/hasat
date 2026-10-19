@@ -161,7 +161,7 @@ npm test                                # unit tests (Vitest + jsdom)
 npm run test:e2e                        # headless end-to-end over MCP (offline fixture site)
 npm run test:parity                     # webscraper.io parity (network)
 npm run typecheck
-npm run dev -w @scraper61/extension     # rebuild on change
+npm run dev -w @hasat/extension     # rebuild on change
 ```
 
 Reverse-engineering notes on the original extension are in [docs/research](docs/research/2026-10-19-ultimate-web-scraper-re.md). The implementation plan is in [docs/superpowers/plans](docs/superpowers/plans/2026-10-19-scraper61-phase1.md).

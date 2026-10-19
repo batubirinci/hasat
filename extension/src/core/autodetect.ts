@@ -1,4 +1,4 @@
-import type { RecipeList, Row, SelectorSet } from "@scraper61/shared";
+import type { RecipeList, Row, SelectorSet } from "@hasat/shared";
 import { deepItemsOf, isRich, itemsOf, levelAt, type ListPick } from "./detect";
 import { norm } from "./dom";
 import { extractRow, type ConcreteList } from "./extract";

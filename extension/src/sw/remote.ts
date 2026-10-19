@@ -1,4 +1,4 @@
-import type { Candidate, DetailsStep, RemoteJob, SelectorSet, ToDaemon } from "@scraper61/shared";
+import type { Candidate, DetailsStep, RemoteJob, SelectorSet, ToDaemon } from "@hasat/shared";
 import type { DetectedList } from "../core/autodetect";
 import type { ConcreteList } from "../core/extract";
 import { cssFields } from "../core/fields";

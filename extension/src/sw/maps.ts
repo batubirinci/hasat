@@ -1,4 +1,4 @@
-import { DEFAULT_DELAYS, type RemoteJob } from "@scraper61/shared";
+import { DEFAULT_DELAYS, type RemoteJob } from "@hasat/shared";
 import { sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { DESTRUCTIVE } from "./crawl";

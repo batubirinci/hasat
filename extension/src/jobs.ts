@@ -1,4 +1,4 @@
-import type { DetailsStep, PaginationSpec, RemoteJob, Row, RunOptions, UnblockerPolicy } from "@scraper61/shared";
+import type { DetailsStep, PaginationSpec, RemoteJob, Row, RunOptions, UnblockerPolicy } from "@hasat/shared";
 import type { ConcreteList } from "./core/extract";
 import type { TableStatus } from "./db";
 

@@ -1,4 +1,4 @@
-import type { SessionCookie } from "@scraper61/shared";
+import type { SessionCookie } from "@hasat/shared";
 
 const answers = new Map<string, (allow: boolean) => void>();
 

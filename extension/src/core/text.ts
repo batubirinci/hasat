@@ -1,4 +1,4 @@
-import type { Row, TextOptions } from "@scraper61/shared";
+import type { Row, TextOptions } from "@hasat/shared";
 import { pageMetadata, visibleText } from "./structured";
 
 const HIDDEN = "data-s61-hidden";

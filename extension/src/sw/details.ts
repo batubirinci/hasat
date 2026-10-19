@@ -1,4 +1,4 @@
-import type { Row } from "@scraper61/shared";
+import type { Row } from "@hasat/shared";
 import { jitter, pool, sleep } from "../core/pool";
 import type { DetailsJob, Emit } from "../jobs";
 import { assertHttp, inject, laneTabs, send } from "./tabs";

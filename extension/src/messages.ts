@@ -1,4 +1,4 @@
-import type { ContactsOptions, DetailsStep, Field, RecipeList, Row, SelectorSet, UnblockerPolicy } from "@scraper61/shared";
+import type { ContactsOptions, DetailsStep, Field, RecipeList, Row, SelectorSet, UnblockerPolicy } from "@hasat/shared";
 import type { ConcreteList } from "./core/extract";
 
 export type PickKind = "list" | "button" | "field";

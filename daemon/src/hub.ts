@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Candidate, Instance, RemoteJob, RemoteStatus, Row, ToDaemon, ToExtension } from "@scraper61/shared";
+import type { Candidate, Instance, RemoteJob, RemoteStatus, Row, ToDaemon, ToExtension } from "@hasat/shared";
 
 /** The subset of a ws WebSocket the hub needs (lets tests use a fake). */
 export type Sock = { send(data: string): void; close(code?: number, reason?: string): void; on(event: string, cb: (...args: any[]) => void): unknown };

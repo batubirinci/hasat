@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_OPTIONS, type Recipe } from "@scraper61/shared";
+import { DEFAULT_OPTIONS, type Recipe } from "@hasat/shared";
 import { openStore } from "../src/store";
 
 const file = () => join(mkdtempSync(join(tmpdir(), "s61-store-")), "t.db");

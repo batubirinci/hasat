@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { DEFAULT_OPTIONS, type Field, type PaginationMethod, type Row, type SelectorSet } from "@scraper61/shared";
+import { DEFAULT_OPTIONS, type Field, type PaginationMethod, type Row, type SelectorSet } from "@hasat/shared";
 import { reshapeRows } from "../../core/arrange";
 import type { ListJob } from "../../jobs";
 import type { PickedButton, PickedList } from "../../messages";

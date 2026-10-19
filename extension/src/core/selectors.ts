@@ -1,4 +1,4 @@
-import type { SelectorCandidate, SelectorSet } from "@scraper61/shared";
+import type { SelectorCandidate, SelectorSet } from "@hasat/shared";
 import { norm } from "./dom";
 
 const IDENT = /^[a-zA-Z][\w-]*$/;

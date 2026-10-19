@@ -1,4 +1,4 @@
-import type { Endpoint, Row } from "@scraper61/shared";
+import type { Endpoint, Row } from "@hasat/shared";
 import { MAX_BODY } from "./nethook";
 
 /** A JSON response recorded on a page by the MAIN-world hook. */

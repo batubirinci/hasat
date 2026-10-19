@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BLOCKER_CATEGORIES, SOCIAL_PLATFORMS, type BlockerCategory } from "@scraper61/shared";
+import { BLOCKER_CATEGORIES, SOCIAL_PLATFORMS, type BlockerCategory } from "@hasat/shared";
 
 const browser = z.enum(["auto", "chrome", "headless"]).optional().describe('"chrome" = the user\'s Chrome (logged-in sessions), "headless" = background Chromium, "auto" (default) prefers chrome');
 export const field = z.object({ name: z.string().min(1), css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });

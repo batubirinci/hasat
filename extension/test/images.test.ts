@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { imageFileName } from "@scraper61/shared";
+import { imageFileName } from "@hasat/shared";
 import { collectImages, imageRow, largestSrc, sizeCategory, sizeGroup } from "../src/core/images";
 
 const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");

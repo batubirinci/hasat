@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
-import { EXTENSION_ID, NATIVE_HOST } from "@scraper61/shared";
+import { EXTENSION_ID, NATIVE_HOST } from "@hasat/shared";
 import type { Config } from "./config";
 
 // Chrome native messaging: Chrome starts `path` from the manifest with the caller's origin as the first argument and talks

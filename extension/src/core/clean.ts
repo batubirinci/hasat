@@ -1,1 +1,1 @@
-export { clean, type CleanOptions } from "@scraper61/shared";
+export { clean, type CleanOptions } from "@hasat/shared";

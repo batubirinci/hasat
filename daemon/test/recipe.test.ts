@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type Recipe } from "@scraper61/shared";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type Recipe } from "@hasat/shared";
 import { recipeSchema, recipeToJob } from "../src/recipe";
 
 const base = { name: "Laptops", mode: "list", start: { urls: ["https://a.test/list"] } };

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BLOCKER_CATEGORIES, DEFAULT_UNBLOCKER, type BlockerAction, type UnblockerPolicy } from "@scraper61/shared";
+import { BLOCKER_CATEGORIES, DEFAULT_UNBLOCKER, type BlockerAction, type UnblockerPolicy } from "@hasat/shared";
 import { MAX_SOLVES, okEndpoint, type SolverConfig } from "../../sw/solver";
 
 const LABEL: Record<string, string> = {

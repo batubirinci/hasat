@@ -1,4 +1,4 @@
-import type { Field, ListSpec, Row } from "@scraper61/shared";
+import type { Field, ListSpec, Row } from "@hasat/shared";
 import { deepItemsOf, itemsOf } from "./detect";
 import { readValue } from "./dom";
 import { queryAll, resolve } from "./selectors";

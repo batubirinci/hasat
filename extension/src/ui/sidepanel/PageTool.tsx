@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { DEFAULT_OPTIONS, type DetailsStep, type Field } from "@scraper61/shared";
+import { DEFAULT_OPTIONS, type DetailsStep, type Field } from "@hasat/shared";
 import { unique } from "../../core/fields";
 import { getRows, listTables, type TableMeta } from "../../db";
 import type { DetailsJob } from "../../jobs";

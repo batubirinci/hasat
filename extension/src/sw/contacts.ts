@@ -1,4 +1,4 @@
-import type { RemoteJob, Row } from "@scraper61/shared";
+import type { RemoteJob, Row } from "@hasat/shared";
 import { contactsRow, subPages, type PageContacts, type PageEmails } from "../core/contacts";
 import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";

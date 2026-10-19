@@ -1,4 +1,4 @@
-import { SOCIAL_PLATFORMS, type SelectorCandidate, type SelectorSet } from "@scraper61/shared";
+import { SOCIAL_PLATFORMS, type SelectorCandidate, type SelectorSet } from "@hasat/shared";
 import { domain } from "./schemas";
 
 // legacy files are untyped JSON

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type BrowserContext } from "playwright";
-import { EXTENSION_ID, type SessionCookie } from "@scraper61/shared";
+import { EXTENSION_ID, type SessionCookie } from "@hasat/shared";
 import type { Config } from "./config";
 import type { Hub, HubConn } from "./hub";
 

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_OPTIONS, type Row } from "@scraper61/shared";
+import { DEFAULT_OPTIONS, type Row } from "@hasat/shared";
 import { captureRemote, recordNet, runApi } from "../src/sw/capture";
 
 const TAB = 9;

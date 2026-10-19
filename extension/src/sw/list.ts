@@ -1,4 +1,4 @@
-import { DEFAULT_DELAYS, type PaginationSpec, type Row, type RunOptions } from "@scraper61/shared";
+import { DEFAULT_DELAYS, type PaginationSpec, type Row, type RunOptions } from "@hasat/shared";
 import { sleep } from "../core/pool";
 import type { Emit, ListJob } from "../jobs";
 import { inject, send, waitLoaded } from "./tabs";

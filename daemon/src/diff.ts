@@ -1,4 +1,4 @@
-import type { Row } from "@scraper61/shared";
+import type { Row } from "@hasat/shared";
 
 export type Change = { key: string; changes: Record<string, { from: string; to: string }> };
 

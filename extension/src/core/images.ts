@@ -1,4 +1,4 @@
-import type { Row } from "@scraper61/shared";
+import type { Row } from "@hasat/shared";
 import { abs, norm } from "./dom";
 
 export type FoundImage = { url: string; width: number; height: number; alt: string; source: "img" | "background" | "meta" };

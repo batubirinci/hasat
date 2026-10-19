@@ -1,4 +1,4 @@
-import type { Row } from "@scraper61/shared";
+import type { Row } from "@hasat/shared";
 
 /** New array with the item at `from` moved so it ends up at index `to` (clamped). Bad indexes leave the order unchanged. */
 export function moveItem<T>(arr: T[], from: number, to: number): T[] {

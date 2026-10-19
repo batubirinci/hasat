@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
-import { EXTENSION_ID, NATIVE_HOST } from "@scraper61/shared";
+import { EXTENSION_ID, NATIVE_HOST } from "@hasat/shared";
 import { encodeMessage, installNative, readMessage, runNativeHost, stableNodePath, uninstallNative } from "../src/native";
 
 const ORIGIN = `chrome-extension://${EXTENSION_ID}/`;

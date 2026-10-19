@@ -1,4 +1,4 @@
-import type { DetailsStep, Row } from "@scraper61/shared";
+import type { DetailsStep, Row } from "@hasat/shared";
 import { concreteList, detectLists, findNextButton } from "../core/autodetect";
 import { findList } from "../core/detect";
 import { pageContacts } from "../core/contacts";

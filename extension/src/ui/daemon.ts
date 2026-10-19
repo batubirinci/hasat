@@ -1,4 +1,4 @@
-import { DEFAULT_PORT, type Recipe } from "@scraper61/shared";
+import { DEFAULT_PORT, type Recipe } from "@hasat/shared";
 
 /** True once the bridge has verified the daemon (mutual HMAC): only then does the panel send it the token over HTTP. */
 export const daemonConnected = (): Promise<boolean> =>

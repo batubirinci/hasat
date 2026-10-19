@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_UNBLOCKER } from "@scraper61/shared";
+import { DEFAULT_UNBLOCKER } from "@hasat/shared";
 import { sleep } from "../src/core/pool";
 import { injectToken, okEndpoint, solveCaptcha, type SolverConfig } from "../src/sw/solver";
 import { clearBlockers, unblockerPolicy } from "../src/sw/unblock";

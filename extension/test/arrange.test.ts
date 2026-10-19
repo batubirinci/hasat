@@ -1,4 +1,4 @@
-import type { Row } from "@scraper61/shared";
+import type { Row } from "@hasat/shared";
 import { describe, expect, it } from "vitest";
 import { insertAt, moveItem, reshapeRows } from "../src/core/arrange";
 

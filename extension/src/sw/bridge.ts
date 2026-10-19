@@ -1,4 +1,4 @@
-import { DEFAULT_PORT, NATIVE_HOST, type ToDaemon, type ToExtension } from "@scraper61/shared";
+import { DEFAULT_PORT, NATIVE_HOST, type ToDaemon, type ToExtension } from "@hasat/shared";
 import { captureRemote } from "./capture";
 import { askCookies } from "./cookies";
 import { hmac } from "./hmac";

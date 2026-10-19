@@ -13,7 +13,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { EXTENSION_ID } from "@scraper61/shared";
+import { EXTENSION_ID } from "@hasat/shared";
 import { fixtureServer } from "./fixtures";
 
 const CLI = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));

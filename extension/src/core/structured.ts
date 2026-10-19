@@ -1,4 +1,4 @@
-import type { Row } from "@scraper61/shared";
+import type { Row } from "@hasat/shared";
 import { abs, norm } from "./dom";
 
 type Obj = Record<string, unknown>;

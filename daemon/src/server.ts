@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
-import { EXTENSION_ID, type ToDaemon } from "@scraper61/shared";
+import { EXTENSION_ID, type ToDaemon } from "@hasat/shared";
 import { TOOLS, type Deps } from "./api";
 
 const MAX_BODY = 10 * 1024 * 1024;

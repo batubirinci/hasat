@@ -1,5 +1,5 @@
 import { Cron } from "croner";
-import type { Recipe } from "@scraper61/shared";
+import type { Recipe } from "@hasat/shared";
 
 /** One croner job per recipe with an enabled schedule. protect: a fire while the previous run is still going is skipped. */
 export function createScheduler(fire: (id: string) => Promise<void>) {

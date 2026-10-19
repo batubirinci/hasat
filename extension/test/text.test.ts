@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_TEXT } from "@scraper61/shared";
+import { DEFAULT_TEXT } from "@hasat/shared";
 import { mainText } from "../src/core/text";
 
 const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");

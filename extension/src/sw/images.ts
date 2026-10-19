@@ -1,4 +1,4 @@
-import type { RemoteJob, Row } from "@scraper61/shared";
+import type { RemoteJob, Row } from "@hasat/shared";
 import { imageRow, type FoundImage } from "../core/images";
 import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, type Row } from "@scraper61/shared";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, type Row } from "@hasat/shared";
 import { contactsRow, findEmails, pageContacts, socialLinks, subPages } from "../src/core/contacts";
 import { runContacts } from "../src/sw/contacts";
 import { DESTRUCTIVE } from "../src/sw/crawl";

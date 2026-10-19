@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Row } from "@scraper61/shared";
+import type { Row } from "@hasat/shared";
 import { diffRows } from "../src/diff";
 
 describe("diffRows", () => {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import * as XLSX from "xlsx";
-import type { Row } from "@scraper61/shared";
+import type { Row } from "@hasat/shared";
 import { insertAt, moveItem } from "../../core/arrange";
 import { toCSV, toJSON, toTSV } from "../../core/export";
 import { getRows, getTable, replaceRows, updateTable, type TableMeta } from "../../db";

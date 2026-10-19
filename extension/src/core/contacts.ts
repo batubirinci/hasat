@@ -1,4 +1,4 @@
-import { SOCIAL_PLATFORMS, type ContactsOptions, type Row, type SocialPlatform } from "@scraper61/shared";
+import { SOCIAL_PLATFORMS, type ContactsOptions, type Row, type SocialPlatform } from "@hasat/shared";
 import { visibleText } from "./structured";
 
 // The original's 5 patterns: plain, "(at)", "[at]", "at … dot", "AT … DOT"; dots may be "(dot)", "[dot]" or ".".

@@ -2,7 +2,7 @@ import { createHmac, createSign } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { imageFileName, type Row, type SinkRef } from "@scraper61/shared";
+import { imageFileName, type Row, type SinkRef } from "@hasat/shared";
 import type { SinkDef } from "./config";
 import { writeExport } from "./exportfile";
 import { fetchBody, privateHost } from "./sitemap";

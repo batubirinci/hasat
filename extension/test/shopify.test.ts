@@ -1,7 +1,7 @@
 // @vitest-environment node
 // node, not jsdom: runShopify needs AbortSignal.any, which jsdom lacks (Chrome has it since 116)
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_OPTIONS, DEFAULT_SHOPIFY, type Row } from "@scraper61/shared";
+import { DEFAULT_OPTIONS, DEFAULT_SHOPIFY, type Row } from "@hasat/shared";
 import { productRows, SHOPIFY_COLUMNS, shopifyInfo } from "../src/core/shopify";
 import { runShopify } from "../src/sw/shopify";
 

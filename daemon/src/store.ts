@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import type { Recipe, Row } from "@scraper61/shared";
+import type { Recipe, Row } from "@hasat/shared";
 
 // loaded via require: Vite 5 (vitest 2) doesn't know node:sqlite and strips the "node:" prefix on a static import
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");

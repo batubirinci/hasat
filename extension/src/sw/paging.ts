@@ -1,4 +1,4 @@
-import type { PaginationSpec, RemotePagination, SelectorSet } from "@scraper61/shared";
+import type { PaginationSpec, RemotePagination, SelectorSet } from "@hasat/shared";
 import type { NextButton } from "../core/autodetect";
 import { send } from "./tabs";
 

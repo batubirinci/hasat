@@ -1,4 +1,4 @@
-import { DEFAULT_UNBLOCKER, type UnblockerPolicy } from "@scraper61/shared";
+import { DEFAULT_UNBLOCKER, type UnblockerPolicy } from "@hasat/shared";
 import { sleep } from "../core/pool";
 import type { Captcha } from "../core/unblock";
 import { injectToken, MAX_SOLVES, SOLVABLE, solveCaptcha, solverConfig, type Solvable } from "./solver";

@@ -1,6 +1,6 @@
 import { Cron } from "croner";
 import { z } from "zod";
-import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@scraper61/shared";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@hasat/shared";
 import { contactsOptions, field as cssField, httpUrl, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
 
 const ms = z.number().int().min(0).max(60_000);

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_OPTIONS, type DetailsStep, type RemoteJob } from "@scraper61/shared";
+import { DEFAULT_OPTIONS, type DetailsStep, type RemoteJob } from "@hasat/shared";
 
 const runList = vi.fn(async (..._a: unknown[]) => {});
 vi.mock("../src/sw/list", () => ({ runList: (...a: unknown[]) => runList(...a) }));

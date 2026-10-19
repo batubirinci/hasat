@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import * as XLSX from "xlsx";
-import { toCSV, toJSON, type Row } from "@scraper61/shared";
+import { toCSV, toJSON, type Row } from "@hasat/shared";
 
 export type ExportFormat = "csv" | "json" | "jsonl" | "xlsx";
 

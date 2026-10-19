@@ -1,4 +1,4 @@
-import type { RemoteJob, Row } from "@scraper61/shared";
+import type { RemoteJob, Row } from "@hasat/shared";
 import { jitter, sleep } from "../core/pool";
 import { getJson, productRows, shopifyInfo, unless429 } from "../core/shopify";
 import type { Emit } from "../jobs";

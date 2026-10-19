@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_OPTIONS, type Row } from "@scraper61/shared";
+import { DEFAULT_OPTIONS, type Row } from "@hasat/shared";
 import { coordinates, isMapsUrl, mapsFeed, mapsPlace } from "../src/core/maps";
 import { runDetails } from "../src/sw/details";
 import { runMaps } from "../src/sw/maps";

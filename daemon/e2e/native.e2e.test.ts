@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { EXTENSION_ID } from "@scraper61/shared";
+import { EXTENSION_ID } from "@hasat/shared";
 import { encodeMessage, installNative, readMessage } from "../src/native";
 
 // The built cli behind the installed wrapper, as Chrome would start it — in temp dirs, never the user's browser or ~/.scraper61.

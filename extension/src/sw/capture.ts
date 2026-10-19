@@ -1,4 +1,4 @@
-import { DEFAULT_DELAYS, type CaptureAction, type Endpoint, type RemoteJob } from "@scraper61/shared";
+import { DEFAULT_DELAYS, type CaptureAction, type Endpoint, type RemoteJob } from "@hasat/shared";
 import { apiRows, summarize, type NetRecord } from "../core/netapi";
 import { sleep } from "../core/pool";
 import type { Emit } from "../jobs";

@@ -1,4 +1,4 @@
-import type { BlockerCategory, UnblockerPolicy } from "@scraper61/shared";
+import type { BlockerCategory, UnblockerPolicy } from "@hasat/shared";
 import { isVisible } from "./autodetect";
 import { DESTRUCTIVE, norm } from "./dom";
 import { sleep } from "./pool";
