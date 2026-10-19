@@ -1,0 +1,49 @@
+import type { Row, TextOptions } from "@scraper61/shared";
+import { pageMetadata, visibleText } from "./structured";
+
+const NOISE = "script,style,noscript,template,iframe,svg,canvas,form,button,select";
+const NAV = 'nav,header,footer,aside,menu,[role="navigation"],[role="banner"],[role="contentinfo"],[role="complementary"],[aria-hidden="true"]';
+const AD = /(?:^|[\s_-])(?:ads?|advert\w*|sponsor\w*|promo\w*|banner|cookie\w*|newsletter|popup|share|social)(?:$|[\s_-])/i;
+
+/** The element holding the most paragraph text: article / main when present, else the best-scoring container. */
+function mainElement(root: Element): Element {
+  const marked = root.querySelector("article, main, [role='main']");
+  if (marked && (marked.textContent ?? "").trim().length > 200) return marked;
+  const score = new Map<Element, number>();
+  for (const p of root.querySelectorAll("p, pre, blockquote, li")) {
+    const n = (p.textContent ?? "").trim().length;
+    if (n < 25 || !p.parentElement) continue;
+    score.set(p.parentElement, (score.get(p.parentElement) ?? 0) + n);
+    const gp = p.parentElement.parentElement;
+    if (gp) score.set(gp, (score.get(gp) ?? 0) + n / 2);
+  }
+  let best: Element = root;
+  let top = 0;
+  for (const [el, n] of score) if (n > top) [best, top] = [el, n];
+  return best;
+}
+
+/**
+ * mode "text": the page's main content as text (readability-style: the densest paragraph container of the page with
+ * scripts, navigation and ad-like blocks removed), its word count and (includeMetadata) the page metadata.
+ * ponytail: a scoring heuristic, not Mozilla Readability; set removeNavigation false when a page keeps its text in <header>/<aside>.
+ */
+export function mainText(doc: Document, o: TextOptions): Row {
+  const body = (doc.body ?? doc.documentElement).cloneNode(true) as Element;
+  body.querySelectorAll(NOISE).forEach((e) => e.remove());
+  if (o.removeNavigation) body.querySelectorAll(NAV).forEach((e) => e.remove());
+  if (o.removeAds) body.querySelectorAll("[class], [id]").forEach((e) => (AD.test(`${e.getAttribute("class") ?? ""} ${e.id}`) ? e.remove() : undefined));
+  const main = mainElement(body);
+  if (o.cleanText) {
+    // a line per block: whitespace inside a text node (source line breaks) is just a space
+    const w = doc.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) if (!n.parentElement?.closest("pre")) n.textContent = (n.textContent ?? "").replace(/\s+/g, " ");
+  }
+  let text = visibleText(main);
+  if (o.cleanText)
+    text = [...new Set(text.split("\n").map((l) => l.replace(/\s+/g, " ").trim()))] // ponytail: repeated lines (cards, footers) are kept once
+      .filter(Boolean)
+      .join("\n");
+  const words = text.split(/\s+/).filter(Boolean).length;
+  return { ...(o.includeMetadata ? pageMetadata(doc) : { title: doc.title.trim() }), text, word_count: String(words) };
+}

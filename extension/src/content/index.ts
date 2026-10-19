@@ -7,6 +7,7 @@ import { extractList, extractRow } from "../core/extract";
 import { autoFields, checkCss, fieldsForElement } from "../core/fields";
 import { resolve, selectorSetFor } from "../core/selectors";
 import { automaticExtract, pageMetadata, phones } from "../core/structured";
+import { mainText } from "../core/text";
 import { waitForContent } from "../core/wait";
 import type { ContentMsg, PickCancelled, Picked, PickKind } from "../messages";
 import { clickableOf, startPick } from "./picker";
@@ -54,6 +55,7 @@ async function extractPage(steps: DetailsStep[]): Promise<Row> {
   const row: Row = {};
   for (const s of steps) {
     if (s.kind === "elements") Object.assign(row, extractRow(document, s.fields));
+    else if (s.kind === "text") Object.assign(row, mainText(document, s.options));
     else if (s.action === "json_ld") Object.assign(row, automaticExtract(document));
     else if (s.action === "page_metadata") Object.assign(row, pageMetadata(document));
     else Object.assign(row, phones(document));
