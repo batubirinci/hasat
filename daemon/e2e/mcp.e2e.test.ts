@@ -1,4 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHmac } from "node:crypto";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +18,7 @@ const CLI = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "s61-e2e-"));
 const port = 17000 + Math.floor(Math.random() * 2000);
 let base = "";
-let stopFixtures: () => Promise<void> = async () => {};
+let fx: Awaited<ReturnType<typeof fixtureServer>> | undefined;
 const client = new Client({ name: "e2e", version: "0" });
 
 async function call(name: string, args: Record<string, unknown>) {
@@ -22,18 +29,51 @@ async function call(name: string, args: Record<string, unknown>) {
 }
 
 beforeAll(async () => {
-  ({ base, close: stopFixtures } = await fixtureServer());
-  const env = { ...process.env, SCRAPER61_HOME: home, SCRAPER61_PORT: String(port) } as Record<string, string>;
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "mcp"], env }));
+  fx = await fixtureServer();
+  base = fx.base;
+  // named sinks live in config.json, which the daemon reads when it starts: a signed webhook to the fixture server
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({
+      sinks: {
+        hook: { type: "webhook", url: `${base}/hook`, secret: "e2e-secret" },
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const env = {
+    ...process.env,
+    SCRAPER61_HOME: home,
+    SCRAPER61_PORT: String(port),
+  } as Record<string, string>;
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [CLI, "mcp"],
+      env,
+    }),
+  );
 });
 
 afterAll(async () => {
   const token = readFileSync(join(home, "token"), "utf8").trim();
-  await fetch(`http://127.0.0.1:${port}/api/shutdown`, { method: "POST", headers: { authorization: `Bearer ${token}` } }).catch(() => {});
+  await fetch(`http://127.0.0.1:${port}/api/shutdown`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+  }).catch(() => {});
   await client.close();
-  await stopFixtures();
+  await fx?.close();
   // the daemon closes Chromium after answering: wait until it is gone before deleting its profile
-  for (let i = 0; i < 50 && (await fetch(`http://127.0.0.1:${port}/health`).then(() => true, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+  for (
+    let i = 0;
+    i < 50 &&
+    (await fetch(`http://127.0.0.1:${port}/health`).then(
+      () => true,
+      () => false,
+    ));
+    i++
+  )
+    await new Promise((r) => setTimeout(r, 100));
   rmSync(home, { recursive: true, force: true, maxRetries: 5 });
 });
 
@@ -41,30 +81,71 @@ describe("scraper61 over MCP (headless)", () => {
   let listRun = "";
   let item = "";
 
-  it("exposes the six tools", async () => {
+  it("exposes the tools", async () => {
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["cancel_run", "detect_lists", "export_run", "get_run", "list_runs", "scrape"]);
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "cancel_run",
+      "delete_recipe",
+      "detect_lists",
+      "diff_runs",
+      "export_run",
+      "get_recipe",
+      "get_run",
+      "import_recipe",
+      "list_recipes",
+      "list_runs",
+      "run_recipe",
+      "save_recipe",
+      "scrape",
+    ]);
   });
 
   it("detects the product list", async () => {
-    const r = await call("detect_lists", { url: `${base}/list?page=1`, browser: "headless" });
-    expect(r.candidates[0]).toMatchObject({ index: 0, count: 4, item: "div.card-item.col", container: expect.any(String) });
+    const r = await call("detect_lists", {
+      url: `${base}/list?page=1`,
+      browser: "headless",
+    });
+    expect(r.candidates[0]).toMatchObject({
+      index: 0,
+      count: 4,
+      item: "div.card-item.col",
+      container: expect.any(String),
+    });
     item = r.candidates[0].item;
-    expect(r.candidates[0].fields).toEqual(expect.arrayContaining(["price", "title", "title_url"]));
+    expect(r.candidates[0].fields).toEqual(
+      expect.arrayContaining(["price", "title", "title_url"]),
+    );
   });
 
   it("follows next-page links with pagination auto", async () => {
-    const r = await call("scrape", { url: `${base}/list?page=1`, item, pagination: { method: "auto" }, browser: "headless" });
+    const r = await call("scrape", {
+      url: `${base}/list?page=1`,
+      item,
+      pagination: { method: "auto" },
+      browser: "headless",
+    });
     expect(r).toMatchObject({ status: "completed", row_count: 12 });
     listRun = r.run_id;
   });
 
   it("loads an infinite-scroll list", async () => {
-    expect(await call("scrape", { url: `${base}/scroll`, pagination: { method: "scroll" }, browser: "headless" })).toMatchObject({ status: "completed", row_count: 12 });
+    expect(
+      await call("scrape", {
+        url: `${base}/scroll`,
+        pagination: { method: "scroll" },
+        browser: "headless",
+      }),
+    ).toMatchObject({ status: "completed", row_count: 12 });
   });
 
   it("clicks load more with pagination auto", async () => {
-    expect(await call("scrape", { url: `${base}/more`, pagination: { method: "auto" }, browser: "headless" })).toMatchObject({ status: "completed", row_count: 12 });
+    expect(
+      await call("scrape", {
+        url: `${base}/more`,
+        pagination: { method: "auto" },
+        browser: "headless",
+      }),
+    ).toMatchObject({ status: "completed", row_count: 12 });
   });
 
   it("pages a run with get_run", async () => {
@@ -74,8 +155,15 @@ describe("scraper61 over MCP (headless)", () => {
   });
 
   it("extracts detail pages from a previous run's URLs", async () => {
-    const urls = (await call("get_run", { run_id: listRun, limit: 500 })).rows.map((r: Record<string, string>) => r.title_url);
-    const r = await call("scrape", { mode: "details", urls, concurrency: 3, browser: "headless" });
+    const urls = (
+      await call("get_run", { run_id: listRun, limit: 500 })
+    ).rows.map((r: Record<string, string>) => r.title_url);
+    const r = await call("scrape", {
+      mode: "details",
+      urls,
+      concurrency: 3,
+      browser: "headless",
+    });
     expect(r).toMatchObject({ status: "completed", row_count: 12 });
     expect(r.rows[0]).toMatchObject({ type: "Product", currency: "USD" });
   });
@@ -86,6 +174,156 @@ describe("scraper61 over MCP (headless)", () => {
   });
 
   it("explains invalid pagination", async () => {
-    await expect(call("scrape", { url: `${base}/list?page=1`, pagination: { method: "navigate" }, browser: "headless" })).rejects.toThrow(/next_css/);
+    await expect(
+      call("scrape", {
+        url: `${base}/list?page=1`,
+        pagination: { method: "navigate" },
+        browser: "headless",
+      }),
+    ).rejects.toThrow(/next_css/);
+  });
+});
+
+describe("recipes over MCP (headless)", () => {
+  let catalog = "";
+
+  it("saves an agent-style recipe and runs it; its sinks get the rows", async () => {
+    const { recipe } = await call("save_recipe", {
+      name: "Catalog",
+      mode: "list",
+      start: { urls: [`${base}/catalog`] },
+      item: "div.card-item.col",
+      key: "title_url",
+      browser: "headless",
+      sinks: ["hook", { type: "csv" }],
+    });
+    catalog = recipe.id;
+    const r = await call("run_recipe", { id: catalog });
+    expect(r).toMatchObject({
+      status: "completed",
+      row_count: 4,
+      recipe_id: catalog,
+    });
+    expect(r.sink_errors).toBeUndefined();
+    const hook = fx!.hooks.at(-1)!;
+    expect(hook.headers["x-scraper61-signature"]).toBe(
+      `sha256=${createHmac("sha256", "e2e-secret").update(hook.body).digest("hex")}`,
+    );
+    expect(JSON.parse(hook.body)).toMatchObject({
+      run_id: r.run_id,
+      offset: 0,
+      total: 4,
+    });
+    expect(
+      readdirSync(join(home, "exports")).some((f) =>
+        /^catalog-.*\.csv$/.test(f),
+      ),
+    ).toBe(true);
+  });
+
+  it("diffs the recipe's last two runs after the page changed", async () => {
+    fx!.setVersion(2);
+    expect(await call("run_recipe", { id: catalog })).toMatchObject({
+      status: "completed",
+      row_count: 4,
+    });
+    const d = await call("diff_runs", { recipe_id: catalog });
+    expect(d.counts).toEqual({ added: 1, removed: 1, changed: 1, unkeyed: 0 });
+    expect(d.added[0].title_url).toMatch(/\/product\/5$/);
+    expect(d.removed[0].title_url).toMatch(/\/product\/1$/);
+    expect(d.changed[0]).toMatchObject({
+      key: expect.stringMatching(/\/product\/3$/),
+      changes: { price: { from: "$103.00", to: "$999.00" } },
+    });
+  });
+
+  it("imports an Ultimate Web Scraper recipe and runs it", async () => {
+    const legacy = {
+      kind: "ultimate-web-scraper/recipe",
+      schemaVersion: 1,
+      id: "rcp_e2e_legacy",
+      name: "Legacy list",
+      toolType: "listExtractor",
+      context: { url: `${base}/list?page=1` },
+      automation: {
+        runnerType: "listExtractor",
+        actions: [
+          {
+            type: "EXTRACT_LIST",
+            extractionMethod: "automatic",
+            allSelectors: [{ type: "selector", value: "div.grid" }],
+            selector: "div.grid",
+          },
+          {
+            type: "LOAD_MORE",
+            method: "navigate",
+            attempts: -1,
+            buttonSelectors: [
+              '//a[normalize-space(string())="›"]',
+              { type: "selector", value: "a[rel=next]" },
+            ],
+            navigationDelay: 300,
+            pageLoadDelay: 300,
+            contentLoadDelay: 300,
+          },
+        ],
+      },
+    };
+    const { recipe } = await call("import_recipe", {
+      json: JSON.stringify(legacy),
+    });
+    expect(recipe).toMatchObject({
+      id: "rcp_e2e_legacy",
+      mode: "list",
+      list: { fields: "auto" },
+      pagination: { method: "navigate" },
+    });
+    expect(
+      await call("run_recipe", { id: recipe.id, browser: "headless" }),
+    ).toMatchObject({ status: "completed", row_count: 12 });
+  });
+
+  it("refuses legacy parts it cannot run, listing them", async () => {
+    const bad = {
+      kind: "ultimate-web-scraper/recipe",
+      schemaVersion: 1,
+      name: "x",
+      context: { url: `${base}/list` },
+      automation: {
+        actions: [
+          {
+            type: "EXTRACT_LIST",
+            allSelectors: [{ type: "selector", value: "div.grid" }],
+          },
+          { type: "LOAD_MORE", method: "event" },
+          { type: "EXTRACT_PAGES_EMAIL" },
+        ],
+      },
+    };
+    await expect(call("import_recipe", { json: bad })).rejects.toThrow(
+      /LOAD_MORE method "event".*EXTRACT_PAGES_EMAIL/,
+    );
+  });
+
+  it("runs a recipe on its schedule", async () => {
+    const { recipe } = await call("save_recipe", {
+      name: "Every 2 s",
+      mode: "list",
+      start: { urls: [`${base}/catalog`] },
+      browser: "headless",
+      schedule: { cron: "*/2 * * * * *", enabled: true },
+    });
+    const done = (runs: { recipe_id?: string; status: string }[]) =>
+      runs.some((r) => r.recipe_id === recipe.id && r.status === "completed");
+    let runs: { recipe_id?: string; status: string }[] = [];
+    for (let i = 0; i < 60 && !done(runs); i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      runs = (await call("list_runs", {})).runs;
+    }
+    await call("save_recipe", {
+      ...recipe,
+      schedule: { cron: "*/2 * * * * *", enabled: false },
+    });
+    expect(done(runs)).toBe(true);
   });
 });
