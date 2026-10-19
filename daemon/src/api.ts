@@ -53,6 +53,10 @@ async function useSession(d: Deps, url: string): Promise<() => Promise<void>> {
 }
 
 export function toRemoteJob(a: ScrapeArgs): RemoteJob {
+  return a.unblocker ? { ...jobOf(a), unblocker: a.unblocker } : jobOf(a);
+}
+
+function jobOf(a: ScrapeArgs): RemoteJob {
   const options = { ...DEFAULT_OPTIONS, ...(a.concurrency ? { concurrency: a.concurrency } : {}), ...(a.max_items ? { maxItems: a.max_items } : {}) };
   if (a.mode === "details" || a.mode === "contacts" || a.mode === "images" || a.mode === "text") {
     const urls = a.urls ?? (a.url ? [a.url] : []);

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SOCIAL_PLATFORMS } from "@scraper61/shared";
+import { BLOCKER_CATEGORIES, SOCIAL_PLATFORMS, type BlockerCategory } from "@scraper61/shared";
 
 const browser = z.enum(["auto", "chrome", "headless"]).optional().describe('"chrome" = the user\'s Chrome (logged-in sessions), "headless" = background Chromium, "auto" (default) prefers chrome');
 export const field = z.object({ name: z.string().min(1), css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
@@ -65,6 +65,18 @@ export const textOptions = z
   .object({ cleanText: z.boolean().default(true), removeAds: z.boolean().default(true), removeNavigation: z.boolean().default(true), includeMetadata: z.boolean().default(true) })
   .strict();
 
+const blockerAction = z.enum(["handle", "warn", "error"]).optional();
+export const unblockerOptions = z
+  .object({
+    ...(Object.fromEntries(BLOCKER_CATEGORIES.map((c) => [c, blockerAction])) as Record<BlockerCategory, typeof blockerAction>),
+    maxBlockersToProcess: z.number().int().min(0).max(5).optional(),
+    minDelayBetweenAttempts: z.number().int().min(0).max(10_000).optional(),
+  })
+  .strict()
+  .describe(
+    "per blocker category: handle | warn | error, over the extension's settings. Defaults: consent_banner, age_verification, cloudflare_turnstile handle; newsletter_popup, other_popup, country_chooser warn; recaptcha_v2, hcaptcha, recaptcha_v3, datadome, custom_captcha error (a page that stays blocked gets _error \"blocked:<category>\"). The captcha solver is a setting of the user's extension only.",
+  );
+
 export const detectShape = { url: httpUrl, browser };
 export const scrapeShape = {
   mode: z.enum(["list", "details", "api", "contacts", "images", "text", "shopify", "maps"]).default("list"),
@@ -85,6 +97,7 @@ export const scrapeShape = {
   contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
+  unblocker: unblockerOptions.optional(),
   max_items: z.number().int().positive().optional().describe("stop after about this many rows (shopify: after the whole product that reaches it; maps: places, default 500)"),
   concurrency: z.number().int().min(1).max(10).optional().describe("details mode: parallel tabs (default 3)"),
   browser,

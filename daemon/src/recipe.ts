@@ -1,7 +1,7 @@
 import { Cron } from "croner";
 import { z } from "zod";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@scraper61/shared";
-import { contactsOptions, field as cssField, httpUrl, shopifyOptions, textOptions } from "./schemas";
+import { contactsOptions, field as cssField, httpUrl, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
 
 const ms = z.number().int().min(0).max(60_000);
 const selectorSet = z.object({
@@ -96,6 +96,7 @@ export const recipeObject = z.object({
     ])
     .optional()
     .describe("false keeps rows as scraped; default drops empty rows/columns and duplicate columns (list, details, api) — the fixed-column modes default to false"),
+  unblocker: unblockerOptions.optional(),
   key: z.string().min(1).optional().describe("the column that identifies an item, for diff_runs (e.g. title_url)"),
   requiresSession: z.boolean().optional().describe("needs the user's logged-in Chrome"),
   browser: z.enum(["auto", "chrome", "headless"]).optional(),
@@ -129,6 +130,10 @@ export const recipeSchema = recipeObject.superRefine((r, ctx) => {
 
 /** The job for one run of r; urls (run_recipe) replace start.urls. */
 export function recipeToJob(r: Recipe, urls?: string[]): RemoteJob {
+  return r.unblocker ? { ...jobOf(r, urls), unblocker: r.unblocker } : jobOf(r, urls);
+}
+
+function jobOf(r: Recipe, urls?: string[]): RemoteJob {
   const u = urls ?? r.start.urls ?? [];
   if (!u.length) throw new Error(`recipe "${r.name}" has no start urls — pass urls to run_recipe`);
   if (r.mode === "details") {

@@ -116,3 +116,10 @@ describe("shopify and maps recipes", () => {
     expect(parse({ mode: "details", start: {}, details: { steps: [{ kind: "action", action: "google_maps" }] } }).details).toEqual({ steps: [{ kind: "action", action: "google_maps" }] });
   });
 });
+
+describe("recipe unblocker", () => {
+  it("is carried into the job; never a solver", () => {
+    expect(recipeToJob(parse({ mode: "maps", unblocker: { consent_banner: "warn" } }))).toEqual({ mode: "maps", url: "https://a.test/list", options: DEFAULT_OPTIONS, unblocker: { consent_banner: "warn" } });
+    expect(issues({ unblocker: { solver: { key: "k" } } })).toMatch(/^unblocker/);
+  });
+});

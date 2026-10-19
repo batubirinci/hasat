@@ -460,3 +460,13 @@ describe("shopify and maps", () => {
     expect((await scrape(deps([{ type: "done", status: "completed" }]), { mode: "maps", url: "https://www.google.com/maps" })).hint).toMatch(/maps\/search/);
   });
 });
+
+describe("unblocker", () => {
+  it("per category, strict (no solver settings), carried by every job", () => {
+    expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test", unblocker: { consent_banner: "error", maxBlockersToProcess: 3 } }))).toMatchObject({ mode: "list", unblocker: { consent_banner: "error", maxBlockersToProcess: 3 } });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "images", urls: ["https://a.test/1"], unblocker: { recaptcha_v2: "warn" } }))).toMatchObject({ unblocker: { recaptcha_v2: "warn" } });
+    expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test" }))).not.toHaveProperty("unblocker");
+    expect(() => scrapeArgs.parse({ url: "https://a.test", unblocker: { solver: { key: "k" } } })).toThrow();
+    expect(() => scrapeArgs.parse({ url: "https://a.test", unblocker: { consent_banner: "ignore" } })).toThrow();
+  });
+});
