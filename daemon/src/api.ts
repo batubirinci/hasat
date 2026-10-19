@@ -7,6 +7,7 @@ import { writeExport } from "./exportfile";
 import type { Hub, HubConn } from "./hub";
 import { importLegacy } from "./legacy";
 import { recipeSchema, recipeToJob } from "./recipe";
+import { deliver, deliverAll, slug } from "./sinks";
 import { detectArgs, diffArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { Store } from "./store";
 
@@ -118,10 +119,19 @@ export function getRun(d: Deps, raw: unknown) {
   return view(d, a.run_id, a.offset, a.limit);
 }
 
-export function exportRun(d: Deps, raw: unknown) {
+/** Writes a file into the exports dir, or (sink) delivers again to a sink named in config.json, e.g. after sink_errors. */
+export async function exportRun(d: Deps, raw: unknown) {
   const a = exportArgs.parse(raw);
-  if (!d.store.getRun(a.run_id)) throw new Error(`unknown run_id ${a.run_id}`);
+  const run = d.store.getRun(a.run_id);
+  if (!run) throw new Error(`unknown run_id ${a.run_id}`);
   const rows = d.store.rows(a.run_id);
+  if (a.sink) {
+    const def = d.cfg.sinks?.[a.sink];
+    if (!def) throw new Error(`no sink named "${a.sink}" in ~/.scraper61/config.json`);
+    const recipe = run.recipe_id ? d.store.getRecipe(run.recipe_id) : undefined;
+    const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id) });
+    return { run_id: a.run_id, sink: a.sink, result, rows: rows.length };
+  }
   const path = writeExport(rows, a.format, join(d.cfg.home, "exports"), a.path ?? `${a.run_id}.${a.format}`);
   return { run_id: a.run_id, format: a.format, path, rows: rows.length };
 }
@@ -158,7 +168,9 @@ export function saveRecipe(d: Deps, raw: unknown) {
   const p = recipeSchema.parse(raw);
   const recipe = { ...p, id: p.id ?? `rcp_${randomUUID()}` } as Recipe;
   d.store.saveRecipe(recipe);
-  const warnings: string[] = [];
+  const warnings = (recipe.sinks ?? [])
+    .filter((s): s is string => typeof s === "string" && !d.cfg.sinks?.[s])
+    .map((s) => `sink "${s}" is not defined in ~/.scraper61/config.json`);
   return { recipe, warnings };
 }
 
@@ -213,7 +225,15 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const job = recipeToJob(r, o.urls);
   const conn = await d.instance(r.requiresSession ? "chrome" : (o.browser ?? r.browser ?? "auto"));
   const spec = { mode: r.mode, recipe: r.name, ...(job.mode === "details" ? { urls: job.urls } : { url: job.url }) };
-  return startRun(d, conn, job, spec, { cleaning: r.cleaning, recipeId: r.id });
+  return startRun(d, conn, job, spec, { cleaning: r.cleaning, recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) });
+}
+
+/** After a recipe run with a result (completed or partial): every sink gets the rows; failures are recorded on the run. */
+async function deliverSinks(d: Deps, runId: string, r: Recipe): Promise<void> {
+  const run = d.store.getRun(runId);
+  if (!r.sinks?.length || !run || (run.status !== "completed" && run.status !== "partial")) return;
+  const t = { runId, rows: d.store.rows(runId), exportsDir: join(d.cfg.home, "exports"), base: slug(r.name) };
+  d.store.setSinkErrors(runId, await deliverAll(d.cfg.sinks ?? {}, r.sinks, t));
 }
 
 export async function runRecipe(d: Deps, raw: unknown) {

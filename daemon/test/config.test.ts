@@ -2,7 +2,7 @@ import { mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadConfig } from "../src/config";
+import { loadConfig, loadFileConfig } from "../src/config";
 
 afterEach(() => {
   delete process.env.SCRAPER61_HOME;
@@ -30,5 +30,27 @@ describe("loadConfig", () => {
     expect(loadConfig().port).toBe(7878);
     process.env.SCRAPER61_PORT = "17999";
     expect(loadConfig().port).toBe(17999);
+  });
+});
+
+describe("loadFileConfig", () => {
+  it("is optional; reads named sinks and tightens the mode to 0600", () => {
+    const home = mkdtempSync(join(tmpdir(), "s61-cfg-"));
+    expect(loadFileConfig(home)).toEqual({ sinks: {} });
+    const sinks = { hook: { type: "webhook", url: "https://h.test/x", secret: "s" }, out: { type: "csv" } };
+    writeFileSync(join(home, "config.json"), JSON.stringify({ sinks }), { mode: 0o644 });
+    expect(loadFileConfig(home)).toEqual({ sinks });
+    expect(statSync(join(home, "config.json")).mode & 0o777).toBe(0o600);
+  });
+
+  it("names what is wrong without echoing secrets", () => {
+    const home = mkdtempSync(join(tmpdir(), "s61-cfg-"));
+    const file = join(home, "config.json");
+    writeFileSync(file, JSON.stringify({ sinks: { hook: { type: "webhook", url: "ftp://TOPSECRET@h.test", secret: "TOPSECRET" } } }));
+    expect(() => loadFileConfig(home)).toThrow(/sinks\.hook/);
+    expect(() => loadFileConfig(home)).not.toThrow(/TOPSECRET/);
+    writeFileSync(file, '{"sinks": {"x": "TOPSECRET"');
+    expect(() => loadFileConfig(home)).toThrow(/not valid JSON/);
+    expect(() => loadFileConfig(home)).not.toThrow(/TOPSECRET/);
   });
 });

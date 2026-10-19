@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -120,10 +120,10 @@ describe("list_runs / cancel_run / export_run", () => {
   it("export_run writes under <home>/exports only", async () => {
     const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }]);
     const r = await scrape(d, { url: "https://a.test" });
-    expect(exportRun(d, { run_id: r.run_id })).toMatchObject({ path: join(d.cfg.home, "exports", `${r.run_id}.csv`), rows: 1 });
-    expect(exportRun(d, { run_id: r.run_id, format: "json", path: "laptops.json" }).path).toBe(join(d.cfg.home, "exports", "laptops.json"));
-    expect(() => exportRun(d, { run_id: r.run_id, path: "/tmp/x.csv" })).toThrow(/file name/);
-    expect(() => exportRun(d, { run_id: r.run_id, path: "../x.csv" })).toThrow(/file name/);
+    await expect(exportRun(d, { run_id: r.run_id })).resolves.toMatchObject({ path: join(d.cfg.home, "exports", `${r.run_id}.csv`), rows: 1 });
+    await expect(exportRun(d, { run_id: r.run_id, format: "json", path: "laptops.json" })).resolves.toMatchObject({ path: join(d.cfg.home, "exports", "laptops.json") });
+    await expect(exportRun(d, { run_id: r.run_id, path: "/tmp/x.csv" })).rejects.toThrow(/file name/);
+    await expect(exportRun(d, { run_id: r.run_id, path: "../x.csv" })).rejects.toThrow(/file name/);
   });
 });
 
@@ -203,5 +203,24 @@ describe("diff_runs", () => {
     expect(() => diffRuns(d, { run_a: a.run_id, run_b: b.run_id })).toThrow(/no key column/);
     expect(diffRuns(d, { run_a: a.run_id, run_b: b.run_id, key: "x" }).counts).toEqual({ added: 0, removed: 0, changed: 0, unkeyed: 0 });
     expect(() => diffRuns(d, { run_a: a.run_id })).toThrow(/run_a and run_b, or recipe_id/);
+  });
+});
+
+describe("sinks", () => {
+  it("run_recipe delivers to the recipe's sinks and records failures on the run", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }]);
+    const { recipe, warnings } = saveRecipe(d, { ...listRecipe, name: "Deals", sinks: [{ type: "jsonl" }, "missing"] });
+    expect(warnings).toEqual(['sink "missing" is not defined in ~/.scraper61/config.json']);
+    const v = await runRecipe(d, { id: recipe.id });
+    expect(v.sink_errors).toEqual(['missing: no sink named "missing" in ~/.scraper61/config.json']);
+    expect(readdirSync(join(d.cfg.home, "exports")).filter((f) => /^deals-.*\.jsonl$/.test(f))).toHaveLength(1);
+  });
+
+  it("export_run re-delivers to a named sink", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }]);
+    d.cfg.sinks = { files: { type: "json" } };
+    const r = await scrape(d, { url: "https://a.test" });
+    await expect(exportRun(d, { run_id: r.run_id, sink: "files" })).resolves.toMatchObject({ sink: "files", rows: 1, result: expect.stringMatching(/\.json$/) });
+    await expect(exportRun(d, { run_id: r.run_id, sink: "nope" })).rejects.toThrow(/no sink named "nope"/);
   });
 });

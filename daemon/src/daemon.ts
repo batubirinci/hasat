@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { Deps } from "./api";
-import type { Config } from "./config";
+import { loadFileConfig, type Config } from "./config";
 import { createHeadless } from "./headless";
 import { createHub } from "./hub";
 import { startServer } from "./server";
@@ -9,7 +9,8 @@ import { openStore } from "./store";
 const NO_CHROME =
   'No Chrome with the scraper61 extension is connected. Open Chrome → scraper61 side panel → DAEMON and paste the token from `node daemon/dist/cli.mjs token` (run in the scraper61 folder), or use browser: "headless".';
 
-export async function startDaemon(cfg: Config): Promise<{ close(): Promise<void> }> {
+export async function startDaemon(base: Config): Promise<{ close(): Promise<void> }> {
+  const cfg: Config = { ...base, ...loadFileConfig(base.home) }; // a bad config.json stops the start with a clear error
   const store = openStore(join(cfg.home, "scraper61.db"));
   const hub = createHub();
   const headless = createHeadless(cfg, hub);

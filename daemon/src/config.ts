@@ -3,9 +3,20 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import { DEFAULT_PORT } from "@scraper61/shared";
+import { httpUrl } from "./schemas";
 
-export type Config = { home: string; port: number; token: string; extensionDir: string };
+/** A named sink in config.json. Secrets (DB URLs, webhook secrets, key files) live only here; recipes only name the sink. */
+export const sinkDef = z.union([
+  z.object({ type: z.enum(["csv", "json", "jsonl", "xlsx", "sqlite"]) }).strict(),
+  z.object({ type: z.literal("webhook"), url: httpUrl, secret: z.string().min(1).optional() }).strict(),
+]);
+export type SinkDef = z.infer<typeof sinkDef>;
+const fileConfig = z.object({ sinks: z.record(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), sinkDef).default({}) }).strict();
+
+/** sinks come from config.json, which only the daemon reads (loadFileConfig): `token` and `stop` never fail on a bad config. */
+export type Config = { home: string; port: number; token: string; extensionDir: string; sinks?: Record<string, SinkDef> };
 
 /** ~/.scraper61 (override: SCRAPER61_HOME), token file 0600, port (SCRAPER61_PORT), built extension (SCRAPER61_EXTENSION). */
 export function loadConfig(): Config {
@@ -30,4 +41,20 @@ export function loadConfig(): Config {
   // bundled at daemon/dist/cli.mjs → repo/extension/dist
   const extensionDir = process.env.SCRAPER61_EXTENSION ?? fileURLToPath(new URL("../../extension/dist", import.meta.url));
   return { home, port, token, extensionDir };
+}
+
+/** ~/.scraper61/config.json (optional, kept 0600): named sinks. They hold secrets, so errors name keys, never values. */
+export function loadFileConfig(home: string): Pick<Config, "sinks"> {
+  const file = join(home, "config.json");
+  if (!existsSync(file)) return { sinks: {} };
+  chmodSync(file, 0o600);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    throw new Error(`${file}: not valid JSON`); // V8's parse message quotes the text, which may hold a secret
+  }
+  const r = fileConfig.safeParse(raw);
+  if (!r.success) throw new Error(`${file}: ${r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+  return { sinks: r.data.sinks };
 }
