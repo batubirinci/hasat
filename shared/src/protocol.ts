@@ -9,10 +9,11 @@ export type Instance = "chrome" | "headless";
 export type CssField = { name: string; css: string; attr?: string };
 export type RemotePagination = { method: PaginationMethod | "auto"; nextCss?: string; maxPages?: number };
 export type RemoteJob =
-  | { mode: "list"; url: string; candidate: number; fields?: CssField[]; pagination: RemotePagination; options: RunOptions }
+  /** item (from detect_lists) picks the list by its item signature; candidate (index) is the fallback and the tiebreak. */
+  | { mode: "list"; url: string; candidate: number; item?: string; fields?: CssField[]; pagination: RemotePagination; options: RunOptions }
   | { mode: "details"; urls: string[]; fields?: CssField[]; actions: DetailsAction[]; options: RunOptions };
-/** One list found on a page by detect_lists, best first. */
-export type Candidate = { index: number; count: number; fields: string[]; sample: Row[] };
+/** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
+export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[] };
 export type RemoteStatus = "completed" | "failed" | "cancelled";
 
 /**

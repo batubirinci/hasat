@@ -23,7 +23,7 @@ export function toRemoteJob(a: ScrapeArgs): RemoteJob {
   const p = a.pagination ?? { method: "none" as const };
   if ((p.method === "navigate" || p.method === "click_button") && !p.next_css)
     throw new Error(`pagination.next_css is required for method "${p.method}" — or use method "auto" to detect the next/load-more control`);
-  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, fields: a.fields, pagination: { method: p.method, nextCss: p.next_css, maxPages: p.max_pages }, options };
+  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, pagination: { method: p.method, nextCss: p.next_css, maxPages: p.max_pages }, options };
 }
 
 function finish(d: Deps, runId: string, status: RemoteStatus, error: string | undefined, doClean: boolean) {

@@ -1,0 +1,63 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_OPTIONS, type RemoteJob } from "@scraper61/shared";
+
+const runList = vi.fn(async (..._a: unknown[]) => {});
+vi.mock("../src/sw/list", () => ({ runList: (...a: unknown[]) => runList(...a) }));
+import { detectRemote, runRemote } from "../src/sw/remote";
+
+const lists = [
+  { list: { container: { candidates: [{ type: "css", value: "#a" }] }, item: "div.a", fields: [] }, count: 3, sample: [] },
+  { list: { container: { candidates: [{ type: "xpath", value: "/x" }, { type: "css", value: "#b" }] }, item: "li.b", fields: [] }, count: 4, sample: [] },
+];
+const session: Record<string, unknown> = {};
+const sent: { cmd: string; container?: string }[] = [];
+const tabs = { create: vi.fn(async () => ({ id: 7 })), get: async () => ({ status: "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), m.cmd === "detectLists" ? { lists } : { next: null }) };
+vi.stubGlobal("chrome", {
+  tabs,
+  scripting: { executeScript: async () => [] },
+  storage: { session: { set: async (o: object) => void Object.assign(session, o), remove: async (k: string) => void delete session[k] } },
+});
+
+const job = (extra: object = {}): RemoteJob => ({ mode: "list", url: "https://a.test", candidate: 0, pagination: { method: "auto" }, options: DEFAULT_OPTIONS, ...extra });
+const run = (j: RemoteJob, signal = new AbortController().signal) => runRemote("r", j, () => {}, signal);
+
+describe("runRemote / detectRemote", () => {
+  beforeEach(() => {
+    runList.mockClear();
+    tabs.create.mockClear();
+    sent.length = 0;
+  });
+
+  it("candidates carry the item signature and the container css", async () => {
+    expect((await detectRemote("https://a.test"))[1]).toMatchObject({ index: 1, item: "li.b", container: "#b", count: 4 });
+  });
+
+  it("picks the list by item, falls back to the index without one, and errors when the item is gone", async () => {
+    await run(job({ candidate: 0, item: "li.b" }));
+    expect(runList.mock.calls[0][0]).toMatchObject({ list: { item: "li.b" } });
+    expect(sent.find((m) => m.cmd === "findNext")?.container).toBe("#b"); // pagination is searched after the chosen list
+    await run(job({ candidate: 0 }));
+    expect(runList.mock.calls[1][0]).toMatchObject({ list: { item: "div.a" } });
+    await expect(run(job({ item: "ul.x" }))).rejects.toThrow("list ul.x not found on page; call detect_lists again");
+  });
+
+  it("refuses non-http(s) URLs before opening a tab", async () => {
+    await expect(detectRemote("file:///etc/passwd")).rejects.toThrow(/http/);
+    await expect(run({ mode: "details", urls: ["https://a.test", "chrome://settings"], actions: [], options: DEFAULT_OPTIONS })).rejects.toThrow(/http/);
+    expect(tabs.create).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when cancelled before it starts", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    await run(job(), ac.signal);
+    expect(tabs.create).not.toHaveBeenCalled();
+    expect(runList).not.toHaveBeenCalled();
+  });
+
+  it("tracks its tab in session storage while open", async () => {
+    await detectRemote("https://a.test");
+    expect(tabs.remove).toHaveBeenCalledWith(7);
+    expect(session).toEqual({});
+  });
+});

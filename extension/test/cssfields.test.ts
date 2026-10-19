@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cssFields } from "../src/core/fields";
+import { checkCss, cssFields } from "../src/core/fields";
 
 describe("cssFields", () => {
   it("turns agent-provided CSS fields into Fields (text by default)", () => {
@@ -7,5 +7,10 @@ describe("cssFields", () => {
       { name: "price", selector: { candidates: [{ type: "css", value: "h4.price" }] }, attr: "text", type: "text" },
       { name: "link", selector: { candidates: [{ type: "css", value: "a.title" }] }, attr: "href", type: "text" },
     ]);
+  });
+
+  it("checkCss names the field whose CSS does not parse", () => {
+    expect(() => checkCss(cssFields([{ name: "ok", css: ":scope > a.title" }]))).not.toThrow();
+    expect(() => checkCss(cssFields([{ name: "ok", css: "a" }, { name: "bad", css: "a[" }]))).toThrow("invalid css for field bad: a[");
   });
 });

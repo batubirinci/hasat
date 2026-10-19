@@ -14,7 +14,8 @@ export const scrapeShape = {
   mode: z.enum(["list", "details"]).default("list"),
   url: httpUrl.optional().describe("list mode: the page with the list"),
   urls: z.array(httpUrl).max(5000).optional().describe("details mode: pages to visit"),
-  candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best)"),
+  item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists — pass it: it finds the same list even if the ranking changes"),
+  candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best); used when item is absent or to pick among lists with the same item"),
   fields: z.array(field).optional().describe("override auto fields: CSS relative to each list item (list) or to the page (details)"),
   pagination: z
     .object({

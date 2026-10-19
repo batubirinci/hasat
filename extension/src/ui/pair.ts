@@ -2,13 +2,17 @@
 // Not listed in web_accessible_resources, so ordinary web pages cannot open it.
 const p = new URLSearchParams(location.hash.slice(1));
 const token = p.get("token") ?? "";
-const port = Number(p.get("port")) || undefined;
+const rawPort = p.get("port") ?? "";
+const port = Number(rawPort);
 const instance = p.get("instance") === "headless" ? "headless" : "chrome";
 const out = document.getElementById("out")!;
 
 if (!/^[a-f0-9]{64}$/.test(token)) out.textContent = "Missing or invalid pairing token.";
+else if (rawPort && !(Number.isInteger(port) && port >= 1 && port <= 65535)) out.textContent = "Invalid port (1–65535).";
 else
-  void chrome.storage.local.set({ daemonToken: token, daemonPort: port, instance }).then(() => {
-    history.replaceState(null, "", location.pathname); // keep the token out of history
-    out.textContent = "Paired with the local scraper61 daemon. You can close this tab.";
-  });
+  void (rawPort ? Promise.resolve() : chrome.storage.local.remove("daemonPort"))
+    .then(() => chrome.storage.local.set({ daemonToken: token, instance, ...(rawPort ? { daemonPort: port } : {}) }))
+    .then(() => {
+      history.replaceState(null, "", location.pathname); // keep the token out of history
+      out.textContent = "Paired with the local scraper61 daemon. You can close this tab.";
+    });

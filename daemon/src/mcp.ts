@@ -41,13 +41,13 @@ export async function runMcp(cfg: Config) {
 
   server.tool(
     "detect_lists",
-    "Open a page in the browser and find the repeating lists on it (products, search results, table rows…). Returns up to 5 candidates ranked best-first, each with the item count, auto-detected field names and 3 sample rows. Pass a candidate's index to scrape.",
+    "Open a page in the browser and find the repeating lists on it (products, search results, table rows…). Returns up to 5 candidates ranked best-first, each with its item signature, container selector, item count, auto-detected field names and 3 sample rows. Pass the chosen candidate's item (and index) to scrape.",
     detectShape,
     (a) => call("detect_lists", a),
   );
   server.tool(
     "scrape",
-    'Extract data. mode "list": the list on url (candidate from detect_lists, default 0 = best), optionally across pages — pagination.method "auto" finds a next/load-more control and falls back to infinite scroll. Fields are auto-detected unless you pass fields [{name, css, attr?}] (CSS relative to each item). mode "details": visit urls (e.g. a *_url column of a previous run from get_run) and extract schema.org/JSON-LD (actions ["json_ld"], default), "page_metadata", "phone", and/or fields with page-level CSS. Waits up to wait_seconds (default 120) and returns status, row_count and the first 20 rows; longer runs continue — page them with get_run.',
+    'Extract data. mode "list": the list on url — pass item (and candidate) from detect_lists; without them the best list is used, optionally across pages — pagination.method "auto" finds a next/load-more control and falls back to infinite scroll. Fields are auto-detected unless you pass fields [{name, css, attr?}] (CSS relative to each item). mode "details": visit urls (e.g. a *_url column of a previous run from get_run) and extract schema.org/JSON-LD (actions ["json_ld"], default), "page_metadata", "phone", and/or fields with page-level CSS. Waits up to wait_seconds (default 120) and returns status, row_count and the first 20 rows; longer runs continue — page them with get_run.',
     scrapeShape,
     (a) => call("scrape", a),
   );

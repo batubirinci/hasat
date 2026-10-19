@@ -3,7 +3,7 @@ import { detectLists, findNextButton } from "../core/autodetect";
 import { findList } from "../core/detect";
 import { norm } from "../core/dom";
 import { extractList, extractRow } from "../core/extract";
-import { autoFields, fieldsForElement } from "../core/fields";
+import { autoFields, checkCss, fieldsForElement } from "../core/fields";
 import { resolve, selectorSetFor } from "../core/selectors";
 import { automaticExtract, pageMetadata, phones } from "../core/structured";
 import { waitForContent } from "../core/wait";
@@ -48,6 +48,7 @@ function picked(kind: PickKind, id: string, el: Element): Picked | PickCancelled
 }
 
 async function extractPage(steps: DetailsStep[]): Promise<Row> {
+  for (const s of steps) if (s.kind === "elements") checkCss(s.fields); // fail fast, before waiting for the page
   await waitForContent(document, 8000, 400, 2);
   const row: Row = {};
   for (const s of steps) {
@@ -89,6 +90,7 @@ async function handle(m: ContentMsg): Promise<unknown> {
       cancelCurrent();
       return { ok: true };
     case "extractList":
+      if (m.list.fields !== "auto") checkCss(m.list.fields);
       return { rows: extractList(document, m.list) };
     case "scrollBottom":
       window.scrollTo(0, document.documentElement.scrollHeight);
@@ -106,8 +108,15 @@ async function handle(m: ContentMsg): Promise<unknown> {
     case "detectLists":
       await waitForContent(document, 8000, 400, 2);
       return { lists: detectLists(document) };
-    case "findNext":
-      return { next: findNextButton(document) };
+    case "findNext": {
+      let container: Element | null = null;
+      try {
+        container = m.container ? document.querySelector(m.container) : null;
+      } catch {
+        // bad selector: search the whole page
+      }
+      return { next: findNextButton(document, container) };
+    }
     case "extractPage":
       return { row: await extractPage(m.steps) };
   }

@@ -8,18 +8,29 @@ let ws: WebSocket | null = null;
 let status: BridgeStatus = "unpaired";
 let backoff = 1000;
 const runs = new Map<string, AbortController>();
+const MAX_RUNS = 3;
+// session storage, not just `status`: the keep-alive alarm restarts the worker, which would otherwise retry a rejected token
+const REJECTED = "bridgeUnauthorized";
+function reject(): void {
+  status = "unauthorized";
+  void chrome.storage.session.set({ [REJECTED]: true }).catch(() => {});
+}
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export const bridgeStatus = (): BridgeStatus => status;
 
 /** Connects to the local daemon if paired; safe to call repeatedly (alarm, startup, storage change). */
 export async function connectBridge(): Promise<void> {
-  if (ws) return;
-  const { daemonToken, daemonPort, instance } = await chrome.storage.local.get(["daemonToken", "daemonPort", "instance"]);
+  if (ws || status === "unauthorized") return;
+  const [{ daemonToken, daemonPort, instance }, rejected] = await Promise.all([
+    chrome.storage.local.get(["daemonToken", "daemonPort", "instance"]),
+    chrome.storage.session.get(REJECTED),
+  ]);
   if (typeof daemonToken !== "string" || !daemonToken) {
     status = "unpaired";
     return;
   }
+  if (rejected[REJECTED]) return void (status = "unauthorized");
   if (ws) return; // a concurrent call connected while we awaited storage
   status = "connecting";
   const sock = new WebSocket(`ws://127.0.0.1:${Number(daemonPort) || DEFAULT_PORT}/ext`);
@@ -41,6 +52,7 @@ export async function connectBridge(): Promise<void> {
     } catch {
       return;
     }
+    if (!m || typeof m !== "object") return;
     if (trusted) return void handle(m, out);
     if (m.type === "challenge" && !expected && typeof m.nonce === "string") {
       const [mac, daemonMac] = await Promise.all([hmac(daemonToken, `ext|${m.nonce}`), hmac(daemonToken, `daemon|${m.nonce}`)]);
@@ -52,7 +64,7 @@ export async function connectBridge(): Promise<void> {
         status = "connected";
         backoff = 1000;
       } else {
-        status = "unauthorized"; // not our daemon (or a different token): never talk to it again until the token changes
+        reject(); // not our daemon (or a different token): never talk to it again until the token changes
         sock.close();
       }
     }
@@ -62,19 +74,18 @@ export async function connectBridge(): Promise<void> {
     if (ws === sock) ws = null;
     for (const ac of runs.values()) ac.abort();
     runs.clear();
-    if (e.code === 4401 || status === "unauthorized") {
-      status = "unauthorized"; // wrong token or untrusted daemon: wait until a new token is saved
-      return;
-    }
+    if (e.code === 4401 || status === "unauthorized") return reject(); // wrong token or untrusted daemon: wait until a new token is saved
     status = "connecting";
     setTimeout(() => void connectBridge(), backoff);
     backoff = Math.min(backoff * 2, 30000);
   };
 }
 
-/** Token or port changed: drop the socket and connect again (onclose schedules the reconnect). */
-export function reconnectBridge(): void {
+/** Token or port changed: forget a rejection, drop the socket and connect again (onclose schedules the reconnect). */
+export async function reconnectBridge(): Promise<void> {
   backoff = 1000;
+  status = "connecting";
+  await chrome.storage.session.remove(REJECTED).catch(() => {});
   if (ws) ws.close();
   else void connectBridge();
 }
@@ -88,6 +99,8 @@ async function handle(m: ToExtension, out: (m: ToDaemon) => void): Promise<void>
       out({ type: "reply", reqId: m.reqId, ok: false, error: errorText(e) });
     }
   } else if (m.type === "run") {
+    if (runs.has(m.runId)) return out({ type: "done", runId: m.runId, status: "failed", error: "duplicate run id" });
+    if (runs.size >= MAX_RUNS) return out({ type: "done", runId: m.runId, status: "failed", error: "busy: too many concurrent runs" });
     const ac = new AbortController();
     runs.set(m.runId, ac);
     try {

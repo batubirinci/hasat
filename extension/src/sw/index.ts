@@ -2,18 +2,34 @@ import { getRows, listTables, updateTable } from "../db";
 import type { Job, JobResult } from "../jobs";
 import { bridgeStatus, connectBridge, reconnectBridge } from "./bridge";
 import { runJob } from "./job";
+import { closeOrphanTabs } from "./tabs";
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
 // Daemon bridge: connect now, retry on an alarm (timers die with the worker), reconnect when the token changes.
+// The 30-s alarm (Chrome 120+) also wakes the worker, so it exists only while paired.
+const ALARM = "scraper61-bridge";
+const syncAlarm = () =>
+  chrome.storage.local
+    .get("daemonToken")
+    .then(async ({ daemonToken }) => {
+      if (daemonToken) await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
+      else await chrome.alarms.clear(ALARM);
+    })
+    .catch(() => {});
 void connectBridge();
-chrome.alarms.create("scraper61-bridge", { periodInMinutes: 0.5 });
+void syncAlarm();
 chrome.alarms.onAlarm.addListener((a) => {
-  if (a.name === "scraper61-bridge") void connectBridge();
+  if (a.name === ALARM) void connectBridge();
 });
 chrome.storage.onChanged.addListener((c, area) => {
-  if (area === "local" && (c.daemonToken || c.daemonPort)) reconnectBridge();
+  if (area !== "local") return;
+  if (c.daemonToken) void syncAlarm();
+  if (c.daemonToken || c.daemonPort) void reconnectBridge();
 });
+
+// Background tabs of runs the previous worker was killed in the middle of.
+closeOrphanTabs().catch(() => {});
 
 // A freshly started worker cannot own a live job: anything still "running" was orphaned when the old worker died.
 listTables()

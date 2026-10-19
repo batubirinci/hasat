@@ -17,5 +17,6 @@ describe("extension identity", () => {
   it("asks for alarms (keep-alive) and does not expose pair.html to the web", () => {
     expect(manifest.permissions).toContain("alarms");
     expect(manifest.web_accessible_resources).toBeUndefined();
+    expect(Number(manifest.minimum_chrome_version)).toBeGreaterThanOrEqual(120); // 30-s alarms
   });
 });

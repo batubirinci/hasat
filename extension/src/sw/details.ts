@@ -1,7 +1,7 @@
 import type { Row } from "@scraper61/shared";
 import { jitter, pool, sleep } from "../core/pool";
 import type { DetailsJob, Emit } from "../jobs";
-import { inject, navigateTo, send, waitLoaded } from "./tabs";
+import { closeTab, inject, navigateTo, openTab, send, waitLoaded } from "./tabs";
 
 /** One background tab per worker; a failed URL becomes a row with _error instead of failing the run. */
 export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSignal): Promise<void> {
@@ -17,7 +17,7 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
         try {
           let tabId = tabs[w];
           if (tabId === undefined) {
-            tabId = (await chrome.tabs.create({ url, active: false })).id!;
+            tabId = await openTab(url);
             tabs[w] = tabId;
             await waitLoaded(tabId, o.timeoutMs);
           } else await navigateTo(tabId, url, o.timeoutMs);
@@ -36,6 +36,6 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
       signal,
     );
   } finally {
-    await Promise.all(tabs.map((t) => (t === undefined ? undefined : chrome.tabs.remove(t).catch(() => {}))));
+    await Promise.all(tabs.map((t) => (t === undefined ? undefined : closeTab(t))));
   }
 }

@@ -4,7 +4,7 @@
   "version": "0.2.0",
   "description": "Open-source, local-first web scraper.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAiwleRc0neFG/MwRv58KlNR8EuotLZotIab68CIYeJBbupcs9bGzrvvNH7ZIDS3Nptkxp4pgoTLIk5GpeApZ0QQZn/DgRU4G3L699cuJbtf0ySt022Lwyjs6r4gzk/fShsQCmU5Ru/fTlFOlfz1BVmSpyTHJlEH5LlY9zG0p53lGZjrKhVjMuQMPx0TClArwM+uMfvCcDKsqT6FJAebq20aTcB4izJVaYj4OGbXXgBNy1GSaxwcuXT1QI04VuzxPwxAOhA6CTLsfZGLjka7ICJGRJh6FYS+gtXpCKpoiDX/lGHmGNVHvocs55TyKOsY/XOwrmNYnXSJe7Ajll1+K3gQIDAQAB",
-  "minimum_chrome_version": "116",
+  "minimum_chrome_version": "120",
   "permissions": ["sidePanel", "scripting", "storage", "clipboardWrite", "alarms"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "sw.js", "type": "module" },

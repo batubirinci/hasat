@@ -1,6 +1,25 @@
 import { sleep } from "../core/pool";
 import type { ContentMsg } from "../messages";
 
+/** Background tab for a run, tracked in session storage so a restarted worker can close what a dead one left open. */
+export async function openTab(url: string): Promise<number> {
+  const id = (await chrome.tabs.create({ url, active: false })).id!;
+  await chrome.storage.session.set({ [`tab:${id}`]: true });
+  return id;
+}
+
+export async function closeTab(id: number): Promise<void> {
+  await chrome.tabs.remove(id).catch(() => {});
+  await chrome.storage.session.remove(`tab:${id}`).catch(() => {});
+}
+
+/** Worker startup: no run survives the worker, so every tracked tab is an orphan. */
+export async function closeOrphanTabs(): Promise<void> {
+  const keys = Object.keys(await chrome.storage.session.get(null)).filter((k) => k.startsWith("tab:"));
+  await Promise.all(keys.map((k) => chrome.tabs.remove(Number(k.slice(4))).catch(() => {})));
+  await chrome.storage.session.remove(keys);
+}
+
 export async function inject(tabId: number): Promise<void> {
   await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
 }

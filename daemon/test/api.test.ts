@@ -21,6 +21,9 @@ describe("toRemoteJob", () => {
   it("list defaults: candidate 0, no pagination", () => {
     expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test" }))).toMatchObject({ mode: "list", candidate: 0, pagination: { method: "none" } });
   });
+  it("passes the item signature from detect_lists", () => {
+    expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test", item: "div.card" }))).toMatchObject({ candidate: 0, item: "div.card" });
+  });
   it("navigate/click_button need next_css", () => {
     expect(() => toRemoteJob(scrapeArgs.parse({ url: "https://a.test", pagination: { method: "navigate" } }))).toThrow(/next_css/);
   });

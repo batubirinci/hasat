@@ -106,6 +106,20 @@ export function fieldsForElement(el: Element): Field[] {
   return out;
 }
 
+/** Throws for a css selector that does not parse (agent-supplied fields), instead of yielding a silently empty column. */
+export function checkCss(fields: Field[]): void {
+  const probe = document.createDocumentFragment();
+  for (const f of fields)
+    for (const c of f.selector?.candidates ?? []) {
+      if (c.type !== "css") continue;
+      try {
+        probe.querySelector(c.value);
+      } catch {
+        throw new Error(`invalid css for field ${f.name}: ${c.value}`);
+      }
+    }
+}
+
 /** Fields given as plain CSS (MCP agents): relative to the list item, or to the document on detail pages. */
 export function cssFields(specs: CssField[]): Field[] {
   return specs.map((s) => ({ name: s.name, selector: { candidates: [{ type: "css", value: s.css }] }, attr: s.attr ?? "text", type: "text" }));

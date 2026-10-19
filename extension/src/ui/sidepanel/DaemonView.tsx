@@ -33,7 +33,8 @@ export function DaemonView() {
     if (p !== undefined && !(Number.isInteger(p) && p > 0 && p < 65536)) return setErr("Port must be 1–65535.");
     setErr("");
     setToken("");
-    await chrome.storage.local.set({ daemonToken: t, daemonPort: p, instance: "chrome" });
+    if (p === undefined) await chrome.storage.local.remove("daemonPort");
+    await chrome.storage.local.set({ daemonToken: t, instance: "chrome", ...(p === undefined ? {} : { daemonPort: p }) });
   }
 
   return (

@@ -11,7 +11,7 @@ export type ContentMsg =
   | { cmd: "click"; target: SelectorSet }
   | { cmd: "extractPage"; steps: DetailsStep[] }
   | { cmd: "detectLists" }
-  | { cmd: "findNext" };
+  | { cmd: "findNext"; container?: string };
 
 export type PickedList = { type: "picked"; id: string; kind: "list"; list: ConcreteList; count: number; sample: Row[] };
 export type PickedButton = { type: "picked"; id: string; kind: "button"; selector: SelectorSet; text: string };
