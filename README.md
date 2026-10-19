@@ -1,6 +1,6 @@
 # scraper61
 
-Open-source, local-first web scraper: a Chrome extension, plus a local daemon with an MCP server so AI agents can drive it. An agent skill comes in a later phase (see [the design spec](docs/superpowers/specs/2026-10-19-scraper61-design.md)).
+Open-source (MIT), local-first web scraper: a Chrome extension, a local daemon with an MCP server so AI agents can drive it, and an agent skill that tells them how (see [the design spec](docs/superpowers/specs/2026-10-19-scraper61-design.md)).
 
 No account, no limits, no telemetry. Every run is stored in your browser's IndexedDB.
 
@@ -15,7 +15,7 @@ Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `e
 
 ## Use
 
-- **List extractor:** click one item and scraper61 finds the whole list and names its fields (`price`, `title`, `title_url`, `rating`…). It can collect more items in three ways: follow next-page links, auto-scroll, or click a "load more" button. Each item is extracted once, even if it shows up again.
+- **List extractor:** click one item and scraper61 finds the whole list and names its fields (`price`, `title`, `title_url`, `rating`…; where the markup has schema.org `itemprop` attributes the names come from them, e.g. `name`, `name_url` on the webscraper.io test site). It can collect more items in three ways: follow next-page links, auto-scroll, or click a "load more" button. Each item is extracted once, even if it shows up again.
 - **Page extractor:** give it URLs (paste them, upload a CSV, or use a URL column from a previous run). It can extract:
   - schema.org / JSON-LD / microdata (automatic)
   - page metadata
@@ -52,6 +52,14 @@ The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
 - `export_run` writes only to `~/.scraper61/exports/`. Its `path` is a file name (for example `laptops.csv`, ending in the format's extension); an existing file is never overwritten.
 
 `node daemon/dist/cli.mjs stop` stops the daemon. Data lives in `~/.scraper61` (SQLite + exports).
+
+## Agent skill
+
+[`skill/SKILL.md`](skill/SKILL.md) tells an agent which scraper61 tool to call first, how to handle long runs and large results, recipes and sinks, blockers, and common errors. Install it for Claude Code:
+
+    cp -R skill ~/.claude/skills/scraper61
+
+It ships five example recipes in [`skill/recipes`](skill/recipes) — paginated list, infinite scroll, details chain, Shopify catalogue, contacts crawl. Load one with `import_recipe` (or RECIPES → Import in the side panel); the list ones run as is against the webscraper.io test sites, the others need your URLs.
 
 ## Recipes, schedules and sinks
 
@@ -118,13 +126,15 @@ The **captcha solver** is off by default. Turn it on in ⚙ Settings with your o
 
 ## Parity with Ultimate Web Scraper (webscraper.io test sites)
 
-| Scenario | Original | scraper61 |
+`npm run test:parity` (needs the network) runs these over MCP in headless mode and prints the timings; the original's numbers are from the reverse-engineering runs.
+
+| Scenario | Original | scraper61 (headless) |
 |---|---|---|
-| List, single page (allinone laptops) | 117 items | 117 items, < 1 s |
-| List, next page (static, 20 pages) | 117 items / 85 s | 117 items / 48 s |
-| List, auto-scroll (scroll) | — | 117 items / 21 s |
-| List, load more (more) | — | 117 items / 20 s |
-| Page extractor, 117 product URLs, automatic | 117/117 / ~200 s (1 tab) | 117/117 / 104 s (3 tabs), columns: type, name, description, price, currency, review_count, image |
+| List, next page (static, 20 pages) | 117 items / 85 s | 117 items / 53 s |
+| List, auto-scroll (scroll) | — | 117 items / 23 s |
+| List, load more (more) | — | 117 items / 21 s |
+| Page extractor, 117 product URLs, automatic | 117/117 / ~200 s (1 tab) | 117/117 / 87 s (3 tabs) |
+| Example recipes paginated-list, infinite-scroll | — | 117 items each (49 s, 23 s) |
 
 ## Known limitations
 
@@ -146,6 +156,8 @@ The **captcha solver** is off by default. Turn it on in ⚙ Settings with your o
 
 ```bash
 npm test                                # unit tests (Vitest + jsdom)
+npm run test:e2e                        # headless end-to-end over MCP (offline fixture site)
+npm run test:parity                     # webscraper.io parity (network)
 npm run typecheck
 npm run dev -w @scraper61/extension     # rebuild on change
 ```

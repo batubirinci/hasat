@@ -1,6 +1,7 @@
 {
   "name": "scraper61",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "workspaces": [
     "shared",

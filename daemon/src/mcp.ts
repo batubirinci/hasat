@@ -23,7 +23,7 @@ async function ensureDaemon(cfg: Config) {
 }
 
 export async function runMcp(cfg: Config) {
-  const server = new McpServer({ name: "scraper61", version: "0.4.0" });
+  const server = new McpServer({ name: "scraper61", version: "1.0.0" });
   const call = async (tool: string, args: unknown) => {
     try {
       await ensureDaemon(cfg);

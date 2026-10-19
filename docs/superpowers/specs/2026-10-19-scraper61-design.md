@@ -1,7 +1,7 @@
 # scraper61 — Design Spec
 
 Date: 2026-10-19
-Status: approved in brainstorming; pending written-spec review
+Status: implemented (phases 1–5, v1.0.0)
 Research basis: [docs/research/2026-10-19-ultimate-web-scraper-re.md](../../research/2026-10-19-ultimate-web-scraper-re.md)
 
 ## 1. Goal
@@ -265,9 +265,9 @@ It ships with 5 example recipes: paginated list, infinite scroll, details chain,
 
 ## 10. Testing
 
-- **Unit (Vitest + happy-dom, fixture HTML):** list detection, selector generation/fallback/`byteSize`, next-button candidates, semantic column naming, email regexes (incl. obfuscations), Shopify JSON → CSV, cleaning rules, recipe zod validation, legacy import (fixture built from the documented format), diff.
+- **Unit (Vitest + jsdom, fixture HTML):** list detection, selector generation/fallback/`byteSize`, next-button candidates, semantic column naming, email regexes (incl. obfuscations), Shopify JSON → CSV, cleaning rules, recipe zod validation, legacy import (fixture built from the documented format), diff.
 - **Integration (CI, offline):** a local fixture server with paginated, infinite-scroll, load-more, detail-page, Shopify-JSON and blocker-overlay pages. The daemon runs in headless mode, and an MCP client calls `scrape` → `get_run` / `diff_runs` / `export_run` (csv, jsonl, sqlite, webhook to a local receiver).
-- **Parity (manual, network):** on webscraper.io test sites, scroll list = 117 items, 20-page pagination = 117 items, details over 117 URLs = 117/117.
+- **Parity (manual, network, `npm run test:parity`):** on webscraper.io test sites, scroll list = 117 items, 20-page pagination = 117 items, load more = 117 items, details over 117 URLs = 117/117; the skill's list and details example recipes run there too.
 
 ## 11. Phases (one implementation plan per phase)
 
@@ -275,6 +275,6 @@ It ships with 5 example recipes: paginated list, infinite scroll, details chain,
 2. **Daemon + MCP + bridge + headless:** WS/HTTP, SQLite, `scraper61 mcp` shim, Playwright launcher and pairing, `detect_lists`/`scrape`/`get_run`/`export_run` (file sinks).
 3. **Recipes & automation:** recipe CRUD (panel + MCP), legacy import, scheduler, `diff_runs`, sinks sqlite/postgres/webhook/sheets, `capture_api` + `mode:api`, `discover_urls`, cookie transfer, proxy.
 4. **Specialised tools:** contacts (email/social), Shopify, Maps, Images, Text, unblocker, solver.
-5. **Skill + parity tests + docs.**
+5. **Skill + parity tests + docs:** `skill/SKILL.md` + 5 example recipes (validated by `daemon/test/skill.test.ts`), `npm run test:parity`, README, LICENSE (MIT), v1.0.0.
 
 Each phase ends usable on its own and passes its unit and integration tests.
