@@ -49,6 +49,16 @@ function route(path: string, query: URLSearchParams): string | null {
       "Catalog",
       `<div class="grid">${(state.v === 1 ? [1, 2, 3, 4] : [2, 3, 4, 5]).map(priced).join("")}</div>`,
     );
+  // an SPA: page 1 by fetch, the next pages by XHR (responseType json) on scroll — capture_api / mode "api"
+  if (path === "/spa")
+    return page(
+      "SPA",
+      `<div id="out"></div><script>let n=1,busy=false;const out=document.getElementById("out");` +
+        `const render=d=>{for(const it of d.data.items)out.insertAdjacentHTML("beforeend","<p>"+it.name+"</p>")};` +
+        `fetch("/api/items?page=1").then(r=>r.json()).then(render);` +
+        `addEventListener("scroll",()=>{if(busy||n>=3)return;busy=true;const x=new XMLHttpRequest();x.open("GET","/api/items?page="+(++n));` +
+        `x.responseType="json";x.onload=()=>{render(x.response);busy=false};x.send()})</script>`,
+    );
   const m = /^\/product\/(\d+)$/.exec(path);
   if (m) {
     const ld = {
@@ -70,6 +80,26 @@ function route(path: string, query: URLSearchParams): string | null {
   return null;
 }
 
+/** Non-HTML routes as [content-type, body]: the SPA's JSON API, robots.txt and sitemaps. */
+function data(path: string, query: URLSearchParams, base: string): [string, string] | null {
+  if (path === "/api/items") {
+    const n = Math.min(3, Math.max(1, Number(query.get("page")) || 1));
+    const items = range(4 * n - 3, 4 * n).map((i) => ({ id: i, name: `Item ${i}`, price: 10 + i, meta: { sku: `SKU-${i}` } }));
+    return ["application/json", JSON.stringify({ data: { items }, page: n })];
+  }
+  const xml = (s: string): [string, string] => ["application/xml", `<?xml version="1.0" encoding="UTF-8"?>${s}`];
+  const urlset = (urls: string[]) => xml(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map((u) => `<url><loc>${u}</loc></url>`).join("")}</urlset>`);
+  if (path === "/robots.txt") return ["text/plain", `User-agent: *\nAllow: /\nSitemap: ${base}/sitemap_index.xml\n`];
+  if (path === "/sitemap_index.xml")
+    return xml(
+      `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>${base}/sitemap-products.xml</loc></sitemap>` +
+        `<sitemap><loc>${base}/sitemap-pages.xml</loc></sitemap></sitemapindex>`,
+    );
+  if (path === "/sitemap-products.xml") return urlset(range(1, 12).map((i) => `${base}/product/${i}`));
+  if (path === "/sitemap-pages.xml") return urlset(["/list", "/scroll", "/more"].map((p) => `${base}${p}`));
+  return null;
+}
+
 export type Hook = { headers: IncomingHttpHeaders; body: string };
 
 export async function fixtureServer() {
@@ -88,6 +118,8 @@ export async function fixtureServer() {
       });
       return;
     }
+    const d = data(u.pathname, u.searchParams, `http://${req.headers.host}`);
+    if (d) return void res.writeHead(200, { "content-type": d[0] }).end(d[1]);
     const html = route(u.pathname, u.searchParams);
     res.writeHead(html ? 200 : 404, {
       "content-type": "text/html; charset=utf-8",

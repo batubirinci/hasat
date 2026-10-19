@@ -85,9 +85,11 @@ describe("scraper61 over MCP (headless)", () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       "cancel_run",
+      "capture_api",
       "delete_recipe",
       "detect_lists",
       "diff_runs",
+      "discover_urls",
       "export_run",
       "get_recipe",
       "get_run",
@@ -325,5 +327,34 @@ describe("recipes over MCP (headless)", () => {
       schedule: { cron: "*/2 * * * * *", enabled: false },
     });
     expect(done(runs)).toBe(true);
+  });
+});
+
+describe("capture and discovery over MCP (headless)", () => {
+  it("captures a page's JSON API and scrapes it in api mode", async () => {
+    const c = await call("capture_api", { url: `${base}/spa`, actions: [{ type: "scroll" }], browser: "headless" });
+    expect(c.endpoints[0]).toMatchObject({ url_pattern: `${base}/api/items`, method: "GET", count: 2, items_path: "$.data.items", item_count: 4 });
+    const ep = c.endpoints[0];
+    const r = await call("scrape", {
+      mode: "api",
+      url: `${base}/spa`,
+      api: { url_pattern: ep.url_pattern, items_path: ep.items_path },
+      pagination: { method: "scroll", max_pages: 3 },
+      browser: "headless",
+    });
+    expect(r).toMatchObject({ status: "completed", row_count: 12 });
+    expect(r.rows[0]).toMatchObject({ id: "1", name: "Item 1", "meta.sku": "SKU-1" });
+  });
+
+  it("discovers URLs from the sitemap index", async () => {
+    const r = await call("discover_urls", { url: `${base}/list`, source: "sitemap", pattern: "/product/" });
+    expect(r).toMatchObject({ count: 12, tree: { "/product": 12 } });
+    expect(r.sitemaps).toEqual([`${base}/sitemap_index.xml`, `${base}/sitemap-products.xml`, `${base}/sitemap-pages.xml`]);
+  });
+
+  it("discovers URLs by crawling same-origin links", async () => {
+    // depth 2 from list page 1: products 1–4 (linked from it) and 5–8 (from list page 2, opened at depth 1)
+    const r = await call("discover_urls", { url: `${base}/list?page=1`, source: "crawl", depth: 2, pattern: "/product/\\d+$", browser: "headless", wait_seconds: 120 });
+    expect(r).toMatchObject({ status: "completed", count: 8, tree: { "/product": 8 } });
   });
 });
