@@ -3,14 +3,16 @@ import type { Job, JobProgress, JobResult } from "../../jobs";
 import { openTable, startJob } from "../shared";
 import { DaemonView } from "./DaemonView";
 import { ListTool } from "./ListTool";
-import { ContactsTool, ImagesTool, TextTool } from "./ModeTools";
+import { ContactsTool, ImagesTool, MapsTool, ShopifyTool, TextTool } from "./ModeTools";
 import { PageTool } from "./PageTool";
 import { RecipesView } from "./RecipesView";
 import { Progress, Result } from "./RunViews";
 
-type View = "menu" | "list" | "page" | "contacts" | "images" | "text" | "running" | "result" | "recipes" | "daemon";
+type View = "menu" | "list" | "page" | "contacts" | "shopify" | "maps" | "images" | "text" | "running" | "result" | "recipes" | "daemon";
 const TOOLS: [View, string, string][] = [
   ["contacts", "EMAIL & SOCIAL", "Emails and social profiles of pages and their sub-pages."],
+  ["shopify", "SHOPIFY", "A Shopify store's products as an import-ready CSV."],
+  ["maps", "MAPS", "Places from a Google Maps search: rating, address, phone…"],
   ["images", "IMAGES", "Every image of the page, grouped by size; download them."],
   ["text", "TEXT", "The main text of pages, with word count and metadata."],
 ];
@@ -69,6 +71,8 @@ export function App() {
       {view === "list" && <ListTool onRun={run} />}
       {view === "page" && <PageTool onRun={run} />}
       {view === "contacts" && <ContactsTool onRun={run} />}
+      {view === "shopify" && <ShopifyTool onRun={run} />}
+      {view === "maps" && <MapsTool onRun={run} />}
       {view === "images" && <ImagesTool onRun={run} />}
       {view === "text" && <TextTool onRun={run} />}
       {view === "recipes" && <RecipesView />}

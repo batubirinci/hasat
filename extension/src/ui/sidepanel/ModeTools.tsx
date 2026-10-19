@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, imageFileName, type ContactsOptions, type RemoteJob, type Row, type TextOptions } from "@scraper61/shared";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, imageFileName, type ContactsOptions, type RemoteJob, type Row, type ShopifyOptions, type TextOptions } from "@scraper61/shared";
 import { imageRow, type FoundImage } from "../../core/images";
+import { shopifyInfo, type ShopInfo } from "../../core/shopify";
 import type { DetailsJob, ModeJob } from "../../jobs";
 import { activeTab, errMsg, toContent } from "../shared";
 import { parseUrls } from "./PageTool";
@@ -72,6 +73,73 @@ export function TextTool({ onRun }: { onRun: Run }) {
         Start · {urls.length} URLs
       </button>
       {urls.length > 0 && <SaveRecipe draft={() => ({ mode: "text", start: { urls }, text: o, options: DEFAULT_OPTIONS })} columns={["_url", "title"]} defaultName="Text" />}
+    </div>
+  );
+}
+
+export function ShopifyTool({ onRun }: { onRun: Run }) {
+  const [url, setUrl] = useState("");
+  const [info, setInfo] = useState<ShopInfo | null>(null);
+  const [o, setO] = useState<ShopifyOptions>(DEFAULT_SHOPIFY);
+  const [collections, setCollections] = useState("");
+  const [err, setErr] = useState("");
+  useEffect(() => void activeTab().then((t) => setUrl((s) => s || (t.url ? new URL(t.url).origin : "")), () => {}), []);
+  const opts: ShopifyOptions = { ...o, ...(collections.trim() ? { collections: collections.split(/[\s,]+/).filter(Boolean) } : {}) };
+  async function detect() {
+    setErr("");
+    setInfo(null);
+    try {
+      const i = await shopifyInfo(new URL(url).origin);
+      if (!i) throw new Error("Not a Shopify store (no /meta.json or /products.json).");
+      setInfo(i);
+    } catch (e) {
+      setErr(errMsg(e));
+    }
+  }
+  return (
+    <div className="card">
+      <h3>Shopify extractor</h3>
+      <input placeholder="Store URL, e.g. https://shop.example.com" value={url} onChange={(e) => setUrl(e.target.value)} />
+      <button onClick={() => void detect()}>Detect store</button>
+      {info && (
+        <div className="muted">
+          <b>{info.name}</b> {info.domain && `· ${info.domain}`} · {info.products ?? "?"} products · {info.collections ?? "?"} collections {info.currency && `· ${info.currency}`} {info.location && `· ${info.location}`}
+        </div>
+      )}
+      <Check label="Detail pass (barcodes, inventory: one request per product)" checked={o.detailPass} onChange={(detailPass) => setO({ ...o, detailPass })} />
+      <Check label="In-stock variants only" checked={o.inStockOnly} onChange={(inStockOnly) => setO({ ...o, inStockOnly })} />
+      <input placeholder="Collection handles (optional, comma-separated)" value={collections} onChange={(e) => setCollections(e.target.value)} />
+      {err && <div className="error">{err}</div>}
+      <button className="primary" disabled={!info} onClick={() => onRun(modeJob(`Shopify · ${host(url)}`, url, { mode: "shopify", url, shopify: opts, options: DEFAULT_OPTIONS }))}>
+        Start extraction
+      </button>
+      {info && <SaveRecipe draft={() => ({ mode: "shopify", start: { urls: [url] }, shopify: opts, options: DEFAULT_OPTIONS })} columns={["Handle", "Variant SKU"]} defaultName={info.name || "Shopify"} />}
+    </div>
+  );
+}
+
+export function MapsTool({ onRun }: { onRun: Run }) {
+  const [max, setMax] = useState(100);
+  const [err, setErr] = useState("");
+  async function start() {
+    setErr("");
+    try {
+      const t = await activeTab();
+      if (!/^https:\/\/(www\.)?google\.[a-z.]+\/maps\//.test(t.url ?? "")) throw new Error("Open Google Maps in this tab and search for places first.");
+      onRun(modeJob(`Maps · ${t.title ?? "places"}`, t.url!, { mode: "maps", url: t.url!, options: { ...DEFAULT_OPTIONS, maxItems: max } }, t.id));
+    } catch (e) {
+      setErr(errMsg(e));
+    }
+  }
+  return (
+    <div className="card">
+      <h3>Google Maps extractor</h3>
+      <p className="muted">Search Google Maps in this tab (e.g. “coffee in Berlin”), then start. The results list is scrolled in this tab; each place is opened in a background tab.</p>
+      <Num label="Max places" value={max} min={1} max={1000} onChange={setMax} />
+      {err && <div className="error">{err}</div>}
+      <button className="primary" onClick={() => void start()}>
+        Start extraction
+      </button>
     </div>
   );
 }
