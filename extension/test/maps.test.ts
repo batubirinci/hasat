@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { coordinates, mapsFeed, mapsPlace } from "../src/core/maps";
+import { describe, expect, it, vi } from "vitest";
+import { DEFAULT_OPTIONS, type Row } from "@scraper61/shared";
+import { coordinates, isMapsUrl, mapsFeed, mapsPlace } from "../src/core/maps";
+import { runDetails } from "../src/sw/details";
+import { runMaps } from "../src/sw/maps";
+
+vi.mock("../src/core/pool", async (orig) => ({ ...(await orig<typeof import("../src/core/pool")>()), sleep: async () => {} }));
 
 const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");
 
@@ -10,11 +15,18 @@ describe("Google Maps", () => {
     expect(coordinates("https://www.google.com/maps")).toEqual({ lat: "", lng: "" });
   });
 
+  it("isMapsUrl: https google.<tld> (or www.) /maps only", () => {
+    for (const u of ["https://www.google.com/maps/search/cafe", "https://google.de/maps/place/X", "https://www.google.co.uk/maps", "https://www.google.com.tr/maps/@1,2,3z"]) expect(isMapsUrl(u), u).toBe(true);
+    for (const u of ["https://www.google.com.evil.io/maps/", "https://google.evil.io/maps/", "https://evilgoogle.com/maps/", "http://www.google.com/maps/", "https://www.google.com/mapsx", "https://www.google.com/search?q=/maps/", "chrome://google.com/maps/", "not a url", ""]) expect(isMapsUrl(u), u).toBe(false);
+  });
+
   it("the feed: place links (once each), scrolled; end when Maps says so", () => {
     document.body.innerHTML = `<div role="feed"><a href="/maps/place/A/data=!3d1!4d2">A</a><a href="/maps/place/A/data=!3d1!4d2">A</a><a href="/maps/place/B">B</a></div>`;
-    expect(mapsFeed(document)).toEqual({ links: ["https://shop.test/maps/place/A/data=!3d1!4d2", "https://shop.test/maps/place/B"], end: false });
+    expect(mapsFeed(document)).toEqual({ links: ["https://shop.test/maps/place/A/data=!3d1!4d2", "https://shop.test/maps/place/B"], end: false, feed: true });
     document.querySelector('[role="feed"]')!.insertAdjacentHTML("beforeend", `<span class="HlvSq">You've reached the end of the list.</span>`);
     expect(mapsFeed(document).end).toBe(true);
+    document.body.innerHTML = `<h1>A place</h1><a href="/maps/place/C">C</a>`;
+    expect(mapsFeed(document)).toMatchObject({ end: true, feed: false });
   });
 
   it("a place page", () => {
@@ -40,5 +52,110 @@ describe("Google Maps", () => {
       images: "https://lh5.googleusercontent.com/p/abc=w400",
       place_url: "https://www.google.com/maps/place/Cafe+Blau/data=!3d52.53!4d13.4",
     });
+  });
+});
+
+const G = "https://www.google.com";
+const search = `${G}/maps/search/cafes/@52.5,13.4,14z`;
+const place = (i: number) => `${G}/maps/place/Cafe+${i}/data=!3d52.5!4d13.4`;
+type Feed = { links: string[]; end: boolean; feed?: boolean };
+let feed: (n: number) => Feed = () => ({ links: [], end: true });
+let scrolls = 0;
+let nextId = 100;
+let feedTab = 0; // a background run's first tab
+const tabUrl = new Map<number, string>();
+const opened: string[] = [];
+const removed: number[] = [];
+vi.stubGlobal("chrome", {
+  tabs: {
+    create: async (p: { url: string }) => (tabUrl.set(nextId, p.url), opened.push(p.url), { id: nextId++ }),
+    get: async (id: number) => ({ status: "complete", url: tabUrl.get(id) }),
+    update: async (id: number, p: { url: string }) => void (tabUrl.set(id, p.url), opened.push(p.url)),
+    remove: async (id: number) => void removed.push(id),
+    sendMessage: async (id: number, m: { cmd: string }) => {
+      if (m.cmd !== "mapsFeed") return { row: { name: tabUrl.get(id) } };
+      if (scrolls > 1000) throw new Error("the feed was scrolled forever");
+      return { feed: true, ...feed(scrolls++) };
+    },
+  },
+  scripting: { executeScript: async () => [] },
+  storage: { session: { set: async () => {}, remove: async () => {} } },
+});
+
+async function maps(url: string, o: { max?: number; tabId?: number; signal?: AbortSignal } = {}): Promise<string[]> {
+  const rows: Row[] = [];
+  scrolls = 0;
+  opened.length = 0;
+  removed.length = 0;
+  feedTab = nextId;
+  await runMaps({ mode: "maps", url, options: { ...DEFAULT_OPTIONS, delayMs: 0, maxItems: o.max } }, { rows: async (r) => void rows.push(...r), progress: () => {} }, o.signal ?? new AbortController().signal, o.tabId);
+  return rows.map((r) => r._url);
+}
+
+describe("runMaps", () => {
+  it("opens only this origin's place pages: not other sites, logout links, chrome: or javascript: URLs", async () => {
+    feed = () => ({
+      links: [place(1), "https://evil.test/maps/place/x", `${G}/accounts/Logout?continue=/maps/place/`, `${G}/maps/place/x/logout`, "chrome://settings/?/maps/place/", "javascript:alert(1)//maps/place/"],
+      end: true,
+    });
+    expect(await maps(search)).toEqual([place(1)]);
+    expect(opened).toEqual([search, place(1)]);
+  });
+
+  it("runDetails refuses a non-http(s) URL as an _error row, never opening it", async () => {
+    const rows: Row[] = [];
+    opened.length = 0;
+    const job = { kind: "details" as const, title: "", url: "", urls: ["chrome://settings/", "javascript:alert(1)", place(1)], steps: [], options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 1 }, clean: false };
+    await runDetails(job, { rows: async (r) => void rows.push(...r), progress: () => {} }, new AbortController().signal);
+    expect(rows.map((r) => [r._url, !!r._error])).toEqual([["chrome://settings/", true], ["javascript:alert(1)", true], [place(1), false]]);
+    expect(rows[0]._error).toMatch(/only http/);
+    expect(opened).toEqual([place(1)]);
+  });
+
+  it("stops after three scrolls that add nothing, without Maps' end marker; closes its background tab", async () => {
+    feed = () => ({ links: [place(1), place(2)], end: false });
+    expect(await maps(search)).toEqual([place(1), place(2)]);
+    expect(scrolls).toBe(4);
+    expect(removed).toContain(feedTab);
+  });
+
+  it("stops at maxItems", async () => {
+    feed = (n) => ({ links: [place(2 * n), place(2 * n + 1)], end: false });
+    expect(await maps(search, { max: 3 })).toEqual([place(0), place(1), place(2)]);
+    expect(scrolls).toBe(2);
+  });
+
+  it("caps an endless feed: 500 places without maxItems, 200 scrolls", async () => {
+    feed = (n) => ({ links: Array.from({ length: 10 }, (_, k) => place(10 * n + k)), end: false });
+    expect(await maps(search)).toHaveLength(500);
+    feed = (n) => ({ links: [place(n)], end: false });
+    expect(await maps(search)).toHaveLength(200);
+    expect(scrolls).toBe(200);
+  });
+
+  it("cancel stops scrolling and opens no place", async () => {
+    const ac = new AbortController();
+    feed = (n) => (n === 1 && ac.abort(), { links: [place(n)], end: false });
+    expect(await maps(search, { signal: ac.signal })).toEqual([]);
+    expect(opened).toEqual([search]);
+    expect(removed).toEqual([feedTab]);
+  });
+
+  it("in the user's tab: scrolls it, never closes it", async () => {
+    tabUrl.set(5, search);
+    feed = () => ({ links: [place(1)], end: true });
+    expect(await maps(search, { tabId: 5 })).toEqual([place(1)]);
+    expect(opened).toEqual([place(1)]);
+    expect(removed).not.toContain(5);
+  });
+
+  it("a place URL: extracted alone, unless the user's tab shows a results feed beside it", async () => {
+    expect(await maps(place(9))).toEqual([place(9)]);
+    expect(scrolls).toBe(0);
+    tabUrl.set(5, place(9));
+    feed = () => ({ links: [place(3)], end: true, feed: false });
+    expect(await maps(place(9), { tabId: 5 })).toEqual([place(9)]);
+    feed = () => ({ links: [place(1), place(2)], end: true });
+    expect(await maps(place(9), { tabId: 5 })).toEqual([place(1), place(2)]);
   });
 });

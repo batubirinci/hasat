@@ -85,7 +85,7 @@ export const scrapeShape = {
   contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
-  max_items: z.number().int().positive().optional(),
+  max_items: z.number().int().positive().optional().describe("stop after about this many rows (shopify: after the whole product that reaches it; maps: places, default 500)"),
   concurrency: z.number().int().min(1).max(10).optional().describe("details mode: parallel tabs (default 3)"),
   browser,
   clean: z.boolean().optional().describe("drop empty and duplicate columns (default true for list, details, api; false for the fixed-column modes)"),

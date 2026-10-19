@@ -1,7 +1,7 @@
 import type { Row } from "@scraper61/shared";
 import { jitter, pool, sleep } from "../core/pool";
 import type { DetailsJob, Emit } from "../jobs";
-import { inject, laneTabs, send } from "./tabs";
+import { assertHttp, inject, laneTabs, send } from "./tabs";
 
 /** One background tab per worker; a failed URL becomes a row with _error instead of failing the run. */
 export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSignal): Promise<void> {
@@ -15,6 +15,7 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
       async (url, i, w) => {
         let row: Row;
         try {
+          assertHttp(url); // whoever built the list, never chrome:, file:, javascript:… in the user's Chrome
           const tabId = await tabs.load(w, url);
           await inject(tabId);
           row = { _url: url, ...(await send<{ row: Row }>(tabId, { cmd: "extractPage", steps: job.steps })).row };

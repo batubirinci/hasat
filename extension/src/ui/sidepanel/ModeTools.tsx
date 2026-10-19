@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, imageFileName, type ContactsOptions, type RemoteJob, type Row, type ShopifyOptions, type TextOptions } from "@scraper61/shared";
 import { imageRow, type FoundImage } from "../../core/images";
+import { isMapsUrl } from "../../core/maps";
 import { shopifyInfo, type ShopInfo } from "../../core/shopify";
 import type { DetailsJob, ModeJob } from "../../jobs";
 import { activeTab, errMsg, toContent } from "../shared";
@@ -99,7 +100,7 @@ export function ShopifyTool({ onRun }: { onRun: Run }) {
   return (
     <div className="card">
       <h3>Shopify extractor</h3>
-      <input placeholder="Store URL, e.g. https://shop.example.com" value={url} onChange={(e) => setUrl(e.target.value)} />
+      <input placeholder="Store URL, e.g. https://shop.example.com" value={url} onChange={(e) => (setUrl(e.target.value), setInfo(null))} />
       <button onClick={() => void detect()}>Detect store</button>
       {info && (
         <div className="muted">
@@ -125,7 +126,7 @@ export function MapsTool({ onRun }: { onRun: Run }) {
     setErr("");
     try {
       const t = await activeTab();
-      if (!/^https:\/\/(www\.)?google\.[a-z.]+\/maps\//.test(t.url ?? "")) throw new Error("Open Google Maps in this tab and search for places first.");
+      if (!isMapsUrl(t.url ?? "")) throw new Error("Open Google Maps in this tab and search for places first.");
       onRun(modeJob(`Maps · ${t.title ?? "places"}`, t.url!, { mode: "maps", url: t.url!, options: { ...DEFAULT_OPTIONS, maxItems: max } }, t.id));
     } catch (e) {
       setErr(errMsg(e));

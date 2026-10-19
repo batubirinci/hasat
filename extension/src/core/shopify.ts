@@ -55,9 +55,15 @@ export async function getJson(url: string, signal?: AbortSignal): Promise<Json |
   return r.json().catch(() => null);
 }
 
+/** .catch() for "no data": a network or parse error is null, but HTTP 429 still fails the run (raise delayMs). */
+export function unless429(e: unknown): null {
+  if (e instanceof Error && e.message.includes("HTTP 429")) throw e;
+  return null;
+}
+
 /** The store behind origin: /meta.json, or a products.json probe for stores that hide it. Null = not a Shopify store. */
 export async function shopifyInfo(origin: string, signal?: AbortSignal): Promise<ShopInfo | null> {
-  const meta = await getJson(`${origin}/meta.json`, signal).catch(() => null);
+  const meta = await getJson(`${origin}/meta.json`, signal).catch(unless429);
   if (meta?.myshopify_domain)
     return {
       name: str(meta.name),
@@ -67,7 +73,7 @@ export async function shopifyInfo(origin: string, signal?: AbortSignal): Promise
       currency: str(meta.currency),
       location: [meta.city, meta.country].filter(Boolean).join(", "),
     };
-  const probe = await getJson(`${origin}/products.json?limit=1`, signal).catch(() => null);
+  const probe = await getJson(`${origin}/products.json?limit=1`, signal).catch(unless429);
   return Array.isArray(probe?.products) ? { name: new URL(origin).hostname, domain: "", products: null, collections: null, currency: "", location: "" } : null;
 }
 

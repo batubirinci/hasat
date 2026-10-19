@@ -22,14 +22,24 @@ export const MAPS = {
   images: 'button[jsaction*="heroHeaderImage"] img, img[src*="googleusercontent.com"]',
 };
 
+/** A Google Maps page: https, google.<tld> or www.google.<tld> (google.com, .de, .co.uk, .com.tr…), path /maps…. */
+export function isMapsUrl(href: string): boolean {
+  try {
+    const u = new URL(href);
+    return u.protocol === "https:" && /^(www\.)?google\.(com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/.test(u.hostname) && /^\/maps(\/|$)/.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 /** Coordinates from a place URL: the place's own !3d…!4d… pin, else the map's @lat,lng centre. */
 export function coordinates(href: string): { lat: string; lng: string } {
   const m = /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/.exec(href) ?? /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(href);
   return { lat: m?.[1] ?? "", lng: m?.[2] ?? "" };
 }
 
-/** The search results feed: its place links so far, then it is scrolled to load more; end = Maps says the list is complete. */
-export function mapsFeed(doc: Document): { links: string[]; end: boolean } {
+/** The search results feed: its place links so far, then it is scrolled to load more; end = Maps says the list is complete; feed = there is one. */
+export function mapsFeed(doc: Document): { links: string[]; end: boolean; feed: boolean } {
   const feed = doc.querySelector(MAPS.feed);
   const links = [...new Set([...(feed ?? doc).querySelectorAll(MAPS.placeLink)].map((a) => (a as HTMLAnchorElement).href))];
   const end = !feed || !!doc.querySelector(MAPS.feedEnd); // before scrolling: what the scroll loads is read next time
@@ -37,7 +47,7 @@ export function mapsFeed(doc: Document): { links: string[]; end: boolean } {
     feed.scrollTop = feed.scrollHeight;
     feed.dispatchEvent(new Event("scroll")); // background tabs do not fire it themselves
   }
-  return { links, end };
+  return { links, end, feed: !!feed };
 }
 
 const text = (doc: Document, sel: string) => norm(doc.querySelector(sel)?.textContent);

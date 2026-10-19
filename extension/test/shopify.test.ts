@@ -1,3 +1,5 @@
+// @vitest-environment node
+// node, not jsdom: runShopify needs AbortSignal.any, which jsdom lacks (Chrome has it since 116)
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPTIONS, DEFAULT_SHOPIFY, type Row } from "@scraper61/shared";
 import { productRows, SHOPIFY_COLUMNS, shopifyInfo } from "../src/core/shopify";
@@ -44,17 +46,22 @@ describe("shopify fetches", () => {
   const requests: string[] = [];
   const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
   const all = Array.from({ length: 251 }, (_, k) => product(k + 1));
+  let limited = ""; // a path answered with HTTP 429
+  let samePage = false; // a store that ignores ?page=
   beforeEach(() => {
     requests.length = 0;
+    limited = "";
+    samePage = false;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (u: string) => {
         requests.push(u.replace(S, ""));
         const url = new URL(u);
+        if (url.pathname === limited) return new Response("slow down", { status: 429 });
         if (url.host !== "shop.test") return new Response("not found", { status: 404, headers: { "content-type": "text/html" } });
         if (url.pathname === "/meta.json") return json({ name: "Shoe Shop", myshopify_domain: "shoes.myshopify.com", published_products_count: 251, published_collections_count: 2, currency: "EUR", city: "Berlin", country: "DE" });
         if (url.pathname === "/products.json") {
-          const page = Number(url.searchParams.get("page"));
+          const page = samePage ? 1 : Number(url.searchParams.get("page"));
           return json({ products: all.slice((page - 1) * 250, page * 250) });
         }
         if (url.pathname === "/collections/sale/products.json") return json({ products: url.searchParams.get("page") === "1" ? [all[0], all[1]] : [] });
@@ -86,7 +93,49 @@ describe("shopify fetches", () => {
     expect(rows.map((r) => r.Handle)).toEqual(["shoe-1", "shoe-1", "shoe-1", "shoe-2", "shoe-2", "shoe-2"]);
     expect(rows[0]["Variant Barcode"]).toBe("B11");
     expect(requests).toEqual(["/meta.json", "/collections/sale/products.json?limit=250&page=1", "/products/shoe-1.js", "/products/shoe-2.js", "/collections/new/products.json?limit=250&page=1"]);
-    expect(await run(DEFAULT_SHOPIFY, 2)).toHaveLength(2);
+  });
+
+  it("maxItems stops at a product boundary: a product's variant and image rows stay together", async () => {
+    const rows = await run(DEFAULT_SHOPIFY, 2);
+    expect(rows.map((r) => r.Handle)).toEqual(["shoe-1", "shoe-1", "shoe-1"]);
+  });
+
+  it("HTTP 429 fails the run (detail pass and store detection) instead of passing as no detail / not a store", async () => {
+    limited = "/products/shoe-2.js";
+    await expect(run({ detailPass: true, inStockOnly: false, collections: ["sale"] })).rejects.toThrow(/HTTP 429/);
+    limited = "/meta.json";
+    await expect(shopifyInfo(S)).rejects.toThrow(/HTTP 429/);
+  });
+
+  it("a page that adds no new product ends the source (a store ignoring ?page=)", async () => {
+    samePage = true;
+    expect(await run()).toHaveLength(750);
+    expect(requests).toEqual(["/meta.json", "/products.json?limit=250&page=1", "/products.json?limit=250&page=2"]);
+  });
+
+  it("cancel aborts an in-flight request", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (u: string, init: RequestInit) => {
+        if (u.endsWith("/meta.json")) return json({ myshopify_domain: "x" });
+        return new Promise((_, fail) => init.signal!.addEventListener("abort", () => fail(new Error("aborted"))));
+      }),
+    );
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 20);
+    const t = Date.now();
+    await expect(runShopify({ mode: "shopify", url: S, shopify: DEFAULT_SHOPIFY, options: { ...DEFAULT_OPTIONS, delayMs: 0 } }, { rows: async () => {}, progress: () => {} }, ac.signal)).rejects.toThrow();
+    expect(Date.now() - t).toBeLessThan(1000);
+  });
+
+  it("cancelled during the polite delay: the next request is never sent, no more rows", async () => {
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 20);
+    const rows: Row[] = [];
+    const shopify = { detailPass: true, inStockOnly: false, collections: ["sale"] };
+    await runShopify({ mode: "shopify", url: S, shopify, options: { ...DEFAULT_OPTIONS, delayMs: 100, jitterPct: 0 } }, { rows: async (r) => void rows.push(...r), progress: () => {} }, ac.signal);
+    expect(requests).toEqual(["/meta.json", "/collections/sale/products.json?limit=250&page=1"]);
+    expect(rows).toEqual([]);
   });
 
   it("refuses a site that is not a Shopify store", async () => {
