@@ -5,5 +5,5 @@
   "mode": "list",
   "start": { "urls": ["https://webscraper.io/test-sites/e-commerce/scroll/computers/laptops"] },
   "pagination": { "method": "scroll" },
-  "key": "title_url"
+  "key": "name_url"
 }

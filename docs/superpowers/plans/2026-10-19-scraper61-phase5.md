@@ -33,7 +33,7 @@
 
 Notes the implementer needs:
 - Vitest's root is the repo root (`npm test` runs there), so tests locate repo files with `join(process.cwd(), …)`. Do **not** use `new URL("dir/", import.meta.url)` for directories: Vite rewrites `new URL(…, import.meta.url)` expressions.
-- Rows of details and contacts runs carry the visited page in `_url`; list rows on the webscraper.io laptops pages have the auto-named columns `title`, `title_url`, `price`, `description`, `rating`… (see README "Use").
+- Rows of details and contacts runs carry the visited page in `_url`; list rows on the webscraper.io laptops pages have the auto-named columns `name`, `name_url`, `price`, `description`, `rating`… (the title link has `itemprop="name"`, and itemprop names a field before its class).
 - `import_recipe` takes `{ json: "<file text>" }`, saves the recipe (a new id) and imports any schedule disabled.
 
 ---
@@ -96,7 +96,7 @@ Expected: FAIL — `ENOENT: no such file or directory, scandir '…/skill/recipe
   "mode": "list",
   "start": { "urls": ["https://webscraper.io/test-sites/e-commerce/static/computers/laptops"] },
   "pagination": { "method": "auto" },
-  "key": "title_url",
+  "key": "name_url",
   "sinks": [{ "type": "csv" }],
   "schedule": { "cron": "0 8 * * *", "enabled": false }
 }
@@ -111,7 +111,7 @@ Expected: FAIL — `ENOENT: no such file or directory, scandir '…/skill/recipe
   "mode": "list",
   "start": { "urls": ["https://webscraper.io/test-sites/e-commerce/scroll/computers/laptops"] },
   "pagination": { "method": "scroll" },
-  "key": "title_url"
+  "key": "name_url"
 }
 ```
 
@@ -253,7 +253,7 @@ Before a big run, try it small: `max_items: 20`, or `pagination.max_pages: 2`, a
 ## Recipes, schedules and sinks
 
 - A recipe is what `scrape` takes, saved: `list_recipes`, `get_recipe`, `save_recipe` (same `id` replaces), `delete_recipe` (runs are kept).
-- `key` names the column that identifies an item (`title_url` for lists, `_url` for details/contacts, `Handle` for Shopify); `diff_runs` uses it to report added, removed and changed rows.
+- `key` names the column that identifies an item (the item link column for lists, e.g. `name_url` or `title_url`; `_url` for details/contacts, `Handle` for Shopify); `diff_runs` uses it to report added, removed and changed rows.
 - Sinks: names from `~/.scraper61/config.json` (webhook, postgres, sheets — their secrets live only there) or inline files `{type: "csv"}`. Never put URLs with credentials, tokens or passwords into a recipe; ask the user to add a named sink to `config.json` instead.
 - After `sink_errors`, `export_run` with `sink: "<name>"` delivers again.
 
@@ -284,7 +284,7 @@ Import one with `import_recipe` (pass the file's text as `json`), adjust it with
 
 - `recipes/paginated-list.recipe.json` — a list across next-page links, `key` + csv sink + a daily schedule (imported disabled).
 - `recipes/infinite-scroll.recipe.json` — a list that loads more items while scrolling.
-- `recipes/details-chain.recipe.json` — detail pages: `run_recipe` with `urls` from a list run's `title_url` column.
+- `recipes/details-chain.recipe.json` — detail pages: `run_recipe` with `urls` from a list run's `name_url` column.
 - `recipes/shopify-catalogue.recipe.json` — a Shopify store's products; replace the store URL first.
 - `recipes/contacts-crawl.recipe.json` — emails and social links of sites and their contact/about pages; replace the URLs first.
 ````
@@ -415,7 +415,7 @@ describe("parity on webscraper.io (headless, network)", () => {
     );
     expect(run.status).toBe("completed");
     expect(rows).toHaveLength(LAPTOPS);
-    productUrls = [...new Set(rows.map((r) => String(r.title_url)))];
+    productUrls = [...new Set(rows.map((r) => String(r.name_url)))];
     expect(productUrls).toHaveLength(LAPTOPS);
   });
 
