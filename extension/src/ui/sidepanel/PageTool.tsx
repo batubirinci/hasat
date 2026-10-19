@@ -9,7 +9,7 @@ import { activeTab, cancelPick, errMsg, pick } from "../shared";
 import { SaveRecipe, type RecipeDraft } from "./SaveRecipe";
 
 const URL_RE = /https?:\/\/[^\s"'<>,]+/g;
-const parseUrls = (s: string) => [...new Set((s.match(URL_RE) ?? []).map((u) => u.replace(/[).,;:'"]+$/, "")))];
+export const parseUrls = (s: string) => [...new Set((s.match(URL_RE) ?? []).map((u) => u.replace(/[).,;:'"]+$/, "")))];
 
 export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
   const [text, setText] = useState("");

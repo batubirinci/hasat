@@ -3,11 +3,17 @@ import type { Job, JobProgress, JobResult } from "../../jobs";
 import { openTable, startJob } from "../shared";
 import { DaemonView } from "./DaemonView";
 import { ListTool } from "./ListTool";
+import { ContactsTool, ImagesTool, TextTool } from "./ModeTools";
 import { PageTool } from "./PageTool";
 import { RecipesView } from "./RecipesView";
 import { Progress, Result } from "./RunViews";
 
-type View = "menu" | "list" | "page" | "running" | "result" | "recipes" | "daemon";
+type View = "menu" | "list" | "page" | "contacts" | "images" | "text" | "running" | "result" | "recipes" | "daemon";
+const TOOLS: [View, string, string][] = [
+  ["contacts", "EMAIL & SOCIAL", "Emails and social profiles of pages and their sub-pages."],
+  ["images", "IMAGES", "Every image of the page, grouped by size; download them."],
+  ["text", "TEXT", "The main text of pages, with word count and metadata."],
+];
 
 export function App() {
   const [view, setView] = useState<View>("menu");
@@ -52,10 +58,19 @@ export function App() {
             <b>PAGE EXTRACTOR</b>
             <span>Extract the same fields from many similar pages.</span>
           </button>
+          {TOOLS.map(([v, title, text]) => (
+            <button key={v} className="tool card" onClick={() => setView(v)}>
+              <b>{title}</b>
+              <span>{text}</span>
+            </button>
+          ))}
         </>
       )}
       {view === "list" && <ListTool onRun={run} />}
       {view === "page" && <PageTool onRun={run} />}
+      {view === "contacts" && <ContactsTool onRun={run} />}
+      {view === "images" && <ImagesTool onRun={run} />}
+      {view === "text" && <TextTool onRun={run} />}
       {view === "recipes" && <RecipesView />}
       {view === "daemon" && <DaemonView />}
       {view === "running" && <Progress p={progress} t0={t0.current} onStop={() => cancel.current()} />}

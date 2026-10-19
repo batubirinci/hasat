@@ -76,7 +76,7 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener((m: { start?: Job; cancel?: boolean }) => {
     if (m.cancel) ac.abort();
     else if (m.start) {
-      const tabId = m.start.kind === "list" ? m.start.tabId : undefined;
+      const tabId = m.start.kind === "details" ? undefined : m.start.tabId; // the user's tab (list, maps): one run at a time
       if (tabId !== undefined && busyTabs.has(tabId)) return post(failed("This tab already has a running extraction. Stop it or wait for it to finish."));
       if (tabId !== undefined) busyTabs.add(tabId);
       let id = -1;
