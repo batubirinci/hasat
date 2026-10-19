@@ -32,7 +32,7 @@ const HINTS: Record<string, string> = {
 };
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with scraper61 connected (side panel → DAEMON) — none is connected; or run with browser: "chrome"';
-const jobUrl = (job: RemoteJob) => (job.mode === "details" ? job.urls[0] : job.url);
+const jobUrl = (job: RemoteJob) => ("urls" in job ? job.urls[0] : job.url);
 /**
  * use_session for a headless run: the connected Chrome asks the user, then hands over the cookies Chrome would send to url. They go into the
  * headless context in memory only (never SQLite, files or logs). Returns the cleanup that drops them after the run.
@@ -294,7 +294,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...(job.mode === "details" ? { urls: job.urls } : { url: job.url }) };
+  const spec = { mode: r.mode, recipe: r.name, ...("urls" in job ? { urls: job.urls } : { url: job.url }) };
   return startWithSession(d, conn, job, spec, { cleaning: r.cleaning, recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 

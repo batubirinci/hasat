@@ -1,6 +1,7 @@
 import type { DetailsStep, Row } from "@scraper61/shared";
 import { concreteList, detectLists, findNextButton } from "../core/autodetect";
 import { findList } from "../core/detect";
+import { pageContacts } from "../core/contacts";
 import { norm } from "../core/dom";
 import { extractList, extractRow } from "../core/extract";
 import { autoFields, checkCss, fieldsForElement } from "../core/fields";
@@ -124,6 +125,9 @@ async function handle(m: ContentMsg): Promise<unknown> {
       return { list: concreteList(document, m.list) };
     case "extractPage":
       return { row: await extractPage(m.steps) };
+    case "contacts":
+      await waitForContent(document, 8000, 400, 2);
+      return pageContacts(document, m.options);
   }
 }
 

@@ -1,4 +1,5 @@
 import type { DetailsAction, DetailsStep, PaginationDelays, PaginationMethod, Row, RunOptions, SelectorSet } from "./index";
+import type { ContactsOptions } from "./modes";
 import type { RecipeList } from "./recipe";
 
 /** Derived from the "key" in extension/static/manifest.json; the daemon accepts WebSocket connections only from this origin. */
@@ -21,7 +22,9 @@ export type RemoteJob =
   /** rows = the items at api.itemsPath of the page's JSON responses whose URL matches api.urlPattern (from capture_api) */
   | { mode: "api"; url: string; api: { urlPattern: string; itemsPath: string }; pagination: RemotePagination; options: RunOptions }
   /** discover_urls crawl: rows {url, depth} of same-origin links, breadth-first */
-  | { mode: "crawl"; url: string; depth: number; max: number; pattern?: string; options: RunOptions };
+  | { mode: "crawl"; url: string; depth: number; max: number; pattern?: string; options: RunOptions }
+  /** emails and social links of each url and its sub-pages: one row per url */
+  | { mode: "contacts"; urls: string[]; contacts: ContactsOptions; options: RunOptions };
 /** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
 export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[] };
 export type RemoteStatus = "completed" | "failed" | "cancelled";

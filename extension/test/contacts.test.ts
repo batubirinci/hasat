@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { DEFAULT_CONTACTS } from "@scraper61/shared";
+import { describe, expect, it, vi } from "vitest";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, type Row } from "@scraper61/shared";
 import { contactsRow, findEmails, pageContacts, socialLinks, subPages } from "../src/core/contacts";
+import { runContacts } from "../src/sw/contacts";
 import { DESTRUCTIVE } from "../src/sw/crawl";
 
 const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");
@@ -78,5 +79,52 @@ describe("pageContacts / subPages / contactsRow", () => {
       { emails: ["a@s.test", "b@s.test"], social: { linkedin: [] }, links: [] },
     ];
     expect(contactsRow("https://s.test", pages, { ...DEFAULT_CONTACTS, platforms: ["linkedin"] })).toEqual({ _url: "https://s.test", emails: "a@s.test; b@s.test", linkedin: "https://linkedin.com/in/a", pages_scanned: "2" });
+  });
+});
+
+describe("runContacts", () => {
+  const B = "https://s.test";
+  const site: Record<string, string> = {
+    [`${B}/`]: `<p>hello</p><a href="/contact">Contact</a><a href="/logout">Log out</a><a href="/team">Team</a>`,
+    [`${B}/contact`]: `<p>mail: hi (at) s (dot) test</p><a href="https://github.com/s-test">gh</a><a href="/deep">deeper</a>`,
+    [`${B}/team`]: `<p>ceo AT s DOT test</p>`,
+  };
+  let url = "";
+  const opened: string[] = [];
+  vi.stubGlobal("chrome", {
+    tabs: {
+      create: async (p: { url: string }) => ((url = p.url), opened.push(p.url), { id: 3 }),
+      get: async () => ({ status: "complete", url }),
+      update: async (_id: number, p: { url: string }) => void ((url = p.url), opened.push(p.url)),
+      remove: async () => {},
+      sendMessage: async (_t: number, m: { cmd: string; options?: typeof DEFAULT_CONTACTS }) => {
+        if (m.cmd !== "contacts") return {}; // unblock: nothing to clear
+        if (!site[url]) return { error: "page load failed" };
+        const doc = parse(`<body>${site[url]}</body>`);
+        const r = pageContacts(doc, m.options!);
+        return { ...r, links: r.links.map((l) => new URL(new URL(l).pathname, B).href) }; // DOMParser documents resolve links against the test page
+      },
+    },
+    scripting: { executeScript: async () => [] },
+    storage: { session: { set: async () => {}, remove: async () => {} }, local: { get: async () => ({}) } },
+  });
+
+  async function run(urls: string[], maxDepth: number): Promise<Row[]> {
+    const rows: Row[] = [];
+    opened.length = 0;
+    const job = { mode: "contacts" as const, urls, contacts: { ...DEFAULT_CONTACTS, maxDepth }, options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 1 } };
+    await runContacts(job, { rows: async (r) => void rows.push(...r), progress: () => {} }, new AbortController().signal);
+    return rows;
+  }
+
+  it("scans sub-pages (depth 1), never opens the logout link, one row per start URL", async () => {
+    const [row] = await run([`${B}/`], 1);
+    expect(row).toMatchObject({ _url: `${B}/`, emails: "hi@s.test; ceo@s.test", github: "https://github.com/s-test", pages_scanned: "3" });
+    expect(opened).toEqual([`${B}/`, `${B}/contact`, `${B}/team`]);
+  });
+
+  it("depth 0 = the start page only; a failing start page is an _error row", async () => {
+    expect((await run([`${B}/`], 0))[0]).toMatchObject({ emails: "", pages_scanned: "1" });
+    expect((await run([`${B}/gone`], 1))[0]).toEqual({ _url: `${B}/gone`, _error: "page load failed" });
   });
 });
