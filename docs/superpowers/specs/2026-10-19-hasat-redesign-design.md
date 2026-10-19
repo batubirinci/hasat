@@ -36,8 +36,8 @@ Two themes, defined as CSS custom properties in one `extension/static/theme.css`
 | `--border` | `#E6D9BD` | `#2E2B23` | hairlines |
 | `--border-strong` | `#D9C49A` | `#3A362C` | secondary buttons |
 | `--text` | `#2A2418` | `#ECE5D3` | body |
-| `--text-2` | `#8A7A5C` | `#8C8573` | secondary text |
-| `--accent` | `#B7791F` | `#E2B05A` | primary buttons, active states, icons |
+| `--text-2` | `#75664A` | `#8C8573` | secondary text |
+| `--accent` | `#9A6414` | `#E2B05A` | primary buttons, active states, icons |
 | `--on-accent` | `#FFF8EA` | `#1A1405` | text on accent |
 | `--ok` | `#4F7A3A` | `#86B06B` | completed, connected |
 | `--warn` | `#C99A2E` | `#E9C46A` | running, warnings |

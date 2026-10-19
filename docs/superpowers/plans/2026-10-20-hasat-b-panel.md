@@ -30,7 +30,7 @@ Spec: [docs/superpowers/specs/2026-10-19-hasat-redesign-design.md](../specs/2026
 
 ### Spec issue found (not changed here)
 
-The approved light tokens miss WCAG AA for small text in three pairs: `--text-2` on `--bg` **3.92:1** (on `--card` 4.12, on `--surface` 3.53), `--on-accent` on `--accent` **3.44:1** (primary buttons), `--accent` as text on `--bg` 3.41:1. Dark passes everywhere (lowest: `--text-2` on `--surface` 4.48). Tokens are used exactly as approved; darkening light `--text-2` to about `#75664A` and `--accent` to about `#9A6414` would fix it — a decision for the spec owner.
+Light `--text-2` and `--accent` were darkened after validation (user decision, 2026-10-20) so every light pair meets WCAG AA for small text: `--text-2` `#8A7A5C` → `#75664A` (≈5.2:1 on `--bg`), `--accent` `#B7791F` → `#9A6414` (`--on-accent` on it ≈4.7:1, as text on `--bg` ≈4.7:1). Dark passes everywhere (lowest: `--text-2` on `--surface` 4.48). The spec's §2.1 table carries the same values; the theme test reads them back.
 
 ## Before you start: environment and gotchas
 
@@ -258,7 +258,7 @@ import { applyTheme, themeAttr } from "../src/ui/theme";
 
 const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../static/theme.css"), "utf8");
 // spec §2.1, in table order
-const LIGHT = { bg: "#FBF7EF", surface: "#F3EBDB", card: "#FFFDF8", border: "#E6D9BD", "border-strong": "#D9C49A", text: "#2A2418", "text-2": "#8A7A5C", accent: "#B7791F", "on-accent": "#FFF8EA", ok: "#4F7A3A", warn: "#C99A2E", danger: "#A8432A" };
+const LIGHT = { bg: "#FBF7EF", surface: "#F3EBDB", card: "#FFFDF8", border: "#E6D9BD", "border-strong": "#D9C49A", text: "#2A2418", "text-2": "#75664A", accent: "#9A6414", "on-accent": "#FFF8EA", ok: "#4F7A3A", warn: "#C99A2E", danger: "#A8432A" };
 const DARK = { bg: "#17150F", surface: "#221F17", card: "#1F1D17", border: "#2E2B23", "border-strong": "#3A362C", text: "#ECE5D3", "text-2": "#8C8573", accent: "#E2B05A", "on-accent": "#1A1405", ok: "#86B06B", warn: "#E9C46A", danger: "#E07A5F" };
 
 /** The token values declared in the first rule whose selector matches. */
@@ -309,7 +309,7 @@ Create `extension/static/theme.css`:
 :root{
   color-scheme:light;
   --bg:#FBF7EF;--surface:#F3EBDB;--card:#FFFDF8;--border:#E6D9BD;--border-strong:#D9C49A;
-  --text:#2A2418;--text-2:#8A7A5C;--accent:#B7791F;--on-accent:#FFF8EA;
+  --text:#2A2418;--text-2:#75664A;--accent:#9A6414;--on-accent:#FFF8EA;
   --ok:#4F7A3A;--warn:#C99A2E;--danger:#A8432A;
   --logo-tile:#2A2418;--logo-letter:#FBF7EF;--logo-leaf:#E2B05A;
   --serif:"Fraunces",Georgia,serif;
