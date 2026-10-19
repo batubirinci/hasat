@@ -5,6 +5,7 @@ import type { ListJob } from "../../jobs";
 import type { PickedButton, PickedList } from "../../messages";
 import { FieldChips } from "../edit";
 import { activeTab, cancelPick, errMsg, pick, type ActiveTab } from "../shared";
+import { SaveRecipe, type RecipeDraft } from "./SaveRecipe";
 
 /** A picked field plus the name it had when picked (the key of the sample rows). */
 type Edited = Field & { from: string };
@@ -85,19 +86,21 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
   const needsNext = method === "navigate" || method === "click_button";
   const ready = !!list && !!tab && fields.length > 0 && (!needsNext || !!next);
 
+  const nextSel: SelectorSet | undefined = needsNext ? next?.selector : undefined;
+  const options = { ...DEFAULT_OPTIONS, maxItems: Number(maxItems) > 0 ? Math.floor(Number(maxItems)) || undefined : undefined };
+  const picked = () => (list ? { ...list.list, fields: fields.map(({ from: _, ...f }) => f) } : null);
+
   function start() {
-    if (!list || !tab) return;
-    const nextSel: SelectorSet | undefined = needsNext ? next?.selector : undefined;
-    onRun({
-      kind: "list",
-      title: tab.title || "List",
-      url: tab.url ?? "",
-      tabId: tab.id,
-      list: { ...list.list, fields: fields.map(({ from: _, ...f }) => f) },
-      pagination: { method, next: nextSel },
-      options: { ...DEFAULT_OPTIONS, maxItems: Number(maxItems) > 0 ? Math.floor(Number(maxItems)) || undefined : undefined },
-      clean,
-    });
+    const l = picked();
+    if (!l || !tab) return;
+    onRun({ kind: "list", title: tab.title || "List", url: tab.url ?? "", tabId: tab.id, list: l, pagination: { method, next: nextSel }, options, clean });
+  }
+
+  /** The same extraction as a recipe: the picked list and next button as is. */
+  function draft(): RecipeDraft | null {
+    const l = picked();
+    if (!l || !tab?.url) return null;
+    return { mode: "list", start: { urls: [tab.url] }, list: l, pagination: { method, next: nextSel }, options, ...(clean ? {} : { cleaning: false as const }) };
   }
 
   return (
@@ -137,6 +140,7 @@ export function ListTool({ onRun }: { onRun: (job: ListJob) => void }) {
       <button className="primary" disabled={!ready} onClick={start}>
         Start extraction
       </button>
+      {ready && <SaveRecipe draft={draft} columns={fields.map((f) => f.name)} defaultName={tab?.title || "List"} />}
     </div>
   );
 }

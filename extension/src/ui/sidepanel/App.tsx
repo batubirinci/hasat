@@ -4,9 +4,10 @@ import { openTable, startJob } from "../shared";
 import { DaemonView } from "./DaemonView";
 import { ListTool } from "./ListTool";
 import { PageTool } from "./PageTool";
+import { RecipesView } from "./RecipesView";
 import { Progress, Result } from "./RunViews";
 
-type View = "menu" | "list" | "page" | "running" | "result" | "daemon";
+type View = "menu" | "list" | "page" | "running" | "result" | "recipes" | "daemon";
 
 export function App() {
   const [view, setView] = useState<View>("menu");
@@ -37,6 +38,7 @@ export function App() {
         <nav className="tabs">
           <button onClick={() => view !== "running" && setView("menu")}>MENU</button>
           <button onClick={() => openTable()}>DATA</button>
+          <button onClick={() => view !== "running" && setView("recipes")}>RECIPES</button>
           <button onClick={() => view !== "running" && setView("daemon")}>DAEMON</button>
         </nav>
       </header>
@@ -54,6 +56,7 @@ export function App() {
       )}
       {view === "list" && <ListTool onRun={run} />}
       {view === "page" && <PageTool onRun={run} />}
+      {view === "recipes" && <RecipesView />}
       {view === "daemon" && <DaemonView />}
       {view === "running" && <Progress p={progress} t0={t0.current} onStop={() => cancel.current()} />}
       {view === "result" && result && <Result r={result} onDone={() => setView("menu")} />}

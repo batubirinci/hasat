@@ -6,6 +6,7 @@ import type { DetailsJob } from "../../jobs";
 import type { PickedField } from "../../messages";
 import { FieldChips } from "../edit";
 import { activeTab, cancelPick, errMsg, pick } from "../shared";
+import { SaveRecipe, type RecipeDraft } from "./SaveRecipe";
 
 const URL_RE = /https?:\/\/[^\s"'<>,]+/g;
 const parseUrls = (s: string) => [...new Set((s.match(URL_RE) ?? []).map((u) => u.replace(/[).,;:'"]+$/, "")))];
@@ -102,6 +103,8 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
     });
   }
 
+  const draft = (): RecipeDraft => ({ mode: "details", start: { urls }, details: { steps }, options: { ...DEFAULT_OPTIONS, concurrency, delayMs }, ...(clean ? {} : { cleaning: false as const }) });
+
   return (
     <div className="card">
       <h3>Page extractor</h3>
@@ -164,6 +167,7 @@ export function PageTool({ onRun }: { onRun: (job: DetailsJob) => void }) {
       <button className="primary" disabled={!ready} onClick={start}>
         Start extraction · {urls.length} URLs
       </button>
+      {ready && <SaveRecipe draft={draft} columns={["_url", ...fields.map((f) => f.name)]} defaultName="Pages" />}
     </div>
   );
 }
