@@ -33,7 +33,12 @@ npx playwright install chromium        # once, for headless mode
 claude mcp add scraper61 -- node /absolute/path/to/scraper61/daemon/dist/cli.mjs mcp
 ```
 
-Tools: `detect_lists`, `scrape` (list + pagination or detail pages), `get_run`, `list_runs`, `cancel_run`, `export_run`. The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
+Tools:
+- **scraping:** `detect_lists`, `scrape` (list + pagination, detail pages, or a page's JSON API), `get_run`, `list_runs`, `cancel_run`, `export_run`
+- **discovery:** `capture_api`, `discover_urls`
+- **recipes:** `save_recipe`, `list_recipes`, `get_recipe`, `run_recipe`, `delete_recipe`, `import_recipe`, `diff_runs`
+
+The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
 
 - **headless:** works out of the box (Chromium with the extension, launched by the daemon).
 - **your Chrome** (logged-in sites): side panel → DAEMON → paste the token from `node daemon/dist/cli.mjs token`. Then `browser: "chrome"` (or `"auto"`, which prefers it).
@@ -41,6 +46,48 @@ Tools: `detect_lists`, `scrape` (list + pagination or detail pages), `get_run`, 
 - `export_run` writes only to `~/.scraper61/exports/`. Its `path` is a file name (for example `laptops.csv`, ending in the format's extension); an existing file is never overwritten.
 
 `node daemon/dist/cli.mjs stop` stops the daemon. Data lives in `~/.scraper61` (SQLite + exports).
+
+## Recipes, schedules and sinks
+
+A recipe is a saved extraction that the daemon can run again: now (`run_recipe`, or **Run now** in the side panel's RECIPES tab) or on a cron schedule.
+- **From the side panel:** after picking a list or fields, **Save as recipe** stores it in the daemon. Without a daemon it downloads a `.recipe.json` file.
+- **From an agent:** `save_recipe` takes the `item` from `detect_lists`.
+- **Imports:** recipe files from Ultimate Web Scraper (list extractor, page extractor) import via `import_recipe` or RECIPES → Import.
+
+`diff_runs` compares a recipe's last two runs by its `key` column (added, removed and changed rows).
+
+Sinks receive a recipe run's rows when the run ends. Secrets never go into recipes. Named sinks live in `~/.scraper61/config.json`, which is kept at mode 0600 and read when the daemon starts:
+
+```json
+{
+  "sinks": {
+    "warehouse": { "type": "postgres", "url": "postgres://user:pass@localhost/db", "table": "public.items" },
+    "hook": { "type": "webhook", "url": "https://example.com/hook", "secret": "…" },
+    "sheet": { "type": "sheets", "serviceAccountFile": "/abs/path/key.json", "spreadsheetId": "…", "sheet": "Sheet1" }
+  },
+  "headless": { "proxy": { "server": "http://proxy.example:3128", "username": "…", "password": "…" } }
+}
+```
+
+A recipe names its sinks (`"sinks": ["warehouse", {"type": "csv"}]`):
+- Inline sinks can only be files (`csv`, `json`, `jsonl`, `xlsx`, `sqlite`), written to `~/.scraper61/exports/`.
+- Webhooks are POSTed in batches of ≤ 500 rows. With a secret, the header `x-scraper61-signature: sha256=HMAC(secret, body)` is added.
+- Postgres auto-creates the table: `id, run_id, idx, data JSONB, scraped_at`.
+
+A failed delivery shows up as `sink_errors` on the run. `export_run {run_id, sink}` delivers again.
+
+## API capture and URL discovery
+
+- `capture_api {url, actions?}` lists the JSON endpoints a page calls. Then `scrape {mode: "api", url, api: {url_pattern, items_path}, pagination}` turns those responses into rows. Use this for SPAs.
+- `discover_urls {url, source: "sitemap" | "crawl", pattern?}` returns a site's URLs:
+  - `sitemap` reads robots.txt and the sitemaps.
+  - `crawl` follows same-origin links in the browser, up to 2 hops and 500 URLs.
+
+## Logged-in sites and proxies
+
+- `browser: "chrome"` runs in your own Chrome, with its sessions.
+- For a headless run on a logged-in site, pass `use_session: true`, or save the recipe with `requiresSession`. Your Chrome then asks: "Allow the headless scraper to use your example.com session?" With **Allow once**, the cookies for that site go to the daemon. They are kept in memory for that run only and never written to disk.
+- A proxy applies to headless runs only (`headless.proxy` in `config.json`). After changing it, run `node daemon/dist/cli.mjs stop`; the next MCP call starts the daemon again.
 
 ## Parity with Ultimate Web Scraper (webscraper.io test sites)
 
@@ -59,6 +106,9 @@ Tools: `detect_lists`, `scrape` (list + pagination or detail pages), `get_run`, 
 - A pagination button whose label changes on every page (for example "Load more (24)") ends pagination early.
 - Phone detection is regex-based.
 - Cleaning removes empty rows, empty columns and duplicate columns. It keeps constant and sparse columns.
+- `capture_api` hooks every tab of the captured site for the few seconds the capture runs (only the capture tab's responses are kept).
+- `use_session` picks the site's cookies by its registrable domain, found with a heuristic (no Public Suffix List).
+- The Google Sheets sink writes the header row once. Later runs follow that header and drop new columns.
 
 ## Develop
 

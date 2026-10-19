@@ -114,7 +114,7 @@ The categories and defaults mirror the original. Each category is set to one of 
 | `diff.ts` | Compares two runs of one recipe by `recipe.key`: added, removed, changed (field-level). |
 | `sinks/` | `csv`, `xlsx`, `jsonl` (into `~/.scraper61/exports/`), `sqlite` (path), `postgres` (`pg`, auto-creates the table with a JSONB column), `webhook` (POST JSON batches; optional secret header), `sheets` (Google service-account JSON; JWT signed with `node:crypto`, then the Sheets REST API), `images_dir` (downloads the image-URL column of an `images` run into a folder, named with the filename template). In daemon runs `mode:images` only returns rows (url, width, height, alt, page); downloading is always done by this sink. |
 | `cookies.ts` | For headless runs that need a session: asks the chrome instance for the cookies of one domain. The extension shows a confirmation prompt before sending them. The cookies are then injected into the headless context. |
-| `proxy.ts` | Headless only: `proxy: {server, username?, password?}` per recipe or as a global default. |
+| `proxy` | Headless only: `headless.proxy {server, username?, password?}` in `~/.scraper61/config.json`, applied when Chromium launches (restart the daemon to change it). No per-recipe or per-run proxy. |
 
 ## 4. Recipe (shared contract)
 
@@ -170,6 +170,16 @@ At run time, the first candidate whose `byteSize` (±25%) and, for buttons, `tex
 
 `LOAD_MORE` methods `event` and `bulk_extraction` produce an import error. They are not supported in v1.
 
+### 4.3 Phase 3 implementation notes
+
+- Implemented modes: `list`, `details`, `api`. `start` has `urls` only. `urlsFrom`, `start.sitemap`, per-recipe `proxy` and `unblocker` are not implemented; use `discover_urls` plus `run_recipe {urls}` instead.
+- A list recipe is either picked (`list` with full SelectorSets plus `pagination.next`) or agent-style (`item`/`candidate` re-detect the list, optional CSS `fields`, `pagination.method: "auto"`). `list.item` may be omitted (legacy imports): the container's most common child signature is then used.
+- `sinks` are names of sinks in `~/.scraper61/config.json` (0600) or inline secret-free file sinks. A recipe never holds a secret.
+- Recipes are validated by zod in the daemon (`shared` holds the TS types). The legacy importer lives in the daemon. Legacy `EXTRACT_PAGES_EMAIL`, `EXTRACT_PAGES_TEXT`, `EXTRACT_PAGES_GOOGLE_MAPS` and `EXTRACT_PAGES` element steps are import errors until Phase 4.
+- Every recipe run, scheduled or `run_recipe`, delivers to the recipe's sinks. A scheduled run that cannot start (it needs a session and no Chrome is connected) is recorded as `failed` with `skipped: …`.
+- `discover_urls source:"crawl"` is a run (job mode `crawl`). `source:"sitemap"` is fetched by the daemon (≤ 50 files, 10 MB and 10 s each).
+- `use_session` cookies are added to the headless context as session cookies (no expiry), so Chromium never writes them to the profile, and are cleared when the run ends.
+
 ## 5. WS protocol (daemon ⇄ extension)
 
 ```
@@ -182,8 +192,8 @@ d→ext  run { runId, job }           ext→d  progress { runId, done, total?, m
                                     ext→d  done { runId, status: "completed"|"failed"|"cancelled", error? }
 d→ext  cancel { runId }
 d→ext  detect { reqId, url }        ext→d  reply { reqId, ok, result?, error? }   (detect_lists; generic request/response)
-d→ext  capture { reqId, url, actions? }  ext→d reply { … endpoints[] }           (capture_api, later phase)
-d→ext  cookies { reqId, domain }    ext→d  reply { … granted, cookies? }          (later phase)
+d→ext  capture { reqId, url, actions }   ext→d reply { … endpoints[] }           (capture_api)
+d→ext  cookies { reqId, domain }    ext→d  reply { … granted, cookies? }          (use_session; the user confirms in an extension window)
 ext→d  ping / d→ext pong every 20s
 ```
 
@@ -200,7 +210,7 @@ The token never crosses the wire: both sides prove it with an HMAC over the daem
 | `get_run` | `run_id`, `offset`, `limit` (≤ 500) | rows page + status; a page stops at ~1 MB (`truncated: true`, `next_offset` continues) |
 | `list_runs` | — | latest 20 runs: `run_id`, status, row_count, started_at, mode, url — recovers a lost run_id |
 | `cancel_run` | `run_id` | run view; the browser stops the run, which ends `cancelled` with its rows kept |
-| `diff_runs` | `run_a`, `run_b` (or `recipe_id` = last two runs) | added / removed / changed |
+| `diff_runs` | `run_a`, `run_b` (or `recipe_id` = last two completed runs), `key?`, `limit?` | counts + added / removed / changed (field-level from → to) |
 | `export_run` | `run_id`, `sink` | file path or sink result. File sinks write only into `~/.scraper61/exports/`: `path` is a plain file name ending in the format's extension (no folders, no `..`), never overwrites (`O_EXCL`, so symlinks are refused too) |
 | `save_recipe` / `list_recipes` / `run_recipe` / `delete_recipe` | recipe / id | recipe / run summary |
 | `import_recipe` | `json` (scraper61 or legacy) | normalised recipe + warnings |
