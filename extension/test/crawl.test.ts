@@ -8,16 +8,22 @@ const site: Record<string, string[]> = {
   [`${B}/a`]: [`${B}/a/1`, `${B}/a/2`, `${B}/`],
   [`${B}/b`]: [`${B}/b/1`],
   [`${B}/a/1`]: [`${B}/deep`],
+  [`${B}/acct`]: [`${B}/logout`, `${B}/settings?action=delete-account`, `${B}/sign-out/x`, `${B}/orders`],
+  ["https://www.s.test/"]: ["https://www.s.test/p/1", `${B}/a`],
 };
+const redirects: Record<string, string> = { "https://s.test/r": "https://www.s.test/" };
 let url = "";
 const opened: string[] = [];
 vi.stubGlobal("chrome", {
   tabs: {
-    create: async (p: { url: string }) => ((url = p.url), opened.push(p.url), { id: 3 }),
+    create: async (p: { url: string }) => ((url = redirects[p.url] ?? p.url), opened.push(p.url), { id: 3 }),
     get: async () => ({ status: "complete", url }),
     update: async (_id: number, p: { url: string }) => void ((url = p.url), opened.push(p.url)),
     remove: async () => {},
-    sendMessage: async () => ({ links: site[url] ?? [] }),
+    sendMessage: async () => {
+      if (url.endsWith("/down")) throw new Error("Could not establish connection");
+      return { links: site[url] ?? [] };
+    },
   },
   scripting: { executeScript: async () => [] },
   storage: { session: { set: async () => {}, remove: async () => {} } },
@@ -49,5 +55,22 @@ describe("runCrawl", () => {
   it("stops at max", async () => {
     expect(await crawl({ depth: 2, max: 2 })).toHaveLength(2);
     expect(opened).toEqual([`${B}/`]);
+  });
+
+  it("max counts the URLs that match pattern", async () => {
+    expect((await crawl({ depth: 2, max: 2, pattern: "/\\d+$" })).map((r) => r.url)).toEqual([`${B}/a/1`, `${B}/a/2`]);
+  });
+
+  it("a start that redirects to another host crawls that host", async () => {
+    expect((await crawl({ url: `${B}/r` })).map((r) => r.url)).toEqual(["https://www.s.test/p/1"]);
+  });
+
+  it("lists logout/delete-like links but never opens them", async () => {
+    expect((await crawl({ url: `${B}/acct`, depth: 2 })).map((r) => r.url)).toEqual([`${B}/logout`, `${B}/settings?action=delete-account`, `${B}/sign-out/x`, `${B}/orders`]);
+    expect(opened).toEqual([`${B}/acct`, `${B}/orders`]);
+  });
+
+  it("fails when the start page cannot be loaded", async () => {
+    await expect(crawl({ url: `${B}/down` })).rejects.toThrow(/could not load https:\/\/s\.test\/down/);
   });
 });
