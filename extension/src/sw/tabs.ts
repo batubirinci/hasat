@@ -56,3 +56,14 @@ export async function navigateTo(tabId: number, url: string, timeoutMs: number):
   const navigated = await waitLoaded(tabId, timeoutMs, from === url ? undefined : from);
   if (!navigated && from !== url) throw new Error("navigation did not start"); // never save the old page under the new URL
 }
+
+/** Agent-supplied URLs are opened in the user's browser: only http(s), never file:, chrome:, javascript:… */
+export function assertHttp(url: string): void {
+  let ok = false;
+  try {
+    ok = /^https?:$/.test(new URL(url).protocol);
+  } catch {
+    // not a URL
+  }
+  if (!ok) throw new Error(`refusing to open ${url}: only http(s) URLs are allowed`);
+}

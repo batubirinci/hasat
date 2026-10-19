@@ -32,6 +32,7 @@ class FakeWS {
 
 const runRemote = vi.fn((..._a: unknown[]) => new Promise<void>(() => {}));
 vi.mock("../src/sw/remote", () => ({ detectRemote: vi.fn(async () => []), runRemote: (...a: unknown[]) => runRemote(...a) }));
+vi.mock("../src/sw/capture", () => ({ captureRemote: vi.fn(async (url: string) => [{ url_pattern: `${url}/api` }]) }));
 
 let session: Record<string, unknown>;
 async function fresh() {
@@ -96,5 +97,13 @@ describe("bridge handshake", () => {
       { type: "done", runId: "a", status: "failed", error: "duplicate run id" },
       { type: "done", runId: "d", status: "failed", error: "busy: too many concurrent runs" },
     ]);
+  });
+
+  it("answers capture requests with a reply", async () => {
+    const { ws } = await fresh();
+    await ws.recv({ type: "challenge", nonce: "n3" });
+    await ws.recv({ type: "welcome", instanceId: "i", mac: mac("daemon|n3") });
+    await ws.recv({ type: "capture", reqId: "q1", url: "https://a.test", actions: [] });
+    expect(ws.sent.at(-1)).toEqual({ type: "reply", reqId: "q1", ok: true, result: [{ url_pattern: "https://a.test/api" }] });
   });
 });

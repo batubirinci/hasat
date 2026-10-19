@@ -1,6 +1,8 @@
 import { getRows, listTables, updateTable } from "../db";
 import type { Job, JobResult } from "../jobs";
+import type { NetRecord } from "../core/netapi";
 import { bridgeStatus, connectBridge, reconnectBridge } from "./bridge";
+import { clearStaleCaptures, recordNet } from "./capture";
 import { runJob } from "./job";
 import { closeOrphanTabs } from "./tabs";
 
@@ -28,8 +30,9 @@ chrome.storage.onChanged.addListener((c, area) => {
   if (c.daemonToken || c.daemonPort) void reconnectBridge();
 });
 
-// Background tabs of runs the previous worker was killed in the middle of.
+// Background tabs and network hooks of runs the previous worker was killed in the middle of.
 closeOrphanTabs().catch(() => {});
+clearStaleCaptures().catch(() => {});
 
 // A freshly started worker cannot own a live job: anything still "running" was orphaned when the old worker died.
 listTables()
@@ -50,7 +53,8 @@ const running = new Map<number, { ac: AbortController; tabId?: number }>();
 const busyTabs = new Set<number>(); // reserved synchronously so two quick starts on one tab can't both pass
 const failed = (error: string): JobResult => ({ finished: true, tableId: 0, status: "failed", count: 0, ms: 0, error });
 
-chrome.runtime.onMessage.addListener((m: { type?: string; tableId?: number }, _sender, reply) => {
+chrome.runtime.onMessage.addListener((m: { type?: string; tableId?: number; rec?: NetRecord }, sender, reply) => {
+  if (m?.type === "net" && m.rec) return void recordNet(sender.tab?.id, m.rec);
   if (m?.type === "bridgeStatus") return void reply({ status: bridgeStatus() });
   if (m?.type !== "cancelJob") return;
   running.get(m.tableId ?? -1)?.ac.abort();

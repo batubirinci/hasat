@@ -19,7 +19,7 @@ const common = {
 const builds = [
   { ...common, format: "esm", entryPoints: { sw: "src/sw/index.ts", sidepanel: "src/ui/sidepanel/main.tsx", table: "src/ui/table/main.tsx", pair: "src/ui/pair.ts" } },
   // executeScript({files}) needs a classic script
-  { ...common, format: "iife", entryPoints: { content: "src/content/index.ts" } },
+  { ...common, format: "iife", entryPoints: { content: "src/content/index.ts", nethook: "src/content/nethook.ts", netrelay: "src/content/netrelay.ts" } },
 ];
 if (watch) for (const b of builds) await (await esbuild.context(b)).watch();
 else await Promise.all(builds.map((b) => esbuild.build(b)));

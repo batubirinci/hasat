@@ -3,23 +3,13 @@ import type { DetectedList } from "../core/autodetect";
 import type { ConcreteList } from "../core/extract";
 import { cssFields } from "../core/fields";
 import type { Emit } from "../jobs";
+import { runApi } from "./capture";
 import { runDetails } from "./details";
 import { runList } from "./list";
 import { pagingFor } from "./paging";
-import { closeTab, inject, openTab, send, waitLoaded } from "./tabs";
+import { assertHttp, closeTab, inject, openTab, send, waitLoaded } from "./tabs";
 
 const firstCss = (s: SelectorSet) => s.candidates.find((c) => c.type === "css")?.value ?? "";
-
-/** Agent-supplied URLs are opened in the user's browser: only http(s), never file:, chrome:, javascript:… */
-function assertHttp(url: string): void {
-  let ok = false;
-  try {
-    ok = /^https?:$/.test(new URL(url).protocol);
-  } catch {
-    // not a URL
-  }
-  if (!ok) throw new Error(`refusing to open ${url}: only http(s) URLs are allowed`);
-}
 
 /** Opens url in a background tab, runs fn with the content script injected, always closes the tab. */
 async function withTab<T>(url: string, timeoutMs: number, fn: (tabId: number) => Promise<T>): Promise<T> {
@@ -72,6 +62,7 @@ export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon
       out({ type: "progress", runId, done, total, message });
     },
   };
+  if (job.mode === "api") return runApi(job, emit, signal);
   if (job.mode === "details") {
     job.urls.forEach(assertHttp);
     const steps: DetailsStep[] = [...(job.steps ?? [])];

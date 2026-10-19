@@ -17,7 +17,9 @@ export type RemoteJob =
    */
   | { mode: "list"; url: string; candidate: number; item?: string; list?: RecipeList; fields?: CssField[]; pagination: RemotePagination; options: RunOptions }
   /** steps (recipes) come first, then fields, then actions. */
-  | { mode: "details"; urls: string[]; fields?: CssField[]; actions: DetailsAction[]; steps?: DetailsStep[]; options: RunOptions };
+  | { mode: "details"; urls: string[]; fields?: CssField[]; actions: DetailsAction[]; steps?: DetailsStep[]; options: RunOptions }
+  /** rows = the items at api.itemsPath of the page's JSON responses whose URL matches api.urlPattern (from capture_api) */
+  | { mode: "api"; url: string; api: { urlPattern: string; itemsPath: string }; pagination: RemotePagination; options: RunOptions };
 /** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
 export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[] };
 export type RemoteStatus = "completed" | "failed" | "cancelled";

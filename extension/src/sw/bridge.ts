@@ -1,4 +1,5 @@
 import { DEFAULT_PORT, type ToDaemon, type ToExtension } from "@scraper61/shared";
+import { captureRemote } from "./capture";
 import { hmac } from "./hmac";
 import { detectRemote, runRemote } from "./remote";
 
@@ -90,15 +91,20 @@ export async function reconnectBridge(): Promise<void> {
   else void connectBridge();
 }
 
+/** Answers a daemon request with its result or its error. */
+async function reply(out: (m: ToDaemon) => void, reqId: string, fn: () => Promise<unknown>): Promise<void> {
+  try {
+    out({ type: "reply", reqId, ok: true, result: await fn() });
+  } catch (e) {
+    out({ type: "reply", reqId, ok: false, error: errorText(e) });
+  }
+}
+
 async function handle(m: ToExtension, out: (m: ToDaemon) => void): Promise<void> {
   if (m.type === "cancel") runs.get(m.runId)?.abort();
-  else if (m.type === "detect") {
-    try {
-      out({ type: "reply", reqId: m.reqId, ok: true, result: await detectRemote(m.url) });
-    } catch (e) {
-      out({ type: "reply", reqId: m.reqId, ok: false, error: errorText(e) });
-    }
-  } else if (m.type === "run") {
+  else if (m.type === "detect") await reply(out, m.reqId, () => detectRemote(m.url));
+  else if (m.type === "capture") await reply(out, m.reqId, () => captureRemote(m.url, m.actions));
+  else if (m.type === "run") {
     if (runs.has(m.runId)) return out({ type: "done", runId: m.runId, status: "failed", error: "duplicate run id" });
     if (runs.size >= MAX_RUNS) return out({ type: "done", runId: m.runId, status: "failed", error: "busy: too many concurrent runs" });
     const ac = new AbortController();

@@ -1,10 +1,14 @@
-import { DEFAULT_DELAYS, type Row } from "@scraper61/shared";
+import { DEFAULT_DELAYS, type PaginationSpec, type Row, type RunOptions } from "@scraper61/shared";
 import { sleep } from "../core/pool";
 import type { Emit, ListJob } from "../jobs";
 import { inject, send, waitLoaded } from "./tabs";
 
-export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Promise<void> {
-  const { tabId, pagination: p, options: o } = job;
+export function runList(job: ListJob, emit: Emit, signal: AbortSignal): Promise<void> {
+  return paginate(job.tabId, job.pagination, job.options, async () => (await send<{ rows: Row[] }>(job.tabId, { cmd: "extractList", list: job.list })).rows, emit, signal);
+}
+
+/** Reads rows, then pages (scroll / click next) until a page adds nothing, maxPages or maxItems; each distinct row is emitted once. */
+export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, read: () => Promise<Row[]>, emit: Emit, signal: AbortSignal): Promise<void> {
   const d = { ...DEFAULT_DELAYS, ...p.delays };
   const max = o.maxItems ?? Infinity;
   // ponytail: dedupe by full row — two genuinely identical items collapse into one; add a position key if that matters
@@ -14,8 +18,7 @@ export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Pr
 
   async function extract(): Promise<number> {
     await inject(tabId);
-    const { rows } = await send<{ rows: Row[] }>(tabId, { cmd: "extractList", list: job.list });
-    const fresh = rows
+    const fresh = (await read())
       .filter((r) => {
         const k = JSON.stringify(r);
         if (seen.has(k)) return false;
