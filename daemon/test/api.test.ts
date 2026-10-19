@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_OPTIONS, type RemoteJob } from "@scraper61/shared";
-import { cancelRun, captureApi, deleteRecipe, diffRuns, exportRun, getRecipe, getRun, importRecipe, listRecipes, listRuns, runRecipe, runScheduled, saveRecipe, scrape, toRemoteJob, type Deps } from "../src/api";
+import { cancelRun, captureApi, deleteRecipe, diffRuns, discoverUrls, exportRun, getRecipe, getRun, importRecipe, listRecipes, listRuns, runRecipe, runScheduled, saveRecipe, scrape, toRemoteJob, type Deps } from "../src/api";
 import type { Hub, HubConn, RunEvent } from "../src/hub";
 import { detectArgs, scrapeArgs } from "../src/schemas";
 import { openStore } from "../src/store";
@@ -275,5 +275,20 @@ describe("capture_api / api mode", () => {
     expect(() => toRemoteJob(scrapeArgs.parse({ mode: "api", url: "https://a.test/spa" }))).toThrow(/capture_api/);
     const r = await scrape(deps([{ type: "done", status: "completed" }]), { mode: "api", url: "https://a.test/spa", api: { url_pattern: "x", items_path: "$" } });
     expect(r.hint).toMatch(/capture_api/);
+  });
+});
+
+describe("discover_urls crawl", () => {
+  it("runs a crawl job in the browser and returns its urls", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ url: "https://a.test/p/1", depth: "1" }, { url: "https://a.test/blog", depth: "1" }] }, { type: "done", status: "completed" }]);
+    expect(await discoverUrls(d, { url: "https://a.test/", source: "crawl", depth: 2, pattern: "/p/" })).toMatchObject({
+      status: "completed",
+      count: 2,
+      tree: { "/p": 1, "/blog": 1 },
+      urls: ["https://a.test/p/1", "https://a.test/blog"],
+    });
+    expect(jobs.at(-1)).toMatchObject({ mode: "crawl", url: "https://a.test/", depth: 2, max: 200, pattern: "/p/" });
+    await expect(discoverUrls(d, { url: "https://a.test/", source: "crawl", max: 501 })).rejects.toThrow(/500/);
+    await expect(discoverUrls(d, { url: "https://a.test/", source: "sitemap", pattern: "(" })).rejects.toThrow(/regular expression/);
   });
 });

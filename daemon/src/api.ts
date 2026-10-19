@@ -281,11 +281,20 @@ export async function captureApi(d: Deps, raw: unknown) {
   return { url: a.url, browser: conn.kind, endpoints: await d.hub.request<Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions }, 120_000) };
 }
 
-/** A site's URLs from its sitemaps. */
+/** A site's URLs: from its sitemaps (fetched here), or by crawling links in the browser (a run: it continues past wait_seconds). */
 export async function discoverUrls(d: Deps, raw: unknown) {
   const a = discoverArgs.parse(raw);
-  const r = await sitemapUrls(a.url, a.max ?? 1000, a.pattern ? new RegExp(a.pattern) : undefined);
-  return { url: a.url, source: a.source, count: r.urls.length, tree: pathTree(r.urls), urls: r.urls, sitemaps: r.sitemaps, warnings: r.warnings.length ? r.warnings : undefined };
+  if (a.source === "sitemap") {
+    const r = await sitemapUrls(a.url, a.max ?? 1000, a.pattern ? new RegExp(a.pattern) : undefined);
+    return { url: a.url, source: a.source, count: r.urls.length, tree: pathTree(r.urls), urls: r.urls, sitemaps: r.sitemaps, warnings: r.warnings.length ? r.warnings : undefined };
+  }
+  const max = a.max ?? 200;
+  if (max > 500) throw new Error("crawl max is 500 — use source sitemap for more");
+  const conn = await d.instance(a.browser ?? "auto");
+  const job: RemoteJob = { mode: "crawl", url: a.url, depth: a.depth ?? 1, max, pattern: a.pattern, options: { ...DEFAULT_OPTIONS, delayMs: 500 } };
+  const v = await waitView(d, startRun(d, conn, job, { mode: "crawl", url: a.url }, { cleaning: false }), a.wait_seconds);
+  const urls = d.store.rows(v.run_id).map((r) => r.url);
+  return { url: a.url, source: a.source, run_id: v.run_id, status: v.status, count: urls.length, tree: pathTree(urls), urls };
 }
 
 /** What changed between two runs, by a key column (the recipe's key unless given). */

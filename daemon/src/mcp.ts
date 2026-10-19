@@ -105,7 +105,7 @@ export async function runMcp(cfg: Config) {
 
   server.tool(
     "discover_urls",
-    'Find a site\'s URLs. source "sitemap": robots.txt Sitemap: lines and /sitemap.xml, sitemap indexes followed (not .gz). pattern = a regex filter; max default 1000. Returns urls, count and a tree of counts by first path segment. Feed the urls to scrape mode "details".',
+    'Find a site\'s URLs. source "sitemap": robots.txt Sitemap: lines and /sitemap.xml, sitemap indexes followed (not .gz); max default 1000. source "crawl": the browser follows same-origin links breadth-first up to depth hops (1–2), max default 200 (≤ 500); it is a run (run_id) that waits up to wait_seconds (default 25). pattern = a regex filter. Returns urls, count and a tree of counts by first path segment. Feed the urls to scrape mode "details".',
     discoverShape,
     (a) => call("discover_urls", a),
   );

@@ -117,6 +117,8 @@ async function handle(m: ContentMsg): Promise<unknown> {
       }
       return { next: findNextButton(document, container) };
     }
+    case "links":
+      return { links: [...document.querySelectorAll("a[href]")].map((a) => (a as HTMLAnchorElement).href) };
     case "resolveList":
       await waitForContent(document, 8000, 400, 2);
       return { list: concreteList(document, m.list) };

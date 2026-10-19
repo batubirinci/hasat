@@ -4,6 +4,7 @@ import type { ConcreteList } from "../core/extract";
 import { cssFields } from "../core/fields";
 import type { Emit } from "../jobs";
 import { runApi } from "./capture";
+import { runCrawl } from "./crawl";
 import { runDetails } from "./details";
 import { runList } from "./list";
 import { pagingFor } from "./paging";
@@ -63,6 +64,7 @@ export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon
     },
   };
   if (job.mode === "api") return runApi(job, emit, signal);
+  if (job.mode === "crawl") return runCrawl(job, emit, signal);
   if (job.mode === "details") {
     job.urls.forEach(assertHttp);
     const steps: DetailsStep[] = [...(job.steps ?? [])];

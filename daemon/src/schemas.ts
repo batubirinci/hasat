@@ -80,9 +80,12 @@ const isRegex = (s: string) => {
 };
 export const discoverShape = {
   url: httpUrl.describe("any page of the site"),
-  source: z.enum(["sitemap"]).describe('"sitemap": robots.txt Sitemap: lines and /sitemap.xml'),
+  source: z.enum(["sitemap", "crawl"]).describe('"sitemap": robots.txt Sitemap: lines and /sitemap.xml; "crawl": the browser follows same-origin links'),
   pattern: z.string().max(500).refine(isRegex, "pattern must be a valid regular expression").optional().describe("keep only URLs matching this regex"),
-  max: z.number().int().min(1).max(10_000).optional().describe("max URLs (default 1000)"),
+  max: z.number().int().min(1).max(10_000).optional().describe("max URLs (sitemap: default 1000; crawl: default 200, at most 500)"),
+  depth: z.number().int().min(1).max(2).optional().describe("crawl: link hops from url (default 1)"),
+  browser,
+  wait_seconds: waitSeconds,
 };
 export const discoverArgs = z.object(discoverShape);
 export const recipeIdArgs = z.object(recipeIdShape);
