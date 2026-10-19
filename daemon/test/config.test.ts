@@ -43,6 +43,15 @@ describe("loadFileConfig", () => {
     expect(statSync(join(home, "config.json")).mode & 0o777).toBe(0o600);
   });
 
+  it("reads the headless proxy", () => {
+    const home = mkdtempSync(join(tmpdir(), "s61-cfg-"));
+    const proxy = { server: "http://p.test:3128", username: "u", password: "pw" };
+    writeFileSync(join(home, "config.json"), JSON.stringify({ headless: { proxy } }));
+    expect(loadFileConfig(home)).toEqual({ sinks: {}, proxy });
+    writeFileSync(join(home, "config.json"), JSON.stringify({ headless: { proxy: { server: "p.test:3128" } } }));
+    expect(() => loadFileConfig(home)).toThrow(/headless\.proxy\.server/);
+  });
+
   it("names what is wrong without echoing secrets", () => {
     const home = mkdtempSync(join(tmpdir(), "s61-cfg-"));
     const file = join(home, "config.json");

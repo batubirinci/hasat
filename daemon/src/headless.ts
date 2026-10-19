@@ -18,6 +18,20 @@ export const toPlaywrightCookie = (c: SessionCookie) => ({
   expires: -1,
 });
 
+/**
+ * Playwright options for the headless profile. The proxy (config.json headless.proxy) is read when the daemon starts, so
+ * changing it needs `scraper61 stop`. Chromium sends loopback (the daemon's WebSocket) around the proxy.
+ */
+export function launchOptions(cfg: Config) {
+  return {
+    channel: "chromium", // full Chromium in new headless mode: the headless shell cannot load extensions
+    headless: true,
+    chromiumSandbox: true,
+    args: [`--disable-extensions-except=${cfg.extensionDir}`, `--load-extension=${cfg.extensionDir}`],
+    ...(cfg.proxy ? { proxy: cfg.proxy } : {}),
+  };
+}
+
 /** Chromium with the scraper61 extension, paired via pair.html; closes itself after an idle period. */
 export function createHeadless(cfg: Config, hub: Hub) {
   let ctx: BrowserContext | null = null;
@@ -33,12 +47,7 @@ export function createHeadless(cfg: Config, hub: Hub) {
 
   async function launch(): Promise<HubConn> {
     if (!existsSync(join(cfg.extensionDir, "manifest.json"))) throw new Error(`extension build not found at ${cfg.extensionDir} — run npm run build`);
-    const c = await chromium.launchPersistentContext(join(cfg.home, "headless-profile"), {
-      channel: "chromium", // full Chromium in new headless mode: the headless shell cannot load extensions
-      headless: true,
-      chromiumSandbox: true,
-      args: [`--disable-extensions-except=${cfg.extensionDir}`, `--load-extension=${cfg.extensionDir}`],
-    });
+    const c = await chromium.launchPersistentContext(join(cfg.home, "headless-profile"), launchOptions(cfg));
     ctx = c;
     c.on("close", () => {
       if (ctx === c) ctx = null;
