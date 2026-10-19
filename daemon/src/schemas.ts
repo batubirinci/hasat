@@ -70,6 +70,21 @@ export const captureShape = {
   browser,
 };
 export const captureArgs = z.object(captureShape);
+const isRegex = (s: string) => {
+  try {
+    new RegExp(s);
+    return true;
+  } catch {
+    return false;
+  }
+};
+export const discoverShape = {
+  url: httpUrl.describe("any page of the site"),
+  source: z.enum(["sitemap"]).describe('"sitemap": robots.txt Sitemap: lines and /sitemap.xml'),
+  pattern: z.string().max(500).refine(isRegex, "pattern must be a valid regular expression").optional().describe("keep only URLs matching this regex"),
+  max: z.number().int().min(1).max(10_000).optional().describe("max URLs (default 1000)"),
+};
+export const discoverArgs = z.object(discoverShape);
 export const recipeIdArgs = z.object(recipeIdShape);
 export const runRecipeArgs = z.object(runRecipeShape);
 export const importArgs = z.object(importShape);

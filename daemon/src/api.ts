@@ -8,7 +8,8 @@ import type { Hub, HubConn } from "./hub";
 import { importLegacy } from "./legacy";
 import { recipeSchema, recipeToJob } from "./recipe";
 import { deliver, deliverAll, slug } from "./sinks";
-import { captureArgs, detectArgs, diffArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
+import { pathTree, sitemapUrls } from "./sitemap";
+import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { Store } from "./store";
 
 type Browser = "auto" | "chrome" | "headless";
@@ -280,6 +281,13 @@ export async function captureApi(d: Deps, raw: unknown) {
   return { url: a.url, browser: conn.kind, endpoints: await d.hub.request<Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions }, 120_000) };
 }
 
+/** A site's URLs from its sitemaps. */
+export async function discoverUrls(d: Deps, raw: unknown) {
+  const a = discoverArgs.parse(raw);
+  const r = await sitemapUrls(a.url, a.max ?? 1000, a.pattern ? new RegExp(a.pattern) : undefined);
+  return { url: a.url, source: a.source, count: r.urls.length, tree: pathTree(r.urls), urls: r.urls, sitemaps: r.sitemaps, warnings: r.warnings.length ? r.warnings : undefined };
+}
+
 /** What changed between two runs, by a key column (the recipe's key unless given). */
 export function diffRuns(d: Deps, raw: unknown) {
   const a = diffArgs.parse(raw);
@@ -314,6 +322,7 @@ export function diffRuns(d: Deps, raw: unknown) {
 export const TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
   capture_api: captureApi,
   diff_runs: diffRuns,
+  discover_urls: discoverUrls,
   detect_lists: detectLists,
   scrape,
   get_run: getRun,

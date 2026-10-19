@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { Config } from "./config";
 import { recipeObject } from "./recipe";
-import { captureShape, detectShape, diffShape, exportShape, getRunShape, importShape, listRunsShape, recipeIdShape, runIdShape, runRecipeShape, scrapeShape } from "./schemas";
+import { captureShape, detectShape, diffShape, discoverShape, exportShape, getRunShape, importShape, listRunsShape, recipeIdShape, runIdShape, runRecipeShape, scrapeShape } from "./schemas";
 
 const healthy = (cfg: Config) =>
   fetch(`http://127.0.0.1:${cfg.port}/health`, { signal: AbortSignal.timeout(1000) })
@@ -101,6 +101,13 @@ export async function runMcp(cfg: Config) {
     'Open a page and record the JSON responses it fetches (fetch and XHR, ≤ 1 MB each, ≤ 200), optionally after actions (scroll, click css, wait ms). Returns endpoints grouped by url_pattern (numeric/uuid path segments → :id, no query) with method, count, items_path (the largest array of objects, e.g. $.data.items), item_shape and 2 flattened sample items. Then call scrape with mode "api" and api {url_pattern, items_path}. Use it for SPAs whose DOM is empty or hard to select.',
     captureShape,
     (a) => call("capture_api", a),
+  );
+
+  server.tool(
+    "discover_urls",
+    'Find a site\'s URLs. source "sitemap": robots.txt Sitemap: lines and /sitemap.xml, sitemap indexes followed (not .gz). pattern = a regex filter; max default 1000. Returns urls, count and a tree of counts by first path segment. Feed the urls to scrape mode "details".',
+    discoverShape,
+    (a) => call("discover_urls", a),
   );
 
   await server.connect(new StdioServerTransport());
