@@ -58,6 +58,9 @@ export function openStore(file: string) {
     getRun(id: string): RunRecord | undefined {
       return db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as unknown as RunRecord | undefined;
     },
+    listRuns(limit: number): RunRecord[] {
+      return db.prepare("SELECT * FROM runs ORDER BY started_at DESC, rowid DESC LIMIT ?").all(limit) as unknown as RunRecord[];
+    },
     close: () => db.close(),
   };
 }

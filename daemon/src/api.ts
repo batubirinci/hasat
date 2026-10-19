@@ -4,7 +4,7 @@ import { clean, DEFAULT_OPTIONS, type DetailsAction, type RemoteJob, type Remote
 import type { Config } from "./config";
 import { writeExport } from "./exportfile";
 import type { Hub, HubConn } from "./hub";
-import { detectArgs, exportArgs, getRunArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
+import { detectArgs, exportArgs, getRunArgs, runIdArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { Store } from "./store";
 
 export type Deps = { cfg: Config; store: Store; hub: Hub; instance(browser: "auto" | "chrome" | "headless"): Promise<HubConn> };
@@ -105,9 +105,37 @@ export function exportRun(d: Deps, raw: unknown) {
   return { run_id: a.run_id, format: a.format, path, rows: rows.length };
 }
 
+/** The latest 20 runs: lets an agent recover a run_id it lost (client timeout, new session). */
+export function listRuns(d: Deps, _raw: unknown) {
+  return {
+    runs: d.store.listRuns(20).map((r) => {
+      const spec = JSON.parse(r.spec) as { mode?: string; url?: string; urls?: string[] };
+      return {
+        run_id: r.id,
+        status: r.status,
+        row_count: r.status === "running" ? d.store.countRows(r.id) : r.row_count,
+        started_at: new Date(r.started_at).toISOString(),
+        mode: spec.mode ?? "list",
+        url: spec.url ?? spec.urls?.[0],
+        url_count: spec.urls?.length,
+      };
+    }),
+  };
+}
+
+/** Asks the browser running it to stop; the run ends as cancelled (rows so far are kept). */
+export function cancelRun(d: Deps, raw: unknown) {
+  const a = runIdArgs.parse(raw);
+  const v = view(d, a.run_id, 0, 20);
+  if (v.status === "running") d.hub.cancel(a.run_id);
+  return v;
+}
+
 export const TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
   detect_lists: detectLists,
   scrape,
   get_run: getRun,
   export_run: exportRun,
+  list_runs: listRuns,
+  cancel_run: cancelRun,
 };

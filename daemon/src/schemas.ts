@@ -37,9 +37,12 @@ export const exportShape = {
   format: z.enum(["csv", "json", "jsonl", "xlsx"]).default("csv"),
   path: z.string().optional().describe("file NAME only, e.g. laptops.csv — no folders; must end with .<format>; written to ~/.scraper61/exports/, never overwrites (default <run_id>.<format>)"),
 };
+export const runIdShape = { run_id: z.string().uuid() };
+export const listRunsShape = {};
 
 export const detectArgs = z.object(detectShape);
 export const scrapeArgs = z.object(scrapeShape);
 export const getRunArgs = z.object(getRunShape);
 export const exportArgs = z.object(exportShape);
+export const runIdArgs = z.object(runIdShape);
 export type ScrapeArgs = z.infer<typeof scrapeArgs>;

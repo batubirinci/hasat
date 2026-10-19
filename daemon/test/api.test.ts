@@ -2,11 +2,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { exportRun, getRun, scrape, toRemoteJob, type Deps } from "../src/api";
+import { cancelRun, exportRun, getRun, listRuns, scrape, toRemoteJob, type Deps } from "../src/api";
 import type { Hub, HubConn, RunEvent } from "../src/hub";
 import { detectArgs, scrapeArgs } from "../src/schemas";
 import { openStore } from "../src/store";
 
+const cancelled: string[] = [];
 function deps(events: RunEvent[], delayMs = 0): Deps {
   const home = mkdtempSync(join(tmpdir(), "s61-api-"));
   const store = openStore(join(home, "t.db"));
@@ -14,6 +15,7 @@ function deps(events: RunEvent[], delayMs = 0): Deps {
   const hub = {
     run: (_c: HubConn, _id: string, _job: unknown, on: (e: RunEvent) => void) => void setTimeout(() => events.forEach(on), delayMs),
     detect: async () => [],
+    cancel: (id: string) => cancelled.push(id),
   } as unknown as Hub;
   return { cfg: { home, port: 0, token: "t", extensionDir: "" }, store, hub, instance: async () => conn };
 }
@@ -88,7 +90,25 @@ describe("scrape", () => {
   });
 });
 
-describe("export_run", () => {
+describe("list_runs / cancel_run / export_run", () => {
+  it("lists the latest runs newest first with a summary", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }]);
+    const a = await scrape(d, { url: "https://a.test/list" });
+    const b = await scrape(d, { mode: "details", urls: ["https://a.test/1", "https://a.test/2"] });
+    const { runs } = listRuns(d, {});
+    expect(runs.map((r) => r.run_id)).toEqual([b.run_id, a.run_id]);
+    expect(runs[1]).toMatchObject({ status: "completed", row_count: 1, mode: "list", url: "https://a.test/list", started_at: expect.stringMatching(/^\d{4}-/) });
+    expect(runs[0]).toMatchObject({ mode: "details", url: "https://a.test/1", url_count: 2 });
+  });
+
+  it("cancel_run asks the browser to stop and returns the run", async () => {
+    const d = deps([], 0);
+    const r = await scrape(d, { url: "https://a.test", wait_seconds: 0 });
+    expect(cancelRun(d, { run_id: r.run_id })).toMatchObject({ run_id: r.run_id, status: "running" });
+    expect(cancelled).toContain(r.run_id);
+    expect(() => cancelRun(d, { run_id: "00000000-0000-4000-8000-000000000000" })).toThrow(/unknown run_id/);
+  });
+
   it("export_run writes under <home>/exports only", async () => {
     const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }]);
     const r = await scrape(d, { url: "https://a.test" });

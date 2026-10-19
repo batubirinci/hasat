@@ -41,9 +41,9 @@ describe("scraper61 over MCP (headless)", () => {
   let listRun = "";
   let item = "";
 
-  it("exposes the four tools", async () => {
+  it("exposes the six tools", async () => {
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["detect_lists", "export_run", "get_run", "scrape"]);
+    expect(tools.map((t) => t.name).sort()).toEqual(["cancel_run", "detect_lists", "export_run", "get_run", "list_runs", "scrape"]);
   });
 
   it("detects the product list", async () => {
