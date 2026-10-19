@@ -7,8 +7,9 @@ import { ContactsTool, ImagesTool, MapsTool, ShopifyTool, TextTool } from "./Mod
 import { PageTool } from "./PageTool";
 import { RecipesView } from "./RecipesView";
 import { Progress, Result } from "./RunViews";
+import { SettingsView } from "./SettingsView";
 
-type View = "menu" | "list" | "page" | "contacts" | "shopify" | "maps" | "images" | "text" | "running" | "result" | "recipes" | "daemon";
+type View = "menu" | "list" | "page" | "contacts" | "shopify" | "maps" | "images" | "text" | "running" | "result" | "recipes" | "daemon" | "settings";
 const TOOLS: [View, string, string][] = [
   ["contacts", "EMAIL & SOCIAL", "Emails and social profiles of pages and their sub-pages."],
   ["shopify", "SHOPIFY", "A Shopify store's products as an import-ready CSV."],
@@ -48,6 +49,9 @@ export function App() {
           <button onClick={() => openTable()}>DATA</button>
           <button onClick={() => view !== "running" && setView("recipes")}>RECIPES</button>
           <button onClick={() => view !== "running" && setView("daemon")}>DAEMON</button>
+          <button title="Settings" onClick={() => view !== "running" && setView("settings")}>
+            ⚙
+          </button>
         </nav>
       </header>
       {view === "menu" && (
@@ -75,6 +79,7 @@ export function App() {
       {view === "maps" && <MapsTool onRun={run} />}
       {view === "images" && <ImagesTool onRun={run} />}
       {view === "text" && <TextTool onRun={run} />}
+      {view === "settings" && <SettingsView />}
       {view === "recipes" && <RecipesView />}
       {view === "daemon" && <DaemonView />}
       {view === "running" && <Progress p={progress} t0={t0.current} onStop={() => cancel.current()} />}
