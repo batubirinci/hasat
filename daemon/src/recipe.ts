@@ -31,7 +31,7 @@ export const recipeObject = z.object({
   schemaVersion: z.literal(1).default(1),
   id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, _ and - only").optional().describe("omit to create; pass an existing id to replace that recipe"),
   name: z.string().min(1).max(200),
-  mode: z.enum(["list", "details"]),
+  mode: z.enum(["list", "details", "api"]),
   start: z.object({ urls: z.array(httpUrl).min(1).max(5000).optional() }).default({}).describe("list: [the page]; details: the pages (or pass urls to run_recipe)"),
   list: z
     .object({ container: selectorSet, item: z.string().min(1).optional(), fields: z.union([z.literal("auto"), z.array(pickedField).min(1)]), deep: z.boolean().optional() })
@@ -56,6 +56,10 @@ export const recipeObject = z.object({
         .min(1),
     })
     .optional(),
+  api: z
+    .object({ urlPattern: z.string().min(1), itemsPath: z.string().min(1) })
+    .optional()
+    .describe("api mode: an endpoint from capture_api (urlPattern = its url_pattern, itemsPath = its items_path)"),
   options: z
     .object({
       concurrency: z.number().int().min(1).max(10),
@@ -100,7 +104,8 @@ export const recipeObject = z.object({
 
 export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   const bad = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message });
-  if (r.mode === "list" && r.start.urls?.length !== 1) bad("list recipes need exactly one start url (start.urls)");
+  if ((r.mode === "list" || r.mode === "api") && r.start.urls?.length !== 1) bad(`${r.mode} recipes need exactly one start url (start.urls)`);
+  if (r.mode === "api" && !r.api) bad("api recipes need api {urlPattern, itemsPath} (from capture_api)");
   const p = r.pagination;
   if (p && (p.method === "navigate" || p.method === "click_button") && !p.next && !p.nextCss) bad(`pagination ${p.method} needs next (picked) or nextCss`);
   if (r.list && (r.item !== undefined || r.candidate !== undefined)) bad("give either list (picked) or item/candidate (detect_lists), not both");
@@ -116,5 +121,9 @@ export function recipeToJob(r: Recipe, urls?: string[]): RemoteJob {
   }
   if (u.length !== 1) throw new Error(`${r.mode} recipes run on one url (got ${u.length})`);
   const pagination = r.pagination ?? { method: "none" as const };
+  if (r.mode === "api") {
+    if (!r.api) throw new Error(`recipe "${r.name}" has no api endpoint`);
+    return { mode: "api", url: u[0], api: r.api, pagination, options: r.options };
+  }
   return { mode: "list", url: u[0], candidate: r.candidate ?? 0, item: r.item, list: r.list, fields: r.fields, pagination, options: r.options };
 }

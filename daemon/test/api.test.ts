@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_OPTIONS, type RemoteJob } from "@scraper61/shared";
-import { cancelRun, deleteRecipe, diffRuns, exportRun, getRecipe, getRun, importRecipe, listRecipes, listRuns, runRecipe, runScheduled, saveRecipe, scrape, toRemoteJob, type Deps } from "../src/api";
+import { cancelRun, captureApi, deleteRecipe, diffRuns, exportRun, getRecipe, getRun, importRecipe, listRecipes, listRuns, runRecipe, runScheduled, saveRecipe, scrape, toRemoteJob, type Deps } from "../src/api";
 import type { Hub, HubConn, RunEvent } from "../src/hub";
 import { detectArgs, scrapeArgs } from "../src/schemas";
 import { openStore } from "../src/store";
@@ -251,5 +251,29 @@ describe("scheduled runs", () => {
     const { recipe } = saveRecipe(d, { ...listRecipe, schedule: { cron: "0 8 * * *", enabled: true } });
     deleteRecipe(d, { id: recipe.id });
     expect(synced).toEqual([[recipe.id, true], [recipe.id, false]]);
+  });
+});
+
+describe("capture_api / api mode", () => {
+  it("capture_api asks the browser for the endpoints", async () => {
+    const asked: unknown[] = [];
+    const d = deps([], 0, { request: async (_c: HubConn, m: unknown) => (asked.push(m), [{ url_pattern: "https://a.test/api/items" }]) });
+    expect(await captureApi(d, { url: "https://a.test/spa", actions: [{ type: "scroll" }] })).toEqual({ url: "https://a.test/spa", browser: "headless", endpoints: [{ url_pattern: "https://a.test/api/items" }] });
+    expect(asked).toEqual([{ type: "capture", url: "https://a.test/spa", actions: [{ type: "scroll" }] }]);
+    await expect(captureApi(d, { url: "file:///x" })).rejects.toThrow(/http/);
+  });
+
+  it("scrape mode api needs an endpoint; an empty api run hints at capture_api", async () => {
+    const a = scrapeArgs.parse({ mode: "api", url: "https://a.test/spa", api: { url_pattern: "https://a.test/api/items", items_path: "$.data.items" }, pagination: { method: "scroll" } });
+    expect(toRemoteJob(a)).toEqual({
+      mode: "api",
+      url: "https://a.test/spa",
+      api: { urlPattern: "https://a.test/api/items", itemsPath: "$.data.items" },
+      pagination: { method: "scroll", nextCss: undefined, maxPages: undefined },
+      options: DEFAULT_OPTIONS,
+    });
+    expect(() => toRemoteJob(scrapeArgs.parse({ mode: "api", url: "https://a.test/spa" }))).toThrow(/capture_api/);
+    const r = await scrape(deps([{ type: "done", status: "completed" }]), { mode: "api", url: "https://a.test/spa", api: { url_pattern: "x", items_path: "$" } });
+    expect(r.hint).toMatch(/capture_api/);
   });
 });

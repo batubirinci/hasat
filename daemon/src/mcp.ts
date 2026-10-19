@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { Config } from "./config";
 import { recipeObject } from "./recipe";
-import { detectShape, diffShape, exportShape, getRunShape, importShape, listRunsShape, recipeIdShape, runIdShape, runRecipeShape, scrapeShape } from "./schemas";
+import { captureShape, detectShape, diffShape, exportShape, getRunShape, importShape, listRunsShape, recipeIdShape, runIdShape, runRecipeShape, scrapeShape } from "./schemas";
 
 const healthy = (cfg: Config) =>
   fetch(`http://127.0.0.1:${cfg.port}/health`, { signal: AbortSignal.timeout(1000) })
@@ -48,7 +48,7 @@ export async function runMcp(cfg: Config) {
   );
   server.tool(
     "scrape",
-    'Extract data. mode "list": the list on url — pass item (and candidate) from detect_lists; without them the best list is used, optionally across pages — pagination.method "auto" finds a next/load-more control and falls back to infinite scroll. Fields are auto-detected unless you pass fields [{name, css, attr?}] (CSS relative to each item). mode "details": visit urls (e.g. a *_url column of a previous run from get_run) and extract schema.org/JSON-LD (actions ["json_ld"], default), "page_metadata", "phone", and/or fields with page-level CSS. Returns the run_id quickly: waits up to wait_seconds (default 25, max 240) and returns status, row_count and the first 20 rows; longer runs continue — poll get_run with the run_id (list_runs finds it again).',
+    'Extract data. mode "list": the list on url — pass item (and candidate) from detect_lists; without them the best list is used, optionally across pages — pagination.method "auto" finds a next/load-more control and falls back to infinite scroll. Fields are auto-detected unless you pass fields [{name, css, attr?}] (CSS relative to each item). mode "details": visit urls (e.g. a *_url column of a previous run from get_run) and extract schema.org/JSON-LD (actions ["json_ld"], default), "page_metadata", "phone", and/or fields with page-level CSS. mode "api": the items of the JSON responses the page at url fetches — pass api {url_pattern, items_path} from capture_api; pagination (e.g. "scroll") triggers more requests. Returns the run_id quickly: waits up to wait_seconds (default 25, max 240) and returns status, row_count and the first 20 rows; longer runs continue — poll get_run with the run_id (list_runs finds it again).',
     scrapeShape,
     (a) => call("scrape", a),
   );
@@ -94,6 +94,13 @@ export async function runMcp(cfg: Config) {
     "Compare two runs by a key column: added and removed rows, and changed rows with field-level from → to. Pass recipe_id for its last two completed runs, or run_a (older) and run_b; key defaults to the recipe's key. Lists are cut at limit (default 100); counts are complete.",
     diffShape,
     (a) => call("diff_runs", a),
+  );
+
+  server.tool(
+    "capture_api",
+    'Open a page and record the JSON responses it fetches (fetch and XHR, ≤ 1 MB each, ≤ 200), optionally after actions (scroll, click css, wait ms). Returns endpoints grouped by url_pattern (numeric/uuid path segments → :id, no query) with method, count, items_path (the largest array of objects, e.g. $.data.items), item_shape and 2 flattened sample items. Then call scrape with mode "api" and api {url_pattern, items_path}. Use it for SPAs whose DOM is empty or hard to select.',
+    captureShape,
+    (a) => call("capture_api", a),
   );
 
   await server.connect(new StdioServerTransport());

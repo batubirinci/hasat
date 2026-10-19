@@ -73,4 +73,10 @@ describe("recipeToJob", () => {
     const steps = [{ kind: "action", action: "phone" }];
     expect(recipeToJob(parse({ mode: "details", start: { urls: ["https://a.test/1"] }, details: { steps } }))).toMatchObject({ actions: [], steps });
   });
+
+  it("api recipes need one url and an endpoint", () => {
+    expect(issues({ mode: "api" })).toMatch(/api recipes need api/);
+    const r = parse({ mode: "api", api: { urlPattern: "https://a.test/api/items", itemsPath: "$.data.items" }, pagination: { method: "scroll" } });
+    expect(recipeToJob(r)).toEqual({ mode: "api", url: "https://a.test/list", api: r.api, pagination: { method: "scroll" }, options: DEFAULT_OPTIONS });
+  });
 });

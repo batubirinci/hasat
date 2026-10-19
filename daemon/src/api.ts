@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { clean, DEFAULT_OPTIONS, type CleanOptions, type DetailsAction, type Recipe, type RemoteJob, type RemoteStatus, type Row } from "@scraper61/shared";
+import { clean, DEFAULT_OPTIONS, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row } from "@scraper61/shared";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
 import { writeExport } from "./exportfile";
@@ -8,7 +8,7 @@ import type { Hub, HubConn } from "./hub";
 import { importLegacy } from "./legacy";
 import { recipeSchema, recipeToJob } from "./recipe";
 import { deliver, deliverAll, slug } from "./sinks";
-import { detectArgs, diffArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
+import { captureArgs, detectArgs, diffArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { Store } from "./store";
 
 type Browser = "auto" | "chrome" | "headless";
@@ -23,7 +23,10 @@ export type Deps = {
 
 const progress = new Map<string, { done: number; total?: number; message?: string }>();
 const MAX_RESPONSE_BYTES = 1_000_000; // rows per response; the rest via next_offset
-const EMPTY_HINT = "No rows — call detect_lists to see the lists on this page and pass item";
+const HINTS: Record<string, string> = {
+  list: "No rows — call detect_lists to see the lists on this page and pass item",
+  api: "No rows — call capture_api to see the JSON endpoints this page calls and pass their url_pattern and items_path",
+};
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function toRemoteJob(a: ScrapeArgs): RemoteJob {
@@ -34,11 +37,16 @@ export function toRemoteJob(a: ScrapeArgs): RemoteJob {
     const actions: DetailsAction[] = a.actions ?? (a.fields?.length ? [] : ["json_ld"]);
     return { mode: "details", urls, fields: a.fields, actions, options };
   }
-  if (!a.url) throw new Error("list mode needs url");
+  if (!a.url) throw new Error(`${a.mode} mode needs url`);
   const p = a.pagination ?? { method: "none" as const };
   if ((p.method === "navigate" || p.method === "click_button") && !p.next_css)
     throw new Error(`pagination.next_css is required for method "${p.method}" — or use method "auto" to detect the next/load-more control`);
-  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, pagination: { method: p.method, nextCss: p.next_css, maxPages: p.max_pages }, options };
+  const pagination = { method: p.method, nextCss: p.next_css, maxPages: p.max_pages };
+  if (a.mode === "api") {
+    if (!a.api) throw new Error("api mode needs api {url_pattern, items_path} — call capture_api first");
+    return { mode: "api", url: a.url, api: { urlPattern: a.api.url_pattern, itemsPath: a.api.items_path }, pagination, options };
+  }
+  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, pagination, options };
 }
 
 function finish(d: Deps, runId: string, status: RemoteStatus, error: string | undefined, cleaning: Partial<CleanOptions> | false | undefined) {
@@ -90,7 +98,8 @@ function view(d: Deps, runId: string, offset: number, limit: number) {
     }
     rows.push(row);
   }
-  const listMode = (JSON.parse(r.spec) as { mode?: string }).mode !== "details";
+  const mode = (JSON.parse(r.spec) as { mode?: string }).mode ?? "list";
+  const empty = rowCount === 0 && r.status !== "running" && r.status !== "cancelled";
   return {
     run_id: runId,
     status: r.status,
@@ -104,7 +113,7 @@ function view(d: Deps, runId: string, offset: number, limit: number) {
     rows,
     next_offset: offset + rows.length < rowCount ? offset + rows.length : null,
     truncated,
-    hint: listMode && rowCount === 0 && r.status !== "running" && r.status !== "cancelled" ? EMPTY_HINT : undefined,
+    hint: empty ? HINTS[mode] : undefined,
   };
 }
 
@@ -264,6 +273,13 @@ export async function runRecipe(d: Deps, raw: unknown) {
   return waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser }), a.wait_seconds);
 }
 
+/** The JSON endpoints a page calls (fetch/XHR), for scrape mode "api". */
+export async function captureApi(d: Deps, raw: unknown) {
+  const a = captureArgs.parse(raw);
+  const conn = await d.instance(a.browser ?? "auto");
+  return { url: a.url, browser: conn.kind, endpoints: await d.hub.request<Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions }, 120_000) };
+}
+
 /** What changed between two runs, by a key column (the recipe's key unless given). */
 export function diffRuns(d: Deps, raw: unknown) {
   const a = diffArgs.parse(raw);
@@ -296,6 +312,7 @@ export function diffRuns(d: Deps, raw: unknown) {
 }
 
 export const TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
+  capture_api: captureApi,
   diff_runs: diffRuns,
   detect_lists: detectLists,
   scrape,

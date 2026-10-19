@@ -14,7 +14,7 @@ const recipeId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "a recipe id from li
 
 export const detectShape = { url: httpUrl, browser };
 export const scrapeShape = {
-  mode: z.enum(["list", "details"]).default("list"),
+  mode: z.enum(["list", "details", "api"]).default("list"),
   url: httpUrl.optional().describe("list mode: the page with the list"),
   urls: z.array(httpUrl).max(5000).optional().describe("details mode: pages to visit"),
   item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists — pass it: it finds the same list even if the ranking changes"),
@@ -28,6 +28,7 @@ export const scrapeShape = {
     })
     .optional(),
   actions: z.array(z.enum(["json_ld", "page_metadata", "phone"])).optional().describe("details mode extractors (default json_ld when no fields)"),
+  api: z.object({ url_pattern: z.string().min(1), items_path: z.string().min(1) }).optional().describe("api mode: url_pattern and items_path of an endpoint from capture_api"),
   max_items: z.number().int().positive().optional(),
   concurrency: z.number().int().min(1).max(10).optional().describe("details mode: parallel tabs (default 3)"),
   browser,
@@ -59,6 +60,16 @@ export const diffShape = {
   limit: z.number().int().min(1).max(500).default(100).describe("max rows per list (counts are complete)"),
 };
 export const diffArgs = z.object(diffShape);
+export const captureShape = {
+  url: httpUrl,
+  actions: z
+    .array(z.union([z.object({ type: z.literal("scroll") }), z.object({ type: z.literal("click"), css: z.string().min(1) }), z.object({ type: z.literal("wait"), ms: z.number().int().min(0).max(10_000) })]))
+    .max(20)
+    .default([])
+    .describe("before summarising: scroll (loads more), click a CSS selector, wait ms"),
+  browser,
+};
+export const captureArgs = z.object(captureShape);
 export const recipeIdArgs = z.object(recipeIdShape);
 export const runRecipeArgs = z.object(runRecipeShape);
 export const importArgs = z.object(importShape);
