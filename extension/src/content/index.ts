@@ -10,6 +10,7 @@ import { mapsFeed, mapsPlace } from "../core/maps";
 import { resolve, selectorSetFor } from "../core/selectors";
 import { automaticExtract, pageMetadata, phones } from "../core/structured";
 import { mainText } from "../core/text";
+import { unblockPage } from "../core/unblock";
 import { waitForContent } from "../core/wait";
 import type { ContentMsg, PickCancelled, Picked, PickKind } from "../messages";
 import { clickableOf, startPick } from "./picker";
@@ -139,6 +140,8 @@ async function handle(m: ContentMsg): Promise<unknown> {
     case "mapsFeed":
       await waitForContent(document, 8000, 400, 2); // the feed renders after load
       return mapsFeed(document);
+    case "unblock":
+      return unblockPage(document, m.policy);
   }
 }
 

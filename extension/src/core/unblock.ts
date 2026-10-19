@@ -1,0 +1,121 @@
+import type { BlockerCategory, UnblockerPolicy } from "@scraper61/shared";
+import { isVisible } from "./autodetect";
+import { norm } from "./dom";
+import { sleep } from "./pool";
+import { visibleText } from "./structured";
+
+export type CaptchaCategory = Extract<BlockerCategory, "cloudflare_turnstile" | "recaptcha_v2" | "hcaptcha" | "recaptcha_v3" | "datadome" | "custom_captcha">;
+/** A captcha that guards the page; the service worker decides (wait, solve or fail). */
+export type Captcha = { category: CaptchaCategory; sitekey?: string; invisible?: boolean };
+type Overlay = { category: Exclude<BlockerCategory, CaptchaCategory>; el: Element };
+
+const CAPTCHAS: [CaptchaCategory, string][] = [
+  ["datadome", 'iframe[src*="captcha-delivery.com"]'],
+  ["cloudflare_turnstile", '.cf-turnstile, iframe[src*="challenges.cloudflare.com"], #challenge-form, #challenge-running, #cf-challenge-running'],
+  ["hcaptcha", '.h-captcha, iframe[src*="hcaptcha.com"]'],
+  ["recaptcha_v2", '.g-recaptcha, iframe[src*="recaptcha/api2/anchor"], iframe[src*="recaptcha/enterprise/anchor"]'],
+  ["recaptcha_v3", 'script[src*="recaptcha/api.js?render="], script[src*="recaptcha/enterprise.js?render="]'],
+];
+const CUSTOM = /verify (?:that )?you are (?:a )?human|are you a robot|unusual traffic|security check|enter the characters|captcha/i;
+const OVERLAYS =
+  '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], #onetrust-banner-sdk, #CybotCookiebotDialog, #cookie-law-info-bar, .cc-window, #usercentrics-root, #didomi-host, .fc-consent-root, #qc-cmp2-container';
+const TEXT: [Overlay["category"], RegExp][] = [
+  ["consent_banner", /cookie|consent|gdpr|privacy (?:settings|preferences)|çerez|datenschutz/i],
+  ["age_verification", /\b(?:1[89]|2[01]) ?\+|age (?:verification|gate)|are you (?:over|at least|of legal)|legal (?:drinking )?age|date of birth|years? old/i],
+  ["country_chooser", /(?:choose|select) (?:your )?(?:country|region|location)|ship(?:ping)? to/i],
+  ["newsletter_popup", /newsletter|subscribe|sign up for|join our (?:mailing )?list|off your first/i],
+];
+const CONTROLS = 'button, a, [role="button"], input[type="button"], input[type="submit"]';
+const REJECT = /reject|decline|refuse|deny|necessary|essential|only required|ablehnen|notwendig|refuser|rechazar|reddet/i;
+const CONFIRM = /\b(?:i am|i'm) (?:over|at least|\d\d)|^yes\b|^enter\b|confirm|^continue\b|^evet/i;
+const CLOSE = /^(?:×|✕|✖|x|close|dismiss|no,? thanks|not now|maybe later|kapat)$/i;
+
+const pageText = (doc: Document) => (doc.body ? visibleText(doc.body).replace(/\s+/g, " ") : ""); // scripts excluded
+const textLength = (doc: Document) => pageText(doc).length;
+const fixed = (el: Element) => el.ownerDocument.defaultView?.getComputedStyle(el).position === "fixed";
+const inOverlay = (el: Element) => {
+  for (let e: Element | null = el; e; e = e.parentElement) if (e.matches('[role="dialog"], [aria-modal="true"], dialog[open]') || fixed(e)) return true;
+  return false;
+};
+// ponytail: a captcha guards the page when the page is short (a challenge page) or it sits in an overlay; a widget inside
+// a contact form of a normal page is not a blocker. Tune the 1500 chars if challenge pages slip through.
+const guards = (doc: Document, el: Element) => textLength(doc) < 1500 || inOverlay(el);
+
+function param(src: string, ...names: string[]): string | undefined {
+  try {
+    const u = new URL(src, "https://x.invalid");
+    const all = new URLSearchParams(`${u.search.slice(1)}&${u.hash.slice(1)}`);
+    for (const n of names) if (all.get(n)) return all.get(n)!;
+  } catch {
+    // not a URL
+  }
+  return undefined;
+}
+
+/** The first captcha that guards the page (reCAPTCHA / hCaptcha / Turnstile with its sitekey when found). */
+export function detectCaptcha(doc: Document): Captcha | null {
+  if (/^just a moment/i.test(doc.title)) return { category: "cloudflare_turnstile", sitekey: doc.querySelector(".cf-turnstile")?.getAttribute("data-sitekey") ?? undefined };
+  for (const [category, sel] of CAPTCHAS) {
+    const el = [...doc.querySelectorAll(sel)].find((e) => guards(doc, e));
+    if (!el) continue;
+    const src = el.getAttribute("src") ?? "";
+    const sitekey = el.getAttribute("data-sitekey") ?? doc.querySelector(`[data-sitekey]`)?.getAttribute("data-sitekey") ?? param(src, "k", "sitekey") ?? /\/(0x4[\w-]{10,})\//.exec(src)?.[1];
+    const invisible = el.getAttribute("data-size") === "invisible" || param(src, "size") === "invisible";
+    return { category, ...(sitekey ? { sitekey } : {}), ...(invisible ? { invisible } : {}) };
+  }
+  const text = pageText(doc);
+  return text.length < 1500 && CUSTOM.test(text) ? { category: "custom_captcha" } : null;
+}
+
+/** The first visible overlay not handled yet: dialogs, known consent tools and fixed boxes that read like a banner. */
+export function detectOverlay(doc: Document, skip: Set<Element> = new Set(), visible = isVisible): Overlay | null {
+  const fixedBoxes = [...doc.querySelectorAll("body > *, body > * > *")].filter((e) => fixed(e) && !e.matches("header, nav") && !e.querySelector("nav")); // not a sticky site header
+  for (const el of new Set([...doc.querySelectorAll(OVERLAYS), ...fixedBoxes])) {
+    if (skip.has(el) || !visible(el)) continue;
+    const t = norm(el.textContent);
+    if (!t || t.length > 3000) continue; // a long "dialog" is page content
+    const category = TEXT.find(([, re]) => re.test(t))?.[0] ?? (fixedBoxes.includes(el) ? null : "other_popup");
+    if (category) return { category, el };
+  }
+  return null;
+}
+
+const controlText = (c: Element) => norm(c.textContent) || c.getAttribute("aria-label") || (c as HTMLInputElement).value || c.getAttribute("title") || "";
+const control = (el: Element, re: RegExp) => [...el.querySelectorAll(CONTROLS)].find((c) => re.test(controlText(c)) || (re === CLOSE && /close|dismiss/i.test(c.getAttribute("aria-label") ?? ""))) as HTMLElement | undefined;
+
+/** Removes the overlay itself and the scroll lock it put on the page. */
+function hide(el: Element) {
+  el.remove();
+  const doc = el.ownerDocument;
+  for (const e of [doc.documentElement, doc.body]) if (e && (doc.defaultView?.getComputedStyle(e).overflow ?? e.style.overflow) === "hidden") e.style.overflow = "visible";
+}
+
+/**
+ * The unblocker's page side (spec §3.2.2), before extraction: up to maxBlockersToProcess overlays are dismissed per
+ * policy — handle: consent → its reject / necessary-only control, age gate → its confirm control, else a close control,
+ * else the overlay is removed; warn: a close control only; error: blocked. A captcha that guards the page is returned
+ * for the service worker to decide. visible is injectable because jsdom has no layout.
+ */
+export async function unblockPage(doc: Document, p: UnblockerPolicy, visible = isVisible): Promise<{ blocked?: BlockerCategory; captcha?: Captcha }> {
+  const seen = new Set<Element>();
+  for (let n = 0; n < p.maxBlockersToProcess; n++) {
+    const captcha = detectCaptcha(doc);
+    if (captcha) return { captcha };
+    const o = detectOverlay(doc, seen, visible);
+    if (!o) return {};
+    seen.add(o.el);
+    const act = p[o.category];
+    if (act === "error") return { blocked: o.category };
+    const btn =
+      (act === "handle" && o.category === "consent_banner" && control(o.el, REJECT)) ||
+      (act === "handle" && o.category === "age_verification" && control(o.el, CONFIRM)) ||
+      control(o.el, CLOSE);
+    if (btn) {
+      btn.click();
+      await sleep(p.minDelayBetweenAttempts);
+    }
+    if (act === "handle" && o.el.isConnected && visible(o.el)) hide(o.el);
+  }
+  const captcha = detectCaptcha(doc);
+  return captcha ? { captcha } : {};
+}
