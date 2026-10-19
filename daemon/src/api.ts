@@ -8,7 +8,7 @@ import type { Hub, HubConn } from "./hub";
 import { importLegacy } from "./legacy";
 import { recipeSchema, recipeToJob } from "./recipe";
 import { deliver, deliverAll, namedSink, slug } from "./sinks";
-import { pathTree, registrableDomain, sitemapUrls } from "./sitemap";
+import { pathTree, sitemapUrls } from "./sitemap";
 import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { Store } from "./store";
 
@@ -34,16 +34,15 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with scraper61 connected (side panel → DAEMON) — none is connected; or run with browser: "chrome"';
 const jobUrl = (job: RemoteJob) => (job.mode === "details" ? job.urls[0] : job.url);
 /**
- * use_session for a headless run: the connected Chrome asks the user, then hands over the site's cookies. They go into the
+ * use_session for a headless run: the connected Chrome asks the user, then hands over the cookies Chrome would send to url. They go into the
  * headless context in memory only (never SQLite, files or logs). Returns the cleanup that drops them after the run.
  */
 async function useSession(d: Deps, url: string): Promise<() => Promise<void>> {
   const chrome = d.hub.pick("chrome");
   const session = d.session;
   if (!chrome || !session) throw new Error(NO_SESSION);
-  const domain = registrableDomain(new URL(url).hostname);
-  const r = await d.hub.request<{ granted: boolean; cookies?: SessionCookie[] }>(chrome, { type: "cookies", domain }, 150_000);
-  if (!r.granted) throw new Error(`the user did not allow using the ${domain} session (or did not answer within 2 minutes)`);
+  const r = await d.hub.request<{ granted: boolean; cookies?: SessionCookie[] }>(chrome, { type: "cookies", url }, 150_000);
+  if (!r.granted) throw new Error(`the user did not allow using the ${new URL(url).hostname} session (or did not answer within 2 minutes)`);
   const cookies = r.cookies ?? [];
   await session.add(cookies);
   return () => session.remove(cookies); // exactly these: a concurrent run on the same site keeps its own

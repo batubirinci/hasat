@@ -24,34 +24,34 @@ describe("askCookies", () => {
     granted = true;
   });
 
-  it("asks in a window and returns the domain's cookies after Allow once", async () => {
-    const p = askCookies("shop.test");
+  it("asks in a window (showing the host) and returns the cookies the URL would get after Allow once", async () => {
+    const p = askCookies("https://www.shop.test/account?x=1");
     await vi.waitFor(() => expect(created).toHaveLength(1));
-    expect(created[0].url).toMatch(/^chrome-extension:\/\/id\/confirm\.html#id=.+&domain=shop\.test$/);
+    expect(created[0].url).toMatch(/^chrome-extension:\/\/id\/confirm\.html#id=.+&host=www\.shop\.test$/);
     cookieAnswer(idOf(), true);
     await expect(p).resolves.toEqual({ granted: true, cookies: [{ name: "sid", value: "v", domain: ".shop.test", path: "/", secure: true, httpOnly: true, sameSite: "lax" }] });
-    expect(getAll).toHaveBeenCalledWith({ domain: "shop.test" });
+    expect(getAll).toHaveBeenCalledWith({ url: "https://www.shop.test/account?x=1" });
   });
 
   it("Deny, closing the window or a refused permission → not granted, nothing read", async () => {
-    const denied = askCookies("shop.test");
+    const denied = askCookies("https://shop.test/");
     await vi.waitFor(() => expect(created).toHaveLength(1));
     cookieAnswer(idOf(), false);
     await expect(denied).resolves.toEqual({ granted: false });
-    const closed = askCookies("shop.test");
+    const closed = askCookies("https://shop.test/");
     await vi.waitFor(() => expect(created).toHaveLength(2));
     onRemoved!(5);
     await expect(closed).resolves.toEqual({ granted: false });
     granted = false;
-    const refused = askCookies("shop.test");
+    const refused = askCookies("https://shop.test/");
     await vi.waitFor(() => expect(created).toHaveLength(3));
     cookieAnswer(idOf(), true);
     await expect(refused).resolves.toEqual({ granted: false });
     expect(getAll).not.toHaveBeenCalled();
   });
 
-  it("refuses a malformed domain before asking", async () => {
-    await expect(askCookies("evil.test/<script>")).rejects.toThrow(/invalid domain/);
+  it("refuses a non-http(s) URL before asking", async () => {
+    for (const u of ["shop.test", "file:///etc/passwd", "javascript:alert(1)"]) await expect(askCookies(u)).rejects.toThrow(/invalid url/);
     expect(created).toHaveLength(0);
   });
 });

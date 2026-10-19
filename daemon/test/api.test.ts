@@ -368,7 +368,7 @@ describe("use_session", () => {
     d.session = { add: async (c) => void added.push(...c), remove: async (c) => void removed.push(...c) };
     const r = await scrape(d, { url: "https://www.shop.test/account/orders", use_session: true });
     expect(r.status).toBe("completed");
-    expect(requests).toEqual([{ type: "cookies", domain: "shop.test" }]);
+    expect(requests).toEqual([{ type: "cookies", url: "https://www.shop.test/account/orders" }]); // exactly the cookies that URL gets
     expect(added).toEqual([cookie]);
     expect(removed).toEqual([cookie]);
     expect(JSON.stringify(d.store.getRun(r.run_id))).not.toContain("SECRETVALUE");

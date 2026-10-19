@@ -61,6 +61,6 @@ export type ToExtension =
   | { type: "pong" }
   | { type: "detect"; reqId: string; url: string }
   | { type: "capture"; reqId: string; url: string; actions: CaptureAction[] }
-  | { type: "cookies"; reqId: string; domain: string }
+  | { type: "cookies"; reqId: string; url: string }
   | { type: "run"; runId: string; job: RemoteJob }
   | { type: "cancel"; runId: string };
