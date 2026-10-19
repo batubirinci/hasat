@@ -34,7 +34,7 @@ export function createHub() {
     if (m.type === "ping") return send(conn, { type: "pong" });
     if (m.type === "reply") {
       const p = pending.get(m.reqId);
-      if (!p) return;
+      if (!p || p.conn !== conn.id) return; // only the connection the request went to may answer it
       pending.delete(m.reqId);
       clearTimeout(p.timer);
       if (m.ok) p.resolve(m.result);

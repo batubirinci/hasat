@@ -41,6 +41,19 @@ describe("hub", () => {
     await expect(p2).rejects.toThrow(/disconnected/);
   });
 
+  it("takes a reply only from the connection the request went to", async () => {
+    const hub = createHub();
+    const s1 = new FakeSock();
+    const s2 = new FakeSock();
+    const c1 = hub.attach(s1, "chrome", "m");
+    hub.attach(s2, "headless", "m");
+    const p = hub.detect(c1, "https://a.test");
+    const req = s1.sent.find((m) => m.type === "detect")!;
+    s2.reply({ type: "reply", reqId: req.reqId, ok: true, result: ["spoof"] });
+    s1.reply({ type: "reply", reqId: req.reqId, ok: true, result: [] });
+    await expect(p).resolves.toEqual([]);
+  });
+
   it("routes run events only from the owning connection and fails runs on disconnect", () => {
     const hub = createHub();
     const owner = new FakeSock();
