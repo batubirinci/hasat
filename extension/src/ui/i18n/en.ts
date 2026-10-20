@@ -272,6 +272,15 @@ export const en = {
   "cron.weekend": "weekends at {time}",
   "cron.weekly": "every {days} at {time}",
   "cron.monthly": "every month on day {d} at {time}",
+
+  "source.panel": "Panel",
+  "source.mcp": "MCP",
+  "source.recipe": "Recipe",
+  "source.schedule": "Schedule",
+  "diff.added": "+{count} new",
+  "diff.removed": "−{count} removed",
+  "diff.changed": "{count} changed",
+  "diff.none": "No changes",
 } as const;
 
 export type Key = keyof typeof en;

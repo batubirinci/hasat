@@ -273,4 +273,13 @@ export const tr: Record<Key, string> = {
   "cron.weekend": "hafta sonu her gün {time}",
   "cron.weekly": "her {days} {time}",
   "cron.monthly": "her ayın {d}. günü {time}",
+
+  "source.panel": "Panel",
+  "source.mcp": "MCP",
+  "source.recipe": "Tarif",
+  "source.schedule": "Zamanlama",
+  "diff.added": "+{count} yeni",
+  "diff.removed": "−{count} kalkan",
+  "diff.changed": "{count} değişti",
+  "diff.none": "Değişiklik yok",
 };
