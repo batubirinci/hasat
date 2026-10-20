@@ -6,6 +6,15 @@ import { routeHash, type Route } from "./masa/route";
 export const IMG = /^https?:\/\/\S+\.(?:png|jpe?g|webp|gif|avif|svg)(?:[?#]\S*)?$/i;
 export const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** Saves text as a file (a temporary object URL on a clicked link). */
+export function download(name: string, data: string, type: string): void {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([data], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 export type ActiveTab = chrome.tabs.Tab & { id: number };
 
 export async function activeTab(): Promise<ActiveTab> {

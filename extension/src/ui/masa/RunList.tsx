@@ -2,57 +2,70 @@ import { useCallback, useEffect, useState } from "react";
 import { listTables, type TableStatus } from "../../db";
 import { daemonCall, useBridgeStatus } from "../daemon";
 import { dateTime, duration, num, t } from "../i18n";
-import { Button, Chip, EmptyState, Select } from "../kit";
+import { Button, Chip, EmptyState, Select, STATUS_TONE } from "../kit";
 import { errMsg } from "../shared";
-import { STATUS_TONE } from "../sidepanel/RunStep";
+import { openRow } from "./common";
 import { routeHash } from "./route";
-import { filterRuns, fromDaemon, fromPanel, mergeRuns, SOURCES, type DaemonRuns, type RunFilter, type RunItem } from "./runs";
+import { filterRuns, fromDaemon, fromPanel, mergeRuns, SOURCES, type DaemonRun, type DaemonRuns, type RunFilter, type RunItem } from "./runs";
 
 export const PAGE = 50;
 const STATUSES: TableStatus[] = ["running", "completed", "partial", "failed", "cancelled"];
 
 /**
  * Çalıştırmalar: this browser's panel runs (IndexedDB) and, when the daemon is connected, its runs a page at a time,
- * newest first, filterable by source and status. Refreshed every 2 s while something runs.
+ * newest first, filterable by source and status. Every 2 s the panel runs are re-read (a run started in the side panel
+ * shows up) and, while a loaded daemon run is running, the daemon's first page and its running runs beyond it.
  */
 export function RunList() {
   const bridge = useBridgeStatus();
   const connected = bridge === "connected";
   const [panel, setPanel] = useState<RunItem[] | null>(null);
-  const [daemon, setDaemon] = useState<RunItem[]>([]);
+  const [daemon, setDaemon] = useState<RunItem[]>([]); // kept when the daemon drops for a moment
   const [total, setTotal] = useState(0);
   const [filter, setFilter] = useState<RunFilter>({ source: "all", status: "all" });
   const [err, setErr] = useState("");
 
   const loadPanel = useCallback(() => listTables().then((ts) => setPanel(ts.map((m) => fromPanel({ ...m, id: m.id! }))), (e: unknown) => setErr(errMsg(e))), []);
-  /** A page of daemon runs from offset; offset 0 replaces the first page and keeps what was loaded beyond it. */
-  const loadDaemon = useCallback(async (offset: number) => {
+  /**
+   * A page of daemon runs from offset, merged in by key: a run that started since the last page shifts the pages by one,
+   * and the merge drops the run it repeats. Resolves with the page's run ids (none when it failed).
+   */
+  const loadDaemon = useCallback(async (offset: number): Promise<Set<string>> => {
     try {
       const r = await daemonCall<DaemonRuns>("list_runs", { offset, limit: PAGE });
-      const page = r.runs.map(fromDaemon);
-      setTotal(r.total ?? offset + page.length);
-      setDaemon((d) => (offset === 0 ? [...page, ...d.slice(PAGE)] : [...d.slice(0, offset), ...page]));
+      setTotal(r.total ?? offset + r.runs.length);
+      setDaemon((d) => mergeRuns(d, r.runs.map(fromDaemon)));
+      setErr("");
+      return new Set(r.runs.map((x) => x.run_id));
     } catch (e) {
       setErr(errMsg(e));
+      return new Set();
     }
   }, []);
+  /** The first page again, and the running runs beyond it one by one. */
+  const refreshDaemon = useCallback(
+    async (running: string[]) => {
+      const seen = await loadDaemon(0);
+      const rest = await Promise.all(running.filter((id) => !seen.has(id)).map((run_id) => daemonCall<DaemonRun>("get_run", { run_id, limit: 1 }).then(fromDaemon, () => null)));
+      setDaemon((d) => mergeRuns(d, rest.filter((r) => r !== null)));
+    },
+    [loadDaemon],
+  );
   useEffect(() => void loadPanel(), [loadPanel]);
-  useEffect(() => {
-    if (connected) void loadDaemon(0);
-    else setDaemon([]);
-  }, [connected, loadDaemon]);
+  useEffect(() => void (connected && loadDaemon(0)), [connected, loadDaemon]);
 
   const all = mergeRuns(panel ?? [], daemon);
-  const panelRunning = panel?.some((r) => r.status === "running");
-  const daemonRunning = daemon.slice(0, PAGE).some((r) => r.status === "running");
+  const running = daemon
+    .filter((r) => r.status === "running")
+    .map((r) => r.key.slice(1))
+    .join(" "); // a string: the timer below restarts only when the set changes
   useEffect(() => {
-    if (!panelRunning && !daemonRunning) return;
     const i = setInterval(() => {
-      if (panelRunning) void loadPanel();
-      if (daemonRunning && connected) void loadDaemon(0);
+      void loadPanel();
+      if (running && connected) void refreshDaemon(running.split(" "));
     }, 2000);
     return () => clearInterval(i);
-  }, [panelRunning, daemonRunning, connected, loadPanel, loadDaemon]);
+  }, [running, connected, loadPanel, refreshDaemon]);
 
   const shown = filterRuns(all, filter);
   return (
@@ -81,7 +94,13 @@ export function RunList() {
       )}
       {bridge !== null && !connected && (
         <p className="muted">
-          {t("runs.noDaemon")} <a href={routeHash({ page: "connections" })}>{t("nav.connections")}</a>
+          {daemon.length ? (
+            t("runs.disconnected")
+          ) : (
+            <>
+              {t("runs.noDaemon")} <a href={routeHash({ page: "connections" })}>{t("nav.connections")}</a>
+            </>
+          )}
         </p>
       )}
       {panel === null ? (
@@ -109,7 +128,7 @@ export function RunList() {
             </thead>
             <tbody>
               {shown.map((r) => (
-                <tr key={r.key} onClick={(e) => (e.target as Element).closest("a") || (location.hash = routeHash(r.route))}>
+                <tr key={r.key} onClick={openRow(r.route)}>
                   <td className="list-name">
                     <a href={routeHash(r.route)}>{r.name}</a>
                   </td>

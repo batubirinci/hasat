@@ -6,10 +6,10 @@ import { getRows, getTable, replaceRows, updateTable, type TableStatus } from ".
 import type { Job, JobProgress, JobResult } from "../../jobs";
 import { duration, num, t } from "../i18n";
 import { Icon, type IconName } from "../icons";
-import { Button, Card, type Tone } from "../kit";
-import { errMsg, openMasa } from "../shared";
+import { Button, Card, STATUS_TONE } from "../kit";
+import { download, errMsg, openMasa } from "../shared";
 import { PreviewGrid } from "./PreviewGrid";
-import { SaveRecipe, type RecipeDraft } from "./SaveRecipe";
+import { SaveRecipe, type RecipeDraft } from "../SaveRecipe";
 
 /** The panel's one run: live progress until the result arrives. */
 export type RunState = { running: true; progress: JobProgress; t0: number } | { running: false; result: JobResult };
@@ -17,7 +17,6 @@ export type RunState = { running: true; progress: JobProgress; t0: number } | { 
 export type ToolProps = { run: RunState | null; onRun: (job: Job) => void; onStop: () => void; onHome: () => void };
 export type RecipeOffer = { draft: () => RecipeDraft | null; columns: string[]; defaultName: string };
 
-export const STATUS_TONE: Record<TableStatus, Tone> = { completed: "ok", partial: "warn", running: "warn", failed: "danger", cancelled: "neutral" };
 const STATUS_ICON: Record<TableStatus, IconName> = { completed: "ok", partial: "warn", running: "spinner", failed: "fail", cancelled: "stop" };
 
 function Stat({ label, value }: { label: string; value: string }) {
@@ -100,11 +99,7 @@ function FirstRows({ id }: { id: number }) {
     }));
   async function csv() {
     try {
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([toCSV(cols, await getRows(id))], { type: "text/csv;charset=utf-8" }));
-      a.download = `${name.replace(/[^\w.-]+/g, "_").slice(0, 60) || "data"}.csv`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      download(`${name.replace(/[^\w.-]+/g, "_").slice(0, 60) || "data"}.csv`, toCSV(cols, await getRows(id)), "text/csv;charset=utf-8");
     } catch (e) {
       setNote(errMsg(e));
     }

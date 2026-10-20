@@ -4,15 +4,7 @@ import type { Row } from "@hasat/shared";
 import { toCSV, toJSON, toJSONL, toTSV } from "../../core/export";
 import { t } from "../i18n";
 import { Icon } from "../icons";
-import { errMsg } from "../shared";
-
-function download(name: string, data: string, type: string) {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([data], { type }));
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
+import { download, errMsg } from "../shared";
 
 /** "Dışa aktar ▾": the rows as shown in CSV, Excel, JSON, JSONL or to the clipboard (TSV, pastes into a spreadsheet). A native <details>, so it opens with Enter/Space. */
 export function ExportMenu({ name, columns, rows }: { name: string; columns: string[]; rows: Row[] }) {

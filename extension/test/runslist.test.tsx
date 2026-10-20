@@ -11,6 +11,7 @@ const fetchMock = vi.fn();
 vi.stubGlobal("chrome", { runtime: { sendMessage: async () => ({ status: bridge }) }, storage: { local: { get: async () => ({ daemonToken: "ab".repeat(32) }) } } });
 vi.stubGlobal("fetch", fetchMock);
 const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
+const daemonLinks = (el: HTMLElement) => [...el.querySelectorAll<HTMLAnchorElement>('tbody a[href^="#/runs/daemon/"]')].map((a) => a.getAttribute("href"));
 const names = (el: HTMLElement) => [...el.querySelectorAll("tbody .list-name")].map((td) => td.textContent);
 const choose = (sel: Element, v: string) =>
   act(() => {
@@ -65,11 +66,55 @@ describe("Çalıştırmalar", () => {
     expect(el.textContent).toContain("Bu filtrelere uyan çalıştırma yok.");
   });
 
+  it("a run that starts between two page loads: no run twice, none missing", async () => {
+    const store = Array.from({ length: 60 }, (_, i) => daemonRun(`r${60 - i}`, 100_000 + (60 - i) * 1000, "mcp"));
+    fetchMock.mockImplementation(async (_u: string, init: RequestInit) => {
+      const { offset, limit } = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({ total: store.length, runs: store.slice(offset, offset + limit) }));
+    });
+    const { el } = render(<RunList />);
+    await settle();
+    expect(daemonLinks(el)).toHaveLength(50);
+    store.unshift(daemonRun("yeni", 999_000, "mcp"));
+    click([...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Daha fazla yükle")));
+    await settle();
+    const links = daemonLinks(el);
+    expect(new Set(links).size).toBe(links.length);
+    expect(links.sort()).toEqual(store.map((r) => `#/runs/daemon/${r.run_id}`).filter((h) => h !== "#/runs/daemon/yeni").sort());
+  });
+
+  it("every 2 s: new panel runs show up, a running daemon run is followed even beyond the first page, loaded pages stay; a lost daemon keeps them", async () => {
+    const store = Array.from({ length: 60 }, (_, i) => daemonRun(`r${60 - i}`, 100_000 + (60 - i) * 1000, "mcp"));
+    store[55].status = "running";
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      const a = JSON.parse(String(init.body));
+      if (String(url).endsWith("/get_run")) return new Response(JSON.stringify({ ...store.find((r) => r.run_id === a.run_id), rows: [], next_offset: null }));
+      return new Response(JSON.stringify({ total: store.length, runs: store.slice(a.offset, a.offset + a.limit) }));
+    });
+    const { el } = render(<RunList />);
+    await settle();
+    click(byText(el, "button", "Daha fazla yükle (10 kaldı)"));
+    await settle();
+    expect(daemonLinks(el)).toHaveLength(60);
+    store[55].status = "completed";
+    await createTable({ name: "Panel taze", url: "u", kind: "list", createdAt: 7_000, columns: [], rowCount: 0, status: "completed" });
+    await act(() => new Promise((r) => setTimeout(r, 2100)));
+    expect(daemonLinks(el)).toHaveLength(60);
+    expect(fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/get_run")).map(([, i]) => JSON.parse(String((i as RequestInit).body)).run_id)).toEqual(["r5"]);
+    expect(el.querySelector('a[href="#/runs/daemon/r5"]')?.closest("tr")?.textContent).toContain("Tamamlandı");
+    expect(names(el)).toContain("Panel taze");
+
+    bridge = "connecting";
+    await act(() => new Promise((r) => setTimeout(r, 1600)));
+    expect(daemonLinks(el)).toHaveLength(60);
+    expect(el.textContent).toContain("şimdiye kadar yüklenen çalıştırmalar gösteriliyor");
+  }, 10_000);
+
   it("without the daemon: panel runs only, and where to pair it", async () => {
     bridge = "unpaired";
     const { el } = render(<RunList />);
     await settle();
-    expect(names(el)).toEqual(["Panel yeni", "Panel eski"]);
+    expect(names(el)).toEqual(expect.arrayContaining(["Panel yeni", "Panel eski"]));
     expect(el.textContent).toContain("daemon eşleştirilince burada görünür");
     expect(el.querySelector('a[href="#/connections"]')).not.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();

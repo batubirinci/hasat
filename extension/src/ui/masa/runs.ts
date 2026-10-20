@@ -65,8 +65,8 @@ export function fromDaemon(r: DaemonRun): RunItem {
   };
 }
 
-/** Both stores' runs in one list, newest first. */
-export const mergeRuns = (...lists: RunItem[][]): RunItem[] => lists.flat().sort((a, b) => b.started - a.started);
+/** Runs from several lists (both stores, or pages of one) in one list by key, newest first; a later list's copy of a run wins. */
+export const mergeRuns = (...lists: RunItem[][]): RunItem[] => [...new Map(lists.flat().map((r) => [r.key, r])).values()].sort((a, b) => b.started - a.started);
 
 export type RunFilter = { source: Source | "all"; status: TableStatus | "all"; q?: string };
 export const filterRuns = (runs: RunItem[], f: RunFilter): RunItem[] => {

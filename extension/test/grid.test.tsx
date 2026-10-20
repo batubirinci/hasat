@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Row } from "@hasat/shared";
 import { DataGrid, type GridEdit } from "../src/ui/grid/DataGrid";
@@ -79,5 +79,19 @@ describe("data grid", () => {
     click(byText(el, ".gh-sort", "name"));
     expect(el.querySelectorAll(".handle")).toHaveLength(0);
     expect(el.textContent).toContain("Satır taşımak için sıralamayı ve aramayı temizleyin.");
+  });
+
+  it("↓ twice on a row's handle moves that row down two places (the focus follows the row)", () => {
+    function Owner() {
+      const [data, setData] = useState(rows);
+      return <DataGrid columns={["name"]} rows={data} edit={{ save: (_c, r) => setData(r), reorder: () => {} }} />;
+    }
+    const { el } = render(<Owner />);
+    act(() => (el.querySelector('[aria-label^="1. satırı taşı"]') as HTMLElement).focus());
+    key(document.activeElement, "ArrowDown");
+    key(document.activeElement, "ArrowDown");
+    expect(cells(el)).toEqual(["a", "c", "b"]);
+    key(document.activeElement, "ArrowUp");
+    expect(cells(el)).toEqual(["a", "b", "c"]);
   });
 });

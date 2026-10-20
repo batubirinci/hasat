@@ -2,20 +2,33 @@ import { useEffect, useState } from "react";
 import { DEFAULT_PORT, type Recipe } from "@hasat/shared";
 import type { BridgeStatus } from "../sw/bridge";
 import { t } from "./i18n";
+import { download } from "./shared";
 
-/** The service worker's daemon bridge status, polled (it changes without an event a page could listen to); null until the first answer. */
-export function useBridgeStatus(everyMs = 2000): BridgeStatus | null {
+const listeners = new Set<(s: BridgeStatus) => void>();
+let timer: ReturnType<typeof setInterval> | undefined;
+const poll = () =>
+  chrome.runtime.sendMessage({ type: "bridgeStatus" }).then(
+    (r: { status?: BridgeStatus } | undefined) => listeners.forEach((f) => f(r?.status ?? "unpaired")),
+    () => listeners.forEach((f) => f("unpaired")),
+  );
+
+/**
+ * The service worker's daemon bridge status, polled (it changes without an event a page could listen to) by one timer
+ * shared by every component on the page; null until the first answer. A new subscriber asks at once.
+ */
+export function useBridgeStatus(): BridgeStatus | null {
   const [status, setStatus] = useState<BridgeStatus | null>(null);
   useEffect(() => {
-    const tick = () =>
-      chrome.runtime
-        .sendMessage({ type: "bridgeStatus" })
-        .then((r: { status?: BridgeStatus } | undefined) => setStatus(r?.status ?? "unpaired"))
-        .catch(() => setStatus("unpaired"));
-    void tick();
-    const i = setInterval(tick, everyMs);
-    return () => clearInterval(i);
-  }, [everyMs]);
+    listeners.add(setStatus);
+    timer ??= setInterval(poll, 1500);
+    void poll();
+    return () => {
+      listeners.delete(setStatus);
+      if (listeners.size) return;
+      clearInterval(timer);
+      timer = undefined;
+    };
+  }, []);
   return status;
 }
 
@@ -42,9 +55,5 @@ export async function daemonCall<T = unknown>(tool: string, args: object = {}): 
 
 /** "Save as recipe" without a daemon: a .recipe.json download (import it in Recipes later). */
 export function downloadRecipe(r: Recipe): void {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(r, null, 2)], { type: "application/json" }));
-  a.download = `${r.name.replace(/[^\w.-]+/g, "_") || "recipe"}.recipe.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  download(`${r.name.replace(/[^\w.-]+/g, "_") || "recipe"}.recipe.json`, JSON.stringify(r, null, 2), "application/json");
 }

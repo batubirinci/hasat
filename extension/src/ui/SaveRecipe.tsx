@@ -1,10 +1,10 @@
 import { useState } from "react";
 import type { Recipe } from "@hasat/shared";
-import type { RecipeDraft } from "../../db";
-import { daemonCall, daemonConnected, downloadRecipe } from "../daemon";
-import { t } from "../i18n";
-import { Button, Card, Field, Select } from "../kit";
-import { errMsg } from "../shared";
+import type { RecipeDraft } from "../db";
+import { daemonCall, daemonConnected, downloadRecipe } from "./daemon";
+import { t } from "./i18n";
+import { Button, Card, Field, Select } from "./kit";
+import { errMsg } from "./shared";
 
 export type { RecipeDraft };
 

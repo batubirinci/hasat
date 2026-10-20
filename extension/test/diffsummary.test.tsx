@@ -30,7 +30,7 @@ describe("diff summary", () => {
     const { el } = render(<DiffSummary run={run("b", "completed")} />);
     await settle();
     expect(calls()).toEqual([
-      ["list_runs", { recipe_id: "rcp_1", limit: 200 }],
+      ["list_runs", { recipe_id: "rcp_1", offset: 0, limit: 200 }],
       ["diff_runs", { run_a: "a", run_b: "b", limit: 50 }],
     ]);
     expect(el.querySelector("summary")?.textContent).toBe("Önceki çalıştırmaya göre: +3 yeni · −1 kalkan · 4 değişti");

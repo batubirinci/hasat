@@ -1,3 +1,4 @@
+import { columnsOf } from "../core/arrange";
 import { clean } from "../core/clean";
 import { addRows, createTable, getRows, replaceRows, updateTable, type TableStatus } from "../db";
 import type { Emit, Job, JobProgress, JobResult } from "../jobs";
@@ -37,7 +38,7 @@ export async function runJob(job: Job, post: (m: JobProgress) => void, signal: A
       status = "failed";
       error = raw[0]._error;
     }
-    const out = job.clean ? clean(raw) : { rows: raw, columns: [...new Set(raw.flatMap((r) => Object.keys(r)))] };
+    const out = job.clean ? clean(raw) : { rows: raw, columns: columnsOf(raw) };
     await replaceRows(tableId, out.rows);
     const ms = Date.now() - t0;
     await updateTable(tableId, { columns: out.columns, rowCount: out.rows.length, status, ms });

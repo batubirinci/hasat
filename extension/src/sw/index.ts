@@ -1,3 +1,4 @@
+import { columnsOf } from "../core/arrange";
 import { getRows, listTables, updateTable } from "../db";
 import type { Job, JobResult } from "../jobs";
 import type { NetRecord } from "../core/netapi";
@@ -47,7 +48,7 @@ listTables()
         .filter((t) => t.status === "running")
         .map(async (t) => {
           const rows = await getRows(t.id!);
-          const columns = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+          const columns = columnsOf(rows);
           await updateTable(t.id!, { status: rows.length ? "partial" : "failed", rowCount: rows.length, columns });
         }),
     ),

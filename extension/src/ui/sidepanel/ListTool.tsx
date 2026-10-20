@@ -7,7 +7,7 @@ import { Stepper, useStepper } from "../kit/Stepper";
 import { activeTab, cancelPick, errMsg, pick, type ActiveTab } from "../shared";
 import { PreviewGrid } from "./PreviewGrid";
 import { RunStep, type ToolProps } from "./RunStep";
-import type { RecipeDraft } from "./SaveRecipe";
+import type { RecipeDraft } from "../SaveRecipe";
 
 /** A picked field plus the name it had when picked (the key of the sample rows). */
 type Edited = Field & { from: string };

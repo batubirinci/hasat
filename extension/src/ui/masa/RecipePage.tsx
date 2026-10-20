@@ -3,26 +3,30 @@ import type { Recipe } from "@hasat/shared";
 import { daemonCall, useBridgeStatus } from "../daemon";
 import { dateTime, duration, num, t } from "../i18n";
 import { Icon } from "../icons";
-import { Button, Card, Chip, EmptyState, Field, Toggle } from "../kit";
+import { Button, Card, Chip, EmptyState, Field, STATUS_TONE, Toggle } from "../kit";
 import { errMsg } from "../shared";
-import { STATUS_TONE } from "../sidepanel/RunStep";
+import { DeleteButton, NeedDaemon, openRow, sinkNames } from "./common";
 import { cronWords } from "./cron";
-import { diffWithPrevious } from "./DiffSummary";
-import { sinkNames } from "./Recipes";
+import type { Diff } from "./DiffSummary";
 import { routeHash } from "./route";
-import { diffSummary, fromDaemon, modeName, type DaemonRun, type DaemonRuns } from "./runs";
-import { NeedDaemon } from "./RunView";
+import { diffSummary, fromDaemon, modeName, previousCompleted, type DaemonRun, type DaemonRuns } from "./runs";
 
 const HISTORY = 20;
 
-/** "+3 yeni · −1 kalkan" for each completed run against the one before it (recipes with a key column only). */
+/**
+ * "+3 yeni · −1 kalkan" for each completed run against the completed one before it in the same list (recipes with a key
+ * column only); once per load of the list. The oldest shown runs, whose partner is beyond it, go without.
+ */
 function useDiffs(runs: DaemonRun[], key?: string): Record<string, string> {
   const [diffs, setDiffs] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!key) return;
     let alive = true;
-    for (const r of runs)
-      void diffWithPrevious(r, 1).then((d) => alive && d && setDiffs((x) => ({ ...x, [r.run_id]: diffSummary(d.counts) })), () => {});
+    for (const r of runs) {
+      const prev = r.status === "completed" && previousCompleted(runs, r.run_id);
+      if (prev)
+        daemonCall<Diff>("diff_runs", { run_a: prev.run_id, run_b: r.run_id, limit: 1 }).then((d) => alive && setDiffs((x) => ({ ...x, [r.run_id]: diffSummary(d.counts) })), () => {});
+    }
     return () => {
       alive = false;
     };
@@ -39,7 +43,6 @@ export function RecipePage({ id }: { id: string }) {
   const [runs, setRuns] = useState<DaemonRun[]>([]);
   const [cron, setCron] = useState("");
   const [busy, setBusy] = useState(false);
-  const [armed, setArmed] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const diffs = useDiffs(runs, recipe?.key);
@@ -54,6 +57,7 @@ export function RecipePage({ id }: { id: string }) {
       setNext(r.next_runs ?? []);
       setCron(r.recipe.schedule?.cron ?? "");
       setRuns(h.runs);
+      setErr("");
     } catch (e) {
       setErr(errMsg(e));
     }
@@ -77,7 +81,8 @@ export function RecipePage({ id }: { id: string }) {
   const saveSchedule = (enabled: boolean) =>
     act(async () => {
       const c = cron.trim();
-      await daemonCall("save_recipe", { ...recipe, schedule: c ? { cron: c, enabled } : undefined }); // undefined: no schedule (dropped by JSON)
+      const { recipe: now } = await daemonCall<{ recipe: Recipe }>("get_recipe", { id }); // save_recipe replaces it whole: start from what the daemon has now
+      await daemonCall("save_recipe", { ...now, schedule: c ? { cron: c, enabled } : undefined }); // undefined: no schedule (dropped by JSON)
       return t("settings.saved");
     });
   const runNow = () =>
@@ -132,9 +137,7 @@ export function RecipePage({ id }: { id: string }) {
           <Button variant="primary" icon="refresh" disabled={busy || !urls.length} onClick={() => void runNow()}>
             {busy ? t("recipes.running") : t("recipes.runNow")}
           </Button>
-          <Button variant={armed ? "danger" : "ghost"} icon="trash" disabled={busy} onClick={() => (armed ? void remove() : setArmed(true))}>
-            {armed ? t("recipes.confirmDelete") : t("common.delete")}
-          </Button>
+          <DeleteButton disabled={busy} onDelete={() => void remove()} />
         </div>
       </header>
       {msg && (
@@ -157,7 +160,7 @@ export function RecipePage({ id }: { id: string }) {
             <dt>{t("recipes.key")}</dt>
             <dd className="mono">{recipe.key ?? "—"}</dd>
             <dt>{t("recipes.browser")}</dt>
-            <dd>{recipe.requiresSession ? t("recipes.browserSession") : (recipe.browser ?? "auto")}</dd>
+            <dd>{recipe.requiresSession ? t("recipes.browserSession") : t(`browser.${recipe.browser ?? "auto"}`)}</dd>
             <dt>{t("recipes.colSinks")}</dt>
             <dd className="mono">{sinkNames(recipe.sinks)}</dd>
           </dl>
@@ -209,7 +212,7 @@ export function RecipePage({ id }: { id: string }) {
                 {runs.map((r) => {
                   const item = fromDaemon(r);
                   return (
-                    <tr key={r.run_id} onClick={(e) => (e.target as Element).closest("a") || (location.hash = routeHash(item.route))}>
+                    <tr key={r.run_id} onClick={openRow(item.route)}>
                       <td className="list-name">
                         <a href={routeHash(item.route)}>{dateTime(item.started)}</a>
                       </td>

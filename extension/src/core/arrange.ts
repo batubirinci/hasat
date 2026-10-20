@@ -15,5 +15,8 @@ export const insertAt = <T>(arr: T[], index: number, item: T): T[] => {
   return [...arr.slice(0, i), item, ...arr.slice(i)];
 };
 
+/** Every key of the rows, in first-seen order. */
+export const columnsOf = (rows: Row[]): string[] => [...new Set(rows.flatMap((r) => Object.keys(r)))];
+
 /** Rebuilds rows from `[sourceKey, newKey]` pairs: output key order = pair order, unlisted keys are dropped. */
 export const reshapeRows = (rows: Row[], map: [string, string][]): Row[] => rows.map((r) => Object.fromEntries(map.map(([from, to]) => [to, r[from] ?? ""])));

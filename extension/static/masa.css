@@ -36,6 +36,9 @@
 .menu{position:relative}
 .menu>summary{list-style:none}
 .menu>summary::-webkit-details-marker{display:none}
+/* a <details>' own chevron (the summaries are flex, so Chrome draws no marker): it turns over when open */
+summary>.icon:last-child{flex:none;transition:transform .15s}
+details[open]>summary>.icon:last-child{transform:rotate(180deg)}
 .menu-list{position:absolute;right:0;top:calc(100% + 4px);z-index:5;display:flex;flex-direction:column;min-width:190px;padding:4px;background:var(--card);border:1px solid var(--border-strong);border-radius:10px;box-shadow:0 8px 24px rgb(0 0 0 / .14)}
 .menu-item{min-height:32px;padding:4px 10px;border:0;border-radius:6px;background:none;color:var(--text);text-align:left;cursor:pointer}
 .menu-item:hover,.menu-item:focus-visible{background:var(--surface)}
@@ -107,6 +110,6 @@
 .settings>.card,.page>.card{max-width:760px}
 .setting-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .setting-row .input{width:auto;max-width:50%}
-.manual summary{cursor:pointer;font-weight:500;min-height:28px;display:flex;align-items:center}
+.manual summary{cursor:pointer;font-weight:500;min-height:28px;display:flex;align-items:center;gap:6px}
 .manual[open]{display:flex;flex-direction:column;gap:8px}
 .sinks,.about-links{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}

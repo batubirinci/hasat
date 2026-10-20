@@ -66,14 +66,12 @@ function Search() {
         type="search"
         placeholder={t("masa.search")}
         aria-label={t("masa.search")}
-        aria-expanded={open && !!ql}
-        aria-controls="msearch-results"
         value={q}
         onFocus={() => (setOpen(true), void load())}
         onChange={(e) => (setQ(e.target.value), setOpen(true))}
       />
       {open && ql && (
-        <div id="msearch-results" className="msearch-results" role="region" aria-label={t("masa.searchResults")}>
+        <div className="msearch-results" role="region" aria-label={t("masa.searchResults")}>
           {!data ? (
             <p className="muted">{t("common.loading")}</p>
           ) : runs.length + recipes.length === 0 ? (
@@ -150,7 +148,7 @@ export function App() {
         <Search />
         <a className="mh-daemon" href={routeHash({ page: "connections" })} title={t(`daemon.${bridge}`)}>
           <StatusDot tone={DOT[bridge]} label={t(`daemon.${bridge}`)} />
-          <span>daemon</span>
+          <span>{t("masa.daemon")}</span>
         </a>
       </header>
       <nav className="mnav" aria-label={t("masa.nav")}>

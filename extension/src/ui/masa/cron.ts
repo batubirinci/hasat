@@ -3,8 +3,11 @@ import { andList, clock, t, weekday } from "../i18n";
 const pad = (n: number) => String(n).padStart(2, "0");
 /** A plain number in 0..max, else null. */
 const int = (s: string, max: number): number | null => (/^\d{1,2}$/.test(s) && Number(s) <= max ? Number(s) : null);
-/** "*\/N" → N. */
-const step = (s: string): number | null => int(/^\*\/(\d{1,2})$/.exec(s)?.[1] ?? "", 59);
+/** "*\/N" → N when it divides the cycle evenly (cron restarts the count each hour/day: "*\/7" also fires at :56 and :00). */
+const step = (s: string, cycle: number): number | null => {
+  const n = int(/^\*\/(\d{1,2})$/.exec(s)?.[1] ?? "", cycle - 1);
+  return n && cycle % n === 0 ? n : null;
+};
 
 /** A day-of-week field of digits, ranges and lists ("1-5", "1,3,5", "0") → sorted days 0..6 (7 = Sunday); null for anything else. */
 function days(s: string): number[] | null {
@@ -36,13 +39,13 @@ export function cronWords(cron: string): string | null {
   if (mon !== "*") return null;
   if (dom === "*" && dow === "*") {
     if (h === "*") {
-      if (mi === "*" || step(mi) === 1) return t("cron.everyMinute");
-      const n = step(mi);
+      if (mi === "*" || step(mi, 60) === 1) return t("cron.everyMinute");
+      const n = step(mi, 60);
       if (n) return t("cron.everyMinutes", { n });
       const m = int(mi, 59);
       return m === null ? null : m === 0 ? t("cron.everyHour") : t("cron.hourAt", { mm: pad(m) });
     }
-    const n = step(h);
+    const n = step(h, 24);
     if (n && int(mi, 59) === 0) return n === 1 ? t("cron.everyHour") : t("cron.everyHours", { n });
   }
   const [hh, mm] = [int(h, 23), int(mi, 59)];

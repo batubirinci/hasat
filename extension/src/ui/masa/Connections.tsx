@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { DEFAULT_PORT } from "@hasat/shared";
 import { daemonCall, useBridgeStatus } from "../daemon";
 import { t } from "../i18n";
+import { Icon } from "../icons";
 import { Button, Card, Chip, Field, StatusDot } from "../kit";
 import { errMsg } from "../shared";
 
@@ -11,23 +12,29 @@ type Info = { sinks: { name: string; type: string }[]; proxy: boolean };
 
 /** Bağlantılar: the daemon (status, port, automatic pairing, the manual token as fallback, unpair), its sinks and the headless proxy. */
 export function Connections() {
-  const status = useBridgeStatus(1500) ?? "unpaired";
+  const status = useBridgeStatus() ?? "unpaired";
   const [token, setToken] = useState("");
-  const [port, setPort] = useState("");
+  const [port, setPort] = useState(""); // the manual form's
+  const [stored, setStored] = useState(""); // the port in use, as shown
   const [info, setInfo] = useState<Info | null>(null);
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
 
   useEffect(() => {
-    void chrome.storage.local.get("daemonPort").then((s) => setPort(s.daemonPort ? String(s.daemonPort) : ""));
+    void chrome.storage.local.get("daemonPort").then((s) => setStored(s.daemonPort ? String(s.daemonPort) : ""));
   }, [status]);
   useEffect(() => {
-    if (status === "connected") daemonCall<Info>("daemon_info").then(setInfo, (e: unknown) => setErr(errMsg(e)));
+    if (status === "connected")
+      daemonCall<Info>("daemon_info").then(
+        (i) => (setInfo(i), setErr("")),
+        (e: unknown) => setErr(errMsg(e)),
+      );
     else setInfo(null);
   }, [status]);
 
   async function save() {
     const tk = token.trim();
+    setNote("");
     if (!/^[a-f0-9]{64}$/.test(tk)) return setErr(t("daemon.badToken"));
     const p = port.trim() ? Number(port) : undefined;
     if (p !== undefined && !(Number.isInteger(p) && p > 0 && p < 65536)) return setErr(t("daemon.badPort"));
@@ -35,6 +42,8 @@ export function Connections() {
     setToken("");
     await chrome.storage.local.remove(p === undefined ? ["daemonPort", "autoPairOff"] : "autoPairOff");
     await chrome.storage.local.set({ daemonToken: tk, instance: "chrome", ...(p === undefined ? {} : { daemonPort: p }) });
+    setStored(p === undefined ? "" : String(p));
+    setNote(t("conn.paired"));
   }
 
   async function auto() {
@@ -51,11 +60,11 @@ export function Connections() {
       <header className="page-head">
         <h1>{t("nav.connections")}</h1>
       </header>
-      <Card title="Daemon">
+      <Card title={t("conn.daemon")}>
         <p className="row">
           <StatusDot tone={TONE[status]} label={t(`daemon.${status}`)} />
           <span>{t(`daemon.${status}`)}</span>
-          <span className="muted mono">127.0.0.1:{port || DEFAULT_PORT}</span>
+          <span className="muted mono">127.0.0.1:{stored || DEFAULT_PORT}</span>
         </p>
         <p className="muted">{t("daemon.about")}</p>
         <div className="actions">
@@ -72,7 +81,10 @@ export function Connections() {
           {t("daemon.autoHow")} <code>node daemon/dist/cli.mjs install-native</code>
         </p>
         <details className="manual">
-          <summary>{t("daemon.manual")}</summary>
+          <summary>
+            {t("daemon.manual")}
+            <Icon name="chevron" size={14} />
+          </summary>
           <p className="muted">
             {t("daemon.manualHow")} <code>node daemon/dist/cli.mjs token</code>
           </p>

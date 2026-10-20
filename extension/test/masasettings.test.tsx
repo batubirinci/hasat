@@ -64,4 +64,37 @@ describe("connections", () => {
     expect(sendMessage).toHaveBeenCalledWith({ type: "pairNative" });
     expect(el.textContent).toContain("Anahtar ve port yerel yardımcıdan alındı.");
   });
+
+  it("manual pairing: the shown port stays the stored one while typing; saving says so; a daemon_info that works again clears its error", async () => {
+    vi.useFakeTimers();
+    try {
+      let status = "connected";
+      sendMessage.mockImplementation(async (m: { type: string }) => (m.type === "pairNative" ? { ok: true } : { status }));
+      fetchMock.mockImplementationOnce(async () => new Response(JSON.stringify({ error: "nope" }), { status: 500 }));
+      const { el } = render(<Connections />);
+      const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      await wait(20);
+      expect(el.querySelector("[role=alert]")?.textContent).toBe("nope");
+      const type = (input: Element | null, v: string) =>
+        act(() => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v);
+          input!.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      type(el.querySelector('.manual input[type="number"]'), "8123");
+      expect(el.textContent).toContain("127.0.0.1:7999");
+      type(el.querySelector('.manual input[type="password"]'), "cd".repeat(32));
+      click(byText(el, "button", "Eşleştir"));
+      await wait(20);
+      expect(set).toHaveBeenLastCalledWith({ daemonToken: "cd".repeat(32), instance: "chrome", daemonPort: 8123 });
+      expect(el.textContent).toContain("Anahtar kaydedildi");
+      status = "connecting";
+      await wait(1500);
+      status = "connected";
+      await wait(1500);
+      expect(el.querySelector("[role=alert]")).toBeNull();
+      expect(el.querySelectorAll(".sinks li")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

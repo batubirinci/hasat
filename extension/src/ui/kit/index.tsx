@@ -1,9 +1,11 @@
 import { useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import type { TableStatus } from "../../db";
 import { Icon, type IconName } from "../icons";
 
 export { Logo } from "./Logo";
 
 export type Tone = "neutral" | "accent" | "ok" | "warn" | "danger";
+export const STATUS_TONE: Record<TableStatus, Tone> = { completed: "ok", partial: "warn", running: "warn", failed: "danger", cancelled: "neutral" };
 
 type ButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type"> & { variant?: "primary" | "secondary" | "ghost" | "danger"; icon?: IconName; label?: string };
 

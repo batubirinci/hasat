@@ -2,7 +2,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { Row } from "@hasat/shared";
 import { daemonCall } from "../daemon";
 import { t } from "../i18n";
-import { diffSummary, previousCompleted, type DaemonRuns } from "./runs";
+import { Icon } from "../icons";
+import { diffSummary, previousCompleted, type DaemonRun, type DaemonRuns } from "./runs";
 
 /** diff_runs' answer. */
 export type Diff = {
@@ -14,12 +15,23 @@ export type Diff = {
   truncated?: true;
 };
 const LIMIT = 50;
+const PAGE = 200; // list_runs' maximum
+const PAGES = 5;
 
-/** diff_runs between a completed recipe run and the recipe's completed run before it; null when there is none (or no key column). */
+/**
+ * diff_runs between a completed recipe run and the recipe's completed run before it, looked for a page of the recipe's
+ * runs at a time (up to 1000 back); null when there is none (or no key column).
+ */
 export async function diffWithPrevious(run: { run_id: string; recipe_id?: string; status: string }, limit = LIMIT): Promise<Diff | null> {
   if (!run.recipe_id || run.status !== "completed") return null;
-  const { runs } = await daemonCall<DaemonRuns>("list_runs", { recipe_id: run.recipe_id, limit: 200 });
-  const prev = previousCompleted(runs, run.run_id);
+  const runs = new Map<string, DaemonRun>(); // by id: a run started meanwhile shifts the pages, repeating one
+  let prev: DaemonRun | undefined;
+  for (let page = 0; page < PAGES && !prev; page++) {
+    const r = await daemonCall<DaemonRuns>("list_runs", { recipe_id: run.recipe_id, offset: page * PAGE, limit: PAGE });
+    for (const x of r.runs) if (!runs.has(x.run_id)) runs.set(x.run_id, x);
+    prev = previousCompleted([...runs.values()], run.run_id);
+    if (r.runs.length < PAGE) break;
+  }
   // a recipe without a key column has no diff: diff_runs says so, and that is not an error worth showing
   return prev ? daemonCall<Diff>("diff_runs", { run_a: prev.run_id, run_b: run.run_id, limit }).catch(() => null) : null;
 }
@@ -57,6 +69,7 @@ export function DiffSummary({ run }: { run: { run_id: string; recipe_id?: string
     <details className="card diff">
       <summary>
         <strong>{t("diff.title")}</strong> <span>{diffSummary(diff.counts)}</span>
+        <Icon name="chevron" size={14} />
       </summary>
       {lists.map(
         ([title, items]) =>

@@ -91,6 +91,39 @@ describe("run view — daemon run", () => {
     expect(byText(el, "a", "Tarife git")?.getAttribute("href")).toBe("#/recipes/rcp_1");
   });
 
+  it("while running, a refresh reads only the rows after those it has (a failed one says so until the next works); when the run ends, it is read once more from the start", async () => {
+    vi.useFakeTimers();
+    try {
+      const summary = { run_id: UUID, status: "running", source: "mcp", row_count: 2, started_at: new Date().toISOString(), mode: "list", url: "https://shop.test/" };
+      const answers: (() => Response)[] = [
+        () => body({ ...summary, rows: [{ n: "1" }, { n: "2" }], next_offset: null }),
+        () => new Response(JSON.stringify({ error: "busy" }), { status: 500 }),
+        () => body({ ...summary, row_count: 3, rows: [{ n: "3" }], next_offset: null }),
+        () => body({ ...summary, status: "completed", row_count: 3, rows: [], next_offset: null }),
+        () => body({ ...summary, status: "completed", row_count: 3, rows: [{ n: "1!" }, { n: "2" }, { n: "3" }], next_offset: null }),
+      ];
+      fetchMock.mockImplementation(async (url: string) => (url.endsWith("/get_run") ? answers.shift()!() : body({ runs: [] })));
+      const { el } = render(<RunView route={{ page: "run", source: "daemon", id: UUID }} />);
+      const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      const cellsOf = () => [...el.querySelectorAll(".tr:not(.th)")].map((r) => r.querySelectorAll(".td")[1]?.textContent);
+      await wait(50);
+      expect(cellsOf()).toEqual(["1", "2"]);
+      await wait(3000);
+      expect(el.querySelector("[role=alert]")?.textContent).toBe("busy");
+      expect(cellsOf()).toEqual(["1", "2"]);
+      await wait(3000);
+      expect(cellsOf()).toEqual(["1", "2", "3"]);
+      expect(el.querySelector("[role=alert]")).toBeNull();
+      await wait(3000);
+      expect(cellsOf()).toEqual(["1!", "2", "3"]);
+      await wait(9000); // finished: no more refreshes
+      const offsets = fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/get_run")).map(([, i]) => JSON.parse(String((i as RequestInit).body)).offset);
+      expect(offsets).toEqual([0, 2, 2, 3, 0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("without a connected daemon: the daemon-needed state pointing at Bağlantılar", async () => {
     bridge = "unpaired";
     const { el } = render(<RunView route={{ page: "run", source: "daemon", id: UUID }} />);

@@ -3,13 +3,12 @@ import type { Recipe, SinkRef } from "@hasat/shared";
 import type { TableStatus } from "../../db";
 import { daemonCall, useBridgeStatus } from "../daemon";
 import { dateTime, t } from "../i18n";
-import { Chip, EmptyState, FileButton } from "../kit";
+import { Chip, EmptyState, FileButton, STATUS_TONE } from "../kit";
 import { errMsg } from "../shared";
-import { STATUS_TONE } from "../sidepanel/RunStep";
+import { NeedDaemon, openRow, sinkNames } from "./common";
 import { cronWords } from "./cron";
 import { routeHash } from "./route";
 import { modeName } from "./runs";
-import { NeedDaemon } from "./RunView";
 
 /** list_recipes' answer for one recipe. */
 export type RecipeSummary = {
@@ -31,8 +30,6 @@ export function scheduleText(s: Recipe["schedule"]): string {
   const words = cronWords(s.cron) ?? s.cron;
   return s.enabled ? words : t("recipes.scheduleOff", { schedule: words });
 }
-/** Sink names; an inline file sink by its type. */
-export const sinkNames = (sinks?: SinkRef[]): string => (sinks?.length ? sinks.map((s) => (typeof s === "string" ? s : s.type)).join(", ") : "—");
 
 /** Tarifler: the daemon's recipes with schedule in words, next run, last run and sinks; Import. */
 export function Recipes() {
@@ -107,7 +104,7 @@ export function Recipes() {
             </thead>
             <tbody>
               {recipes.map((r) => (
-                <tr key={r.id} onClick={(e) => (e.target as Element).closest("a") || (location.hash = routeHash({ page: "recipe", id: r.id }))}>
+                <tr key={r.id} onClick={openRow({ page: "recipe", id: r.id })}>
                   <td className="list-name">
                     <a href={routeHash({ page: "recipe", id: r.id })}>{r.name}</a>
                   </td>

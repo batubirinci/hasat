@@ -13,7 +13,8 @@ describe("cron in words", () => {
       ["* * * * *", "her dakika"],
       ["*/15 * * * *", "her 15 dakikada bir"],
       ["0 * * * *", "her saat başı"],
-      ["30 * * * *", "her saat :30"],
+      ["30 * * * *", "her saat xx:30"],
+      ["0 */12 * * *", "her 12 saatte bir"],
       ["0 */6 * * *", "her 6 saatte bir"],
       ["30 9 * * 1-5", "hafta içi her gün 09:30"],
       ["0 10 * * 0,6", "hafta sonu her gün 10:00"],
@@ -34,7 +35,7 @@ describe("cron in words", () => {
     expect(words("15 7 15 * *")).toBe("every month on day 15 at 07:15 AM");
   });
   it("anything else is left to the raw cron (null)", () => {
-    for (const cron of ["", "garbage", "0 8 1 1 *", "0 8 * * MON", "0 8,18 * * *", "*/2 * * * * *", "0 8 1 * 1", "61 8 * * *", "0 24 * * *", "0 8 * * 5-1", "0 8 32 * *"])
+    for (const cron of ["", "garbage", "0 8 1 1 *", "0 8 * * MON", "0 8,18 * * *", "*/2 * * * * *", "*/7 * * * *", "*/45 * * * *", "0 */5 * * *", "0 */30 * * *", "0 8 1 * 1", "61 8 * * *", "0 24 * * *", "0 8 * * 5-1", "0 8 32 * *"])
       expect(cronWords(cron), cron).toBeNull();
   });
 });

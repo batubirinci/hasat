@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DEFAULT_OPTIONS, type DetailsStep, type Field } from "@hasat/shared";
+import { columnsOf } from "../../core/arrange";
 import { unique } from "../../core/fields";
 import { getRows, listTables, type TableMeta } from "../../db";
 import type { PickedField } from "../../messages";
@@ -9,7 +10,7 @@ import { Button, Card, Field as FieldRow, FileButton, Select, Toggle } from "../
 import { Stepper, useStepper } from "../kit/Stepper";
 import { activeTab, cancelPick, errMsg, pick } from "../shared";
 import { RunStep, type ToolProps } from "./RunStep";
-import type { RecipeDraft } from "./SaveRecipe";
+import type { RecipeDraft } from "../SaveRecipe";
 
 const URL_RE = /https?:\/\/[^\s"'<>,]+/g;
 export const parseUrls = (s: string) => [...new Set((s.match(URL_RE) ?? []).map((u) => u.replace(/[).,;:'"]+$/, "")))];
@@ -71,7 +72,7 @@ export function PageTool({ run, onRun, onStop, onHome }: ToolProps) {
     setErr("");
     try {
       const rows = await getRows(id);
-      const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((c) => rows.some((r) => /^https?:\/\//.test(r[c] ?? "")));
+      const cols = columnsOf(rows).filter((c) => rows.some((r) => /^https?:\/\//.test(r[c] ?? "")));
       setSource({ id, columns: cols });
       if (cols.length === 1) await useColumn(id, cols[0]);
     } catch (e) {

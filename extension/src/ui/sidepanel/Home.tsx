@@ -4,10 +4,9 @@ import { listTables, type TableMeta } from "../../db";
 import type { PageFacts } from "../../messages";
 import { t } from "../i18n";
 import { Icon, type IconName } from "../icons";
-import { Button, Card, EmptyState, StatusDot } from "../kit";
+import { Button, Card, EmptyState, STATUS_TONE, StatusDot } from "../kit";
 import { openMasa, toContent } from "../shared";
 import { suggest, type Probes, type Suggestion } from "./probe";
-import { STATUS_TONE } from "./RunStep";
 
 export type ToolId = "list" | "pages" | "contacts" | "text" | "images" | "shopify" | "maps";
 export const TOOLS: { id: ToolId; icon: IconName }[] = [

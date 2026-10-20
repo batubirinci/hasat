@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Row } from "@hasat/shared";
 import { insertAt, moveItem } from "../../core/arrange";
@@ -78,6 +78,7 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
   const [dragRow, setDragRow] = useState<number | null>(null);
   const [overRow, setOverRow] = useState<number | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const refocus = useRef<number | null>(null); // a row moved with ↑/↓: rows are keyed by index, so its handle is the one at the new index
 
   const shown = useMemo(() => {
     const ql = q.trim().toLowerCase();
@@ -85,6 +86,13 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
     return sort ? [...r].sort((a, b) => sort.dir * compare(a[sort.col] ?? "", b[sort.col] ?? "")) : r;
   }, [rows, columns, q, sort]);
   const v = useVirtualizer({ count: shown.length, getScrollElement: () => scroller.current, estimateSize: () => 34, overscan: 20 });
+  useLayoutEffect(() => {
+    const i = refocus.current;
+    refocus.current = null; // the move's new rows are here (or it was not stored)
+    if (i === null) return;
+    v.scrollToIndex(i);
+    scroller.current?.querySelector<HTMLElement>(`.tr[aria-rowindex="${i + 2}"] .handle`)?.focus();
+  }, [rows]);
   const grid = { gridTemplateColumns: `${edit ? 104 : 64}px repeat(${columns.length}, 220px)` };
 
   function save(cols: string[], data: Row[], deleted: Undo | null = null) {
@@ -238,7 +246,10 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
                       onKeyDown={(e) => {
                         if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
                         e.preventDefault();
-                        save(columns, moveItem(rows, i, e.key === "ArrowUp" ? i - 1 : i + 1));
+                        const to = Math.min(Math.max(e.key === "ArrowUp" ? i - 1 : i + 1, 0), rows.length - 1);
+                        if (to === i) return;
+                        refocus.current = to;
+                        save(columns, moveItem(rows, i, to));
                       }}
                     >
                       <Icon name="grip" size={14} />

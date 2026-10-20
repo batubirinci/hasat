@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Row } from "@hasat/shared";
+import { columnsOf } from "../../core/arrange";
 import { deleteTable, getRows, getTable, replaceRows, updateTable, type TableMeta } from "../../db";
 import { daemonCall, useBridgeStatus } from "../daemon";
 import { DataGrid, type GridEdit } from "../grid/DataGrid";
 import { ExportMenu } from "../grid/ExportMenu";
 import { dateTime, duration, t } from "../i18n";
 import { Icon } from "../icons";
-import { Button, Chip, EmptyState } from "../kit";
+import { Button, Chip, EmptyState, STATUS_TONE } from "../kit";
 import { errMsg } from "../shared";
-import { STATUS_TONE } from "../sidepanel/RunStep";
-import { SaveRecipe } from "../sidepanel/SaveRecipe";
+import { SaveRecipe } from "../SaveRecipe";
+import { DeleteButton, NeedDaemon } from "./common";
 import { DiffSummary } from "./DiffSummary";
 import { routeHash, type Route } from "./route";
 import { fromDaemon, fromPanel, type DaemonRun, type RunItem } from "./runs";
@@ -18,24 +19,10 @@ type RunRoute = Extract<Route, { page: "run" }>;
 /** get_run's answer: the run summary, a page of rows and where the next page starts. */
 export type DaemonRunPage = DaemonRun & { rows: Row[]; next_offset: number | null; error?: string; sink_errors?: string[] };
 
-const colsOf = (rows: Row[]) => [...new Set(rows.flatMap((r) => Object.keys(r)))];
 const Back = () => (
   <a className="btn btn-ghost back-link" href={routeHash({ page: "runs" })}>
     <Icon name="back" /> {t("run.allRuns")}
   </a>
-);
-
-/** The "daemon needed" state, with the way to Bağlantılar. */
-export const NeedDaemon = ({ text = t("masa.needDaemon") }: { text?: string }) => (
-  <EmptyState
-    icon="plug"
-    text={text}
-    action={
-      <a className="btn btn-secondary" href={routeHash({ page: "connections" })}>
-        <Icon name="plug" /> {t("nav.connections")}
-      </a>
-    }
-  />
 );
 
 function RunHead({ run, children }: { run: RunItem; children?: ReactNode }) {
@@ -61,7 +48,6 @@ function PanelRun({ id }: { id: number }) {
   const [meta, setMeta] = useState<TableMeta | null | undefined>(); // undefined = loading, null = not found
   const [rows, setRows] = useState<Row[]>([]);
   const [note, setNote] = useState("");
-  const [armed, setArmed] = useState(false); // delete needs a second click
   const queue = useRef(Promise.resolve()); // one write at a time, in order
   const load = useCallback(async () => {
     try {
@@ -89,7 +75,7 @@ function PanelRun({ id }: { id: number }) {
         <EmptyState icon="warn" tone="danger" text={note || t("run.missing")} />
       </div>
     );
-  const columns = meta.columns.length ? meta.columns : colsOf(rows);
+  const columns = meta.columns.length ? meta.columns : columnsOf(rows);
   /** The state changes first (a follow-up edit sees the new rows), then IndexedDB; a failed write says so and re-reads it. */
   const write = (f: () => Promise<void>) =>
     void (queue.current = queue.current.then(async () => {
@@ -135,11 +121,7 @@ function PanelRun({ id }: { id: number }) {
           </Button>
         )}
         {!running && meta.recipe && <SaveRecipe draft={() => meta.recipe ?? null} columns={columns} defaultName={meta.name} />}
-        {!running && (
-          <Button variant={armed ? "danger" : "ghost"} icon="trash" onClick={() => (armed ? void remove() : setArmed(true))}>
-            {armed ? t("recipes.confirmDelete") : t("common.delete")}
-          </Button>
-        )}
+        {!running && <DeleteButton onDelete={() => void remove()} />}
       </RunHead>
       {note && (
         <p className="error" role="alert">
@@ -151,7 +133,10 @@ function PanelRun({ id }: { id: number }) {
   );
 }
 
-/** A daemon run: read only, its rows fetched page by page with get_run; refreshed every 3 s while it runs. */
+/**
+ * A daemon run: read only, its rows fetched page by page with get_run. While it runs, every 3 s the rows after those
+ * already here are fetched; once it has ended, it is read once more from the start (a finished run's rows are final).
+ */
 function DaemonRunView({ id }: { id: string }) {
   const status = useBridgeStatus();
   const connected = status === "connected";
@@ -160,22 +145,32 @@ function DaemonRunView({ id }: { id: string }) {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [tick, setTick] = useState(0);
+  const have = useRef<Row[]>([]); // the rows read so far, for a refresh to append to
   useEffect(() => {
     if (!connected) return;
     let alive = true;
     void (async () => {
       setLoading(true);
       try {
-        const all: Row[] = [];
-        for (let offset: number | null = 0; offset !== null; ) {
+        let from = tick === 0 ? 0 : have.current.length;
+        let all = have.current.slice(0, from);
+        for (let offset: number | null = from; offset !== null; ) {
           const page: DaemonRunPage = await daemonCall<DaemonRunPage>("get_run", { run_id: id, offset, limit: 500 });
           if (!alive) return;
-          if (offset === 0) setInfo(page);
+          if (offset === from) {
+            setInfo(page);
+            if (from > 0 && page.status !== "running") {
+              [from, all, offset] = [0, [], 0]; // it just ended: read it whole
+              continue;
+            }
+          }
           all.push(...page.rows);
           if (tick === 0) setRows([...all]); // the first load fills in as pages arrive; a refresh swaps at the end
           offset = page.next_offset;
         }
+        have.current = all;
         setRows(all);
+        setErr("");
       } catch (e) {
         if (alive) setErr(errMsg(e));
       } finally {
@@ -208,7 +203,7 @@ function DaemonRunView({ id }: { id: string }) {
         {err ? <EmptyState icon="warn" tone="danger" text={err} /> : <p className="muted">{t("common.loading")}</p>}
       </div>
     );
-  const columns = colsOf(rows);
+  const columns = columnsOf(rows);
   const name = fromDaemon(info).name;
   return (
     <div className="page">

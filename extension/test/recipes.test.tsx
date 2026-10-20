@@ -2,6 +2,8 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPTIONS } from "@hasat/shared";
 import { setLang } from "../src/ui/i18n";
+import { DeleteButton } from "../src/ui/masa/common";
+import { diffWithPrevious } from "../src/ui/masa/DiffSummary";
 import { RecipePage } from "../src/ui/masa/RecipePage";
 import { Recipes } from "../src/ui/masa/Recipes";
 import { byText, click, render } from "./render";
@@ -85,6 +87,7 @@ describe("a recipe page", () => {
     expect(el.querySelector(".field-hint")?.textContent).toBe("her gün 08:00");
     expect(el.querySelectorAll(".next-runs li")).toHaveLength(3);
     expect(calls("diff_runs")).toEqual([{ run_a: "a", run_b: "b", limit: 1 }]);
+    expect(calls("list_runs")).toHaveLength(1); // the pairs come from the page's own run list
     expect(el.querySelectorAll("tbody tr")[0].textContent).toContain("+2 yeni · 1 değişti");
     expect(el.querySelector("tbody a")?.getAttribute("href")).toBe("#/runs/daemon/b");
 
@@ -100,18 +103,82 @@ describe("a recipe page", () => {
     expect(el.textContent).toContain("Kahve: Tamamlandı, 4 satır");
   });
 
-  it("turning the schedule off saves it disabled; Sil asks twice", async () => {
-    daemon({ get_recipe: { recipe, next_runs: [] }, list_runs: { runs: [] } });
+  it("turning the schedule off saves it disabled onto the recipe as it is now (an agent may have changed it); Sil asks twice", async () => {
+    const answers: Record<string, unknown> = { get_recipe: { recipe, next_runs: [] }, list_runs: { runs: [] } };
+    daemon(answers);
     const { el } = render(<RecipePage id="rcp_1" />);
     await settle();
+    answers.get_recipe = { recipe: { ...recipe, name: "Kahve 2", sinks: ["hook"], key: "url" }, next_runs: [] }; // edited over MCP meanwhile
     act(() => void (el.querySelector('[role="switch"]') as HTMLInputElement).click());
     await settle();
-    expect(calls("save_recipe").at(-1)).toMatchObject({ schedule: { cron: "0 8 * * *", enabled: false } });
+    expect(calls("save_recipe").at(-1)).toEqual({ ...recipe, name: "Kahve 2", sinks: ["hook"], key: "url", schedule: { cron: "0 8 * * *", enabled: false } });
     click(byText(el, "button", "Sil"));
     expect(calls("delete_recipe")).toEqual([]);
     click(byText(el, "button", "Gerçekten sil"));
     await settle();
     expect(calls("delete_recipe")).toEqual([{ id: "rcp_1" }]);
     expect(location.hash).toBe("#/recipes");
+  });
+
+  it("a load that works again (after the daemon came back) clears the error of the one before", async () => {
+    vi.useFakeTimers();
+    try {
+      let fail = true;
+      fetchMock.mockImplementation(async (url: string) => {
+        const tool = String(url).replace(/^.*\/api\//, "");
+        if (tool === "get_recipe") return fail ? new Response(JSON.stringify({ error: "gone" }), { status: 500 }) : new Response(JSON.stringify({ recipe, next_runs: [] }));
+        return new Response(JSON.stringify({ runs: [] }));
+      });
+      const { el } = render(<RecipePage id="rcp_1" />);
+      const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      await wait(50);
+      expect(el.textContent).toContain("gone");
+      bridge = "connecting";
+      await wait(1500);
+      [bridge, fail] = ["connected", false];
+      await wait(1500);
+      expect(el.querySelector("h1")?.textContent).toBe("Kahve");
+      expect(el.textContent).not.toContain("gone");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("Sil", () => {
+  it("disarms after 5 s and when it loses focus", () => {
+    vi.useFakeTimers();
+    try {
+      const onDelete = vi.fn();
+      const { el } = render(<DeleteButton onDelete={onDelete} />);
+      const btn = () => el.querySelector("button")!;
+      click(btn());
+      expect(btn().textContent).toBe("Gerçekten sil");
+      act(() => void vi.advanceTimersByTime(5000));
+      expect(btn().textContent).toBe("Sil");
+      click(btn());
+      act(() => void btn().dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+      expect(btn().textContent).toBe("Sil");
+      click(btn());
+      click(btn());
+      expect(onDelete).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a run's diff partner", () => {
+  it("is looked for page by page through the recipe's runs", async () => {
+    const many = Array.from({ length: 200 }, (_, i) => run(`n${i}`, i === 0 ? "completed" : "failed", "2026-10-20T05:00:00.000Z"));
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      const tool = String(url).replace(/^.*\/api\//, "");
+      const { offset = 0 } = JSON.parse(String(init.body));
+      if (tool === "list_runs") return new Response(JSON.stringify({ runs: offset === 0 ? many : offset === 200 ? [many[199], run("old", "completed", "2026-10-01T05:00:00.000Z")] : [] }));
+      return new Response(JSON.stringify({ key: "title", counts: { added: 0, removed: 0, changed: 0 }, added: [], removed: [], changed: [] }));
+    });
+    expect(await diffWithPrevious({ run_id: "n0", recipe_id: "rcp_1", status: "completed" })).not.toBeNull();
+    expect(calls("diff_runs")).toEqual([{ run_a: "old", run_b: "n0", limit: 50 }]);
+    expect(calls("list_runs").map((a) => a.offset)).toEqual([0, 200]);
   });
 });
