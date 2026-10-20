@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { WebSocketServer } from "ws";
 import { z } from "zod";
 import { EXTENSION_ID, type ToDaemon } from "@hasat/shared";
-import { TOOLS, type Deps } from "./api";
+import { PAGE_TOOLS, TOOLS, type Deps } from "./api";
 
 const MAX_BODY = 10 * 1024 * 1024;
 
@@ -53,7 +53,8 @@ export function startServer(d: Deps, onShutdown: () => void): Promise<{ close():
         json(res, 200, { ok: true });
         return void setImmediate(onShutdown);
       }
-      const tool = TOOLS[m[1]];
+      // own keys only: "constructor" and friends must not reach Object's
+      const tool = Object.hasOwn(TOOLS, m[1]) ? TOOLS[m[1]] : Object.hasOwn(PAGE_TOOLS, m[1]) ? PAGE_TOOLS[m[1]] : undefined;
       if (!tool) return json(res, 404, { error: `unknown tool ${m[1]}` });
       try {
         const raw = await readBody(req);

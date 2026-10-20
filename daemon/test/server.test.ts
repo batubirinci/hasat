@@ -92,4 +92,10 @@ describe("http", () => {
     }
     expect((await fetch(url("/api/nope"), { method: "POST", headers: auth })).status).toBe(404);
   });
+
+  it("answers the masa's daemon_info; only real tool names reach a handler", async () => {
+    const r = await fetch(url("/api/daemon_info"), { method: "POST", headers: auth });
+    expect(await r.json()).toEqual({ sinks: [], proxy: false });
+    for (const name of ["constructor", "__proto__", "hasownproperty"]) expect((await fetch(url(`/api/${name}`), { method: "POST", headers: auth })).status, name).toBe(404);
+  });
 });

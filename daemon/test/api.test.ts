@@ -6,6 +6,7 @@ import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type RemoteJob } from 
 import {
   cancelRun,
   captureApi,
+  daemonInfo,
   deleteRecipe,
   diffRuns,
   discoverUrls,
@@ -184,6 +185,19 @@ describe("recipes", () => {
     expect(() => getRecipe(d, { id: recipe.id })).toThrow(/unknown recipe id/);
   });
 
+  it("list_recipes and get_recipe give the next fire times of an enabled schedule", () => {
+    const d = deps([]);
+    const { recipe } = saveRecipe(d, { ...listRecipe, schedule: { cron: "0 8 * * *", enabled: true } });
+    const { next_runs } = getRecipe(d, { id: recipe.id });
+    expect(next_runs).toHaveLength(3);
+    for (const iso of next_runs) expect(new Date(iso)).toSatisfy((t: Date) => t.getHours() === 8 && t.getMinutes() === 0 && t.getTime() > Date.now());
+    expect(new Date(next_runs[1]).getTime() - new Date(next_runs[0]).getTime()).toBeGreaterThanOrEqual(23 * 3600_000);
+    expect(listRecipes(d, {}).recipes[0].next_run).toBe(next_runs[0]);
+    saveRecipe(d, { ...recipe, schedule: { cron: "0 8 * * *", enabled: false } });
+    expect(getRecipe(d, { id: recipe.id }).next_runs).toEqual([]);
+    expect(listRecipes(d, {}).recipes[0].next_run).toBeUndefined();
+  });
+
   it("import_recipe saves our format and converts legacy files", () => {
     const d = deps([]);
     expect(importRecipe(d, { json: JSON.stringify({ kind: "hasat/recipe", schemaVersion: 1, ...listRecipe }) }).recipe).toMatchObject({ name: "Laptops", item: "div.card" });
@@ -288,6 +302,31 @@ describe("sinks", () => {
     await expect(exportRun(d, { run_id: r.run_id, sink: "files" })).resolves.toMatchObject({ sink: "files", rows: 1, result: expect.stringMatching(/\.json$/) });
     await expect(exportRun(d, { run_id: r.run_id, sink: "nope" })).rejects.toThrow(/no sink named "nope"/);
     await expect(exportRun(d, { run_id: r.run_id, sink: "toString" })).rejects.toThrow(/no sink named "toString"/);
+  });
+});
+
+describe("daemon_info", () => {
+  it("names the sinks and their types and says whether a proxy is set — no URL, secret or path", () => {
+    const d = deps([]);
+    d.cfg.sinks = {
+      hook: { type: "webhook", url: "https://hooks.test/SECRET-path", secret: "whsec_SECRET" },
+      db: { type: "postgres", url: "postgres://u:SECRET@db.test/x", table: "rows" },
+      gs: { type: "sheets", serviceAccountFile: "/keys/SECRET.json", spreadsheetId: "abcdefghijk", sheet: "S" },
+      files: { type: "csv" },
+    };
+    d.cfg.proxy = { server: "http://proxy.test:8080", username: "bob", password: "SECRET" };
+    const info = daemonInfo(d, {});
+    expect(info).toEqual({
+      sinks: [
+        { name: "hook", type: "webhook" },
+        { name: "db", type: "postgres" },
+        { name: "gs", type: "sheets" },
+        { name: "files", type: "csv" },
+      ],
+      proxy: true,
+    });
+    expect(JSON.stringify(info)).not.toMatch(/SECRET|hooks\.test|db\.test|proxy\.test|bob|keys|abcdefghijk/);
+    expect(daemonInfo(deps([]), {})).toEqual({ sinks: [], proxy: false });
   });
 });
 

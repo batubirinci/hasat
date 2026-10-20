@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { Cron } from "croner";
 import { clean, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie } from "@hasat/shared";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
@@ -258,6 +259,15 @@ export function saveRecipe(d: Deps, raw: unknown) {
   return { recipe, warnings };
 }
 
+/** The next n fire times of an enabled schedule (ISO); none when it is off. A pattern croner cannot read gives none. */
+function nextRuns(s: Recipe["schedule"], n: number): string[] {
+  try {
+    return s?.enabled ? new Cron(s.cron).nextRuns(n).map((t) => t.toISOString()) : []; // no callback: nothing is scheduled
+  } catch {
+    return [];
+  }
+}
+
 export function listRecipes(d: Deps, _raw: unknown) {
   return {
     recipes: d.store.listRecipes().map((r) => {
@@ -270,6 +280,7 @@ export function listRecipes(d: Deps, _raw: unknown) {
         url_count: r.start.urls?.length,
         key: r.key,
         schedule: r.schedule,
+        next_run: nextRuns(r.schedule, 1)[0],
         sinks: r.sinks,
         last_run: last && { run_id: last.id, status: last.status, row_count: last.row_count, started_at: new Date(last.started_at).toISOString() },
       };
@@ -281,7 +292,7 @@ export function getRecipe(d: Deps, raw: unknown) {
   const a = recipeIdArgs.parse(raw);
   const recipe = d.store.getRecipe(a.id);
   if (!recipe) throw new Error(`unknown recipe id ${a.id} — list_recipes shows the saved ones`);
-  return { recipe };
+  return { recipe, next_runs: nextRuns(recipe.schedule, 3) };
 }
 
 /** Its runs are kept. */
@@ -430,6 +441,11 @@ export function diffRuns(d: Deps, raw: unknown) {
   };
 }
 
+/** The masa's Bağlantılar: sink names and types, whether a headless proxy is set — never a URL, secret or path. */
+export function daemonInfo(d: Deps, _raw: unknown) {
+  return { sinks: Object.entries(d.cfg.sinks ?? {}).map(([name, s]) => ({ name, type: s.type })), proxy: !!d.cfg.proxy };
+}
+
 export const TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
   capture_api: captureApi,
   diff_runs: diffRuns,
@@ -447,3 +463,6 @@ export const TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
   import_recipe: importRecipe,
   run_recipe: runRecipe,
 };
+
+/** HTTP-only calls for the masa (not MCP tools). */
+export const PAGE_TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = { daemon_info: daemonInfo };
