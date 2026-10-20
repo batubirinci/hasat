@@ -221,7 +221,7 @@ describe("recipes", () => {
     d.scheduler = { sync: (_id, r) => void synced.push(!!r?.schedule?.enabled) };
     const r = importRecipe(d, { json: { kind: "hasat/recipe", ...listRecipe, schedule: { cron: "* * * * *", enabled: true } } });
     expect(r.recipe.schedule).toEqual({ cron: "* * * * *", enabled: false });
-    expect(r.warnings).toEqual(["schedule imported disabled — enable it in RECIPES or with save_recipe"]);
+    expect(r.warnings).toEqual(["schedule imported disabled — enable it in the Hasat masası (Tarifler) or with save_recipe"]);
     expect(synced).toEqual([false]);
   });
 

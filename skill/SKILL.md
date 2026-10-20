@@ -71,7 +71,7 @@ Cookie banners are rejected, age gates confirmed and popups closed automatically
 
 | Error contains | Fix |
 |---|---|
-| `No Chrome with the Hasat extension is connected` | ask the user to run `node daemon/dist/cli.mjs install-native` once in the Hasat folder and reload the extension (macOS/Linux), or to paste the token from `node daemon/dist/cli.mjs token` in side panel → DAEMON; or use `browser: "headless"` |
+| `No Chrome with the Hasat extension is connected` | ask the user to run `node daemon/dist/cli.mjs install-native` once in the Hasat folder and reload the extension (macOS/Linux), or to paste the token from `node daemon/dist/cli.mjs token` in the Hasat masası → Bağlantılar; or use `browser: "headless"` |
 | `Executable doesn't exist` (Playwright) | ask the user to run `npx playwright install chromium` |
 | `extension build not found` | ask the user to run `npm run build` in the Hasat folder |
 | `browser connected within` | the headless browser did not pair: retry once; if it repeats, ask the user to run `npm run build` and `node daemon/dist/cli.mjs stop` |

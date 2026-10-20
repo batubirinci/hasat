@@ -34,7 +34,7 @@ npm install
 npm run build
 ```
 
-Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `extension/dist`. Click the Hasat icon to open the side panel.
+Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `extension/dist`. Click the Hasat icon to open the side panel; its **Masa** button opens the Hasat masası, a full-page workbench with every run (side panel, MCP, recipes, schedules), the data grid and exports, recipes, connections and settings.
 
 ## Use
 
@@ -70,7 +70,7 @@ Tools:
 The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
 
 - **headless:** works out of the box (Chromium with the extension, launched by the daemon).
-- **your Chrome** (logged-in sites): run `node daemon/dist/cli.mjs install-native` once (macOS/Linux; it registers a native messaging host for Chrome, Chromium, Brave and Edge), then reload the Hasat extension — it pairs by itself. It pins the node and cli paths and the daemon's home and port, so run it with the same `HASAT_HOME` / `HASAT_PORT` your daemon / MCP config uses, and again after moving the folder or upgrading Node. On Windows or a browser profile in another folder, paste the token from `node daemon/dist/cli.mjs token` in side panel → DAEMON instead. Then `browser: "chrome"` (or `"auto"`, which prefers it). `node daemon/dist/cli.mjs uninstall-native` removes the host.
+- **your Chrome** (logged-in sites): run `node daemon/dist/cli.mjs install-native` once (macOS/Linux; it registers a native messaging host for Chrome, Chromium, Brave and Edge), then reload the Hasat extension — it pairs by itself. It pins the node and cli paths and the daemon's home and port, so run it with the same `HASAT_HOME` / `HASAT_PORT` your daemon / MCP config uses, and again after moving the folder or upgrading Node. On Windows or a browser profile in another folder, paste the token from `node daemon/dist/cli.mjs token` in the Hasat masası → Bağlantılar (Connections) instead. Then `browser: "chrome"` (or `"auto"`, which prefers it). `node daemon/dist/cli.mjs uninstall-native` removes the host.
 - `scrape` returns within `wait_seconds` (default 25, max 240) with a `run_id`; longer runs keep going — poll `get_run`, or find the id again with `list_runs`.
 - `export_run` writes only to `~/.hasat/exports/`. Its `path` is a file name (for example `laptops.csv`, ending in the format's extension); an existing file is never overwritten.
 
@@ -84,14 +84,14 @@ The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
 mkdir -p ~/.claude/skills && rm -rf ~/.claude/skills/hasat && cp -R skill ~/.claude/skills/hasat
 ```
 
-It ships five example recipes in [`skill/recipes`](skill/recipes) — paginated list, infinite scroll, details chain, Shopify catalogue, contacts crawl. Load one with `import_recipe` (or RECIPES → Import in the side panel); the list ones run as is against the webscraper.io test sites, the others need your URLs.
+It ships five example recipes in [`skill/recipes`](skill/recipes) — paginated list, infinite scroll, details chain, Shopify catalogue, contacts crawl. Load one with `import_recipe` (or **Import** in the Hasat masası, Tarifler); the list ones run as is against the webscraper.io test sites, the others need your URLs.
 
 ## Recipes, schedules and sinks
 
-A recipe is a saved extraction that the daemon can run again: now (`run_recipe`, or **Run now** in the side panel's RECIPES tab) or on a cron schedule.
-- **From the side panel:** after picking a list or fields, **Save as recipe** stores it in the daemon. Without a daemon it downloads a `.recipe.json` file.
+A recipe is a saved extraction that the daemon can run again: now (`run_recipe`, or **Run now** on its page in the Hasat masası, Tarifler) or on a cron schedule. The masa shows the schedule in words, the next runs, the recipe's runs and what changed between them.
+- **From the side panel:** when a run ends, **Make a recipe** stores it in the daemon (the masa offers the same on that run's page). Without a daemon it downloads a `.recipe.json` file.
 - **From an agent:** `save_recipe` takes the `item` from `detect_lists`.
-- **Imports:** recipe files from Ultimate Web Scraper (list extractor, page extractor) import via `import_recipe` or RECIPES → Import.
+- **Imports:** recipe files from Ultimate Web Scraper (list extractor, page extractor) import via `import_recipe` or Tarifler → **Import** in the masa.
 
 `diff_runs` compares a recipe's last two completed runs (partial and failed runs are skipped) by its `key` column (added, removed and changed rows), or any two runs given as `run_a` and `run_b`.
 

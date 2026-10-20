@@ -61,9 +61,9 @@ const BROWSERS: Partial<Record<NodeJS.Platform, [string[], string[]]>> = {
 
 function browserDirs(o: NativeOpts): string[] {
   // ponytail: Windows registers the manifest under HKCU\Software\Google\Chrome\NativeMessagingHosts (a registry key), not a dir
-  if (o.platform === "win32") throw new Error("install-native is not supported on Windows yet — paste the token in the side panel (DAEMON).");
+  if (o.platform === "win32") throw new Error("install-native is not supported on Windows yet — paste the token in the Hasat masası (Bağlantılar).");
   const b = BROWSERS[o.platform];
-  if (!b) throw new Error(`install-native does not support ${o.platform} — paste the token in the side panel (DAEMON).`);
+  if (!b) throw new Error(`install-native does not support ${o.platform} — paste the token in the Hasat masası (Bağlantılar).`);
   return b[1].map((d) => join(o.homeDir, ...b[0], d));
 }
 

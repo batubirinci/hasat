@@ -36,7 +36,7 @@ const HINTS: Record<string, string> = {
 const FIXED_COLUMNS = new Set(["contacts", "images", "text", "shopify", "maps"]);
 export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | false) => given ?? (FIXED_COLUMNS.has(mode) ? false : undefined);
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with Hasat connected (side panel → DAEMON) — none is connected; or run with browser: "chrome"';
+const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with Hasat connected (Hasat masası → Bağlantılar) — none is connected; or run with browser: "chrome"';
 const jobUrl = (job: RemoteJob) => ("urls" in job ? job.urls[0] : job.url);
 /**
  * use_session for a headless run: the connected Chrome asks the user, then hands over the cookies Chrome would send to url. They go into the
@@ -317,7 +317,7 @@ export function importRecipe(d: Deps, raw: unknown) {
   const schedule = (input as { schedule?: { enabled?: unknown } }).schedule;
   if (schedule?.enabled) {
     input = { ...(input as object), schedule: { ...schedule, enabled: false } };
-    warnings.push("schedule imported disabled — enable it in RECIPES or with save_recipe");
+    warnings.push("schedule imported disabled — enable it in the Hasat masası (Tarifler) or with save_recipe");
   }
   const saved = saveRecipe(d, input);
   return { recipe: saved.recipe, warnings: [...warnings, ...saved.warnings] };

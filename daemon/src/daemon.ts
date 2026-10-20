@@ -7,7 +7,7 @@ import { startServer } from "./server";
 import { openStore } from "./store";
 
 const NO_CHROME =
-  'No Chrome with the Hasat extension is connected. Run `node daemon/dist/cli.mjs install-native` once in the Hasat folder and reload the extension (macOS/Linux), or paste the token from `node daemon/dist/cli.mjs token` in Chrome → Hasat side panel → DAEMON; or use browser: "headless".';
+  'No Chrome with the Hasat extension is connected. Run `node daemon/dist/cli.mjs install-native` once in the Hasat folder and reload the extension (macOS/Linux), or paste the token from `node daemon/dist/cli.mjs token` in Chrome → Hasat masası → Bağlantılar (Connections); or use browser: "headless".';
 
 export async function startDaemon(base: Config): Promise<{ close(): Promise<void> }> {
   const cfg: Config = { ...base, ...loadFileConfig(base.home) }; // a bad config.json stops the start with a clear error
