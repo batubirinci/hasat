@@ -1,5 +1,5 @@
 import type { CssField, Field, FieldType } from "@hasat/shared";
-import { readValue } from "./dom";
+import { norm, readValue } from "./dom";
 import { relSelector, selectorSetFor, stableClasses } from "./selectors";
 import { columnType, valueType } from "./valuetype";
 
@@ -47,6 +47,20 @@ const ownText = (el: Element) => [...el.childNodes].some((n) => n.nodeType === 3
 
 type Leaf = { key: string; el: Element; attr: string };
 
+const ELLIPSIS = /\s*(?:\.\.\.|…)$/;
+
+/**
+ * An element whose title holds its shown text or more reads title: sites cut long text ("Asus VivoBook...") and keep the whole
+ * value there. Every sampled item must agree, cut or not — fields come from the first page, the cut names may only come later.
+ */
+function untruncated(ls: Leaf[]): string {
+  const keepsWhole = (l: Leaf) => {
+    const title = norm(l.el.getAttribute("title"));
+    return !!title && title.startsWith(readValue(l.el, "text").replace(ELLIPSIS, ""));
+  };
+  return ls.every(keepsWhole) ? "title" : "text";
+}
+
 function leaves(item: Element): Leaf[] {
   const out: Leaf[] = [];
   for (const el of [item, ...item.querySelectorAll("*")]) {
@@ -82,9 +96,10 @@ export function autoFields(items: Element[]): Field[] {
   for (const key of order) {
     const ls = hits.get(key)!;
     if (ls.length < minHits) continue;
-    const { el, attr } = ls[0];
+    const el = ls[0].el;
+    const attr = ls[0].attr === "text" ? untruncated(ls) : ls[0].attr;
     const rel = key.slice(0, key.lastIndexOf("|"));
-    const type: FieldType = attr === "src" ? "image" : attr === "href" ? "link" : columnType(ls.map((l) => readValue(l.el, l.attr)));
+    const type: FieldType = attr === "src" ? "image" : attr === "href" ? "link" : columnType(ls.map((l) => readValue(l.el, attr)));
     fields.push({ name: unique(nameFor(el, attr, type), used), selector: rel ? { candidates: [{ type: "css", value: rel }] } : null, attr, type });
   }
   return fields;

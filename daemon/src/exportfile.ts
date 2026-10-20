@@ -19,7 +19,9 @@ export function writeExport(rows: Row[], format: ExportFormat, dir: string, name
   else if (format === "json") data = toJSON(columns, rows);
   else if (format === "jsonl") data = rows.map((r) => JSON.stringify(r) + "\n").join("");
   else {
-    const ws = XLSX.utils.json_to_sheet(rows.map((r) => Object.fromEntries(columns.map((c) => [c, r[c] ?? ""]))), { header: columns });
+    // <price>_amount columns (clean's addAmountColumns) become number cells, so Excel sums them in any locale
+    const cell = (c: string, v = "") => (c.endsWith("_amount") && /^\d+(?:\.\d+)?$/.test(v) ? Number(v) : v);
+    const ws = XLSX.utils.json_to_sheet(rows.map((r) => Object.fromEntries(columns.map((c) => [c, cell(c, r[c])]))), { header: columns });
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "data");
     data = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });

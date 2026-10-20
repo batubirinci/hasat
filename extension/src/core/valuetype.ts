@@ -1,7 +1,5 @@
-import type { FieldType } from "@hasat/shared";
+import { PRICE, type FieldType } from "@hasat/shared";
 
-const CUR = "[$€£¥₺₹]|USD|EUR|GBP|TRY|TL";
-const PRICE = new RegExp(`^(?:${CUR})\\s?\\d[\\d.,\\s]*$|^\\d[\\d.,\\s]*\\s?(?:${CUR})$`, "i");
 const EMAIL = /^[\w.%+-]+@[\w.-]+\.[a-z]{2,}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+Z?)?$|^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$|^[A-Z][a-z]{2,8}\.? \d{1,2},? \d{4}$|^\d{1,2} [A-Z][a-z]{2,8}\.? \d{4}$/;
 const NUMBER = /^[-+]?\d[\d.,]*%?$/;

@@ -24,5 +24,7 @@ export function readValue(el: Element, attr: string): string {
     const s = cands.find((c) => !/blank|placeholder|spacer|lazy|transparent/i.test(c)) ?? cands[0];
     return s ? abs(el.ownerDocument, s) : "";
   }
+  // an item without the title the list's other items carry (fields.ts reads title for cut text) keeps its text instead of an empty cell
+  if (attr === "title") return norm(el.getAttribute("title")) || norm(el.textContent);
   return norm(el.getAttribute(attr));
 }

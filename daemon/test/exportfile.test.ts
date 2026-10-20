@@ -22,6 +22,11 @@ describe("writeExport", () => {
     const wb = XLSX.read(readFileSync(writeExport(rows, "xlsx", dir(), "a.xlsx")));
     expect(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]])).toEqual(rows);
   });
+  it("xlsx stores _amount columns as numbers", () => {
+    const wb = XLSX.read(readFileSync(writeExport([{ price: "$1,299.99", price_amount: "1299.99" }, { price: "", price_amount: "" }], "xlsx", dir(), "n.xlsx")));
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    expect([ws.A2.v, ws.B2.v, ws.B2.t]).toEqual(["$1,299.99", 1299.99, "n"]);
+  });
   it("only writes a plain file name with the format's extension inside the exports dir", () => {
     const d = dir();
     for (const bad of ["../x.csv", "a/b.csv", "a\\b.csv", "/etc/x.csv", "..", "x.json", ".csv.", "x..csv/"])

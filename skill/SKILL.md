@@ -26,7 +26,14 @@ If the tools are missing, tell the user to set it up (see the repository README)
 | The same scrape again later / every day | `save_recipe` with a `key` column and `schedule: {cron, enabled: true}`, `run_recipe` to try it, then `diff_runs` to see what changed |
 | A recipe file (Hasat or Ultimate Web Scraper) | `import_recipe` with the file's text |
 
-Before a big run, try it small: `max_items: 20`, or `pagination.max_pages: 2`, and show the user the columns.
+Before every run that follows pagination or visits more than a few pages, in this order — even when the site looks small:
+
+1. Read the site's `/robots.txt` (the tools do not); stop and tell the user if it disallows the path.
+2. Run it small: `max_items: 20`, or `pagination.max_pages: 2`.
+3. Check the sample rows: a value still ending in `...` or `…` (cut by the site and not kept in a `title` attribute), a column repeating another one in other words (`review_count` "2 reviews" next to `review_count_2` "2"), or a column empty in most rows → pass CSS `fields` for the columns you want instead.
+4. Show the user the columns, then start the full run.
+
+Price columns (values like `$1,299.99` or `1.299,99 TL`) get a `<column>_amount` column next to them with the number (`1299.99`); `export_run` `xlsx` writes it as number cells, which is what to give a user who wants to sum or sort prices in Excel (a CSV number with a `.` decimal point is text in Turkish or German Excel). `clean: false` (recipe `cleaning: {addAmountColumns: false}`) leaves it out.
 
 ## Long runs and large results
 

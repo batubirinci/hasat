@@ -20,6 +20,32 @@ describe("autoFields", () => {
   });
 });
 
+describe("autoFields with text the site cut short", () => {
+  const card = (name: string, shown: string) => `<div class="card"><a class="title" itemprop="name" href="/p" title="${name}">${shown}</a><span class="price">$1</span></div>`;
+  const fieldsOf = (html: string) => {
+    document.body.innerHTML = "<div class='list'>" + html + "</div>";
+    const items = [...document.querySelectorAll(".card")];
+    const fields = autoFields(items);
+    return { fields, rows: items.map((c) => extractRow(c, fields)) };
+  };
+
+  it("reads the whole value from title when the text ends in an ellipsis", () => {
+    const { fields, rows } = fieldsOf(card("Asus VivoBook Max", "Asus VivoBook...") + card("Packard 255 G2", "Packard 255 G2") + card("Acer Aspire A515", "Acer Aspire A5…"));
+    expect(fields[0]).toMatchObject({ name: "name", attr: "title" });
+    expect(rows.map((r) => r.name)).toEqual(["Asus VivoBook Max", "Packard 255 G2", "Acer Aspire A515"]);
+  });
+
+  it("reads title from the first page on, before any cut text shows up", () => {
+    expect(fieldsOf(card("Asus VivoBook Max", "Asus VivoBook Max") + card("Packard", "Packard")).fields[0].attr).toBe("title");
+  });
+
+  it("keeps the text when an item's title is another value or missing", () => {
+    expect(fieldsOf(card("Buy now", "Asus VivoBook...") + card("Packard", "Packard")).fields[0].attr).toBe("text");
+    const bare = `<div class="card"><a class="title" itemprop="name" href="/p">Dell</a><span class="price">$1</span></div>`;
+    expect(fieldsOf(card("Packard", "Packard") + bare).fields[0].attr).toBe("text");
+  });
+});
+
 describe("autoFields with per-item ids", () => {
   it("yields one field per element even when every item has a different id", () => {
     const card = (i: number) => `<div class="card"><h3 id="title-${i}">Name ${i}</h3><span class="price">$${i}</span></div>`;

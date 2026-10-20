@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseAmount } from "@hasat/shared";
 import { clean } from "../src/core/clean";
 
 describe("clean", () => {
@@ -35,4 +36,29 @@ describe("clean", () => {
   it("sorts columns by fill density, stable for ties", () => {
     expect(clean([{ a: "", b: "1", c: "2" }, { a: "1", b: "1", c: "2" }], { ...clean.defaults, removeSparseColumns: false }).columns).toEqual(["b", "c", "a"]);
   });
+
+  it("adds a number column next to a price column, once", () => {
+    const rows = [{ name: "a", price: "$1,299.99" }, { name: "b", price: "$399" }, { name: "c", price: "" }];
+    const out = clean(rows);
+    expect(out.columns).toEqual(["name", "price", "price_amount"]);
+    expect(out.rows.map((r) => r.price_amount)).toEqual(["1299.99", "399", ""]);
+    expect(clean(out.rows).columns).toEqual(out.columns);
+    expect(clean(rows, { ...clean.defaults, addAmountColumns: false }).columns).toEqual(["name", "price"]);
+    expect(clean([{ n: "4 reviews" }, { n: "12" }]).columns).toEqual(["n"]);
+  });
+});
+
+describe("parseAmount", () => {
+  it.each([
+    ["$416.99", "416.99"],
+    ["$1,299.99", "1299.99"],
+    ["1.299,99 TL", "1299.99"],
+    ["₺1.299", "1299"],
+    ["€ 12,50", "12.50"],
+    ["1 299,99 €", "1299.99"],
+    ["1.234.567 TL", "1234567"],
+    ["USD 12.", "12"],
+    ["$.99", "0.99"],
+    ["n/a", ""],
+  ])("%s → %s", (v, n) => expect(parseAmount(v)).toBe(n));
 });

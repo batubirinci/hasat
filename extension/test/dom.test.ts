@@ -24,3 +24,11 @@ describe("readValue src", () => {
     expect(readValue(img('<img src="/blank.gif">'), "src")).toBe("https://shop.test/blank.gif");
   });
 });
+
+describe("readValue title", () => {
+  it("falls back to the text when the element has no title", () => {
+    document.body.innerHTML = '<a title=" Asus  VivoBook Max ">Asus VivoBook...</a><a>Dell  XPS</a>';
+    const [a, b] = [...document.body.children];
+    expect([readValue(a, "title"), readValue(b, "title")]).toEqual(["Asus VivoBook Max", "Dell XPS"]);
+  });
+});
