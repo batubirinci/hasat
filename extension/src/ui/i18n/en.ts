@@ -217,7 +217,6 @@ export const en = {
   "recipes.import": "Import",
   "recipes.empty": "No recipes yet — use “Make a recipe” after a run.",
   "recipes.urlsAtRun": "addresses given at run time",
-  "recipes.lastRun": "Last run: {status}, {count} {count, row|rows}",
   "recipes.schedule": "Schedule",
   "recipes.runNow": "Run now",
   "recipes.running": "Running…",
@@ -329,6 +328,25 @@ export const en = {
   "masa.search": "Search runs and recipes",
   "masa.searchResults": "Search results",
   "masa.noResults": "Nothing found.",
+
+  "recipes.scheduleOff": "{schedule} (off)",
+  "recipes.colMode": "Mode",
+  "recipes.colNext": "Next run",
+  "recipes.colLast": "Last run",
+  "recipes.colSinks": "Sinks",
+  "recipes.colDiff": "Changes",
+  "recipes.scheduled": "Scheduled",
+  "recipes.settings": "Settings",
+  "recipes.address": "Address",
+  "recipes.key": "Key column",
+  "recipes.browser": "Browser",
+  "recipes.browserSession": "your Chrome (needs your login)",
+  "recipes.scheduleOn": "Run on the schedule",
+  "recipes.cron": "Cron",
+  "recipes.cronRaw": "A pattern Hasat can't put into words — it runs as written.",
+  "recipes.nextRuns": "Next runs",
+  "recipes.history": "Runs",
+  "recipes.noRuns": "No runs yet.",
 } as const;
 
 export type Key = keyof typeof en;

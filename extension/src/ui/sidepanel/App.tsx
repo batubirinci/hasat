@@ -9,11 +9,10 @@ import { Home, type ToolId } from "./Home";
 import { ListTool } from "./ListTool";
 import { ContactsTool, ImagesTool, MapsTool, ShopifyTool, TextTool } from "./ModeTools";
 import { PageTool } from "./PageTool";
-import { RecipesView } from "./RecipesView";
 import type { RunState, ToolProps } from "./RunStep";
 import { SettingsView } from "./SettingsView";
 
-type More = "recipes" | "connections" | "settings";
+type More = "connections" | "settings";
 type View = { home: true } | { tool: ToolId } | { more: More };
 
 const TOOL_VIEWS: Record<ToolId, (p: ToolProps) => JSX.Element> = { list: ListTool, pages: PageTool, contacts: ContactsTool, text: TextTool, images: ImagesTool, shopify: ShopifyTool, maps: MapsTool };
@@ -30,14 +29,12 @@ function MoreView({ tab, setTab, onHome }: { tab: More; setTab: (m: More) => voi
         label={t("header.more")}
         value={tab}
         tabs={[
-          { value: "recipes", label: t("more.recipes") },
           { value: "connections", label: t("more.connections") },
           { value: "settings", label: t("more.settings") },
         ]}
         onChange={setTab}
       />
       <div role="tabpanel">
-        {tab === "recipes" && <RecipesView onConnections={() => setTab("connections")} />}
         {tab === "connections" && <DaemonView />}
         {tab === "settings" && <SettingsView />}
       </div>
@@ -67,7 +64,7 @@ export function App() {
   const Tool = "tool" in view ? TOOL_VIEWS[view.tool] : null;
   return (
     <div className="panel">
-      <Header locked={running} onConnections={() => go({ more: "connections" })} onMore={() => go({ more: "recipes" })} />
+      <Header locked={running} onConnections={() => go({ more: "connections" })} onMore={() => go({ more: "connections" })} />
       <main className="panel-body">
         {"home" in view && <Home onOpen={(tool) => go({ tool })} />}
         {Tool && <Tool run={run} onRun={onRun} onStop={() => cancel.current()} onHome={home} />}

@@ -1,0 +1,235 @@
+import { useCallback, useEffect, useState } from "react";
+import type { Recipe } from "@hasat/shared";
+import { daemonCall, useBridgeStatus } from "../daemon";
+import { dateTime, duration, num, t } from "../i18n";
+import { Icon } from "../icons";
+import { Button, Card, Chip, EmptyState, Field, Toggle } from "../kit";
+import { errMsg } from "../shared";
+import { STATUS_TONE } from "../sidepanel/RunStep";
+import { cronWords } from "./cron";
+import { diffWithPrevious } from "./DiffSummary";
+import { sinkNames } from "./Recipes";
+import { routeHash } from "./route";
+import { diffSummary, fromDaemon, modeName, type DaemonRun, type DaemonRuns } from "./runs";
+import { NeedDaemon } from "./RunView";
+
+const HISTORY = 20;
+
+/** "+3 yeni · −1 kalkan" for each completed run against the one before it (recipes with a key column only). */
+function useDiffs(runs: DaemonRun[], key?: string): Record<string, string> {
+  const [diffs, setDiffs] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!key) return;
+    let alive = true;
+    for (const r of runs)
+      void diffWithPrevious(r, 1).then((d) => alive && d && setDiffs((x) => ({ ...x, [r.run_id]: diffSummary(d.counts) })), () => {});
+    return () => {
+      alive = false;
+    };
+  }, [runs, key]);
+  return diffs;
+}
+
+/** A recipe: its settings, the schedule (toggle, cron and its reading, next three runs), Run now, its runs with diffs, Delete. */
+export function RecipePage({ id }: { id: string }) {
+  const bridge = useBridgeStatus();
+  const connected = bridge === "connected";
+  const [recipe, setRecipe] = useState<Recipe | null>(null);
+  const [next, setNext] = useState<string[]>([]);
+  const [runs, setRuns] = useState<DaemonRun[]>([]);
+  const [cron, setCron] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [armed, setArmed] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const diffs = useDiffs(runs, recipe?.key);
+
+  const load = useCallback(async () => {
+    try {
+      const [r, h] = await Promise.all([
+        daemonCall<{ recipe: Recipe; next_runs?: string[] }>("get_recipe", { id }),
+        daemonCall<DaemonRuns>("list_runs", { recipe_id: id, limit: HISTORY }),
+      ]);
+      setRecipe(r.recipe);
+      setNext(r.next_runs ?? []);
+      setCron(r.recipe.schedule?.cron ?? "");
+      setRuns(h.runs);
+    } catch (e) {
+      setErr(errMsg(e));
+    }
+  }, [id]);
+  useEffect(() => void (connected && load()), [connected, load]);
+
+  async function act(f: () => Promise<string | void>) {
+    setBusy(true);
+    setErr("");
+    setMsg("");
+    try {
+      const m = await f();
+      if (m) setMsg(m);
+      await load();
+    } catch (e) {
+      setErr(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const saveSchedule = (enabled: boolean) =>
+    act(async () => {
+      const c = cron.trim();
+      await daemonCall("save_recipe", { ...recipe, schedule: c ? { cron: c, enabled } : undefined }); // undefined: no schedule (dropped by JSON)
+      return t("settings.saved");
+    });
+  const runNow = () =>
+    act(async () => {
+      const v = await daemonCall<{ status: DaemonRun["status"]; row_count: number; error?: string; sink_errors?: string[] }>("run_recipe", { id, browser: "chrome", wait_seconds: 60 });
+      const sinks = v.sink_errors?.length ? ` · ${t("recipes.sinkErrors", { errors: v.sink_errors.join("; ") })}` : "";
+      return `${t("recipes.ran", { name: recipe!.name, status: t(`status.${v.status}`), count: v.row_count })}${v.error ? ` (${v.error})` : ""}${sinks}`;
+    });
+  async function remove() {
+    try {
+      await daemonCall("delete_recipe", { id });
+      location.hash = routeHash({ page: "recipes" });
+    } catch (e) {
+      setErr(errMsg(e));
+    }
+  }
+
+  const back = (
+    <a className="btn btn-ghost back-link" href={routeHash({ page: "recipes" })}>
+      <Icon name="back" /> {t("nav.recipes")}
+    </a>
+  );
+  if (bridge === null) return <p className="muted">{t("common.loading")}</p>;
+  if (!connected)
+    return (
+      <div className="page">
+        {back}
+        <NeedDaemon text={t("recipes.needDaemon")} />
+      </div>
+    );
+  if (!recipe)
+    return (
+      <div className="page">
+        {back}
+        {err ? <EmptyState icon="warn" tone="danger" text={err} /> : <p className="muted">{t("common.loading")}</p>}
+      </div>
+    );
+  const words = cron.trim() ? cronWords(cron) : null;
+  const urls = recipe.start.urls ?? [];
+  return (
+    <div className="page">
+      {back}
+      <header className="page-head">
+        <div className="page-title">
+          <h1>{recipe.name}</h1>
+          <p className="run-meta">
+            <Chip>{modeName(recipe.mode)}</Chip>
+            {recipe.schedule?.enabled && <Chip tone="accent">{t("recipes.scheduled")}</Chip>}
+          </p>
+        </div>
+        <div className="actions">
+          <Button variant="primary" icon="refresh" disabled={busy || !urls.length} onClick={() => void runNow()}>
+            {busy ? t("recipes.running") : t("recipes.runNow")}
+          </Button>
+          <Button variant={armed ? "danger" : "ghost"} icon="trash" disabled={busy} onClick={() => (armed ? void remove() : setArmed(true))}>
+            {armed ? t("recipes.confirmDelete") : t("common.delete")}
+          </Button>
+        </div>
+      </header>
+      {msg && (
+        <p className="muted" role="status">
+          {msg}
+        </p>
+      )}
+      {err && (
+        <p className="error" role="alert">
+          {err}
+        </p>
+      )}
+      <div className="recipe-cards">
+        <Card title={t("recipes.settings")}>
+          <dl className="facts">
+            <dt>{t("recipes.colMode")}</dt>
+            <dd>{modeName(recipe.mode)}</dd>
+            <dt>{t("recipes.address")}</dt>
+            <dd className="mono ellipsis">{urls[0] ? `${urls[0]}${urls.length > 1 ? ` +${urls.length - 1}` : ""}` : t("recipes.urlsAtRun")}</dd>
+            <dt>{t("recipes.key")}</dt>
+            <dd className="mono">{recipe.key ?? "—"}</dd>
+            <dt>{t("recipes.browser")}</dt>
+            <dd>{recipe.requiresSession ? t("recipes.browserSession") : (recipe.browser ?? "auto")}</dd>
+            <dt>{t("recipes.colSinks")}</dt>
+            <dd className="mono">{sinkNames(recipe.sinks)}</dd>
+          </dl>
+        </Card>
+        <Card title={t("recipes.schedule")}>
+          <Toggle label={t("recipes.scheduleOn")} checked={!!recipe.schedule?.enabled} disabled={busy || !cron.trim()} onChange={(on) => void saveSchedule(on)} />
+          <Field label={t("recipes.cron")} hint={cron.trim() ? (words ?? t("recipes.cronRaw")) : t("recipe.scheduleHint")}>
+            <input className="input mono" placeholder="0 8 * * *" value={cron} onChange={(e) => setCron(e.target.value)} />
+          </Field>
+          <div className="actions">
+            <Button disabled={busy || cron.trim() === (recipe.schedule?.cron ?? "")} onClick={() => void saveSchedule(recipe.schedule?.enabled ?? true)}>
+              {t("common.save")}
+            </Button>
+          </div>
+          {next.length > 0 && (
+            <div>
+              <p className="field-label">{t("recipes.nextRuns")}</p>
+              <ul className="next-runs">
+                {next.map((n) => (
+                  <li key={n}>{dateTime(Date.parse(n))}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </Card>
+      </div>
+      <section className="page">
+        <h2>{t("recipes.history")}</h2>
+        {runs.length === 0 ? (
+          <p className="muted">{t("recipes.noRuns")}</p>
+        ) : (
+          <div className="list-scroll">
+            <table className="list">
+              <thead>
+                <tr>
+                  <th scope="col">{t("runs.colStarted")}</th>
+                  <th scope="col">{t("runs.colSource")}</th>
+                  <th scope="col">{t("runs.colStatus")}</th>
+                  <th scope="col" className="num">
+                    {t("runs.colRows")}
+                  </th>
+                  <th scope="col" className="num">
+                    {t("runs.colDuration")}
+                  </th>
+                  <th scope="col">{t("recipes.colDiff")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {runs.map((r) => {
+                  const item = fromDaemon(r);
+                  return (
+                    <tr key={r.run_id} onClick={(e) => (e.target as Element).closest("a") || (location.hash = routeHash(item.route))}>
+                      <td className="list-name">
+                        <a href={routeHash(item.route)}>{dateTime(item.started)}</a>
+                      </td>
+                      <td>
+                        <Chip>{t(`source.${item.source}`)}</Chip>
+                      </td>
+                      <td>
+                        <Chip tone={STATUS_TONE[item.status]}>{t(`status.${item.status}`)}</Chip>
+                      </td>
+                      <td className="num">{num(item.rows)}</td>
+                      <td className="num muted">{item.ms === undefined ? "—" : duration(item.ms / 1000)}</td>
+                      <td className="muted">{diffs[r.run_id] ?? ""}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

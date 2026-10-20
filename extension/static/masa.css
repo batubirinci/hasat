@@ -92,3 +92,11 @@
   .mnav a{justify-content:center;padding:6px}
   .mnav a span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 }
+
+/* a recipe */
+.recipe-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;align-items:start}
+.facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 16px;margin:0}
+.facts dt{color:var(--text-2)}
+.facts dd{margin:0;min-width:0}
+.next-runs{margin:4px 0 0;padding-left:18px;font-variant-numeric:tabular-nums}
+.page>section.page h2,.page>h2{font-size:17px}
