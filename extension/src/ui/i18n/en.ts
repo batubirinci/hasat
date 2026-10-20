@@ -311,6 +311,19 @@ export const en = {
   "diff.removedList": "Removed ({count})",
   "diff.changedList": "Changed ({count})",
   "diff.truncated": "The lists show the first {limit}.",
+
+  "runs.colName": "Name",
+  "runs.colSource": "Source",
+  "runs.colStatus": "Status",
+  "runs.colRows": "Rows",
+  "runs.colStarted": "Started",
+  "runs.colDuration": "Duration",
+  "runs.allSources": "All sources",
+  "runs.allStatuses": "All statuses",
+  "runs.more": "Load more ({count} left)",
+  "runs.noDaemon": "Daemon runs (MCP, recipes, schedules) show here once the daemon is paired:",
+  "runs.empty": "No runs yet — start one from the side panel.",
+  "runs.noMatch": "No runs match these filters.",
 } as const;
 
 export type Key = keyof typeof en;

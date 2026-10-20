@@ -47,3 +47,16 @@
 .diff-list{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:2px;max-height:220px;overflow:auto}
 .diff-list li{min-width:0}
 .diff-change{margin-left:10px;color:var(--text-2)}
+
+/* lists (Çalıştırmalar, Tarifler, a recipe's runs) */
+.list-scroll{overflow-x:auto;border:1px solid var(--border);border-radius:12px;background:var(--card)}
+.list{width:100%;border-collapse:collapse}
+.list th{position:sticky;top:0;background:var(--surface);text-align:left;font-weight:500;color:var(--text-2);font-size:12px;padding:8px 12px;white-space:nowrap}
+.list td{padding:8px 12px;border-top:1px solid var(--border);vertical-align:middle}
+.list tbody tr{cursor:pointer}
+.list tbody tr:hover{background:color-mix(in srgb,var(--surface) 55%,transparent)}
+.list .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.list-name{max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.list-name a{color:var(--text);font-weight:500;text-decoration:none}
+.list-name a:hover{color:var(--accent);text-decoration:underline}
+.page-head .actions .input{width:auto}

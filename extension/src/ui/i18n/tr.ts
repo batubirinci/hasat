@@ -312,4 +312,17 @@ export const tr: Record<Key, string> = {
   "diff.removedList": "Kalkan ({count})",
   "diff.changedList": "Değişen ({count})",
   "diff.truncated": "Listeler ilk {limit} kaydı gösteriyor.",
+
+  "runs.colName": "Ad",
+  "runs.colSource": "Kaynak",
+  "runs.colStatus": "Durum",
+  "runs.colRows": "Satır",
+  "runs.colStarted": "Başladı",
+  "runs.colDuration": "Süre",
+  "runs.allSources": "Tüm kaynaklar",
+  "runs.allStatuses": "Tüm durumlar",
+  "runs.more": "Daha fazla yükle ({count} kaldı)",
+  "runs.noDaemon": "Daemon çalıştırmaları (MCP, tarifler, zamanlamalar) daemon eşleştirilince burada görünür:",
+  "runs.empty": "Henüz çalıştırma yok — yan panelden bir tane başlatın.",
+  "runs.noMatch": "Bu filtrelere uyan çalıştırma yok.",
 };
