@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
+import { useBridgeStatus } from "../daemon";
 import { t } from "../i18n";
 import { Button, Card, Field, StatusDot } from "../kit";
-import { useBridgeStatus } from "./Header";
 
 const TONE = { connected: "ok", connecting: "warn", unpaired: "neutral", unauthorized: "danger" } as const;
 
 /** Bağlantılar: the daemon status, automatic pairing (native messaging) and the manual token as fallback. */
 export function DaemonView() {
-  const status = useBridgeStatus(1500);
+  const status = useBridgeStatus(1500) ?? "unpaired";
   const [token, setToken] = useState("");
   const [port, setPort] = useState("");
   const [err, setErr] = useState("");

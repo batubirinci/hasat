@@ -1,5 +1,23 @@
+import { useEffect, useState } from "react";
 import { DEFAULT_PORT, type Recipe } from "@hasat/shared";
+import type { BridgeStatus } from "../sw/bridge";
 import { t } from "./i18n";
+
+/** The service worker's daemon bridge status, polled (it changes without an event a page could listen to); null until the first answer. */
+export function useBridgeStatus(everyMs = 2000): BridgeStatus | null {
+  const [status, setStatus] = useState<BridgeStatus | null>(null);
+  useEffect(() => {
+    const tick = () =>
+      chrome.runtime
+        .sendMessage({ type: "bridgeStatus" })
+        .then((r: { status?: BridgeStatus } | undefined) => setStatus(r?.status ?? "unpaired"))
+        .catch(() => setStatus("unpaired"));
+    void tick();
+    const i = setInterval(tick, everyMs);
+    return () => clearInterval(i);
+  }, [everyMs]);
+  return status;
+}
 
 /** True once the bridge has verified the daemon (mutual HMAC): only then does the panel send it the token over HTTP. */
 export const daemonConnected = (): Promise<boolean> =>

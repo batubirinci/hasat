@@ -1,7 +1,8 @@
 import "fake-indexeddb/auto";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { addRows, createTable, getRows, replaceRows } from "../src/db";
+import { DEFAULT_OPTIONS } from "@hasat/shared";
+import { addRows, createTable, getRows, getTable, replaceRows } from "../src/db";
 import type { JobResult } from "../src/jobs";
 import { setLang } from "../src/ui/i18n";
 import { RunStep } from "../src/ui/sidepanel/RunStep";
@@ -39,5 +40,12 @@ describe("run step", () => {
     rerender(<RunStep run={{ running: false, result: { ...result(0), status: "cancelled" } }} onStop={() => {}} onAgain={() => {}} onHome={() => {}} />);
     expect(document.activeElement?.tagName).toBe("H3");
     expect(document.activeElement?.textContent).toBe("Durduruldu");
+  });
+  it("keeps the tool's recipe draft on the finished run, for the masa's Tarif yap", async () => {
+    const id = await createTable({ name: "t", url: "u", kind: "list", createdAt: 1, columns: ["a"], rowCount: 0, status: "completed" });
+    const draft = { mode: "text" as const, start: { urls: ["https://shop.test/a"] }, options: DEFAULT_OPTIONS };
+    render(<RunStep run={{ running: false, result: result(id) }} recipe={{ draft: () => draft, columns: ["a"], defaultName: "Metin" }} onStop={() => {}} onAgain={() => {}} onHome={() => {}} />);
+    for (let i = 0; i < 50 && !(await getTable(id))?.recipe; i++) await act(() => new Promise((r) => setTimeout(r, 5)));
+    expect((await getTable(id))?.recipe).toEqual(draft);
   });
 });

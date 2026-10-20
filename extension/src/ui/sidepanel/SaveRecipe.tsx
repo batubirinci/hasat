@@ -1,12 +1,12 @@
 import { useState } from "react";
 import type { Recipe } from "@hasat/shared";
+import type { RecipeDraft } from "../../db";
 import { daemonCall, daemonConnected, downloadRecipe } from "../daemon";
 import { t } from "../i18n";
 import { Button, Card, Field, Select } from "../kit";
 import { errMsg } from "../shared";
 
-/** What a tool contributes to a recipe; name, key, schedule and id are filled in here. */
-export type RecipeDraft = Omit<Recipe, "kind" | "schemaVersion" | "id" | "name" | "key" | "schedule">;
+export type { RecipeDraft };
 
 /** "Tarif yap": saves to the daemon when connected (name, optional cron schedule, key column), otherwise downloads a .recipe.json file. */
 export function SaveRecipe({ draft, columns, defaultName }: { draft: () => RecipeDraft | null; columns: string[]; defaultName: string }) {

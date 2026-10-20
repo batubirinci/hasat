@@ -1,0 +1,100 @@
+import "fake-indexeddb/auto";
+import { act } from "react";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_OPTIONS } from "@hasat/shared";
+import { addRows, createTable, getRows, getTable } from "../src/db";
+import { setLang } from "../src/ui/i18n";
+import { RunView } from "../src/ui/masa/RunView";
+import { byText, click, key, render } from "./render";
+
+let bridge = "connected";
+const fetchMock = vi.fn();
+vi.stubGlobal("chrome", {
+  runtime: { sendMessage: async () => ({ status: bridge }) },
+  storage: { local: { get: async () => ({ daemonToken: "ab".repeat(32) }) } },
+});
+vi.stubGlobal("fetch", fetchMock);
+beforeAll(() => {
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600); // the grid's virtualizer needs a height
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1000);
+});
+beforeEach(() => {
+  setLang("tr");
+  bridge = "connected";
+  fetchMock.mockReset();
+});
+afterEach(() => void (document.body.innerHTML = ""));
+
+const until = async (ok: () => boolean) => {
+  for (let i = 0; i < 100 && !ok(); i++) await act(() => new Promise((r) => setTimeout(r, 5)));
+  expect(ok()).toBe(true);
+};
+const body = (r: unknown) => new Response(JSON.stringify(r));
+const UUID = "0b6f1c2e-8d4a-4c3b-9e1f-2a3b4c5d6e7f";
+
+describe("run view — panel run", () => {
+  it("title, status, source and rows; a cell edit is saved to IndexedDB; Sil asks twice, then goes back to the list", async () => {
+    const id = await createTable({ name: "Dizüstüler", url: "https://shop.test/", kind: "list", createdAt: Date.now(), columns: ["name"], rowCount: 2, status: "completed", ms: 4000 });
+    await addRows(id, 0, [{ name: "a" }, { name: "b" }]);
+    const { el } = render(<RunView route={{ page: "run", source: "panel", id }} />);
+    await until(() => el.querySelectorAll(".tr:not(.th)").length === 2);
+    expect(el.querySelector("h1")?.textContent).toBe("Dizüstüler");
+    expect([...el.querySelectorAll(".run-meta .tag")].map((c) => c.textContent)).toEqual(["Tamamlandı", "Panel"]);
+    expect(el.querySelector(".run-meta")?.textContent).toContain("2 satır");
+    expect(byText(el, "button", "Tarif yap")).toBeUndefined(); // no recipe draft kept on this run
+
+    act(() => void el.querySelectorAll(".tr:not(.th) .td")[1].dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+    const input = el.querySelector(".td.editing input") as HTMLInputElement;
+    input.value = "A";
+    key(input, "Enter");
+    await act(() => new Promise((r) => setTimeout(r, 30))); // the write is queued
+    expect(await getRows(id)).toEqual([{ name: "A" }, { name: "b" }]);
+
+    click(byText(el, "button", "Sil"));
+    click(byText(el, "button", "Gerçekten sil"));
+    await until(() => location.hash === "#/runs");
+    expect(await getTable(id)).toBeUndefined();
+  });
+
+  it("a running run is read only and says why; a run with a kept recipe draft offers Tarif yap", async () => {
+    const running = await createTable({ name: "r", url: "u", kind: "list", createdAt: 1, columns: ["a"], rowCount: 0, status: "running" });
+    const v = render(<RunView route={{ page: "run", source: "panel", id: running }} />);
+    await until(() => v.el.textContent?.includes("Düzenleme, çalıştırma bitince açılır.") ?? false);
+    expect(byText(v.el, "button", "Durdur")).toBeDefined();
+    expect(byText(v.el, "button", "Sil")).toBeUndefined();
+    v.unmount();
+
+    const id = await createTable({ name: "t", url: "u", kind: "list", createdAt: 1, columns: ["a"], rowCount: 0, status: "completed", recipe: { mode: "list", start: { urls: ["https://shop.test/"] }, options: DEFAULT_OPTIONS } });
+    const { el } = render(<RunView route={{ page: "run", source: "panel", id }} />);
+    await until(() => !!byText(el, "button", "Tarif yap"));
+  });
+});
+
+describe("run view — daemon run", () => {
+  it("read only, every page of rows via get_run, named after its recipe, with the way to it", async () => {
+    const summary = { run_id: UUID, status: "completed", source: "schedule", row_count: 3, started_at: new Date().toISOString(), mode: "list", recipe_id: "rcp_1", recipe_name: "Kahve" };
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      const a = JSON.parse(String(init.body));
+      return body(a.offset === 0 ? { ...summary, rows: [{ n: "1" }, { n: "2" }], next_offset: 2 } : { ...summary, rows: [{ n: "3" }], next_offset: null });
+    });
+    const { el } = render(<RunView route={{ page: "run", source: "daemon", id: UUID }} />);
+    await until(() => el.querySelectorAll(".tr:not(.th)").length === 3);
+    expect(fetchMock.mock.calls.map(([u, i]) => [String(u).replace(/^.*\/api\//, ""), JSON.parse(String((i as RequestInit).body)).offset])).toEqual([
+      ["get_run", 0],
+      ["get_run", 2],
+    ]);
+    expect(el.querySelector("h1")?.textContent).toBe("Kahve");
+    expect([...el.querySelectorAll(".run-meta .tag")].map((c) => c.textContent)).toEqual(["Tamamlandı", "Zamanlama"]);
+    expect(el.textContent).toContain("Salt okunur — bu çalıştırma daemon'da tutuluyor.");
+    expect(el.querySelector(".handle, .td[tabindex]")).toBeNull();
+    expect(byText(el, "a", "Tarife git")?.getAttribute("href")).toBe("#/recipes/rcp_1");
+  });
+
+  it("without a connected daemon: the daemon-needed state pointing at Bağlantılar", async () => {
+    bridge = "unpaired";
+    const { el } = render(<RunView route={{ page: "run", source: "daemon", id: UUID }} />);
+    await until(() => el.textContent?.includes("Bunun için daemon gerekli") ?? false);
+    expect(el.querySelector('a[href="#/connections"]')).not.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

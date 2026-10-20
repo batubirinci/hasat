@@ -1,6 +1,8 @@
-import type { Row } from "@hasat/shared";
+import type { Recipe, Row } from "@hasat/shared";
 
 export type TableStatus = "running" | "completed" | "partial" | "failed" | "cancelled";
+/** What a panel tool contributes to a recipe; name, key, schedule and id are filled in when it is saved. */
+export type RecipeDraft = Omit<Recipe, "kind" | "schemaVersion" | "id" | "name" | "key" | "schedule">;
 export type TableMeta = {
   id?: number;
   name: string;
@@ -12,6 +14,8 @@ export type TableMeta = {
   rowCount: number;
   status: TableStatus;
   ms?: number;
+  /** what the run was made of, written by the panel when it ends: the masa's "Tarif yap" saves it as a recipe */
+  recipe?: RecipeDraft;
 };
 type StoreName = "tables" | "rows";
 

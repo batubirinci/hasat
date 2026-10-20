@@ -1,30 +1,14 @@
-import { useEffect, useState } from "react";
 import type { BridgeStatus } from "../../sw/bridge";
+import { useBridgeStatus } from "../daemon";
 import { t } from "../i18n";
 import { Button, Logo, type Tone } from "../kit";
 import { openMasa } from "../shared";
 
 const TONE: Record<BridgeStatus, Tone> = { connected: "ok", connecting: "warn", unpaired: "neutral", unauthorized: "danger" };
 
-/** The service worker's daemon bridge status, polled (it changes without an event the panel could listen to). */
-export function useBridgeStatus(everyMs = 2000): BridgeStatus {
-  const [status, setStatus] = useState<BridgeStatus>("unpaired");
-  useEffect(() => {
-    const tick = () =>
-      chrome.runtime
-        .sendMessage({ type: "bridgeStatus" })
-        .then((r: { status?: BridgeStatus } | undefined) => setStatus(r?.status ?? "unpaired"))
-        .catch(() => {});
-    void tick();
-    const i = setInterval(tick, everyMs);
-    return () => clearInterval(i);
-  }, [everyMs]);
-  return status;
-}
-
 /** Monogram + wordmark, the daemon dot (opens Bağlantılar), "Masa", and — until milestone C moves them to the masa — "Diğer" (recipes, connection, settings). */
 export function Header({ locked, onConnections, onMore }: { locked: boolean; onConnections: () => void; onMore: () => void }) {
-  const status = useBridgeStatus();
+  const status = useBridgeStatus() ?? "unpaired";
   const label = t(`daemon.${status}` as const);
   return (
     <header className="ph">

@@ -23,16 +23,3 @@ h3{margin:0}
 .thumbs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.thumbs img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px}
 .sample{overflow:auto;font-size:12px}.sample table{border-collapse:collapse}
 .sample td,.sample th{border:1px solid var(--line);padding:3px 6px;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis}
-.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.toolbar input{max-width:280px}
-.tbl{height:calc(100vh - 90px);overflow:auto;border:1px solid var(--line);border-radius:10px}
-.tr{display:grid;width:max-content;min-width:100%;border-bottom:1px solid var(--line)}
-.th{position:sticky;top:0;background:var(--panel);z-index:1;font-weight:600}
-.td{min-width:0;padding:6px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-right:1px solid var(--line);height:34px}
-.td img{height:22px;vertical-align:middle;margin-right:6px;border-radius:4px}
-.chip{display:inline-flex;align-items:center;gap:4px}.chip[draggable=true]{cursor:grab}
-.chip input{width:9em;padding:0 5px;font-size:12px;border-radius:6px}
-.chip-btn{background:none;border:0;padding:0 2px;border-radius:4px;color:var(--muted);font-size:12px;line-height:1}.chip-btn:hover{color:var(--accent)}
-.drop-before{box-shadow:inset 3px 0 0 var(--accent)}.drop-after{box-shadow:inset -3px 0 0 var(--accent)}
-.tr.drop-before{box-shadow:inset 0 3px 0 var(--accent)}.tr.drop-after{box-shadow:inset 0 -3px 0 var(--accent)}
-.td.editing{padding:2px}.td.editing input{height:100%;padding:0 6px;border-radius:4px}
-.rowctl{display:flex;align-items:center;gap:4px}.handle{cursor:grab;user-select:none;letter-spacing:-2px}

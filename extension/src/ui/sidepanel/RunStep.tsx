@@ -151,6 +151,12 @@ function Outcome({ status }: { status: TableStatus }) {
 
 /** Step 3 of every tool: live progress and Stop, then the outcome, the first rows and the actions. */
 export function RunStep({ run, onStop, recipe, onAgain, onHome }: { run: RunState | null; onStop: () => void; recipe?: RecipeOffer; onAgain: () => void; onHome: () => void }) {
+  // the masa's "Tarif yap" needs what the run was made of, and only the tool knows it: kept on the run once it ends
+  const ended = run && !run.running && run.result.tableId > 0 ? run.result.tableId : 0;
+  useEffect(() => {
+    const draft = ended ? recipe?.draft() : null;
+    if (draft) void updateTable(ended, { recipe: draft }).catch(() => {});
+  }, [ended]); // once per run, with the settings it ran with
   if (!run) return null;
   if (run.running) return <Live p={run.progress} t0={run.t0} onStop={onStop} />;
   const r = run.result;
