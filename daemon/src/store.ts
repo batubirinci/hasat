@@ -80,8 +80,14 @@ export function openStore(file: string) {
     getRun(id: string): RunRecord | undefined {
       return db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as unknown as RunRecord | undefined;
     },
-    listRuns(limit: number): RunRecord[] {
-      return db.prepare("SELECT * FROM runs ORDER BY started_at DESC, rowid DESC LIMIT ?").all(limit) as unknown as RunRecord[];
+    /** Newest first, a page at a time; recipeId = only that recipe's runs. */
+    listRuns(limit: number, offset = 0, recipeId?: string): RunRecord[] {
+      const [where, args] = recipeId ? ["WHERE recipe_id = ?", [recipeId]] : ["", []];
+      return db.prepare(`SELECT * FROM runs ${where} ORDER BY started_at DESC, rowid DESC LIMIT ? OFFSET ?`).all(...args, limit, offset) as unknown as RunRecord[];
+    },
+    countRuns(recipeId?: string): number {
+      const [where, args] = recipeId ? ["WHERE recipe_id = ?", [recipeId]] : ["", []];
+      return Number((db.prepare(`SELECT count(*) AS n FROM runs ${where}`).get(...args) as { n: number }).n);
     },
     /** A recipe's runs, newest first, optionally of one status. */
     recipeRuns(recipeId: string, limit: number, status?: RunStatus): RunRecord[] {

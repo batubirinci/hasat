@@ -114,7 +114,11 @@ export const exportShape = {
   template: z.string().min(1).max(200).optional().describe('images_dir: file names, e.g. "{index}-{alt}" — {any column}, {index}, {name} (the URL\'s file name), {host}'),
 };
 export const runIdShape = { run_id: z.string().uuid() };
-export const listRunsShape = {};
+export const listRunsShape = {
+  offset: z.number().int().min(0).default(0).describe("skip this many of the newest runs (paging)"),
+  limit: z.number().int().min(1).max(200).default(20).describe("runs per page (default 20, max 200)"),
+  recipe_id: recipeId.optional().describe("only this recipe's runs"),
+};
 export const recipeIdShape = { id: recipeId };
 export const runRecipeShape = {
   id: recipeId,
@@ -161,4 +165,5 @@ export const scrapeArgs = z.object(scrapeShape);
 export const getRunArgs = z.object(getRunShape);
 export const exportArgs = z.object(exportShape);
 export const runIdArgs = z.object(runIdShape);
+export const listRunsArgs = z.object(listRunsShape);
 export type ScrapeArgs = z.infer<typeof scrapeArgs>;

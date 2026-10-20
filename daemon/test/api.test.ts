@@ -127,6 +127,32 @@ describe("list_runs / cancel_run / export_run", () => {
     expect(runs[0]).toMatchObject({ mode: "details", url: "https://a.test/1", url_count: 2 });
   });
 
+  it("pages with offset/limit (default 20, at most 200), says the total and filters by recipe", () => {
+    const d = deps([]);
+    for (let i = 0; i < 23; i++) d.store.createRun(`r${i}`, "headless", JSON.stringify({ mode: "list" }), i % 2 ? "rcp_x" : null);
+    const first = listRuns(d, {});
+    expect(first.total).toBe(23);
+    expect(first.runs).toHaveLength(20);
+    expect(first.runs[0].run_id).toBe("r22");
+    expect(listRuns(d, { offset: 20 }).runs.map((r) => r.run_id)).toEqual(["r2", "r1", "r0"]);
+    expect(listRuns(d, { limit: 200 }).runs).toHaveLength(23);
+    expect(() => listRuns(d, { limit: 201 })).toThrow();
+    expect(listRuns(d, { recipe_id: "rcp_x", limit: 3 })).toMatchObject({ total: 11, runs: [{ run_id: "r21" }, { run_id: "r19" }, { run_id: "r17" }] });
+  });
+
+  it("says where a run came from (mcp, recipe, schedule), its recipe and when it finished", async () => {
+    const d = deps([{ type: "done", status: "completed" }]);
+    await scrape(d, { url: "https://a.test/list" });
+    const { recipe } = saveRecipe(d, listRecipe);
+    const asked = await runRecipe(d, { id: recipe.id });
+    await runScheduled(d, recipe.id);
+    const { runs } = listRuns(d, {});
+    expect(runs.map((r) => r.source)).toEqual(["schedule", "recipe", "mcp"]);
+    expect(runs[1]).toMatchObject({ run_id: asked.run_id, recipe_name: "Laptops", finished_at: expect.stringMatching(/^\d{4}-/) });
+    expect(runs[2].recipe_name).toBeUndefined();
+    expect(getRun(d, { run_id: asked.run_id })).toMatchObject({ ...runs[1], browser: "headless", rows: [] }); // get_run: the same summary, plus rows
+  });
+
   it("cancel_run asks the browser to stop and returns the run", async () => {
     const d = deps([], 0);
     const r = await scrape(d, { url: "https://a.test", wait_seconds: 0 });

@@ -66,7 +66,12 @@ export async function runMcp(cfg: Config) {
     getRunShape,
     (a) => call("get_run", a),
   );
-  server.tool("list_runs", "The latest 20 runs, newest first: run_id, status, row_count, started_at, mode and url. Use it to find a run_id again.", listRunsShape, (a) => call("list_runs", a));
+  server.tool(
+    "list_runs",
+    "Runs newest first, 20 at a time: run_id, status, source (mcp, recipe, schedule), row_count, started_at, finished_at, mode, url and the recipe. offset/limit page through them (limit ≤ 200), total says how many there are; recipe_id lists one recipe's runs. Use it to find a run_id again.",
+    listRunsShape,
+    (a) => call("list_runs", a),
+  );
   server.tool("cancel_run", "Stop a running run. It ends as cancelled and keeps the rows collected so far; poll get_run for the final status.", runIdShape, (a) => call("cancel_run", a));
   server.tool(
     "export_run",

@@ -9,8 +9,8 @@ import { importLegacy } from "./legacy";
 import { recipeSchema, recipeToJob } from "./recipe";
 import { deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
-import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
-import type { Store } from "./store";
+import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
+import type { RunRecord, Store } from "./store";
 
 type Browser = "auto" | "chrome" | "headless";
 export type Deps = {
@@ -136,10 +136,34 @@ async function waitView(d: Deps, s: Started, waitSeconds = 25) {
   return view(d, s.runId, 0, 20);
 }
 
+type RunSpec = { mode?: string; url?: string; urls?: string[]; recipe?: string; scheduled?: boolean };
+
+/** Where a run came from: a recipe's schedule, a recipe run on request (run_recipe), or an agent's / API call (scrape, discover_urls). */
+export const runSource = (r: Pick<RunRecord, "recipe_id" | "spec">): "schedule" | "recipe" | "mcp" =>
+  !r.recipe_id ? "mcp" : (JSON.parse(r.spec) as RunSpec).scheduled ? "schedule" : "recipe";
+
+/** What list_runs says about a run (get_run says the same, plus rows). */
+function summary(d: Deps, r: RunRecord) {
+  const spec = JSON.parse(r.spec) as RunSpec;
+  return {
+    run_id: r.id,
+    status: r.status,
+    source: runSource(r),
+    row_count: r.status === "running" ? d.store.countRows(r.id) : r.row_count,
+    started_at: new Date(r.started_at).toISOString(),
+    finished_at: r.finished_at ? new Date(r.finished_at).toISOString() : undefined,
+    mode: spec.mode ?? "list",
+    url: spec.url ?? spec.urls?.[0],
+    url_count: spec.urls?.length,
+    recipe_id: r.recipe_id ?? undefined,
+    recipe_name: r.recipe_id ? spec.recipe : undefined,
+  };
+}
+
 function view(d: Deps, runId: string, offset: number, limit: number) {
   const r = d.store.getRun(runId);
   if (!r) throw new Error(`unknown run_id ${runId}`);
-  const rowCount = r.status === "running" ? d.store.countRows(runId) : r.row_count;
+  const s = summary(d, r);
   const rows: Row[] = [];
   let bytes = 0;
   let truncated: true | undefined;
@@ -151,22 +175,18 @@ function view(d: Deps, runId: string, offset: number, limit: number) {
     }
     rows.push(row);
   }
-  const mode = (JSON.parse(r.spec) as { mode?: string }).mode ?? "list";
-  const empty = rowCount === 0 && r.status !== "running" && r.status !== "cancelled";
+  const empty = s.row_count === 0 && r.status !== "running" && r.status !== "cancelled";
   return {
-    run_id: runId,
-    status: r.status,
+    ...s,
     browser: r.browser,
-    row_count: rowCount,
     error: r.error ?? undefined,
-    recipe_id: r.recipe_id ?? undefined,
     sink_errors: r.sink_errors ? (JSON.parse(r.sink_errors) as string[]) : undefined,
     progress: progress.get(runId),
     columns: [...new Set(rows.flatMap((x) => Object.keys(x)))],
     rows,
-    next_offset: offset + rows.length < rowCount ? offset + rows.length : null,
+    next_offset: offset + rows.length < s.row_count ? offset + rows.length : null,
     truncated,
-    hint: empty ? HINTS[mode] : undefined,
+    hint: empty ? HINTS[s.mode] : undefined,
   };
 }
 
@@ -212,23 +232,10 @@ export async function exportRun(d: Deps, raw: unknown) {
   return { run_id: a.run_id, format: a.format, path, rows: rows.length };
 }
 
-/** The latest 20 runs: lets an agent recover a run_id it lost (client timeout, new session). */
-export function listRuns(d: Deps, _raw: unknown) {
-  return {
-    runs: d.store.listRuns(20).map((r) => {
-      const spec = JSON.parse(r.spec) as { mode?: string; url?: string; urls?: string[] };
-      return {
-        run_id: r.id,
-        status: r.status,
-        row_count: r.status === "running" ? d.store.countRows(r.id) : r.row_count,
-        started_at: new Date(r.started_at).toISOString(),
-        mode: spec.mode ?? "list",
-        url: spec.url ?? spec.urls?.[0],
-        url_count: spec.urls?.length,
-        recipe_id: r.recipe_id ?? undefined,
-      };
-    }),
-  };
+/** Runs newest first, a page at a time (offset/limit, total): an agent recovers a run_id it lost; the masa lists them all. */
+export function listRuns(d: Deps, raw: unknown) {
+  const a = listRunsArgs.parse(raw);
+  return { total: d.store.countRuns(a.recipe_id), runs: d.store.listRuns(a.limit, a.offset, a.recipe_id).map((r) => summary(d, r)) };
 }
 
 /** Asks the browser running it to stop; the run ends as cancelled (rows so far are kept). */
@@ -309,12 +316,12 @@ export function importRecipe(d: Deps, raw: unknown) {
  * One run of r (run_recipe, the scheduler). A recipe that needs a session runs in the user's Chrome, or, when told to run
  * headless, with the user's cookies for the site (use_session: the user is asked).
  */
-export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean } = {}): Promise<Started> {
+export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean } = {}): Promise<Started> {
   const job = recipeToJob(r, o.urls);
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...("urls" in job ? { urls: job.urls } : { url: job.url }) };
+  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...("urls" in job ? { urls: job.urls } : { url: job.url }) };
   return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
@@ -334,7 +341,7 @@ function notStarted(d: Deps, r: Recipe, error: string) {
   const last = d.store.recipeRuns(r.id, 1)[0];
   if (last?.status === "failed" && last.browser === "none" && last.error === error) return d.store.finishRun(last.id, "failed", error);
   const runId = randomUUID();
-  d.store.createRun(runId, "none", JSON.stringify({ mode: r.mode, recipe: r.name, url: r.start.urls?.[0] }), r.id);
+  d.store.createRun(runId, "none", JSON.stringify({ mode: r.mode, recipe: r.name, scheduled: true, url: r.start.urls?.[0] }), r.id);
   d.store.finishRun(runId, "failed", error);
 }
 
@@ -350,7 +357,7 @@ export async function runScheduled(d: Deps, id: string): Promise<void> {
   if (skip && !d.hub.pick("chrome")) return notStarted(d, r, skip);
   let started: Started;
   try {
-    started = await launchRecipe(d, r);
+    started = await launchRecipe(d, r, { scheduled: true });
   } catch (e) {
     return notStarted(d, r, errorText(e));
   }
