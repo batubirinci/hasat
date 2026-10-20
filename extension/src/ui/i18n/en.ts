@@ -18,10 +18,6 @@ export const en = {
   "err.noDaemon": "Not connected to the daemon — pair it in Hasat's connection settings.",
 
   "header.masa": "Masa",
-  "header.more": "More",
-  "more.recipes": "Recipes",
-  "more.connections": "Connection",
-  "more.settings": "Settings",
 
   "daemon.connected": "Connected to the local daemon",
   "daemon.connecting": "Daemon not reachable — retrying",
@@ -347,6 +343,19 @@ export const en = {
   "recipes.nextRuns": "Next runs",
   "recipes.history": "Runs",
   "recipes.noRuns": "No runs yet.",
+
+  "conn.sinks": "Sinks",
+  "conn.sinksHow": "Recipes deliver their rows to these. They are set in the daemon's config.json, which keeps their secrets; this page only shows names and types.",
+  "conn.noSinks": "No named sinks yet — add them to",
+  "conn.needDaemon": "Shown once the daemon is connected.",
+  "conn.proxy": "Headless proxy",
+  "conn.proxyOn": "Configured",
+  "conn.proxyOff": "Not configured",
+  "about.title": "About",
+  "about.license": "MIT license",
+  "about.what": "Extracts data from web pages in your own browser. No account, no limits, no telemetry.",
+  "about.fonts": "Fraunces font",
+  "about.icons": "Tabler Icons",
 } as const;
 
 export type Key = keyof typeof en;

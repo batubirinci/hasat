@@ -19,10 +19,6 @@ export const tr: Record<Key, string> = {
   "err.noDaemon": "Daemon'a bağlı değil — Hasat'ın bağlantı ayarlarından eşleştirin.",
 
   "header.masa": "Masa",
-  "header.more": "Diğer",
-  "more.recipes": "Tarifler",
-  "more.connections": "Bağlantı",
-  "more.settings": "Ayarlar",
 
   "daemon.connected": "Yerel daemon'a bağlı",
   "daemon.connecting": "Daemon'a ulaşılamıyor — yeniden deneniyor",
@@ -348,4 +344,17 @@ export const tr: Record<Key, string> = {
   "recipes.nextRuns": "Sonraki çalıştırmalar",
   "recipes.history": "Çalıştırmalar",
   "recipes.noRuns": "Henüz çalıştırma yok.",
+
+  "conn.sinks": "Hedefler",
+  "conn.sinksHow": "Tarifler satırlarını bunlara gönderir. Daemon'un config.json dosyasında tanımlanırlar ve gizli bilgileri orada kalır; bu sayfa yalnızca ad ve türlerini gösterir.",
+  "conn.noSinks": "Henüz adlı hedef yok — şuraya ekleyin:",
+  "conn.needDaemon": "Daemon bağlanınca görünür.",
+  "conn.proxy": "Arka plan tarayıcısı proxy'si",
+  "conn.proxyOn": "Ayarlı",
+  "conn.proxyOff": "Ayarlı değil",
+  "about.title": "Hakkında",
+  "about.license": "MIT lisansı",
+  "about.what": "Web sayfalarından kendi tarayıcınızda veri çıkarır. Hesap yok, sınır yok, telemetri yok.",
+  "about.fonts": "Fraunces yazı tipi",
+  "about.icons": "Tabler simgeleri",
 };

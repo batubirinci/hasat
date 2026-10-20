@@ -7,7 +7,7 @@ import { App } from "../src/ui/masa/App";
 import { render } from "./render";
 
 vi.stubGlobal("chrome", {
-  runtime: { sendMessage: async () => ({ status: "unpaired" }) },
+  runtime: { sendMessage: async () => ({ status: "unpaired" }), getManifest: () => ({ version: "1.0.0" }) },
   storage: { local: { get: async () => ({}), set: async () => {} } },
 });
 const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));

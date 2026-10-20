@@ -4,14 +4,14 @@ import { daemonCall, daemonConnected, useBridgeStatus } from "../daemon";
 import { t } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { Chip, Logo, StatusDot, type Tone } from "../kit";
-import { DaemonView } from "../sidepanel/DaemonView";
-import { SettingsView } from "../sidepanel/SettingsView";
+import { Connections } from "./Connections";
 import { RecipePage } from "./RecipePage";
 import { Recipes } from "./Recipes";
 import { parseRoute, routeHash, sectionOf, type Route, type Section } from "./route";
 import { RunList } from "./RunList";
 import { filterRuns, fromDaemon, fromPanel, mergeRuns, type DaemonRuns, type RunItem } from "./runs";
 import { RunView } from "./RunView";
+import { Settings } from "./Settings";
 
 const NAV: { section: Section; icon: IconName }[] = [
   { section: "runs", icon: "runs" },
@@ -121,8 +121,8 @@ function Page({ route }: { route: Route }) {
   if (route.page === "run") return <RunView route={route} />;
   if (route.page === "recipes") return <Recipes />;
   if (route.page === "recipe") return <RecipePage key={route.id} id={route.id} />;
-  if (route.page === "connections") return <DaemonView />;
-  if (route.page === "settings") return <SettingsView />;
+  if (route.page === "connections") return <Connections />;
+  if (route.page === "settings") return <Settings />;
   return <RunList />;
 }
 

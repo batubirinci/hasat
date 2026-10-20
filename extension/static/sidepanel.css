@@ -42,13 +42,3 @@ html,body{min-width:0}
 .choice input{flex:none;width:16px;height:16px;margin:0;accent-color:var(--accent)}
 .choice>span{display:flex;flex-direction:column;min-width:0}
 .grow{flex:1}
-.recipe-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
-.recipe{display:flex;flex-direction:column;gap:6px;padding-bottom:10px;border-bottom:1px solid var(--border)}
-.recipe:last-child{border-bottom:0;padding-bottom:0}
-.recipe-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.setting-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.setting-row .input{width:auto;max-width:50%}
-.manual summary{cursor:pointer;font-weight:500;min-height:28px;display:flex;align-items:center}
-.manual[open]{display:flex;flex-direction:column;gap:8px}
-.more{display:flex;flex-direction:column;gap:12px}
-.more [role="tabpanel"]{display:flex;flex-direction:column;gap:12px}

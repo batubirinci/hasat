@@ -12,7 +12,7 @@ const ACTIONS: BlockerAction[] = ["handle", "warn", "error"];
  * so it is saved with everything else rather than on its own), the unblocker policy ("unblocker") and the opt-in captcha
  * solver ("solver", key included).
  */
-export function SettingsView() {
+export function Settings() {
   const [lang, setLang] = useState<LangSetting>("auto");
   const [theme, setTheme] = useState<ThemeSetting>("system");
   const [policy, setPolicy] = useState<UnblockerPolicy>(DEFAULT_UNBLOCKER);
@@ -33,7 +33,10 @@ export function SettingsView() {
     setMsg(t("settings.saved"));
   }
   return (
-    <>
+    <div className="page settings">
+      <header className="page-head">
+        <h1>{t("nav.settings")}</h1>
+      </header>
       <Card title={t("settings.look")}>
         <Field label={t("settings.lang")}>
           <Select<LangSetting>
@@ -97,6 +100,20 @@ export function SettingsView() {
           {msg}
         </p>
       )}
-    </>
+      <Card title={t("about.title")}>
+        <p>
+          <strong>Hasat</strong> {chrome.runtime.getManifest().version} · {t("about.license")}
+        </p>
+        <p className="muted">{t("about.what")}</p>
+        <ul className="about-links">
+          <li>
+            {t("about.fonts")} — <a href="fonts/OFL.txt">SIL Open Font License</a>
+          </li>
+          <li>
+            {t("about.icons")} — <a href="icons/LICENSE-tabler.txt">MIT</a>
+          </li>
+        </ul>
+      </Card>
+    </div>
   );
 }
