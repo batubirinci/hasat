@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toCSV, toJSON, toTSV } from "../src/core/export";
+import { toCSV, toJSON, toJSONL, toTSV } from "../src/core/export";
 
 describe("export", () => {
   it("writes RFC 4180 CSV with BOM and a formula-injection guard", () => {
@@ -18,5 +18,9 @@ describe("export", () => {
 
   it("writes JSON in column order and fills missing cells", () => {
     expect(JSON.parse(toJSON(["b", "a"], [{ a: "1" }]))).toEqual([{ b: "", a: "1" }]);
+  });
+
+  it("writes JSONL: one object per line, in column order", () => {
+    expect(toJSONL(["b", "a"], [{ a: "1" }, { a: "2", b: "x\ny" }])).toBe('{"b":"","a":"1"}\n{"b":"x\\ny","a":"2"}\n');
   });
 });

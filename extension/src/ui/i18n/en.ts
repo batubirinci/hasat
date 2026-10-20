@@ -281,6 +281,21 @@ export const en = {
   "diff.removed": "−{count} removed",
   "diff.changed": "{count} changed",
   "diff.none": "No changes",
+
+  "grid.search": "Search rows",
+  "grid.countOf": "{shown} / {count} {count, row|rows}",
+  "grid.clearToReorder": "Clear the sort and search to move rows.",
+  "grid.rowDeleted": "Row deleted ·",
+  "grid.undo": "Undo",
+  "grid.colHint": "Click to sort",
+  "grid.colHintEdit": "Click to sort · double-click to rename · drag or Alt+←/→ to move",
+  "grid.deleteCol": "Delete column {name}",
+  "grid.confirmDeleteCol": "Delete column “{name}”?",
+  "grid.whileRunning": "Editing is available once the run finishes.",
+  "grid.readOnlyDaemon": "Read only — this run is kept by the daemon.",
+  "export.title": "Export",
+  "export.copy": "Copy to clipboard",
+  "export.copied": "Copied {count} {count, row|rows}",
 } as const;
 
 export type Key = keyof typeof en;

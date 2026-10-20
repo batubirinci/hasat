@@ -16,3 +16,6 @@ export function toTSV(columns: string[], rows: Row[]): string {
 export function toJSON(columns: string[], rows: Row[]): string {
   return JSON.stringify(rows.map((r) => Object.fromEntries(columns.map((c) => [c, r[c] ?? ""]))), null, 2);
 }
+
+/** One JSON object per line, in column order. */
+export const toJSONL = (columns: string[], rows: Row[]): string => rows.map((r) => JSON.stringify(Object.fromEntries(columns.map((c) => [c, r[c] ?? ""]))) + "\n").join("");

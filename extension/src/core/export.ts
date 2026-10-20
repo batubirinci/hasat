@@ -1,1 +1,1 @@
-export { toCSV, toJSON, toTSV } from "@hasat/shared";
+export { toCSV, toJSON, toJSONL, toTSV } from "@hasat/shared";
