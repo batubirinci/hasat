@@ -8,6 +8,7 @@ export type ContentMsg =
   | { cmd: "cancelPick" }
   | { cmd: "extractList"; list: ConcreteList }
   | { cmd: "scrollBottom" }
+  | { cmd: "netIdle" }
   | { cmd: "click"; target: SelectorSet }
   | { cmd: "extractPage"; steps: DetailsStep[] }
   | { cmd: "detectLists" }

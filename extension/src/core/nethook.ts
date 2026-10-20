@@ -1,5 +1,40 @@
 /** Marks the hook's postMessage records, and a window that is already hooked. */
 export const NET_TAG = "__hasatnet";
+/** The window event countPending fires with the number of requests in flight (a number crosses from MAIN to ISOLATED). */
+export const PENDING_EVENT = "__hasatpending";
+
+/**
+ * MAIN world, injected with executeScript({func}) before each scroll, so self-contained: counts the page's fetch and XHR
+ * requests in flight and fires `event` on window at every start and end. Once per page.
+ */
+export function countPending(event: string): void {
+  const w = window as unknown as Record<string, unknown>;
+  if (w[event]) return;
+  w[event] = true;
+  let pending = 0;
+  const bump = (d: number) => {
+    pending += d;
+    dispatchEvent(new CustomEvent(event, { detail: pending }));
+  };
+  const fetch0 = window.fetch;
+  window.fetch = ((...a: Parameters<typeof fetch>) => {
+    bump(1);
+    return fetch0.apply(window, a).finally(() => bump(-1));
+  }) as typeof fetch;
+  const send0 = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
+    bump(1);
+    const done = () => bump(-1);
+    this.addEventListener("loadend", done, { once: true });
+    try {
+      return send0.call(this, body);
+    } catch (e) {
+      this.removeEventListener("loadend", done);
+      done();
+      throw e;
+    }
+  };
+}
 export const MAX_BODY = 1_000_000;
 const MAX_RECORDS = 200;
 

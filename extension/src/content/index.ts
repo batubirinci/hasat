@@ -9,6 +9,7 @@ import { collectImages } from "../core/images";
 import { mapsFeed, mapsPlace } from "../core/maps";
 import { resolve, selectorSetFor } from "../core/selectors";
 import { automaticExtract, pageMetadata, phones } from "../core/structured";
+import { PENDING_EVENT } from "../core/nethook";
 import { mainText } from "../core/text";
 import { unblockPage } from "../core/unblock";
 import { waitForContent } from "../core/wait";
@@ -23,6 +24,9 @@ declare global {
 }
 
 let current: { kind: PickKind; id: string; stop: () => void } | null = null;
+// requests in flight in the page (countPending, MAIN world) and when that last changed: an infinite list still loading
+let pending = 0;
+let pendingAt = Date.now();
 const isDisabled = (el: Element) => !!el.closest('[disabled],[aria-disabled="true"],.disabled');
 const notify = (m: Picked | PickCancelled) => void chrome.runtime.sendMessage(m).catch(() => {});
 
@@ -106,6 +110,8 @@ async function handle(m: ContentMsg): Promise<unknown> {
       window.dispatchEvent(new Event("scroll"));
       document.dispatchEvent(new Event("scroll"));
       return { ok: true };
+    case "netIdle":
+      return { pending, idleMs: Date.now() - pendingAt };
     case "click": {
       const el = resolve(document, m.target, { strict: true });
       if (!(el instanceof HTMLElement) || isDisabled(el)) return { ok: false };
@@ -151,6 +157,10 @@ async function handle(m: ContentMsg): Promise<unknown> {
 // executeScript re-injects this file before every command; register the listener once per page
 if (!window.__hasat) {
   window.__hasat = true;
+  addEventListener(PENDING_EVENT, (e) => {
+    pending = Math.max(0, Number((e as CustomEvent).detail) || 0);
+    pendingAt = Date.now();
+  });
   chrome.runtime.onMessage.addListener((m: ContentMsg, _sender, reply) => {
     handle(m).then(reply, (e: unknown) => reply({ error: e instanceof Error ? e.message : String(e) }));
     return true;

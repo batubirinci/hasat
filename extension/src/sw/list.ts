@@ -1,4 +1,5 @@
 import { DEFAULT_DELAYS, type PaginationSpec, type Row, type RunOptions } from "@hasat/shared";
+import { countPending, PENDING_EVENT } from "../core/nethook";
 import { sleep } from "../core/pool";
 import type { Emit, ListJob } from "../jobs";
 import { inject, send, waitLoaded } from "./tabs";
@@ -59,12 +60,30 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
     return total;
   }
 
+  /**
+   * After a scroll: the rows that came. Nothing yet while the page has a fetch/XHR in flight, or ended one within
+   * contentLoadMs, waits for it (up to timeoutMs): a slow batch is not the end of the list, a page gone quiet is — so the
+   * end of a list costs no more than before. ponytail: a page that polls without pause keeps it waiting until timeoutMs.
+   */
+  async function extractScrolled(): Promise<number> {
+    const end = Date.now() + o.timeoutMs;
+    for (;;) {
+      const n = await extract();
+      if (n || count >= max || signal.aborted || Date.now() >= end) return n;
+      const net = await send<{ pending: number; idleMs: number }>(tabId, { cmd: "netIdle" }).catch(() => ({ pending: 0, idleMs: Infinity }));
+      if (!net.pending && net.idleMs >= d.contentLoadMs) return 0;
+      await sleep(Math.min(250, d.contentLoadMs));
+    }
+  }
+
   await extract();
   const maxSteps = p.maxPages ?? (p.method === "scroll" ? 50 : 1000);
   let misses = 0;
   while (p.method !== "none" && page < maxSteps && count < max && !signal.aborted) {
     page++;
     if (p.method === "scroll") {
+      // the requests the scroll starts must be counted: the counter goes in first (once per page)
+      await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func: countPending, args: [PENDING_EVENT] }).catch(() => {});
       await send(tabId, { cmd: "scrollBottom" });
       await sleep(d.contentLoadMs);
     } else {
@@ -79,8 +98,7 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
         await sleep(d.pageLoadMs);
       } else await sleep(d.contentLoadMs);
     }
-    // ponytail: scroll keeps a single read — waiting timeoutMs per scroll would add a minute to the end of every infinite list
-    misses = (await (p.method === "scroll" ? extract() : extractNext())) ? 0 : misses + 1;
+    misses = (await (p.method === "scroll" ? extractScrolled() : extractNext())) ? 0 : misses + 1;
     if (misses >= (p.method === "navigate" ? 1 : 2)) break;
   }
 }

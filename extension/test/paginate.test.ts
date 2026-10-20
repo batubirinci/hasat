@@ -58,3 +58,54 @@ describe("paginate waits for the next page", () => {
     expect(ms).toBeLessThan(1000);
   });
 });
+
+/** An infinite list: a scroll fetches the next batch, which lands `lag` ms later (a request in flight meanwhile); `batches` in all. */
+function feed(batches: number, lag: number) {
+  let shown = 1;
+  let landsAt = 0;
+  const loading = () => Date.now() < landsAt;
+  vi.stubGlobal("chrome", {
+    scripting: { executeScript: async () => [] },
+    tabs: {
+      get: async () => ({ url: "https://shop.test/", status: "complete" }),
+      sendMessage: async (_: number, msg: { cmd: string }) => {
+        if (msg.cmd === "scrollBottom" && !loading() && shown < batches) {
+          shown++;
+          landsAt = Date.now() + lag;
+        }
+        if (msg.cmd === "netIdle") return { pending: loading() ? 1 : 0, idleMs: loading() ? 0 : Date.now() - landsAt };
+        return { ok: true };
+      },
+    },
+  });
+  return async (): Promise<Row[]> => {
+    const n = loading() ? shown - 1 : shown;
+    return Array.from({ length: n }, (_, b) => [0, 1, 2].map((i) => ({ title: `p${b + 1}-${i}` }))).flat();
+  };
+}
+
+describe("paginate waits for an infinite list's next batch", () => {
+  const scroll = async (read: () => Promise<Row[]>, timeoutMs: number) => {
+    const rows: Row[] = [];
+    const emit = { rows: async (r: Row[]) => void rows.push(...r), progress: () => {} };
+    const t = Date.now();
+    await paginate(1, { method: "scroll", delays: { contentLoadMs: 20 } }, { concurrency: 1, delayMs: 0, jitterPct: 0, timeoutMs }, read, emit as never, new AbortController().signal);
+    return { titles: rows.map((r) => r.title), ms: Date.now() - t };
+  };
+
+  it("reads a batch whose request is still in flight after the scroll", async () => {
+    expect((await scroll(feed(3, 300), 5000)).titles).toEqual(all(3));
+  });
+
+  it("ends as soon as the page is quiet after the last batch, not after timeoutMs", async () => {
+    const { titles, ms } = await scroll(feed(2, 0), 5000);
+    expect(titles).toEqual(all(2));
+    expect(ms).toBeLessThan(1000);
+  });
+
+  it("gives up on a request that never ends after timeoutMs", async () => {
+    const { titles, ms } = await scroll(feed(2, 60_000), 300);
+    expect(titles).toEqual(all(1));
+    expect(ms).toBeLessThan(2000);
+  });
+});
