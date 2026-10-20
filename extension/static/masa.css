@@ -43,6 +43,7 @@
 /* diff summary under a recipe run */
 .diff>summary{display:flex;align-items:center;gap:8px;min-height:28px;cursor:pointer}
 .diff[open]>summary{margin-bottom:4px}
+.diff:not([open]){gap:0} /* Chrome lays out the closed details' hidden content box as a flex item: the card's gap left an empty strip under the summary */
 .diff section{display:flex;flex-direction:column;gap:4px}
 .diff-list{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:2px;max-height:220px;overflow:auto}
 .diff-list li{min-width:0}
@@ -51,7 +52,8 @@
 /* lists (Çalıştırmalar, Tarifler, a recipe's runs) */
 .list-scroll{overflow-x:auto;border:1px solid var(--border);border-radius:12px;background:var(--card)}
 .list{width:100%;border-collapse:collapse}
-.list th{position:sticky;top:0;background:var(--surface);text-align:left;font-weight:500;color:var(--text-2);font-size:12px;padding:8px 12px;white-space:nowrap}
+/* the 1px shadow covers the anti-aliased seam Chrome leaves between header cells at fractional column edges */
+.list th{position:sticky;top:0;background:var(--surface);box-shadow:1px 0 0 var(--surface);text-align:left;font-weight:500;color:var(--text-2);font-size:12px;padding:8px 12px;white-space:nowrap}
 .list td{padding:8px 12px;border-top:1px solid var(--border);vertical-align:middle}
 .list tbody tr{cursor:pointer}
 .list tbody tr:hover{background:color-mix(in srgb,var(--surface) 55%,transparent)}
