@@ -305,6 +305,12 @@ export const en = {
   "export.title": "Export",
   "export.copy": "Copy to clipboard",
   "export.copied": "Copied {count} {count, row|rows}",
+
+  "diff.title": "Since the previous run:",
+  "diff.addedList": "New ({count})",
+  "diff.removedList": "Removed ({count})",
+  "diff.changedList": "Changed ({count})",
+  "diff.truncated": "The lists show the first {limit}.",
 } as const;
 
 export type Key = keyof typeof en;

@@ -306,4 +306,10 @@ export const tr: Record<Key, string> = {
   "export.title": "Dışa aktar",
   "export.copy": "Panoya kopyala",
   "export.copied": "{count} satır kopyalandı",
+
+  "diff.title": "Önceki çalıştırmaya göre:",
+  "diff.addedList": "Yeni ({count})",
+  "diff.removedList": "Kalkan ({count})",
+  "diff.changedList": "Değişen ({count})",
+  "diff.truncated": "Listeler ilk {limit} kaydı gösteriyor.",
 };

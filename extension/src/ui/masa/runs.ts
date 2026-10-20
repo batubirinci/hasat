@@ -79,3 +79,9 @@ export function diffSummary(c: { added: number; removed: number; changed: number
   const parts = [c.added && t("diff.added", { count: c.added }), c.removed && t("diff.removed", { count: c.removed }), c.changed && t("diff.changed", { count: c.changed })].filter(Boolean);
   return parts.length ? parts.join(" · ") : t("diff.none");
 }
+
+/** The recipe's completed run before this one, in list_runs' answer for the recipe (newest first): what a diff compares against. */
+export function previousCompleted(runs: DaemonRun[], runId: string): DaemonRun | undefined {
+  const i = runs.findIndex((r) => r.run_id === runId);
+  return i < 0 ? undefined : runs.slice(i + 1).find((r) => r.status === "completed");
+}

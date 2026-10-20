@@ -10,6 +10,7 @@ import { Button, Chip, EmptyState } from "../kit";
 import { errMsg } from "../shared";
 import { STATUS_TONE } from "../sidepanel/RunStep";
 import { SaveRecipe } from "../sidepanel/SaveRecipe";
+import { DiffSummary } from "./DiffSummary";
 import { routeHash, type Route } from "./route";
 import { fromDaemon, fromPanel, type DaemonRun, type RunItem } from "./runs";
 
@@ -232,6 +233,7 @@ function DaemonRunView({ id }: { id: string }) {
         readOnlyNote={loading && tick === 0 ? t("run.loadingRows", { count: rows.length, total: info.row_count }) : t("grid.readOnlyDaemon")}
         actions={(shown) => <ExportMenu name={name} columns={columns} rows={shown} />}
       />
+      <DiffSummary run={info} />
     </div>
   );
 }

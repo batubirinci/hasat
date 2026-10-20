@@ -73,13 +73,14 @@ describe("run view — panel run", () => {
 describe("run view — daemon run", () => {
   it("read only, every page of rows via get_run, named after its recipe, with the way to it", async () => {
     const summary = { run_id: UUID, status: "completed", source: "schedule", row_count: 3, started_at: new Date().toISOString(), mode: "list", recipe_id: "rcp_1", recipe_name: "Kahve" };
-    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.endsWith("/list_runs")) return body({ runs: [summary] }); // the diff summary's lookup: no earlier run
       const a = JSON.parse(String(init.body));
       return body(a.offset === 0 ? { ...summary, rows: [{ n: "1" }, { n: "2" }], next_offset: 2 } : { ...summary, rows: [{ n: "3" }], next_offset: null });
     });
     const { el } = render(<RunView route={{ page: "run", source: "daemon", id: UUID }} />);
     await until(() => el.querySelectorAll(".tr:not(.th)").length === 3);
-    expect(fetchMock.mock.calls.map(([u, i]) => [String(u).replace(/^.*\/api\//, ""), JSON.parse(String((i as RequestInit).body)).offset])).toEqual([
+    expect(fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/get_run")).map(([u, i]) => [String(u).replace(/^.*\/api\//, ""), JSON.parse(String((i as RequestInit).body)).offset])).toEqual([
       ["get_run", 0],
       ["get_run", 2],
     ]);

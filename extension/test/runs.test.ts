@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { TableMeta } from "../src/db";
 import { setLang } from "../src/ui/i18n";
-import { diffSummary, filterRuns, fromDaemon, fromPanel, mergeRuns, type DaemonRun } from "../src/ui/masa/runs";
+import { diffSummary, filterRuns, fromDaemon, fromPanel, mergeRuns, previousCompleted, type DaemonRun } from "../src/ui/masa/runs";
 
 beforeEach(() => setLang("tr"));
 afterEach(() => setLang("en"));
@@ -34,6 +34,13 @@ describe("masa run list", () => {
     expect(filterRuns(all, { source: "panel", status: "all" }).map((r) => r.key)).toEqual(["p2", "p1"]);
     expect(filterRuns(all, { source: "all", status: "failed" }).map((r) => r.key)).toEqual(["p2"]);
     expect(filterRuns(all, { source: "all", status: "all", q: " kah" }).map((r) => r.key)).toEqual(["db"]);
+  });
+  it("a diff compares with the recipe's previous completed run", () => {
+    const r = (run_id: string, status: DaemonRun["status"]) => ({ run_id, status, row_count: 0, started_at: "", mode: "list" });
+    const runs = [r("new", "completed"), r("this", "completed"), r("failed", "failed"), r("older", "completed"), r("oldest", "completed")];
+    expect(previousCompleted(runs, "this")?.run_id).toBe("older");
+    expect(previousCompleted(runs, "oldest")).toBeUndefined();
+    expect(previousCompleted(runs, "missing")).toBeUndefined();
   });
   it("diff summary: the non-zero parts, or no changes", () => {
     expect(diffSummary({ added: 3, removed: 1, changed: 4 })).toBe("+3 yeni · −1 kalkan · 4 değişti");

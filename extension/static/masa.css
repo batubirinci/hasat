@@ -39,3 +39,11 @@
 .menu-list{position:absolute;right:0;top:calc(100% + 4px);z-index:5;display:flex;flex-direction:column;min-width:190px;padding:4px;background:var(--card);border:1px solid var(--border-strong);border-radius:10px;box-shadow:0 8px 24px rgb(0 0 0 / .14)}
 .menu-item{min-height:32px;padding:4px 10px;border:0;border-radius:6px;background:none;color:var(--text);text-align:left;cursor:pointer}
 .menu-item:hover,.menu-item:focus-visible{background:var(--surface)}
+
+/* diff summary under a recipe run */
+.diff>summary{display:flex;align-items:center;gap:8px;min-height:28px;cursor:pointer}
+.diff[open]>summary{margin-bottom:4px}
+.diff section{display:flex;flex-direction:column;gap:4px}
+.diff-list{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:2px;max-height:220px;overflow:auto}
+.diff-list li{min-width:0}
+.diff-change{margin-left:10px;color:var(--text-2)}
