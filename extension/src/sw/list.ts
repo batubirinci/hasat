@@ -40,6 +40,25 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
     return fresh.length;
   }
 
+  /**
+   * After a click: the next page's rows, waited for up to timeoutMs — a slow fetch or a late render is not the end of the list.
+   * Rows that came late may still be coming, so it reads on until a read adds nothing. A read that fails while the page is
+   * still changing (a late navigation) is retried until the deadline.
+   */
+  async function extractNext(): Promise<number> {
+    const end = Date.now() + o.timeoutMs;
+    const attempt = () => extract().catch((e: unknown) => (Date.now() < end ? 0 : Promise.reject(e)));
+    let total = await attempt();
+    if (total) return total;
+    while (count < max && !signal.aborted && Date.now() < end) {
+      await sleep(d.contentLoadMs);
+      const n = await attempt();
+      total += n;
+      if (total && !n) break;
+    }
+    return total;
+  }
+
   await extract();
   const maxSteps = p.maxPages ?? (p.method === "scroll" ? 50 : 1000);
   let misses = 0;
@@ -60,7 +79,8 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
         await sleep(d.pageLoadMs);
       } else await sleep(d.contentLoadMs);
     }
-    misses = (await extract()) ? 0 : misses + 1;
+    // ponytail: scroll keeps a single read — waiting timeoutMs per scroll would add a minute to the end of every infinite list
+    misses = (await (p.method === "scroll" ? extract() : extractNext())) ? 0 : misses + 1;
     if (misses >= (p.method === "navigate" ? 1 : 2)) break;
   }
 }
