@@ -142,7 +142,7 @@ export function RecentRuns({ runs }: { runs: TableMeta[] | null }) {
     <Card
       title={t("home.recent")}
       actions={
-        <Button variant="ghost" onClick={() => void openMasa()}>
+        <Button variant="ghost" onClick={() => void openMasa({ page: "runs" })}>
           {t("home.allRuns")}
         </Button>
       }
@@ -155,7 +155,7 @@ export function RecentRuns({ runs }: { runs: TableMeta[] | null }) {
         <ul className="runs">
           {runs.map((r) => (
             <li key={r.id}>
-              <button type="button" className="run-row" onClick={() => void openMasa(r.id)}>
+              <button type="button" className="run-row" onClick={() => void openMasa({ page: "run", source: "panel", id: r.id! })}>
                 <StatusDot tone={STATUS_TONE[r.status]} label={t(`status.${r.status}` as const)} />
                 <span className="run-name">{r.name}</span>
                 <span className="muted">{t("home.rows", { count: r.rowCount })}</span>

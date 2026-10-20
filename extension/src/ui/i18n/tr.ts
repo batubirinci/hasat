@@ -325,4 +325,9 @@ export const tr: Record<Key, string> = {
   "runs.noDaemon": "Daemon çalıştırmaları (MCP, tarifler, zamanlamalar) daemon eşleştirilince burada görünür:",
   "runs.empty": "Henüz çalıştırma yok — yan panelden bir tane başlatın.",
   "runs.noMatch": "Bu filtrelere uyan çalıştırma yok.",
+
+  "masa.nav": "Masa bölümleri",
+  "masa.search": "Çalıştırma ve tariflerde ara",
+  "masa.searchResults": "Arama sonuçları",
+  "masa.noResults": "Bir şey bulunamadı.",
 };

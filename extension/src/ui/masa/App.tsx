@@ -1,0 +1,167 @@
+import { useEffect, useRef, useState } from "react";
+import { listTables } from "../../db";
+import { daemonCall, daemonConnected, useBridgeStatus } from "../daemon";
+import { t } from "../i18n";
+import { Icon, type IconName } from "../icons";
+import { Chip, Logo, StatusDot, type Tone } from "../kit";
+import { DaemonView } from "../sidepanel/DaemonView";
+import { RecipesView } from "../sidepanel/RecipesView";
+import { SettingsView } from "../sidepanel/SettingsView";
+import { parseRoute, routeHash, sectionOf, type Route, type Section } from "./route";
+import { RunList } from "./RunList";
+import { filterRuns, fromDaemon, fromPanel, mergeRuns, type DaemonRuns, type RunItem } from "./runs";
+import { RunView } from "./RunView";
+
+const NAV: { section: Section; icon: IconName }[] = [
+  { section: "runs", icon: "runs" },
+  { section: "recipes", icon: "recipe" },
+  { section: "connections", icon: "plug" },
+  { section: "settings", icon: "settings" },
+];
+const DOT: Record<string, Tone> = { connected: "ok", connecting: "warn", unpaired: "neutral", unauthorized: "danger" };
+
+/** The route of the page's hash, following hash changes (links, back/forward). */
+export function useRoute(): Route {
+  const [route, setRoute] = useState(() => parseRoute(location.hash));
+  useEffect(() => {
+    const on = () => setRoute(parseRoute(location.hash));
+    addEventListener("hashchange", on);
+    return () => removeEventListener("hashchange", on);
+  }, []);
+  return route;
+}
+
+type Found = { runs: RunItem[]; recipes: { id: string; name: string }[] };
+
+/** The header search: runs (both stores) and recipes by name; the results are links. Data is read when the field gets focus. */
+function Search() {
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<Found | null>(null);
+  async function load() {
+    const panel = (await listTables().catch(() => [])).map((m) => fromPanel({ ...m, id: m.id! }));
+    const live = await daemonConnected();
+    const [daemon, recipes] = live
+      ? await Promise.all([
+          daemonCall<DaemonRuns>("list_runs", { limit: 200 }).then((r) => r.runs.map(fromDaemon), () => []),
+          daemonCall<{ recipes: Found["recipes"] }>("list_recipes").then((r) => r.recipes, () => []),
+        ])
+      : [[], []];
+    setData({ runs: mergeRuns(panel, daemon), recipes });
+  }
+  const ql = q.trim().toLocaleLowerCase();
+  const runs = ql && data ? filterRuns(data.runs, { source: "all", status: "all", q }).slice(0, 6) : [];
+  const recipes = ql && data ? data.recipes.filter((r) => r.name.toLocaleLowerCase().includes(ql)).slice(0, 6) : [];
+  const close = () => (setQ(""), setOpen(false));
+  return (
+    <div
+      className="msearch"
+      onKeyDown={(e) => e.key === "Escape" && close()}
+      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setOpen(false)}
+    >
+      <Icon name="search" />
+      <input
+        className="input"
+        type="search"
+        placeholder={t("masa.search")}
+        aria-label={t("masa.search")}
+        aria-expanded={open && !!ql}
+        aria-controls="msearch-results"
+        value={q}
+        onFocus={() => (setOpen(true), void load())}
+        onChange={(e) => (setQ(e.target.value), setOpen(true))}
+      />
+      {open && ql && (
+        <div id="msearch-results" className="msearch-results" role="region" aria-label={t("masa.searchResults")}>
+          {!data ? (
+            <p className="muted">{t("common.loading")}</p>
+          ) : runs.length + recipes.length === 0 ? (
+            <p className="muted">{t("masa.noResults")}</p>
+          ) : (
+            <>
+              {runs.length > 0 && (
+                <section>
+                  <h3>{t("nav.runs")}</h3>
+                  <ul>
+                    {runs.map((r) => (
+                      <li key={r.key}>
+                        <a href={routeHash(r.route)} onClick={close}>
+                          <span className="ellipsis">{r.name}</span>
+                          <Chip>{t(`source.${r.source}`)}</Chip>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {recipes.length > 0 && (
+                <section>
+                  <h3>{t("nav.recipes")}</h3>
+                  <ul>
+                    {recipes.map((r) => (
+                      <li key={r.id}>
+                        <a href={routeHash({ page: "recipe", id: r.id })} onClick={close}>
+                          <span className="ellipsis">{r.name}</span>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Page({ route }: { route: Route }) {
+  if (route.page === "run") return <RunView route={route} />;
+  if (route.page === "recipes" || route.page === "recipe") return <RecipesView onConnections={() => (location.hash = routeHash({ page: "connections" }))} />;
+  if (route.page === "connections") return <DaemonView />;
+  if (route.page === "settings") return <SettingsView />;
+  return <RunList />;
+}
+
+/** Hasat masası: header (monogram, name, daemon dot, search), the left nav and the page of the hash route. */
+export function App() {
+  const route = useRoute();
+  const section = sectionOf(route);
+  const bridge = useBridgeStatus() ?? "unpaired";
+  const main = useRef<HTMLElement>(null);
+  const first = useRef(true);
+  const at = routeHash(route);
+  useEffect(() => {
+    if (first.current) first.current = false;
+    else main.current?.focus(); // a new page: screen readers and keyboard start at its top
+  }, [at]);
+  return (
+    <div className="masa">
+      <header className="mh">
+        <a className="brand" href={routeHash({ page: "runs" })}>
+          <Logo size={28} />
+          <span className="wordmark">
+            hasat <span className="wordmark-2">masası</span>
+          </span>
+        </a>
+        <Search />
+        <a className="mh-daemon" href={routeHash({ page: "connections" })} title={t(`daemon.${bridge}`)}>
+          <StatusDot tone={DOT[bridge]} label={t(`daemon.${bridge}`)} />
+          <span>daemon</span>
+        </a>
+      </header>
+      <nav className="mnav" aria-label={t("masa.nav")}>
+        {NAV.map((n) => (
+          <a key={n.section} href={routeHash({ page: n.section })} aria-current={section === n.section ? "page" : undefined} title={t(`nav.${n.section}`)}>
+            <Icon name={n.icon} />
+            <span>{t(`nav.${n.section}`)}</span>
+          </a>
+        ))}
+      </nav>
+      <main className="mmain" ref={main} tabIndex={-1}>
+        <Page route={route} />
+      </main>
+    </div>
+  );
+}

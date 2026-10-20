@@ -171,7 +171,7 @@ export function RunStep({ run, onStop, recipe, onAgain, onHome }: { run: RunStat
         {r.error && <p className="error">{r.error}</p>}
         <div className="actions">
           {r.tableId > 0 && (
-            <Button variant="primary" icon="masa" onClick={() => void openMasa(r.tableId)}>
+            <Button variant="primary" icon="masa" onClick={() => void openMasa({ page: "run", source: "panel", id: r.tableId })}>
               {t("run.openInMasa")}
             </Button>
           )}

@@ -324,6 +324,11 @@ export const en = {
   "runs.noDaemon": "Daemon runs (MCP, recipes, schedules) show here once the daemon is paired:",
   "runs.empty": "No runs yet — start one from the side panel.",
   "runs.noMatch": "No runs match these filters.",
+
+  "masa.nav": "Masa sections",
+  "masa.search": "Search runs and recipes",
+  "masa.searchResults": "Search results",
+  "masa.noResults": "Nothing found.",
 } as const;
 
 export type Key = keyof typeof en;
