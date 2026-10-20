@@ -48,6 +48,29 @@ describe("clean", () => {
   });
 });
 
+describe("clean echo columns", () => {
+  const rows = (f: (i: number) => Record<string, string>) => Array.from({ length: 5 }, (_, i) => f(i));
+
+  it("drops a number column another column shows with only words around it", () => {
+    const out = clean(rows((i) => ({ review_count: `${i + 9} reviews`, review_count_2: `${i + 9}`, rating: `${i % 3}` })));
+    expect(out.columns).toEqual(["review_count", "rating"]);
+  });
+
+  it("keeps numbers that are only part of another value, and short runs", () => {
+    expect(clean(rows((i) => ({ d: `15.6", ${i + 2}GB, 500GB`, ram: `${i + 2}` }))).columns).toEqual(["d", "ram"]);
+    expect(clean(rows((i) => ({ r: `${i + 12} reviews`, n: "2" }))).columns).toEqual(["r", "n"]);
+    expect(clean(rows((i) => ({ name: `n${i}`, id: `${i}` }))).columns).toEqual(["name", "id"]);
+    expect(clean([{ r: "2 reviews", n: "2" }, { r: "3 reviews", n: "3" }]).columns).toEqual(["r", "n"]);
+    expect(clean(rows((i) => ({ r: `${i} reviews`, n: `${i}` })), { ...clean.defaults, removeEchoColumns: false }).columns).toEqual(["r", "n"]);
+  });
+
+  it("keeps the amount next to its price", () => {
+    expect(clean(rows((i) => ({ price: `$${i + 1}` }))).columns).toEqual(["price", "price_amount"]);
+    const again = clean(clean(rows((i) => ({ price: `$${i + 1}` }))).rows);
+    expect(again.columns).toEqual(["price", "price_amount"]);
+  });
+});
+
 describe("parseAmount", () => {
   it.each([
     ["$416.99", "416.99"],

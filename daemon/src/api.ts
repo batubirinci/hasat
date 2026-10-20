@@ -434,6 +434,8 @@ export function diffRuns(d: Deps, raw: unknown) {
     run_b: runB,
     key,
     counts: { added: r.added.length, removed: r.removed.length, changed: r.changed.length, unkeyed: r.unkeyed },
+    columns_added: r.columns.added.length ? r.columns.added : undefined,
+    columns_removed: r.columns.removed.length ? r.columns.removed : undefined,
     added: r.added.slice(0, a.limit),
     removed: r.removed.slice(0, a.limit),
     changed: r.changed.slice(0, a.limit),

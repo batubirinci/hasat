@@ -30,7 +30,7 @@ Before every run that follows pagination or visits more than a few pages, in thi
 
 1. Read the site's `/robots.txt` (the tools do not); stop and tell the user if it disallows the path.
 2. Run it small: `max_items: 20`, or `pagination.max_pages: 2`.
-3. Check the sample rows: a value still ending in `...` or `…` (cut by the site and not kept in a `title` attribute), a column repeating another one in other words (`review_count` "2 reviews" next to `review_count_2` "2"), or a column empty in most rows → pass CSS `fields` for the columns you want instead.
+3. Check the sample rows: a value still ending in `...` or `…` (cut by the site and not kept in a `title` attribute), a column repeating another one in other words (cleaning already drops a number column another column shows as "2 reviews"), or a column empty in most rows → pass CSS `fields` for the columns you want instead.
 4. Show the user the columns, then start the full run.
 
 Price columns (values like `$1,299.99` or `1.299,99 TL`) get a `<column>_amount` column next to them with the number (`1299.99`); `export_run` `xlsx` writes it as number cells, which is what to give a user who wants to sum or sort prices in Excel (a CSV number with a `.` decimal point is text in Turkish or German Excel). `clean: false` (recipe `cleaning: {addAmountColumns: false}`) leaves it out.
@@ -60,6 +60,7 @@ Price columns (values like `$1,299.99` or `1.299,99 TL`) get a `<column>_amount`
 
   Same name in both: `mode`, `item`, `candidate`, `fields`, `pagination.method`, `contacts`, `shopify`, `text`, `unblocker`, `browser`.
 - `key` names the column that identifies an item: the item link column for lists (e.g. `name_url` or `title_url`), `_url` for details/contacts, `Variant SKU` for Shopify. `diff_runs` uses it to report added, removed and changed rows; a key that repeats keeps its last row, and rows with an empty key are only counted (`unkeyed`). Shopify rows are one per variant plus image-only rows with the same `Handle`, so variants without a SKU cannot be matched, and `Handle` as key would only show products added or removed.
+- A column only one of the two runs has (a new `price_amount`, a field the site dropped) comes back once in `columns_added` / `columns_removed`, not as a change of every row.
 - `diff_runs` with `recipe_id` compares the recipe's last two completed runs (partial and failed runs are skipped); pass `run_a` and `run_b` to compare others.
 - Sinks: names from `~/.hasat/config.json` (webhook, postgres, sheets — their secrets live only there) or inline files `{type: "csv"}`. Never put URLs with credentials, tokens or passwords into a recipe; ask the user to add a named sink to `config.json` instead.
 - After `sink_errors`, `export_run` with `sink: "<name>"` delivers again.

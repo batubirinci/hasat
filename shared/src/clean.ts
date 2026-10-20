@@ -7,6 +7,8 @@ export type CleanOptions = {
   removeDuplicateColumns: boolean;
   removeSparseColumns: boolean;
   removeRepeatingColumns: boolean;
+  /** drop a number column that another column shows in every row as its only number, a word of its own ("2" next to "2 reviews", not "n2") */
+  removeEchoColumns: boolean;
   sortColumnsByDensity: boolean;
   /** next to each price column (≥80% of its filled values look like "$1,299.99"), add <column>_amount holding the number ("1299.99") */
   addAmountColumns: boolean;
@@ -23,6 +25,7 @@ const defaults: CleanOptions = {
   // opt-in: a constant column (currency, type) or a rarely-filled optional field is real data
   removeSparseColumns: false,
   removeRepeatingColumns: false,
+  removeEchoColumns: true,
   sortColumnsByDensity: true,
   addAmountColumns: true,
   sparseThreshold: 0.7,
@@ -57,6 +60,21 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
       if (seen.has(sig)) return false;
       seen.add(sig);
       return true;
+    });
+  }
+  // ponytail: needs 5 rows, so a short run cannot drop a column on a coincidence; the text column is kept, its number is not
+  if (o.removeEchoColumns && n >= 5) {
+    const NUM = /^[-+]?\d+(?:[.,]\d+)*$/;
+    const echoes = (c: string, d: string) => rows.every((r) => {
+      const v = r[c] ?? "";
+      const w = r[d] ?? "";
+      const at = w.indexOf(v);
+      const word = at >= 0 && !/[\p{L}\d]/u.test(w[at - 1] ?? "") && !/[\p{L}\d]/u.test(w[at + v.length] ?? "");
+      return !v || (word && !/\d/.test(w.replace(v, "")));
+    });
+    keep((c) => {
+      if (c.endsWith("_amount") || !rows.every((r) => !r[c] || NUM.test(r[c])) || !rows.some((r) => r[c])) return true;
+      return !columns.some((d) => d !== c && !d.startsWith("_") && echoes(c, d));
     });
   }
   if (o.addAmountColumns) {

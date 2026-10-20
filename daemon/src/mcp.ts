@@ -104,7 +104,7 @@ export async function runMcp(cfg: Config) {
 
   server.tool(
     "diff_runs",
-    "Compare two runs by a key column: added and removed rows, and changed rows with field-level from → to. Pass recipe_id for its last two completed runs, or run_a (older) and run_b; key defaults to the recipe's key. Lists are cut at limit (default 100); counts are complete.",
+    "Compare two runs by a key column: added and removed rows, and changed rows with field-level from → to; a column only one run has is listed once in columns_added / columns_removed instead of as a change of every row. Pass recipe_id for its last two completed runs, or run_a (older) and run_b; key defaults to the recipe's key. Lists are cut at limit (default 100); counts are complete.",
     diffShape,
     (a) => call("diff_runs", a),
   );
