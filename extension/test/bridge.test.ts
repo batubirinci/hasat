@@ -185,19 +185,27 @@ describe("native pairing", () => {
     expect(local.daemonToken).toBe(NEW);
   });
 
-  it("Pair automatically: only from an extension page, and it clears a stale rejection", async () => {
+  it("Pair automatically: only from our pages (side panel, masa tab), never a content script; it clears a stale rejection", async () => {
     const b = await boot({ daemonToken: TOKEN }, async () => ({ token: TOKEN, port: 7878 }));
     FakeWS.all[0].onclose?.({ code: 4401 });
     await tick();
     expect(b.bridgeStatus()).toBe("unauthorized");
     native.mockClear();
-    for (const sender of [{ tab: { id: 1 }, url: "https://evil.test/" }, { tab: { id: 1 }, url: "chrome-extension://ext/sidepanel.html" }, {}])
-      expect(await b.pairFromPage(sender as chrome.runtime.MessageSender)).toBe(false);
+    const refused = [
+      { tab: { id: 1 }, url: "https://evil.test/", origin: "https://evil.test" }, // a content script
+      { tab: { id: 1 }, url: "https://evil.test/#chrome-extension://ext/", origin: "https://evil.test" },
+      { url: "chrome-extension://other/masa.html", origin: "chrome-extension://other" },
+      { url: "chrome-extension://ext/masa.html", origin: "https://evil.test" },
+      {},
+    ];
+    for (const sender of refused) expect(await b.pairFromPage(sender as chrome.runtime.MessageSender), JSON.stringify(sender)).toBe(false);
     expect(native).not.toHaveBeenCalled();
-    expect(await b.pairFromPage({ url: "chrome-extension://ext/sidepanel.html" })).toBe(true);
+    expect(await b.pairFromPage({ url: "chrome-extension://ext/sidepanel.html", origin: "chrome-extension://ext" })).toBe(true);
     await tick();
     expect(b.bridgeStatus()).toBe("connecting");
     expect(FakeWS.all.length).toBe(2);
+    // the masa is an extension page in a tab
+    expect(await b.pairFromPage({ tab: { id: 2 } as chrome.tabs.Tab, url: "chrome-extension://ext/masa.html#/connections", origin: "chrome-extension://ext" })).toBe(true);
   });
 
   it("ignores a malformed answer", async () => {

@@ -32,9 +32,18 @@ let triedNative = false;
 export const pairNative = (explicit = false): Promise<boolean> =>
   explicit ? askNative(true) : (pairing ??= askNative(false).finally(() => (pairing = null)));
 
-/** The side panel's "Pair automatically": extension pages only (content scripts message the worker too). Clears a stale rejection. */
+/**
+ * A message from one of our own pages — the side panel, or a masa tab (which has sender.tab too). Content scripts message
+ * the worker as well; they carry the web page's URL and origin, never ours.
+ */
+export function fromOurPage(sender: chrome.runtime.MessageSender): boolean {
+  const base = chrome.runtime.getURL("");
+  return !!sender.url?.startsWith(base) && (sender.origin === undefined || `${sender.origin}/` === base);
+}
+
+/** "Pair automatically" (the masa's Bağlantılar): our pages only. Clears a stale rejection. */
 export async function pairFromPage(sender: chrome.runtime.MessageSender): Promise<boolean> {
-  if (sender.tab || !sender.url?.startsWith(chrome.runtime.getURL(""))) return false;
+  if (!fromOurPage(sender)) return false;
   const ok = await pairNative(true);
   if (ok) await reconnectBridge(); // the same token as before changes no storage, so nothing else would retry it
   return ok;
