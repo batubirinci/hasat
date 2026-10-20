@@ -261,6 +261,17 @@ export const en = {
   "blocker.recaptcha_v3": "reCAPTCHA v3",
   "blocker.datadome": "DataDome",
   "blocker.custom_captcha": "Other captcha",
+
+  "cron.everyMinute": "every minute",
+  "cron.everyMinutes": "every {n} minutes",
+  "cron.everyHour": "every hour",
+  "cron.hourAt": "every hour at :{mm}",
+  "cron.everyHours": "every {n} hours",
+  "cron.daily": "every day at {time}",
+  "cron.weekdays": "weekdays at {time}",
+  "cron.weekend": "weekends at {time}",
+  "cron.weekly": "every {days} at {time}",
+  "cron.monthly": "every month on day {d} at {time}",
 } as const;
 
 export type Key = keyof typeof en;

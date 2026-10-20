@@ -262,4 +262,15 @@ export const tr: Record<Key, string> = {
   "blocker.recaptcha_v3": "reCAPTCHA v3",
   "blocker.datadome": "DataDome",
   "blocker.custom_captcha": "Diğer captcha",
+
+  "cron.everyMinute": "her dakika",
+  "cron.everyMinutes": "her {n} dakikada bir",
+  "cron.everyHour": "her saat başı",
+  "cron.hourAt": "her saat :{mm}",
+  "cron.everyHours": "her {n} saatte bir",
+  "cron.daily": "her gün {time}",
+  "cron.weekdays": "hafta içi her gün {time}",
+  "cron.weekend": "hafta sonu her gün {time}",
+  "cron.weekly": "her {days} {time}",
+  "cron.monthly": "her ayın {d}. günü {time}",
 };

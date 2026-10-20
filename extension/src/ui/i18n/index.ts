@@ -18,6 +18,15 @@ export function setLang(l: Lang): void {
 
 export const num = (n: number): string => new Intl.NumberFormat(lang).format(n);
 export const dateTime = (ms: number): string => new Intl.DateTimeFormat(lang, { dateStyle: "short", timeStyle: "short" }).format(ms);
+/** A wall-clock time: "08:00" (tr), "08:00 AM" (en). */
+export const clock = (h: number, m: number): string => new Intl.DateTimeFormat(lang, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }).format(Date.UTC(2023, 0, 1, h, m));
+/** A weekday name, 0 = Sunday (7 too); lower case in Turkish, where it sits mid-sentence ("her pazartesi"). */
+export function weekday(d: number): string {
+  const s = new Intl.DateTimeFormat(lang, { weekday: "long", timeZone: "UTC" }).format(Date.UTC(2023, 0, 1 + (d % 7))); // 1 Jan 2023 was a Sunday
+  return lang === "tr" ? s.toLocaleLowerCase("tr") : s;
+}
+/** "a, b and c" / "a, b ve c". */
+export const andList = (items: string[]): string => new Intl.ListFormat(lang, { type: "conjunction" }).format(items);
 
 /**
  * The text for key in the active language. `{name}` is replaced by vars.name (numbers formatted with Intl);
