@@ -41,7 +41,10 @@ Price columns (values like `$1,299.99` or `1.299,99 TL`) get a `<column>_amount`
 - Lost the id? `list_runs`. Wrong run? `cancel_run` keeps the rows so far.
 - `get_run` pages rows: `limit` ≤ 500, continue with `next_offset` until it is null. Do not pull thousands of rows into the conversation: summarise a page, and give the user a file with `export_run` (`csv`, `json`, `jsonl`, `xlsx`; written to `~/.hasat/exports/`, never overwriting).
 - `urls` takes at most 5000 per run (`scrape`, `run_recipe`). To feed a column of a big run into the next one, page through `get_run` (≤ 500 rows per call) collecting that column, then start runs in batches of ≤ 5000 URLs.
-- `status: "partial"` means some rows came in before an error; rows with `_error` are pages that failed (`blocked:<category>` = a blocker the policy did not clear).
+- `status` is how the run went; `quality` is what came out of the pages (details, text, contacts). `status: "partial"` means some rows came in before an error; `failed` with rows means every page failed. After every run, read `quality`: anything but `ok` needs a look before you use the rows.
+  - `_status: "partial"` / `"empty"`: content came but is suspect — `_warning` says what and what to try (e.g. a 27-word article: `text.removeNavigation: false`, or CSS `fields`). Tell the user instead of presenting it as the page's content.
+  - `http_error` (`_error: "HTTP 404"`), `blocked` (`_error: "blocked:<category>"` — a blocker the policy did not clear), `error`: the page gave nothing.
+  - `_final_url` is where the page ended up after redirects; `_fetched_at` when it was read.
 
 ## Recipes, schedules and sinks
 

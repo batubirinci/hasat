@@ -45,12 +45,12 @@ Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `e
   - phone numbers
   - fields you click on a sample page
 
-  It runs in parallel background tabs, and a URL that fails becomes a row with `_error` instead of stopping the run.
+  It runs in parallel background tabs, and a URL that fails becomes a row with `_error` instead of stopping the run. Each row says how its page came out: `_status` (`ok`, `partial`, `empty`, `http_error`, `blocked`, `error`), `_warning` or `_error`, `_http_status`, `_final_url`, `_fetched_at`; a 404 page is `http_error`, not content.
 - **Email & social:** emails (plain, obfuscated like `name [at] site [dot] com`, `mailto:`) and profile links (LinkedIn, X/Twitter, Facebook, Instagram, YouTube, TikTok, GitHub, Pinterest) of pages and their sub-pages, one row per URL. At most 100 pages per start URL. Links that look like log out / sign off, delete, remove, unsubscribe / opt out, deactivate, revoke, disconnect, cancel are never opened.
 - **Shopify:** a store's products as a Shopify product-import CSV (one row per variant), fetched from `products.json`; optional detail pass (barcodes, inventory) and in-stock only. `max_items` stops after the whole product that reaches it, so the CSV may run slightly over. HTTP 429 fails the run: raise the delay.
 - **Maps:** search Google Maps in a tab, start, and get name, rating, review count, category, address, coordinates, phone, website, hours and images of each place. Only same-origin `/maps/place/` links are opened; it stops at 500 places (`max_items` overrides) or after 200 scrolls.
 - **Images:** every image of the page (img, srcset, lazy `data-src`, CSS backgrounds, og:image), grouped by size; download the chosen groups with a file-name template such as `{index}-{alt}`.
-- **Text:** the main text of pages (navigation, ads and scripts removed), word count and metadata.
+- **Text:** the main text of pages (navigation, ads and scripts removed), word count and metadata. A thin main text (under 100 words) is `partial`, no text is `empty`, each with a `_warning` that says what to try.
 - **Settings (⚙):** what to do with cookie banners, age gates, popups and captchas, and the optional captcha solver.
 - **Data:** sort, search, rename or delete columns. Export to CSV (UTF-8 with BOM and a formula-injection guard), Excel, JSON or the clipboard.
 
@@ -72,6 +72,7 @@ The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
 - **headless:** works out of the box (Chromium with the extension, launched by the daemon).
 - **your Chrome** (logged-in sites): run `node daemon/dist/cli.mjs install-native` once (macOS/Linux; it registers a native messaging host for Chrome, Chromium, Brave and Edge), then reload the Hasat extension — it pairs by itself. It pins the node and cli paths and the daemon's home and port, so run it with the same `HASAT_HOME` / `HASAT_PORT` your daemon / MCP config uses, and again after moving the folder or upgrading Node. On Windows or a browser profile in another folder, paste the token from `node daemon/dist/cli.mjs token` in the Hasat masası → Bağlantılar (Connections) instead. Then `browser: "chrome"` (or `"auto"`, which prefers it). `node daemon/dist/cli.mjs uninstall-native` removes the host.
 - `scrape` returns within `wait_seconds` (default 25, max 240) with a `run_id`; longer runs keep going — poll `get_run`, or find the id again with `list_runs`.
+- `get_run` / `scrape` report `quality` (rows per `_status`) for details, text and contacts runs; a run whose every page failed ends `failed`. `diff_runs` ignores `_fetched_at`, `_warning` and `_duplicate_of`.
 - `export_run` writes only to `~/.hasat/exports/`. Its `path` is a file name (for example `laptops.csv`, ending in the format's extension); an existing file is never overwritten.
 
 `node daemon/dist/cli.mjs stop` stops the daemon. Data lives in `~/.hasat` (SQLite + exports).
