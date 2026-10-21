@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_TEXT } from "@hasat/shared";
-import { mainText } from "../src/core/text";
+import { mainText, mainTextPage } from "../src/core/text";
 
 const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");
 const article = `<html lang="en"><head><title>Post</title><meta name="description" content="About things"></head><body>
@@ -45,5 +45,16 @@ describe("mainText", () => {
     const r = mainText(document, DEFAULT_TEXT);
     expect(r.text).toBe("Title\nVisible paragraph that is long enough to be the main content of this page.");
     expect(document.querySelector("[data-s61-hidden]")).toBeNull(); // the live page is left as it was
+  });
+
+  it("mainTextPage also counts the words the whole page shows (after scripts, navigation and ads are removed)", () => {
+    const para = "<p>A paragraph of the article that is long enough to count as real content here.</p>";
+    // links are not paragraphs, so the story stays the main block while the page shows 320 more words
+    const links = '<a href="/x">another story link here</a> '.repeat(80);
+    const doc = parse(`<body><nav>Home Blog</nav><div class="story">${para}</div><div class="more">${links}</div><script>var x</script></body>`);
+    const { row, pageWords } = mainTextPage(doc, DEFAULT_TEXT);
+    expect(row.word_count).toBe("15");
+    expect(pageWords).toBeGreaterThan(300);
+    expect(mainText(doc, DEFAULT_TEXT)).toEqual(row);
   });
 });

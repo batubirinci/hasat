@@ -24,12 +24,15 @@ function mainElement(root: Element): Element {
   return best;
 }
 
+const countWords = (s: string) => s.split(/\s+/).filter(Boolean).length;
+
 /**
  * mode "text": the page's main content as text (readability-style: the densest paragraph container of the page with
- * scripts, navigation and ad-like blocks removed), its word count and (includeMetadata) the page metadata.
+ * scripts, navigation and ad-like blocks removed), its word count and (includeMetadata) the page metadata; pageWords =
+ * the words of the whole cleaned page, so a thin main text can be told from a thin page.
  * ponytail: a scoring heuristic, not Mozilla Readability; set removeNavigation false when a page keeps its text in <header>/<aside>.
  */
-export function mainText(doc: Document, o: TextOptions): Row {
+export function mainTextPage(doc: Document, o: TextOptions): { row: Row; pageWords: number } {
   const root = doc.body ?? doc.documentElement;
   // the clone is detached (no computed style): mark what the live page does not render, clone, then drop the marked nodes from the clone
   const view = doc.defaultView;
@@ -52,6 +55,7 @@ export function mainText(doc: Document, o: TextOptions): Row {
       if (AD.test(`${e.getAttribute("class") ?? ""} ${e.id}`) && !e.querySelector("article, main, [role='main']") && (e.textContent ?? "").length <= half) e.remove();
   }
   const main = mainElement(body);
+  const pageWords = countWords(visibleText(body));
   if (o.cleanText) {
     // a line per block: whitespace inside a text node (source line breaks) is just a space
     const w = doc.createTreeWalker(main, NodeFilter.SHOW_TEXT);
@@ -62,6 +66,8 @@ export function mainText(doc: Document, o: TextOptions): Row {
     text = [...new Set(text.split("\n").map((l) => l.replace(/\s+/g, " ").trim()))] // ponytail: repeated lines (cards, footers) are kept once
       .filter(Boolean)
       .join("\n");
-  const words = text.split(/\s+/).filter(Boolean).length;
-  return { ...(o.includeMetadata ? pageMetadata(doc) : { title: doc.title.trim() }), text, word_count: String(words) };
+  const row = { ...(o.includeMetadata ? pageMetadata(doc) : { title: doc.title.trim() }), text, word_count: String(countWords(text)) };
+  return { row, pageWords };
 }
+
+export const mainText = (doc: Document, o: TextOptions): Row => mainTextPage(doc, o).row;
