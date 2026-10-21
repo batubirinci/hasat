@@ -17,9 +17,9 @@ export function pageKind(steps: DetailsStep[]): PageKind | null {
 }
 
 /** _status of a page row, with _warning when content came but is suspect. A failed row keeps its _error. */
-export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): Row {
+export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _status: RowStatus; _warning?: string } {
   const err = row._error;
-  if (err) return { _status: err.startsWith("blocked:") ? "blocked" : /^HTTP \d{3}$/.test(err) ? "http_error" : "error" };
+  if (err) return { _status: err.startsWith("blocked:") ? "blocked" : /^HTTP \d{3}$/.test(err) || (page.httpStatus ?? 0) >= 400 ? "http_error" : "error" };
   if (kind === "text") {
     const words = Number(row.word_count) || 0;
     if (!words) return { _status: "empty", _warning: "no main text" };

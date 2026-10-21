@@ -6,10 +6,15 @@ describe("assessRow", () => {
     expect(assessRow({ _url: "u", _error: "blocked:recaptcha_v2" }, "text")).toEqual({ _status: "blocked" });
     expect(assessRow({ _url: "u", _error: "HTTP 404" }, "details")).toEqual({ _status: "http_error" });
     expect(assessRow({ _url: "u", _error: "page load timeout" }, "contacts")).toEqual({ _status: "error" });
+    expect(assessRow({ _url: "u", _error: "page did not answer" }, "text", { httpStatus: 503 })).toEqual({ _status: "http_error" });
   });
 
   it("text: 0 words is empty", () => {
     expect(assessRow({ _url: "u", text: "", word_count: "0" }, "text")).toEqual({ _status: "empty", _warning: "no main text" });
+  });
+
+  it("text: a word_count that is not a number is empty", () => {
+    expect(assessRow({ _url: "u", word_count: "abc" }, "text")).toEqual({ _status: "empty", _warning: "no main text" });
   });
 
   it("text: thin main text on a page with much more text is partial and says so", () => {
@@ -44,6 +49,12 @@ describe("pageRow", () => {
   it("adds status, http status, final url and fetch time after the data", () => {
     const r = pageRow({ _url: "http://a/x", word_count: "120" }, "text", { httpStatus: 200, finalUrl: "https://a/x", pageWords: 130 }, "2026-10-21T10:00:00.000Z");
     expect(r).toEqual({ _url: "http://a/x", word_count: "120", _status: "ok", _http_status: "200", _final_url: "https://a/x", _fetched_at: "2026-10-21T10:00:00.000Z" });
+  });
+
+  it("an http status of 0 is left out, the final url stays", () => {
+    const r = pageRow({ _url: "u", name: "x" }, "details", { httpStatus: 0, finalUrl: "u2" }, "t");
+    expect(r).not.toHaveProperty("_http_status");
+    expect(r._final_url).toBe("u2");
   });
 
   it("leaves out what is unknown", () => {
