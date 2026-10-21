@@ -87,9 +87,12 @@ function jobOf(a: ScrapeArgs): RemoteJob {
   return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, pagination, options };
 }
 
-function finish(d: Deps, runId: string, status: RemoteStatus, error: string | undefined, cleaning: Partial<CleanOptions> | false | undefined) {
+/** Modes that visit pages: only their rows carry _status / _error of ours (images: page failures are _error rows). */
+const PAGE_MODES = new Set(["details", "text", "contacts", "images"]);
+
+function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, error: string | undefined, cleaning: Partial<CleanOptions> | false | undefined) {
   const n = d.store.countRows(runId);
-  const allFailed = status === "completed" ? d.store.allFailed(runId) : undefined; // every page has _error: nothing was extracted
+  const allFailed = status !== "cancelled" && PAGE_MODES.has(mode) ? d.store.allFailed(runId) : undefined; // every page has _error: nothing was extracted
   if (cleaning !== false && n) d.store.replaceRows(runId, clean(d.store.rows(runId), { ...clean.defaults, ...cleaning }).rows);
   if (allFailed !== undefined) d.store.finishRun(runId, "failed", allFailed);
   else d.store.finishRun(runId, status === "failed" && n > 0 ? "partial" : status, error ?? null);
@@ -107,7 +110,7 @@ function startRun(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOp
       if (e.type === "rows") d.store.addRows(runId, e.startIdx, e.rows);
       else if (e.type === "progress") progress.set(runId, e);
       else {
-        finish(d, runId, e.status, e.error, o.cleaning);
+        finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o.cleaning);
         progress.delete(runId);
         resolve();
       }
@@ -184,7 +187,7 @@ function view(d: Deps, runId: string, offset: number, limit: number) {
     rows.push(row);
   }
   const empty = s.row_count === 0 && r.status !== "running" && r.status !== "cancelled";
-  const quality = d.store.quality(runId);
+  const quality = PAGE_MODES.has(s.mode) ? d.store.quality(runId) : {};
   const pages = Object.values(quality).reduce((a, b) => a + b, 0);
   const notOk = pages - (quality.ok ?? 0);
   return {

@@ -28,7 +28,7 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
     return {
       _status: "partial",
       _warning: muchMore(words, shown)
-        ? `main text is ${words} words but the page shows ${shown} — try text.removeNavigation: false, or mode details with CSS fields`
+        ? `main text is ${words} words but the page shows ${shown} — the main block may be the wrong one: use mode details with CSS fields for the text you want`
         : "the page shows little text (paywall, consent wall or content loaded later?)",
     };
   }

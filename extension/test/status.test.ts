@@ -20,7 +20,7 @@ describe("assessRow", () => {
   it("text: thin main text on a page with much more text is partial and says so", () => {
     expect(assessRow({ _url: "u", word_count: "27" }, "text", { pageWords: 1850 })).toEqual({
       _status: "partial",
-      _warning: "main text is 27 words but the page shows 1850 — try text.removeNavigation: false, or mode details with CSS fields",
+      _warning: "main text is 27 words but the page shows 1850 — the main block may be the wrong one: use mode details with CSS fields for the text you want",
     });
   });
 

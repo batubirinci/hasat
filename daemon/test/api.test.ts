@@ -111,6 +111,20 @@ describe("scrape", () => {
     expect(r).toMatchObject({ status: "failed", error: "HTTP 404", quality: { http_error: 1, error: 1 } });
   });
 
+  it("a run the extension reports failed after only _error rows is failed with the page error", async () => {
+    const rows: Row[] = [{ _url: "a", _error: "HTTP 404", _status: "http_error" }];
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "failed", error: "boom" }]), { mode: "text", urls: ["https://a.test/a"] });
+    expect(r).toMatchObject({ status: "failed", error: "HTTP 404" });
+  });
+
+  it("a list run whose rows carry their own _error and _status stays completed and has no quality", async () => {
+    const rows: Row[] = [{ id: "1", _error: "x", _status: "gone" }, { id: "2", _error: "y", _status: "gone" }];
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { url: "https://a.test" });
+    expect(r).toMatchObject({ status: "completed", row_count: 2 });
+    expect(r.quality).toBeUndefined();
+    expect(r.hint).toBeUndefined();
+  });
+
   it("quality counts statuses and the hint points at the pages that are not ok", async () => {
     const rows: Row[] = [{ _url: "a", _status: "ok" }, { _url: "b", _status: "partial", _warning: "w" }, { _url: "c", _error: "HTTP 500", _status: "http_error" }];
     const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "text", urls: ["https://a.test/a"] });
