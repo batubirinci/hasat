@@ -24,4 +24,16 @@ describe("diffRows", () => {
     const b: Row[] = [{ u: "1", p: "$10", p_amount: "10", n: "y" }, { u: "2", p: "$20", p_amount: "20", n: "x" }];
     expect(diffRows(a, b, "u")).toMatchObject({ changed: [{ key: "1", changes: { n: { from: "", to: "y" } } }], columns: { added: ["p_amount"], removed: [] } });
   });
+
+  it("fetch time, warnings and duplicate marks are not changes; _status is", () => {
+    const a: Row[] = [{ _url: "1", text: "t", _status: "ok", _fetched_at: "2026-10-20T00:00:00Z" }, { _url: "2", text: "x", _status: "partial", _warning: "27 words" }];
+    const b: Row[] = [{ _url: "1", text: "t", _status: "ok", _fetched_at: "2026-10-21T00:00:00Z" }, { _url: "2", text: "", _status: "empty", _warning: "no main text", _duplicate_of: "1" }];
+    expect(diffRows(a, b, "_url")).toEqual({
+      added: [],
+      removed: [],
+      changed: [{ key: "2", changes: { text: { from: "x", to: "" }, _status: { from: "partial", to: "empty" } } }],
+      unkeyed: 0,
+      columns: { added: [], removed: [] },
+    });
+  });
 });
