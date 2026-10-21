@@ -1,9 +1,9 @@
-import type { RemoteJob, Row } from "@hasat/shared";
+import { pageRow, type PageInfo, type RemoteJob, type Row } from "@hasat/shared";
 import { contactsRow, subPages, type PageContacts, type PageEmails } from "../core/contacts";
 import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { ASSET, DESTRUCTIVE } from "./crawl";
-import { assertHttp, inject, laneTabs, send } from "./tabs";
+import { assertHttp, assertOk, inject, laneTabs, pageInfo, send } from "./tabs";
 import { clearBlockers, unblockerPolicy } from "./unblock";
 
 // the crawl's guard: assets and logout/delete-like links are never opened (the scan may run in a logged-in Chrome)
@@ -30,10 +30,15 @@ export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>,
       o.concurrency,
       async (start, i, w) => {
         const pages: PageEmails[] = []; // a page's links are only needed until its sub-pages are picked
-        const visit = async (url: string): Promise<string[]> => {
+        let page: PageInfo = {};
+        const visit = async (url: string, start = false): Promise<string[]> => {
           const tabId = await tabs.load(w, url);
           await inject(tabId);
           await clearBlockers(tabId, policy, signal);
+          if (start) {
+            page = await pageInfo(tabId);
+            assertOk(page); // a sub-page's status is not checked: it only adds emails and links
+          }
           const { emails, social, links } = await send<PageContacts>(tabId, { cmd: "contacts", options: c });
           pages.push({ emails, social });
           return links;
@@ -41,7 +46,7 @@ export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>,
         let row: Row;
         try {
           const seen = new Set([new URL(start).href.replace(/#.*$/, "")]);
-          let frontier = subPages(await visit(start), start, c, seen, skip);
+          let frontier = subPages(await visit(start, true), start, c, seen, skip);
           for (let depth = 1; depth <= c.maxDepth && frontier.length && !signal.aborted; depth++) {
             const next: string[] = [];
             for (const url of frontier) {
@@ -57,6 +62,7 @@ export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>,
           await tabs.reset(w);
           row = { _url: start, _error: e instanceof Error ? e.message : String(e) };
         }
+        row = pageRow(row, "contacts", page, new Date().toISOString());
         await emit.rows([row], i);
         emit.progress(++done, job.urls.length, start);
         await pause();

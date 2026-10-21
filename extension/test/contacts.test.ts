@@ -139,7 +139,7 @@ describe("runContacts", () => {
 
   it("depth 0 = the start page only; a failing start page is an _error row", async () => {
     expect((await run([`${B}/`], 0))[0]).toMatchObject({ emails: "", pages_scanned: "1" });
-    expect((await run([`${B}/gone`], 1))[0]).toEqual({ _url: `${B}/gone`, _error: "page load failed" });
+    expect((await run([`${B}/gone`], 1))[0]).toMatchObject({ _url: `${B}/gone`, _error: "page load failed" });
   });
 
   it("stops at 100 pages per start URL", async () => {
