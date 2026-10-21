@@ -84,8 +84,10 @@ function jobOf(a: ScrapeArgs): RemoteJob {
 
 function finish(d: Deps, runId: string, status: RemoteStatus, error: string | undefined, cleaning: Partial<CleanOptions> | false | undefined) {
   const n = d.store.countRows(runId);
+  const allFailed = status === "completed" ? d.store.allFailed(runId) : undefined; // every page has _error: nothing was extracted
   if (cleaning !== false && n) d.store.replaceRows(runId, clean(d.store.rows(runId), { ...clean.defaults, ...cleaning }).rows);
-  d.store.finishRun(runId, status === "failed" && n > 0 ? "partial" : status, error ?? null);
+  if (allFailed !== undefined) d.store.finishRun(runId, "failed", allFailed);
+  else d.store.finishRun(runId, status === "failed" && n > 0 ? "partial" : status, error ?? null);
 }
 
 type Started = { runId: string; done: Promise<void> };
@@ -177,6 +179,9 @@ function view(d: Deps, runId: string, offset: number, limit: number) {
     rows.push(row);
   }
   const empty = s.row_count === 0 && r.status !== "running" && r.status !== "cancelled";
+  const quality = d.store.quality(runId);
+  const pages = Object.values(quality).reduce((a, b) => a + b, 0);
+  const notOk = pages - (quality.ok ?? 0);
   return {
     ...s,
     browser: r.browser,
@@ -187,7 +192,12 @@ function view(d: Deps, runId: string, offset: number, limit: number) {
     rows,
     next_offset: offset + rows.length < s.row_count ? offset + rows.length : null,
     truncated,
-    hint: empty ? HINTS[s.mode] : undefined,
+    quality: pages ? quality : undefined,
+    hint: empty
+      ? HINTS[s.mode]
+      : notOk
+        ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns`
+        : undefined,
   };
 }
 

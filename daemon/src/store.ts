@@ -71,6 +71,19 @@ export function openStore(file: string) {
     },
     rows,
     countRows,
+    /** Rows per _status (page-visiting modes); {} when the run's rows have none (list, api, shopify, maps, older runs). */
+    quality(runId: string): Record<string, number> {
+      const rs = db
+        .prepare("SELECT json_extract(data, '$._status') AS s, count(*) AS n FROM rows WHERE run_id = ? GROUP BY s HAVING s IS NOT NULL")
+        .all(runId) as { s: string; n: number }[];
+      return Object.fromEntries(rs.map((r) => [r.s, Number(r.n)]));
+    },
+    /** The first row's _error when the run has rows and every one of them failed, else undefined. */
+    allFailed(runId: string): string | undefined {
+      const ok = Number((db.prepare("SELECT count(*) AS n FROM rows WHERE run_id = ? AND json_extract(data, '$._error') IS NULL").get(runId) as { n: number }).n);
+      if (ok || !countRows(runId)) return undefined;
+      return (db.prepare("SELECT json_extract(data, '$._error') AS e FROM rows WHERE run_id = ? ORDER BY idx LIMIT 1").get(runId) as { e: string }).e;
+    },
     finishRun(id: string, status: RunStatus, error: string | null) {
       db.prepare("UPDATE runs SET status = ?, error = ?, finished_at = ?, row_count = ? WHERE id = ?").run(status, error, Date.now(), countRows(id), id);
     },

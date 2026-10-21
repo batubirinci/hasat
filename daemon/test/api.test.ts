@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type RemoteJob } from "@hasat/shared";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type RemoteJob, type Row } from "@hasat/shared";
 import {
   cancelRun,
   captureApi,
@@ -102,6 +102,24 @@ describe("scrape", () => {
     expect(r).toMatchObject({ status: "completed", row_count: 0, hint: expect.stringMatching(/detect_lists/) });
     const ok = await scrape(deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }]), { url: "https://a.test" });
     expect(ok.hint).toBeUndefined();
+  });
+
+  it("a run whose every page failed is failed, with the first page's error", async () => {
+    const rows: Row[] = [{ _url: "a", _error: "HTTP 404", _status: "http_error" }, { _url: "b", _error: "boom", _status: "error" }];
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "text", urls: ["https://a.test/a", "https://a.test/b"] });
+    expect(r).toMatchObject({ status: "failed", error: "HTTP 404", quality: { http_error: 1, error: 1 } });
+  });
+
+  it("quality counts statuses and the hint points at the pages that are not ok", async () => {
+    const rows: Row[] = [{ _url: "a", _status: "ok" }, { _url: "b", _status: "partial", _warning: "w" }, { _url: "c", _error: "HTTP 500", _status: "http_error" }];
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "text", urls: ["https://a.test/a"] });
+    expect(r).toMatchObject({ status: "completed", quality: { ok: 1, partial: 1, http_error: 1 }, hint: expect.stringMatching(/^2 of 3 pages/) });
+  });
+
+  it("runs without _status have no quality and no quality hint", async () => {
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }]), { url: "https://a.test" });
+    expect(r.quality).toBeUndefined();
+    expect(r.hint).toBeUndefined();
   });
 
   it("caps a response at ~1 MB of rows and marks it truncated", async () => {

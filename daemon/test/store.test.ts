@@ -98,4 +98,20 @@ describe("store", () => {
     s.createRun("r", "chrome", "{}", "rcp");
     expect(s.getRun("r")).toMatchObject({ recipe_id: "rcp", sink_errors: null });
   });
+
+  it("quality counts rows per _status; allFailed returns the first error only when every row failed", () => {
+    const s = openStore(file());
+    s.createRun("q", "headless", "{}");
+    s.addRows("q", 0, [{ _url: "a", _status: "ok" }, { _url: "b", _status: "partial", _warning: "w" }, { _url: "c", _status: "ok" }]);
+    expect(s.quality("q")).toEqual({ ok: 2, partial: 1 });
+    expect(s.allFailed("q")).toBeUndefined();
+    s.createRun("f", "headless", "{}");
+    s.addRows("f", 0, [{ _url: "a", _error: "HTTP 404", _status: "http_error" }, { _url: "b", _error: "boom", _status: "error" }]);
+    expect(s.allFailed("f")).toBe("HTTP 404");
+    s.createRun("l", "headless", "{}");
+    s.addRows("l", 0, [{ title: "x" }]);
+    expect(s.quality("l")).toEqual({});
+    s.createRun("e", "headless", "{}");
+    expect(s.allFailed("e")).toBeUndefined();
+  });
 });
