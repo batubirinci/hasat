@@ -110,6 +110,7 @@ describe("runContacts", () => {
       update: async (_id: number, p: { url: string }) => void ((url = p.url), opened.push(p.url)),
       remove: async () => {},
       sendMessage: async (_t: number, m: { cmd: string; options?: typeof DEFAULT_CONTACTS }) => {
+        if (m.cmd === "pageInfo") return url.endsWith("/missing") ? { httpStatus: 404, finalUrl: url } : { httpStatus: 200, finalUrl: url };
         if (m.cmd !== "contacts") return {}; // unblock: nothing to clear
         // /gen/… pages each link to 50 new pages: an endless site
         const html = site[url] ?? (url.startsWith(`${B}/gen`) ? Array.from({ length: 50 }, (_, k) => `<a href="${url}/${k}">p</a>`).join("") : undefined);
@@ -133,13 +134,16 @@ describe("runContacts", () => {
 
   it("scans sub-pages (depth 1), never opens the logout link, one row per start URL", async () => {
     const [row] = await run([`${B}/`], 1);
-    expect(row).toMatchObject({ _url: `${B}/`, emails: "hi@s.test; ceo@s.test", github: "https://github.com/s-test", pages_scanned: "3" });
+    expect(row).toMatchObject({ _url: `${B}/`, emails: "hi@s.test; ceo@s.test", github: "https://github.com/s-test", pages_scanned: "3", _status: "ok", _http_status: "200", _final_url: `${B}/` });
+    expect(Number.isNaN(Date.parse(String(row._fetched_at)))).toBe(false);
     expect(opened).toEqual([`${B}/`, `${B}/contact`, `${B}/team`]);
   });
 
   it("depth 0 = the start page only; a failing start page is an _error row", async () => {
     expect((await run([`${B}/`], 0))[0]).toMatchObject({ emails: "", pages_scanned: "1" });
-    expect((await run([`${B}/gone`], 1))[0]).toMatchObject({ _url: `${B}/gone`, _error: "page load failed" });
+    expect((await run([`${B}/gone`], 1))[0]).toMatchObject({ _url: `${B}/gone`, _error: "page load failed", _status: "error" });
+    expect((await run([`${B}/missing`], 1))[0]).toMatchObject({ _url: `${B}/missing`, _error: "HTTP 404", _status: "http_error", _http_status: "404" });
+    expect(opened).toEqual([`${B}/missing`]); // a 404 start page's sub-pages are never visited
   });
 
   it("stops at 100 pages per start URL", async () => {
