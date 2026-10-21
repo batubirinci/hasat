@@ -23,7 +23,8 @@ vi.stubGlobal("chrome", {
   tabs: {
     query: async () => [tab],
     sendMessage: async (_id: number, m: { cmd: string; id?: string }) => {
-      if (m.cmd === "pick") setTimeout(() => listeners.forEach((l) => l({ type: "picked", id: m.id, ...picked }, { tab: { id: tab.id } })));
+      // a microtask, not a timer: a timer can fire after flush()'s 5 ms act() window on a loaded machine, so the picked step never renders
+      if (m.cmd === "pick") queueMicrotask(() => listeners.forEach((l) => l({ type: "picked", id: m.id, ...picked }, { tab: { id: tab.id } })));
       return m.cmd === "images" ? { images } : {};
     },
   },

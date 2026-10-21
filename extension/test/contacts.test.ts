@@ -112,8 +112,10 @@ describe("runContacts", () => {
       sendMessage: async (_t: number, m: { cmd: string; options?: typeof DEFAULT_CONTACTS }) => {
         if (m.cmd === "pageInfo") return url.endsWith("/missing") ? { httpStatus: 404, finalUrl: url } : { httpStatus: 200, finalUrl: url };
         if (m.cmd !== "contacts") return {}; // unblock: nothing to clear
-        // /gen/… pages each link to 50 new pages: an endless site
-        const html = site[url] ?? (url.startsWith(`${B}/gen`) ? Array.from({ length: 50 }, (_, k) => `<a href="${url}/${k}">p</a>`).join("") : undefined);
+        // /gen/… pages each link to 50 new pages: an endless site. Answered without a DOM: 100 jsdom parses + pageContacts
+        // are seconds of CPU, enough to time the test out under the parallel full run.
+        if (url.startsWith(`${B}/gen`)) return { emails: [], social: {}, links: Array.from({ length: 50 }, (_, k) => `${url}/${k}`) };
+        const html = site[url];
         if (!html) return { error: "page load failed" };
         const doc = parse(`<body>${html}</body>`);
         const r = pageContacts(doc, m.options!);
