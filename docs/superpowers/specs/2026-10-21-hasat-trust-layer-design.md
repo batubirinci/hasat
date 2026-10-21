@@ -58,7 +58,7 @@ Rules (`assessRow`):
 - **HTTP ≥ 400:** the page is not extracted; `_status: http_error`, `_error: "HTTP 404"`.
 - **text mode:** `mainText()` also counts the visible words of the whole page (after noise removal).
   - 0 main-text words → `empty`, `_warning: "no main text"`.
-  - main text < `THIN_WORDS` (100) and the page shows much more (page words ≥ 3 × main + 200) → `partial`, `_warning: "main text is 27 words but the page shows 1,850 — try text.removeNavigation: false, or details with CSS fields"`.
+  - main text < `THIN_WORDS` (100) and the page shows much more (page words ≥ 3 × main + 200) → `partial`, `_warning: "main text is 27 words but the page shows 1850 — the main block may be the wrong one: use mode details with CSS fields for the text you want"`.
   - main text < `THIN_WORDS` and the page itself shows little → `partial`, `_warning: "the page shows little text (paywall, consent wall or content loaded later?)"`.
 - **details mode:** no non-`_` field filled → `empty`, `_warning: "nothing found on the page — try actions json_ld, page_metadata, phone, or CSS fields"`.
 - **contacts:** no emails / profiles is a valid result: `ok`. Only failures are marked.

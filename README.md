@@ -27,6 +27,10 @@ mv ~/.hasat ~/.scraper61 && mv ~/.scraper61/hasat.db ~/.scraper61/scraper61.db
 for s in -wal -shm; do [ -e ~/.scraper61/hasat.db$s ] && mv ~/.scraper61/hasat.db$s ~/.scraper61/scraper61.db$s; done
 ```
 
+## Upgrading
+
+Rows of details, text and contacts runs get new `_` columns (`_status`, `_warning`, `_http_status`, `_final_url`, `_fetched_at`); they appear in exports and sinks. The first `diff_runs` after the update lists `_status`, `_http_status` and `_final_url` under added columns. A run whose every page failed now ends `failed`; a recipe run like that delivers nothing to its sinks.
+
 ## Build & load
 
 ```bash
@@ -72,7 +76,7 @@ The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
 - **headless:** works out of the box (Chromium with the extension, launched by the daemon).
 - **your Chrome** (logged-in sites): run `node daemon/dist/cli.mjs install-native` once (macOS/Linux; it registers a native messaging host for Chrome, Chromium, Brave and Edge), then reload the Hasat extension — it pairs by itself. It pins the node and cli paths and the daemon's home and port, so run it with the same `HASAT_HOME` / `HASAT_PORT` your daemon / MCP config uses, and again after moving the folder or upgrading Node. On Windows or a browser profile in another folder, paste the token from `node daemon/dist/cli.mjs token` in the Hasat masası → Bağlantılar (Connections) instead. Then `browser: "chrome"` (or `"auto"`, which prefers it). `node daemon/dist/cli.mjs uninstall-native` removes the host.
 - `scrape` returns within `wait_seconds` (default 25, max 240) with a `run_id`; longer runs keep going — poll `get_run`, or find the id again with `list_runs`.
-- `get_run` / `scrape` report `quality` (rows per `_status`) for details, text and contacts runs; a run whose every page failed ends `failed`. `diff_runs` ignores `_fetched_at`, `_warning` and `_duplicate_of`.
+- `get_run` / `scrape` / `run_recipe` report `quality` (rows per `_status`) for details, text and contacts runs; a run whose every page failed ends `failed`. `diff_runs` ignores `_fetched_at`, `_warning` and `_duplicate_of`.
 - `export_run` writes only to `~/.hasat/exports/`. Its `path` is a file name (for example `laptops.csv`, ending in the format's extension); an existing file is never overwritten.
 
 `node daemon/dist/cli.mjs stop` stops the daemon. Data lives in `~/.hasat` (SQLite + exports).
