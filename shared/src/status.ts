@@ -1,0 +1,47 @@
+import type { DetailsStep, Row } from "./index";
+
+/** What came out of one visited page (modes details, text, contacts). */
+export type RowStatus = "ok" | "partial" | "empty" | "http_error" | "blocked" | "robots_disallowed" | "unsupported_format" | "error";
+/** What the content script saw of the page besides its row. */
+export type PageInfo = { httpStatus?: number; finalUrl?: string; pageWords?: number };
+export type PageKind = "text" | "details" | "contacts";
+
+// ponytail: heuristic thresholds from one research session (a 27-word article); tune them on real pages
+export const THIN_WORDS = 100;
+const muchMore = (main: number, page: number) => page >= 3 * main + 200;
+
+/** Maps place rows keep their fixed columns (null); a text step makes a text row; anything else is a details row. */
+export function pageKind(steps: DetailsStep[]): PageKind | null {
+  if (steps.some((s) => s.kind === "action" && s.action === "google_maps")) return null;
+  return steps.some((s) => s.kind === "text") ? "text" : "details";
+}
+
+/** _status of a page row, with _warning when content came but is suspect. A failed row keeps its _error. */
+export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): Row {
+  const err = row._error;
+  if (err) return { _status: err.startsWith("blocked:") ? "blocked" : /^HTTP \d{3}$/.test(err) ? "http_error" : "error" };
+  if (kind === "text") {
+    const words = Number(row.word_count) || 0;
+    if (!words) return { _status: "empty", _warning: "no main text" };
+    if (words >= THIN_WORDS) return { _status: "ok" };
+    const shown = page.pageWords ?? words;
+    return {
+      _status: "partial",
+      _warning: muchMore(words, shown)
+        ? `main text is ${words} words but the page shows ${shown} — try text.removeNavigation: false, or mode details with CSS fields`
+        : "the page shows little text (paywall, consent wall or content loaded later?)",
+    };
+  }
+  if (kind === "details" && !Object.entries(row).some(([k, v]) => !k.startsWith("_") && v.trim()))
+    return { _status: "empty", _warning: "nothing found on the page — try actions json_ld, page_metadata, phone, or CSS fields" };
+  return { _status: "ok" };
+}
+
+/** The row stamped for the run: its data, then _status (+ _warning), _http_status and _final_url when known, _fetched_at. */
+export function pageRow(row: Row, kind: PageKind, page: PageInfo, fetchedAt: string): Row {
+  const out: Row = { ...row, ...assessRow(row, kind, page) };
+  if (page.httpStatus) out._http_status = String(page.httpStatus);
+  if (page.finalUrl) out._final_url = page.finalUrl;
+  out._fetched_at = fetchedAt;
+  return out;
+}

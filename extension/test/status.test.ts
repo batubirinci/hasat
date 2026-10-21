@@ -1,0 +1,60 @@
+import { describe, expect, it } from "vitest";
+import { assessRow, pageKind, pageRow } from "@hasat/shared";
+
+describe("assessRow", () => {
+  it("failures keep _error and get a status from it", () => {
+    expect(assessRow({ _url: "u", _error: "blocked:recaptcha_v2" }, "text")).toEqual({ _status: "blocked" });
+    expect(assessRow({ _url: "u", _error: "HTTP 404" }, "details")).toEqual({ _status: "http_error" });
+    expect(assessRow({ _url: "u", _error: "page load timeout" }, "contacts")).toEqual({ _status: "error" });
+  });
+
+  it("text: 0 words is empty", () => {
+    expect(assessRow({ _url: "u", text: "", word_count: "0" }, "text")).toEqual({ _status: "empty", _warning: "no main text" });
+  });
+
+  it("text: thin main text on a page with much more text is partial and says so", () => {
+    expect(assessRow({ _url: "u", word_count: "27" }, "text", { pageWords: 1850 })).toEqual({
+      _status: "partial",
+      _warning: "main text is 27 words but the page shows 1850 — try text.removeNavigation: false, or mode details with CSS fields",
+    });
+  });
+
+  it("text: thin main text on a thin page is partial with the other warning", () => {
+    expect(assessRow({ _url: "u", word_count: "27" }, "text", { pageWords: 40 })).toEqual({
+      _status: "partial",
+      _warning: "the page shows little text (paywall, consent wall or content loaded later?)",
+    });
+  });
+
+  it("text: 100 words or more is ok", () => {
+    expect(assessRow({ _url: "u", word_count: "100" }, "text", { pageWords: 5000 })).toEqual({ _status: "ok" });
+  });
+
+  it("details: no non-_ field filled is empty; any value is ok", () => {
+    expect(assessRow({ _url: "u", name: " ", price: "" }, "details")).toMatchObject({ _status: "empty", _warning: expect.stringMatching(/page_metadata/) });
+    expect(assessRow({ _url: "u", name: "Laptop" }, "details")).toEqual({ _status: "ok" });
+  });
+
+  it("contacts: no emails is a valid result", () => {
+    expect(assessRow({ _url: "u", emails: "" }, "contacts")).toEqual({ _status: "ok" });
+  });
+});
+
+describe("pageRow", () => {
+  it("adds status, http status, final url and fetch time after the data", () => {
+    const r = pageRow({ _url: "http://a/x", word_count: "120" }, "text", { httpStatus: 200, finalUrl: "https://a/x", pageWords: 130 }, "2026-10-21T10:00:00.000Z");
+    expect(r).toEqual({ _url: "http://a/x", word_count: "120", _status: "ok", _http_status: "200", _final_url: "https://a/x", _fetched_at: "2026-10-21T10:00:00.000Z" });
+  });
+
+  it("leaves out what is unknown", () => {
+    expect(pageRow({ _url: "u", _error: "boom" }, "details", {}, "t")).toEqual({ _url: "u", _error: "boom", _status: "error", _fetched_at: "t" });
+  });
+});
+
+describe("pageKind", () => {
+  it("text step → text, Maps → none, anything else → details", () => {
+    expect(pageKind([{ kind: "text", options: { cleanText: true, removeAds: true, removeNavigation: true, includeMetadata: true } }])).toBe("text");
+    expect(pageKind([{ kind: "action", action: "google_maps" }])).toBeNull();
+    expect(pageKind([{ kind: "action", action: "json_ld" }])).toBe("details");
+  });
+});
