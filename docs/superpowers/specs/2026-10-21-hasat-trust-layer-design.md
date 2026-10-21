@@ -60,7 +60,7 @@ Rules (`assessRow`):
   - 0 main-text words → `empty`, `_warning: "no main text"`.
   - main text < `THIN_WORDS` (100) and the page shows much more (page words ≥ 3 × main + 200) → `partial`, `_warning: "main text is 27 words but the page shows 1,850 — try text.removeNavigation: false, or details with CSS fields"`.
   - main text < `THIN_WORDS` and the page itself shows little → `partial`, `_warning: "the page shows little text (paywall, consent wall or content loaded later?)"`.
-- **details mode:** no non-`_` field filled → `empty`, `_warning: "no JSON-LD on the page — try actions page_metadata or CSS fields"` (wording follows the actions used).
+- **details mode:** no non-`_` field filled → `empty`, `_warning: "nothing found on the page — try actions json_ld, page_metadata, phone, or CSS fields"`.
 - **contacts:** no emails / profiles is a valid result: `ok`. Only failures are marked.
 - Existing failures keep their `_error` text; `blocked:<category>` → `_status: blocked`; anything else → `error`.
 
@@ -171,7 +171,7 @@ Existing dedup (list rows, Shopify products, Maps places, images, crawl) stays a
 **Run status** is the process outcome; `quality` is the content outcome.
 
 - Page modes: every row failed (`error`, `http_error`, `blocked`, `robots_disallowed`, `unsupported_format`) → the daemon run ends `failed` (the side panel's rule in `extension/src/sw/job.ts:37` moves to the daemon too).
-- Some rows not `ok` → `completed` with a `hint`: "2 of 11 pages gave no usable content — see quality and the _warning / _error columns".
+- Some rows not `ok` → `completed` with a `hint`: "2 of 11 pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns".
 
 **diff_runs** skips `_fetched_at`, `_warning` and `_duplicate_of`; `_status` is compared (`ok → empty` is a real change). Re-fetching unchanged text therefore shows no change.
 
