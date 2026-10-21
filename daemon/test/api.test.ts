@@ -22,6 +22,7 @@ import {
   scrape,
   toRemoteJob,
   type Deps,
+  defaultCleaning,
 } from "../src/api";
 import type { Hub, HubConn, RunEvent } from "../src/hub";
 import { detectArgs, scrapeArgs } from "../src/schemas";
@@ -553,5 +554,19 @@ describe("unblocker", () => {
     expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test" }))).not.toHaveProperty("unblocker");
     expect(() => scrapeArgs.parse({ url: "https://a.test", unblocker: { solver: { key: "k" } } })).toThrow();
     expect(() => scrapeArgs.parse({ url: "https://a.test", unblocker: { consent_banner: "ignore" } })).toThrow();
+  });
+});
+
+describe("defaultCleaning", () => {
+  it("api runs keep a number column another column repeats (an API's id), unless asked otherwise", () => {
+    expect(defaultCleaning("api")).toEqual({ removeEchoColumns: false });
+    expect(defaultCleaning("api", {})).toEqual({ removeEchoColumns: false });
+    expect(defaultCleaning("api", { removeEchoColumns: true })).toEqual({ removeEchoColumns: true });
+    expect(defaultCleaning("api", false)).toBe(false);
+  });
+  it("other modes are unchanged", () => {
+    expect(defaultCleaning("list")).toBeUndefined();
+    expect(defaultCleaning("text")).toBe(false);
+    expect(defaultCleaning("text", {})).toEqual({});
   });
 });

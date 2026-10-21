@@ -34,7 +34,12 @@ const HINTS: Record<string, string> = {
 };
 /** Modes with fixed columns (Shopify's import template, image and contact columns): cleaning would drop or reorder them. */
 const FIXED_COLUMNS = new Set(["contacts", "images", "text", "shopify", "maps"]);
-export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | false) => given ?? (FIXED_COLUMNS.has(mode) ? false : undefined);
+/** Cleaning for a run: given (clean: true → {}, clean: false → false) over the mode's default. An API names its own fields, so api runs keep a number column that another column repeats (an id beside "Item 1"). */
+export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | false) => {
+  if (given === false) return false;
+  if (mode === "api") return { removeEchoColumns: false, ...given };
+  return given ?? (FIXED_COLUMNS.has(mode) ? false : undefined);
+};
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with Hasat connected (Hasat masası → Bağlantılar) — none is connected; or run with browser: "chrome"';
 const jobUrl = (job: RemoteJob) => ("urls" in job ? job.urls[0] : job.url);
