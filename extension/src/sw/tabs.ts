@@ -1,3 +1,4 @@
+import type { PageInfo } from "@hasat/shared";
 import { sleep } from "../core/pool";
 import type { ContentMsg } from "../messages";
 
@@ -97,4 +98,12 @@ export function assertHttp(url: string): void {
     // not a URL
   }
   if (!ok) throw new Error(`refusing to open ${url}: only http(s) URLs are allowed`);
+}
+
+/** The loaded page's HTTP status and URL after redirects, from its content script. */
+export const pageInfo = (tabId: number) => send<PageInfo>(tabId, { cmd: "pageInfo" });
+
+/** An HTTP error status fails the page: its body is an error page, not content. */
+export function assertOk(page: PageInfo): void {
+  if ((page.httpStatus ?? 0) >= 400) throw new Error(`HTTP ${page.httpStatus}`);
 }

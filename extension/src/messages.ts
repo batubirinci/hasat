@@ -11,6 +11,7 @@ export type ContentMsg =
   | { cmd: "netIdle" }
   | { cmd: "click"; target: SelectorSet }
   | { cmd: "extractPage"; steps: DetailsStep[] }
+  | { cmd: "pageInfo" }
   | { cmd: "detectLists" }
   | { cmd: "findNext"; container?: string }
   | { cmd: "resolveList"; list: RecipeList }

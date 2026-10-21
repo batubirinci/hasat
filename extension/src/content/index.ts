@@ -1,4 +1,4 @@
-import type { DetailsStep, Row } from "@hasat/shared";
+import type { DetailsStep, PageInfo, Row } from "@hasat/shared";
 import { concreteList, detectLists, findNextButton } from "../core/autodetect";
 import { findList } from "../core/detect";
 import { pageContacts } from "../core/contacts";
@@ -10,7 +10,7 @@ import { mapsFeed, mapsPlace } from "../core/maps";
 import { resolve, selectorSetFor } from "../core/selectors";
 import { automaticExtract, pageMetadata, phones } from "../core/structured";
 import { PENDING_EVENT } from "../core/nethook";
-import { mainText } from "../core/text";
+import { mainTextPage } from "../core/text";
 import { unblockPage } from "../core/unblock";
 import { waitForContent } from "../core/wait";
 import type { ContentMsg, PickCancelled, Picked, PickKind } from "../messages";
@@ -57,19 +57,29 @@ function picked(kind: PickKind, id: string, el: Element): Picked | PickCancelled
   };
 }
 
-async function extractPage(steps: DetailsStep[]): Promise<Row> {
+async function extractPage(steps: DetailsStep[]): Promise<{ row: Row; pageWords?: number }> {
   for (const s of steps) if (s.kind === "elements") checkCss(s.fields); // fail fast, before waiting for the page
   await waitForContent(document, 8000, 400, 2);
   const row: Row = {};
+  let pageWords: number | undefined;
   for (const s of steps) {
     if (s.kind === "elements") Object.assign(row, extractRow(document, s.fields));
-    else if (s.kind === "text") Object.assign(row, mainText(document, s.options));
-    else if (s.action === "json_ld") Object.assign(row, automaticExtract(document));
+    else if (s.kind === "text") {
+      const t = mainTextPage(document, s.options);
+      Object.assign(row, t.row);
+      pageWords = t.pageWords;
+    } else if (s.action === "json_ld") Object.assign(row, automaticExtract(document));
     else if (s.action === "page_metadata") Object.assign(row, pageMetadata(document));
     else if (s.action === "google_maps") Object.assign(row, mapsPlace(document));
     else Object.assign(row, phones(document));
   }
-  return row;
+  return { row, pageWords };
+}
+
+/** The document's HTTP status (Chrome >= 109; absent for pages served from cache without one) and URL after redirects. */
+function pageInfo(): PageInfo {
+  const nav = performance.getEntriesByType("navigation")[0] as (PerformanceNavigationTiming & { responseStatus?: number }) | undefined;
+  return { httpStatus: nav?.responseStatus || undefined, finalUrl: location.href };
 }
 
 async function handle(m: ContentMsg): Promise<unknown> {
@@ -137,7 +147,9 @@ async function handle(m: ContentMsg): Promise<unknown> {
       await waitForContent(document, 8000, 400, 2);
       return { list: concreteList(document, m.list) };
     case "extractPage":
-      return { row: await extractPage(m.steps) };
+      return extractPage(m.steps);
+    case "pageInfo":
+      return pageInfo();
     case "contacts":
       await waitForContent(document, 8000, 400, 2);
       return pageContacts(document, m.options);
