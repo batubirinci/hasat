@@ -6,10 +6,12 @@
 export type Metrics = {
   tool_calls: number;
   hasat_calls: number;
-  /** calls to tools other than Hasat's (Bash, WebFetch, Read…): the agent working around Hasat */
+  /** the agent getting web data around Hasat: WebFetch, a fetching tool, a shell command that touches the network */
   off_hasat: number;
   off_tools: string[];
-  /** tool results Claude Code cut or dumped to a file for being too large (the real size never reaches the stream) */
+  /** other non-Hasat calls: reading, parsing, computing over what Hasat returned (a sign of untyped or oversized output) */
+  local_calls: number;
+  /** tool results Claude Code cut or dumped to a file for being too large (subagents.ts: Hasat results over the 24k budget) */
   oversize: number;
   max_tool_response_chars: number;
   turns: number;
@@ -26,6 +28,8 @@ export type Metrics = {
 
 type Block = {
   type: string;
+  id?: string;
+  tool_use_id?: string;
   name?: string;
   text?: string;
   input?: { command?: string; file_path?: string };
@@ -53,6 +57,11 @@ type Event = {
 const isHarness = (b: Block) =>
   b.name === "ToolSearch" ||
   (b.name === "Read" && !!b.input?.file_path?.endsWith(".prompt.md"));
+/** ponytail: a keyword heuristic for "this shell command fetches from the web"; refine if local scripts trip it. */
+const NET = /\bcurl\b|\bwget\b|urllib|requests\.|fetch\(|https?:\/\//;
+const isOff = (b: Block) =>
+  /fetch|search/i.test(b.name ?? "") ||
+  (b.name === "Bash" && NET.test(b.input?.command ?? ""));
 const OVERSIZE = /exceeds maximum allowed tokens|output too large|saved to:/i;
 /** A Hasat call: its MCP tool, or call.ts through Bash (the subagent eval). */
 const isHasat = (b: Block) =>
@@ -72,6 +81,7 @@ export function measure(lines: string[]): Metrics {
     hasat_calls: 0,
     off_hasat: 0,
     off_tools: [],
+    local_calls: 0,
     oversize: 0,
     max_tool_response_chars: 0,
     turns: 0,
@@ -81,6 +91,7 @@ export function measure(lines: string[]): Metrics {
   };
   const usage = new Map<string, Usage>(); // per message id: its last line has the final output count
   const times: number[] = [];
+  const harness = new Set<string>(); // tool_use ids whose results are not Hasat's or the agent's (the task prompt)
   let lastText = "";
   let result: Event | undefined;
   for (const l of lines) {
@@ -102,14 +113,17 @@ export function measure(lines: string[]): Metrics {
         if (b.type !== "tool_use") continue;
         m.tool_calls++;
         if (isHasat(b)) m.hasat_calls++;
-        else if (!isHarness(b)) {
+        else if (isHarness(b)) harness.add(b.id ?? "");
+        else if (isOff(b)) {
           m.off_hasat++;
           m.off_tools.push(b.name ?? "?");
-        }
+        } else m.local_calls++;
       }
     }
     if (e.type === "user")
-      for (const b of blocks.filter((b) => b.type === "tool_result")) {
+      for (const b of blocks.filter(
+        (b) => b.type === "tool_result" && !harness.has(b.tool_use_id ?? ""),
+      )) {
         const text =
           typeof b.content === "string"
             ? b.content

@@ -19,6 +19,8 @@ import { check, measure } from "./metrics.ts";
 import { writeReport, type Result } from "./report.ts";
 import { TASKS } from "./tasks.ts";
 
+/** The roadmap's response budget (~8k tokens): a Hasat result over it counts as oversize. */
+const BUDGET = 24_000;
 const [cmd, dir, arg] = process.argv.slice(2);
 if (
   !dir ||
@@ -84,10 +86,9 @@ if (cmd === "prompts") {
           .filter(Boolean)
           .map((l) => JSON.parse(l) as { chars: number })
       : [];
-    m.max_tool_response_chars = Math.max(
-      m.max_tool_response_chars,
-      ...calls.map((c) => c.chars),
-    ); // the real size, not a cut copy
+    // Hasat's real response sizes: a subagent can pipe a call through head or a parser, an MCP client cannot
+    m.max_tool_response_chars = Math.max(0, ...calls.map((c) => c.chars));
+    m.oversize = calls.filter((c) => c.chars > BUDGET).length;
     const live = text.includes('"name":"mcp__hasat__');
     results.push({
       task,

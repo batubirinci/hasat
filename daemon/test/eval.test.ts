@@ -29,10 +29,10 @@ describe("eval measure", () => {
       use("a", "ToolSearch"),
       use("b", "mcp__hasat__capture_api"),
       result("b", "x".repeat(900)),
-      use("c", "Bash"),
+      use("c", "WebFetch"),
       result(
         "c",
-        "Claude requested permissions to use Bash, but you haven't granted it yet.",
+        "Claude requested permissions to use WebFetch, but you haven't granted it yet.",
       ),
       use("d", "mcp__hasat__scrape"),
       result(
@@ -57,7 +57,7 @@ describe("eval measure", () => {
       tool_calls: 4,
       hasat_calls: 2,
       off_hasat: 1,
-      off_tools: ["Bash"],
+      off_tools: ["WebFetch"],
       oversize: 1,
       max_tool_response_chars: 900,
       turns: 5,
@@ -67,7 +67,7 @@ describe("eval measure", () => {
       model: "claude-sonnet-5-5",
     });
   });
-  it("a subagent transcript: call.ts through Bash is Hasat, usage once per message, the answer from the last text, seconds", () => {
+  it("a subagent transcript: call.ts through Bash is Hasat, curl is off-Hasat, parsing is local, the prompt Read is neither", () => {
     const msg = (id: string, content: unknown[], output: number, ts: string) =>
       line({
         type: "assistant",
@@ -102,6 +102,7 @@ describe("eval measure", () => {
         3,
         "2026-10-23T10:00:00.500Z",
       ),
+      result("p", "z".repeat(44000)),
       msg("m1", [{ type: "thinking" }], 5, "2026-10-23T10:00:01.000Z"),
       msg(
         "m1",
@@ -112,7 +113,7 @@ describe("eval measure", () => {
             name: "Bash",
             input: {
               command:
-                "node --experimental-strip-types /r/daemon/eval/call.ts /d t capture_api '{}'",
+                'node --experimental-strip-types /r/daemon/eval/call.ts /d t capture_api \'{"url":"http://x/"}\'',
             },
           },
         ],
@@ -139,22 +140,41 @@ describe("eval measure", () => {
       ),
       msg(
         "m3",
+        [
+          {
+            type: "tool_use",
+            id: "c",
+            name: "Bash",
+            input: {
+              command:
+                'node -e \'console.log(JSON.parse(require("fs").readFileSync("/tmp/x")).data.length)\'',
+            },
+          },
+        ],
+        4,
+        "2026-10-23T10:00:40.000Z",
+      ),
+      result("c", "30"),
+      msg(
+        "m4",
         [{ type: "text", text: "Done.\nANSWER: 12" }],
         9,
         "2026-10-23T10:01:00.000Z",
       ),
     ]);
     expect(m).toMatchObject({
-      tool_calls: 3,
+      tool_calls: 4,
       hasat_calls: 1,
       off_hasat: 1,
       off_tools: ["Bash"],
+      local_calls: 1,
       oversize: 1,
-      turns: 4,
-      tokens: 4 * 112 + 3 + 20 + 7 + 9,
+      turns: 5,
       answer: "12",
       seconds: 60,
     });
+    expect(m.max_tool_response_chars).toBe(300); // the prompt's 44k is not a tool response
+    expect(m.tokens).toBe(5 * 112 + 3 + 20 + 7 + 4 + 9);
   });
   it("reports an auth failure and a missing answer", () => {
     const m = measure([
