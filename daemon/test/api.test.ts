@@ -137,16 +137,34 @@ describe("scrape", () => {
     expect(r.hint).toBeUndefined();
   });
 
-  it("caps a response at ~1 MB of rows and marks it truncated", async () => {
+  it("without a budget (the masa): caps a response at ~1 MB of rows and marks it truncated", async () => {
     const big = "x".repeat(400_000);
+    const whole = { max_cell_chars: 0, max_response_chars: 0 };
     const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: big }, { a: big }, { a: big }, { a: big }] }, { type: "done", status: "completed" }]);
-    const r = await scrape(d, { url: "https://a.test" });
+    const r = await scrape(d, { url: "https://a.test", ...whole });
     expect(r).toMatchObject({ row_count: 4, next_offset: 2, truncated: true });
     expect(r.rows).toHaveLength(2);
-    expect(getRun(d, { run_id: r.run_id, offset: 2 })).toMatchObject({ next_offset: null, truncated: undefined });
+    expect(getRun(d, { run_id: r.run_id, offset: 2, ...whole })).toMatchObject({ next_offset: null, truncated: undefined });
     // a single row over the cap is still returned, so paging always advances
     const huge = deps([{ type: "rows", startIdx: 0, rows: [{ a: "y".repeat(1_100_000) }] }, { type: "done", status: "completed" }]);
-    expect((await scrape(huge, { url: "https://a.test" })).rows).toHaveLength(1);
+    expect((await scrape(huge, { url: "https://a.test", ...whole })).rows).toHaveLength(1);
+  });
+
+  it("an agent's answer: cells cut at 200, rows up to ~24k characters, next_offset for the rest; whole when asked", async () => {
+    const rows = Array.from({ length: 200 }, (_, i) => ({ i: String(i), text: "t".repeat(5000) }));
+    const d = deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { url: "https://a.test" });
+    expect(r.rows).toHaveLength(10); // preview_rows
+    expect(r.rows[0].text).toBe(`${"t".repeat(200)}…(+4800)`);
+    expect(r).toMatchObject({ cells_cut: 10, next_offset: 10 });
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+    const page = getRun(d, { run_id: r.run_id, limit: 500 });
+    expect(JSON.stringify(page).length).toBeLessThanOrEqual(24_000);
+    expect(page).toMatchObject({ truncated: true, next_offset: page.rows.length });
+    expect(page.rows.length).toBeGreaterThan(10);
+    const whole = getRun(d, { run_id: r.run_id, limit: 2, max_cell_chars: 0 });
+    expect(whole.rows[0].text).toHaveLength(5000);
+    expect(whole.cells_cut).toBeUndefined();
   });
 });
 

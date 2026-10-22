@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
 import { clean, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie } from "@hasat/shared";
+import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
 import { writeExport } from "./exportfile";
@@ -40,6 +41,8 @@ export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | fa
   if (mode === "api") return { removeEchoColumns: false, ...given };
   return given ?? (FIXED_COLUMNS.has(mode) ? false : undefined);
 };
+/** The answer budget an agent asked for (zod fills the defaults: ~24k characters, cells cut at 200). */
+const budgetOf = (a: { max_cell_chars: number; max_response_chars: number }): Budget => ({ cellChars: a.max_cell_chars, responseChars: a.max_response_chars });
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with Hasat connected (Hasat masası → Bağlantılar) — none is connected; or run with browser: "chrome"';
 const jobUrl = (job: RemoteJob) => ("urls" in job ? job.urls[0] : job.url);
@@ -142,9 +145,9 @@ async function startWithSession(d: Deps, conn: HubConn, job: RemoteJob, spec: ob
 }
 
 /** Waits up to wait_seconds for the run, then returns its view (the run continues in the background). */
-async function waitView(d: Deps, s: Started, waitSeconds = 25) {
+async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Budget = BUDGET) {
   await Promise.race([s.done, new Promise((r) => setTimeout(r, waitSeconds * 1000).unref())]);
-  return view(d, s.runId, 0, 20);
+  return view(d, s.runId, 0, rows, b);
 }
 
 type RunSpec = { mode?: string; url?: string; urls?: string[]; recipe?: string; scheduled?: boolean };
@@ -171,26 +174,34 @@ function summary(d: Deps, r: RunRecord) {
   };
 }
 
-function view(d: Deps, runId: string, offset: number, limit: number) {
+/**
+ * A run and a page of its rows. b: cells cut and rows dropped from the end to fit the answer budget (next_offset then
+ * points at the first row left out); with b off only the 1 MB page cap applies.
+ */
+function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET) {
   const r = d.store.getRun(runId);
   if (!r) throw new Error(`unknown run_id ${runId}`);
   const s = summary(d, r);
   const rows: Row[] = [];
+  const cuts: number[] = []; // cells cut per row
   let bytes = 0;
   let truncated: true | undefined;
-  for (const row of d.store.rows(runId, offset, limit)) {
+  for (const raw of d.store.rows(runId, offset, limit)) {
+    const cut = { n: 0 };
+    const row = cutRow(raw, b.cellChars, cut);
     bytes += Buffer.byteLength(JSON.stringify(row));
     if (rows.length && bytes > MAX_RESPONSE_BYTES) {
       truncated = true;
       break;
     }
     rows.push(row);
+    cuts.push(cut.n);
   }
   const empty = s.row_count === 0 && r.status !== "running" && r.status !== "cancelled";
   const quality = PAGE_MODES.has(s.mode) ? d.store.quality(runId) : {};
   const pages = Object.values(quality).reduce((a, b) => a + b, 0);
   const notOk = pages - (quality.ok ?? 0);
-  return {
+  const v = {
     ...s,
     browser: r.browser,
     error: r.error ?? undefined,
@@ -200,6 +211,7 @@ function view(d: Deps, runId: string, offset: number, limit: number) {
     rows,
     next_offset: offset + rows.length < s.row_count ? offset + rows.length : null,
     truncated,
+    cells_cut: undefined as number | undefined,
     quality: pages ? quality : undefined,
     hint: empty
       ? HINTS[s.mode]
@@ -207,6 +219,10 @@ function view(d: Deps, runId: string, offset: number, limit: number) {
         ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns`
         : undefined,
   };
+  if (fit(v, ["rows"], b.responseChars, 1).rows) Object.assign(v, { truncated: true, next_offset: offset + rows.length, columns: [...new Set(rows.flatMap((x) => Object.keys(x)))] });
+  const cut = cuts.slice(0, rows.length).reduce((a, n) => a + n, 0);
+  if (cut) v.cells_cut = cut;
+  return v;
 }
 
 export async function detectLists(d: Deps, raw: unknown) {
@@ -221,12 +237,12 @@ export async function scrape(d: Deps, raw: unknown) {
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
-  return waitView(d, await startWithSession(d, conn, job, a, { cleaning }, cleanup), a.wait_seconds);
+  return waitView(d, await startWithSession(d, conn, job, a, { cleaning }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
 }
 
 export function getRun(d: Deps, raw: unknown) {
   const a = getRunArgs.parse(raw);
-  return view(d, a.run_id, a.offset, a.limit);
+  return view(d, a.run_id, a.offset, a.limit, budgetOf(a));
 }
 
 /** Writes a file into the exports dir, or (sink) delivers again to a sink named in config.json, e.g. after sink_errors. */
@@ -260,7 +276,7 @@ export function listRuns(d: Deps, raw: unknown) {
 /** Asks the browser running it to stop; the run ends as cancelled (rows so far are kept). */
 export function cancelRun(d: Deps, raw: unknown) {
   const a = runIdArgs.parse(raw);
-  const v = view(d, a.run_id, 0, 20);
+  const v = view(d, a.run_id, 0, 10);
   if (v.status === "running") d.hub.cancel(a.run_id);
   return v;
 }
@@ -396,7 +412,7 @@ export async function runScheduled(d: Deps, id: string): Promise<void> {
 export async function runRecipe(d: Deps, raw: unknown) {
   const a = runRecipeArgs.parse(raw);
   const { recipe } = getRecipe(d, { id: a.id });
-  return waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session }), a.wait_seconds);
+  return waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session }), a.wait_seconds, a.preview_rows, budgetOf(a));
 }
 
 /** The JSON endpoints a page calls (fetch/XHR), for scrape mode "api". */

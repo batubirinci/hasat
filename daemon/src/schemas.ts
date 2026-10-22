@@ -11,6 +11,19 @@ export const httpUrl = z
   .refine((u) => /^https?:$/.test(new URL(u).protocol), "must be an http(s) URL");
 
 const waitSeconds = z.number().int().min(0).max(240).optional().describe("how long to wait before returning (default 25, max 240); the run continues — poll get_run with the run_id");
+const maxCellChars = z
+  .number()
+  .int()
+  .min(0)
+  .default(200)
+  .describe("cut string cells longer than this to …(+N), N = the characters left out; 0 = whole cells (export_run and sinks always have them whole)");
+const maxResponseChars = z
+  .number()
+  .int()
+  .min(0)
+  .default(24_000)
+  .describe("cap of this answer in characters (~8k tokens): rows past it move to next_offset; 0 = no cap but the 1 MB page");
+const previewRows = z.number().int().min(0).max(100).default(10).describe("rows shown in this answer; the run has all of them (get_run pages them, export_run writes them)");
 const recipeId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "a recipe id from list_recipes");
 const useSession = z
   .boolean()
@@ -104,8 +117,17 @@ export const scrapeShape = {
   clean: z.boolean().optional().describe("drop empty and duplicate columns (default true for list, details, api; false for the fixed-column modes)"),
   use_session: useSession,
   wait_seconds: waitSeconds,
+  preview_rows: previewRows,
+  max_cell_chars: maxCellChars,
+  max_response_chars: maxResponseChars,
 };
-export const getRunShape = { run_id: z.string().uuid(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(500).default(100) };
+export const getRunShape = {
+  run_id: z.string().uuid(),
+  offset: z.number().int().min(0).default(0),
+  limit: z.number().int().min(1).max(500).default(100),
+  max_cell_chars: maxCellChars,
+  max_response_chars: maxResponseChars,
+};
 export const exportShape = {
   run_id: z.string().uuid(),
   format: z.enum(["csv", "json", "jsonl", "xlsx", "images_dir"]).default("csv").describe('"images_dir": download the url column of an images run into a new folder in ~/.hasat/exports/'),
@@ -126,6 +148,9 @@ export const runRecipeShape = {
   browser,
   use_session: useSession,
   wait_seconds: waitSeconds,
+  preview_rows: previewRows,
+  max_cell_chars: maxCellChars,
+  max_response_chars: maxResponseChars,
 };
 export const importShape = { json: z.union([z.string().min(2).max(5_000_000), z.record(z.unknown())]).describe("the recipe file: its JSON text or the parsed object") };
 export const diffShape = {
@@ -134,6 +159,8 @@ export const diffShape = {
   recipe_id: recipeId.optional().describe("instead of run_a/run_b: the recipe's last two completed runs"),
   key: z.string().min(1).optional().describe("the column that identifies an item (default: the recipe's key)"),
   limit: z.number().int().min(1).max(500).default(100).describe("max rows per list (counts are complete)"),
+  max_cell_chars: maxCellChars,
+  max_response_chars: maxResponseChars,
 };
 export const diffArgs = z.object(diffShape);
 export const captureShape = {
@@ -143,6 +170,8 @@ export const captureShape = {
     .max(20)
     .default([])
     .describe("before summarising: scroll (loads more), click a CSS selector, wait ms"),
+  detail: z.boolean().default(false).describe("also each endpoint's item_shape and 2 sample items (cells cut at 200 characters)"),
+  endpoint: z.string().min(1).optional().describe("only this url_pattern, in detail"),
   browser,
 };
 export const captureArgs = z.object(captureShape);
