@@ -23,13 +23,15 @@ export type DetailsAction = "json_ld" | "page_metadata" | "phone" | "google_maps
 /** text = the page's main text (mode "text"). */
 export type DetailsStep = { kind: "elements"; fields: Field[] } | { kind: "action"; action: DetailsAction } | { kind: "text"; options: TextOptions };
 
+import type { Cell } from "./cell";
 export type RunOptions = { concurrency: number; delayMs: number; jitterPct: number; timeoutMs: number; maxItems?: number };
-export type Row = Record<string, string>;
+export type Row = Record<string, Cell>;
 
 export const DEFAULT_OPTIONS: RunOptions = { concurrency: 3, delayMs: 1000, jitterPct: 50, timeoutMs: 30000 };
 export const DEFAULT_DELAYS: PaginationDelays = { navigationMs: 1000, pageLoadMs: 1500, contentLoadMs: 1000 };
 
 export * from "./amount";
+export * from "./cell";
 export * from "./clean";
 export * from "./export";
 export * from "./modes";

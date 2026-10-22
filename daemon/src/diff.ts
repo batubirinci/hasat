@@ -1,6 +1,6 @@
-import type { Row } from "@hasat/shared";
+import { cellText, sameCell, type Cell, type Row } from "@hasat/shared";
 
-export type Change = { key: string; changes: Record<string, { from: string; to: string }> };
+export type Change = { key: string; changes: Record<string, { from: Cell; to: Cell }> };
 
 /** Columns that differ on every fetch without the page changing. */
 const VOLATILE = new Set(["_fetched_at", "_warning", "_duplicate_of"]);
@@ -12,7 +12,7 @@ const VOLATILE = new Set(["_fetched_at", "_warning", "_duplicate_of"]);
  * ponytail: a key that repeats within a run keeps its last row; rows without a key are only counted (unkeyed).
  */
 export function diffRows(a: Row[], b: Row[], key: string) {
-  const index = (rows: Row[]) => new Map(rows.filter((r) => r[key]).map((r) => [r[key], r]));
+  const index = (rows: Row[]) => new Map(rows.filter((r) => cellText(r[key])).map((r) => [cellText(r[key]), r]));
   const A = index(a);
   const B = index(b);
   const colsOf = (rows: Row[]) => new Set(rows.flatMap((r) => Object.keys(r)).filter((c) => !VOLATILE.has(c)));
@@ -23,14 +23,14 @@ export function diffRows(a: Row[], b: Row[], key: string) {
     const ra = A.get(k);
     if (!ra) continue;
     const changes: Change["changes"] = {};
-    for (const c of new Set([...Object.keys(ra), ...Object.keys(rb)])) if (colsA.has(c) && colsB.has(c) && (ra[c] ?? "") !== (rb[c] ?? "")) changes[c] = { from: ra[c] ?? "", to: rb[c] ?? "" };
+    for (const c of new Set([...Object.keys(ra), ...Object.keys(rb)])) if (colsA.has(c) && colsB.has(c) && !sameCell(ra[c], rb[c])) changes[c] = { from: ra[c] ?? "", to: rb[c] ?? "" };
     if (Object.keys(changes).length) changed.push({ key: k, changes });
   }
   return {
-    added: [...B.values()].filter((r) => !A.has(r[key])),
-    removed: [...A.values()].filter((r) => !B.has(r[key])),
+    added: [...B.values()].filter((r) => !A.has(cellText(r[key]))),
+    removed: [...A.values()].filter((r) => !B.has(cellText(r[key]))),
     changed,
-    unkeyed: [...a, ...b].filter((r) => !r[key]).length,
+    unkeyed: [...a, ...b].filter((r) => !cellText(r[key])).length,
     columns: { added: [...colsB].filter((c) => !colsA.has(c)), removed: [...colsA].filter((c) => !colsB.has(c)) },
   };
 }

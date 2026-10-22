@@ -12,7 +12,7 @@ export function cutRow(row: Row, n: number, cut = { n: 0 }): Row {
   if (!n) return row;
   return Object.fromEntries(
     Object.entries(row).map(([k, v]) => {
-      const c = cutCell(v, n);
+      const c = typeof v === "string" ? cutCell(v, n) : v; // numbers and booleans are short
       if (c !== v) cut.n++;
       return [k, c];
     }),

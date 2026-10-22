@@ -1,3 +1,4 @@
+import { cellText } from "./cell";
 import type { Row } from "./index";
 
 export const SOCIAL_PLATFORMS = ["linkedin", "twitter", "facebook", "instagram", "youtube", "tiktok", "github", "pinterest"] as const;
@@ -72,14 +73,14 @@ export function imageFileName(template: string, row: Row, index: number, ext = "
   let file = "";
   let host = "";
   try {
-    file = decodeURIComponent(new URL(row.url).pathname.split("/").pop() ?? "");
-    host = new URL(row.page).hostname;
+    file = decodeURIComponent(new URL(cellText(row.url)).pathname.split("/").pop() ?? "");
+    host = new URL(cellText(row.page)).hostname;
   } catch {
     // a malformed url or page leaves {name} / {host} empty
   }
   const vars: Row = { ...row, index: String(index), name: file.replace(IMAGE_EXT, ""), host };
   const base = template
-    .replace(/\{(\w+)\}/g, (_, k: string) => vars[k] ?? "")
+    .replace(/\{(\w+)\}/g, (_, k: string) => cellText(vars[k]))
     .replace(/[^\w.-]+/g, "_")
     .replace(/^[._]+|_+$/g, "")
     .slice(0, 120);

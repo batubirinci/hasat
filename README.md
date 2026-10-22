@@ -35,6 +35,8 @@ Answers to agents are budgeted: `scrape`, `get_run`, `run_recipe`, `capture_api`
 
 A JSON URL given to text or details mode is now `unsupported_format`, with `_error` pointing at `mode: "json"` (a list run on one fails with the same advice). api and json runs no longer drop sparse columns by default: the fields of one item shape among several (a video model's `elo_video`) stay.
 
+Cells keep their JSON type: api and json runs give numbers, booleans and null as such (`0.74`, not `"0.74"`), nested objects open into `a.b.c` columns four levels deep, and answers carry `column_types` for the columns that are not text. `<price>_amount` columns are numbers. CSV is unchanged; JSON, JSONL, XLSX, SQLite, Postgres and Sheets get the typed values. `diff_runs` reads `"100.00"` from an older run and `100` from a newer one as the same value.
+
 ## Build & load
 
 ```bash

@@ -17,13 +17,17 @@ describe("netapi", () => {
     expect(getPath({ data: { items: [1] } }, "$.data.items")).toEqual([1]);
   });
 
-  it("flatten goes one level deep", () => {
-    expect(flatten({ id: 1, meta: { sku: "S1", tags: ["a"] }, price: null, ok: true })).toEqual({ id: "1", "meta.sku": "S1", "meta.tags": '["a"]', price: "", ok: "true" });
+  it("flatten keeps JSON types and opens nested objects as a.b.c, four levels deep; arrays and deeper objects are JSON text", () => {
+    expect(flatten({ id: 1, meta: { sku: "S1", tags: ["a"] }, price: null, ok: true })).toEqual({ id: 1, "meta.sku": "S1", "meta.tags": '["a"]', price: null, ok: true });
+    expect(flatten({ benchmark_data: { evaluations: { artificial_analysis_intelligence_index: 60.5 } }, a: { b: { c: { d: { e: 1 } } } } })).toEqual({
+      "benchmark_data.evaluations.artificial_analysis_intelligence_index": 60.5,
+      "a.b.c.d": '{"e":1}',
+    });
   });
 
   it("apiRows keeps the matching responses only", () => {
     const recs = [rec("https://s.test/api/items?page=1", { data: { items: items(2) } }), rec("https://s.test/api/other", { data: { items: items(5) } })];
-    expect(apiRows(recs, { urlPattern: "https://s.test/api/items", itemsPath: "$.data.items" }).map((r) => r.id)).toEqual(["1", "2"]);
+    expect(apiRows(recs, { urlPattern: "https://s.test/api/items", itemsPath: "$.data.items" }).map((r) => r.id)).toEqual([1, 2]);
     expect(apiRows(recs, { urlPattern: "/api/items", itemsPath: "$.data.items" })).toHaveLength(2); // a plain substring works too
   });
 

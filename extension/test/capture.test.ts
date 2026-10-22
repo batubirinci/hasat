@@ -61,7 +61,7 @@ describe("capture", () => {
       emit,
       new AbortController().signal,
     );
-    expect(rows.map((r) => r.id)).toEqual(["11", "12", "21", "22", "31", "32"]);
+    expect(rows.map((r) => r.id)).toEqual([11, 12, 21, 22, 31, 32]);
     expect(registered).toEqual([
       expect.objectContaining({ js: ["nethook.js"], matches: ["https://shop.test/*"], runAt: "document_start", world: "MAIN", persistAcrossSessions: false }),
       expect.objectContaining({ js: ["netrelay.js"], matches: ["https://shop.test/*"], runAt: "document_start", persistAcrossSessions: false }),

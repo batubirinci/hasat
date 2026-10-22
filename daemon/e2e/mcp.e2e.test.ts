@@ -354,7 +354,8 @@ describe("capture and discovery over MCP (headless)", () => {
       browser: "headless",
     });
     expect(r).toMatchObject({ status: "completed", row_count: 12 });
-    expect(r.rows[0]).toMatchObject({ id: "1", name: "Item 1", "meta.sku": "SKU-1" });
+    expect(r.rows[0]).toMatchObject({ id: 1, name: "Item 1", price: 11, "meta.sku": "SKU-1" }); // JSON types kept
+    expect(r.column_types).toMatchObject({ id: "number", price: "number" });
   });
 
   it("discovers URLs from the sitemap index", async () => {
@@ -378,7 +379,9 @@ describe("mode json over MCP (headless)", () => {
     const r = await call("scrape", { mode: "json", url: `${base}/api/v1/models`, json: { items_path: "$.data" }, browser: "headless" });
     expect(r).toMatchObject({ status: "completed", row_count: 30 });
     expect(r.columns).toEqual(expect.arrayContaining(["slug", "model_type", "elo", "elo_video", "benchmark_data.categories", "_source_url"])); // every shape's fields
-    const llm = r.rows.find((x: Record<string, string>) => x.model_type === "llm");
+    const llm = r.rows.find((x: Record<string, unknown>) => x.model_type === "llm");
+    expect(llm).toMatchObject({ open_weights: false, "benchmark_data.evaluations.artificial_analysis_intelligence_index": 21.5, "pricing.output": 0.3 }); // typed, opened to its own column
+    expect(r.column_types).toMatchObject({ "benchmark_data.evaluations.artificial_analysis_intelligence_index": "number", open_weights: "boolean", elo: "number" });
     expect(llm["benchmark_data.categories"]).toMatch(/…\(\+\d+\)$/);
     models = r.run_id;
     const whole = await call("get_run", { run_id: models, limit: 1, max_cell_chars: 0, max_response_chars: 0 });

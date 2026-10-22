@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, imageFileName, type ContactsOptions, type RemoteJob, type Row, type ShopifyOptions, type TextOptions } from "@hasat/shared";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, cellText, imageFileName, type ContactsOptions, type RemoteJob, type Row, type ShopifyOptions, type TextOptions } from "@hasat/shared";
 import { imageRow, type FoundImage } from "../../core/images";
 import { isMapsUrl } from "../../core/maps";
 import { shopifyInfo, type ShopInfo } from "../../core/shopify";
@@ -291,9 +291,9 @@ export function ImagesTool({ run, onRun, onStop, onHome }: ToolProps) {
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const byGroup = new Map<string, Row[]>();
-  for (const r of rows) byGroup.set(r.group, [...(byGroup.get(r.group) ?? []), r]);
+  for (const r of rows) byGroup.set(cellText(r.group), [...(byGroup.get(cellText(r.group)) ?? []), r]);
   const groups = [...byGroup].sort((a, b) => b[1].length - a[1].length);
-  const chosen = rows.filter((r) => !off.has(r.group));
+  const chosen = rows.filter((r) => !off.has(cellText(r.group)));
 
   async function scan() {
     setErr("");
@@ -320,7 +320,7 @@ export function ImagesTool({ run, onRun, onStop, onHome }: ToolProps) {
       // first: the click is the gesture permissions.request needs
       if (!(await chrome.permissions.request({ permissions: ["downloads"] }))) throw new Error(t("images.needPermission"));
       const folder = `hasat-${host(page) || "images"}-${new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
-      for (const [k, r] of chosen.entries()) await chrome.downloads.download({ url: r.url, filename: `${folder}/${imageFileName(template, r, k + 1)}`, conflictAction: "uniquify" });
+      for (const [k, r] of chosen.entries()) await chrome.downloads.download({ url: cellText(r.url), filename: `${folder}/${imageFileName(template, r, k + 1)}`, conflictAction: "uniquify" });
       setMsg(t("images.started", { count: chosen.length, folder }));
     } catch (e) {
       setErr(errMsg(e));
@@ -356,7 +356,7 @@ export function ImagesTool({ run, onRun, onStop, onHome }: ToolProps) {
                   </span>
                 </span>
                 {items.slice(0, 3).map((i) => (
-                  <img key={i.url} className="thumb" src={i.url} alt="" />
+                  <img key={cellText(i.url)} className="thumb" src={cellText(i.url)} alt="" />
                 ))}
               </label>
             ))}

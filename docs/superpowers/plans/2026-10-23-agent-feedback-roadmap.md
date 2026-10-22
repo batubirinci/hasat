@@ -126,6 +126,8 @@ Bilinen kısıtlar:
   - Eski run ile yeni run arasındaki diff'te sahte değişiklik yok (unit test).
   - `npm run typecheck` ve `npm test` yeşil.
 
+- **Durum (2026-10-23): tamamlandı.** `Cell = string | number | boolean | null` (`shared/src/cell.ts`, `cellText`, `sameCell`). `flatten` tipleri korur ve 4 seviye açar. `column_types` yalnızca metin olmayan kolonları sayar (ilk 5000 satır). `_amount` sayıdır. diff, `"100.00"` ile `100`'ü aynı sayar. e2e api ve json'da tipleri doğrular.
+
 ## Faz 3 — JSONPath alan seçimi ve satır filtresi (madde 4b)
 
 - `shared/src/jsonpath.ts` (yeni). `netapi.ts:24 getPath` buraya taşınır ve şu alt kümeyi destekler: `$`, `.key`, `['anahtar.noktalı']`, `[n]`.

@@ -17,9 +17,9 @@ afterEach(() => vi.unstubAllGlobals());
 describe("jsonRows", () => {
   it("the items at items_path, else the largest array of objects, else the object itself; a missing path names the keys", () => {
     const base = { _source_url: "u" };
-    expect(jsonRows({ data: [{ a: 1 }, { a: 2 }] }, "$.data", base)).toEqual([{ _source_url: "u", a: "1" }, { _source_url: "u", a: "2" }]);
-    expect(jsonRows({ meta: {}, data: { items: [{ a: 1 }] } }, undefined, base)).toEqual([{ _source_url: "u", a: "1" }]);
-    expect(jsonRows({ total: 3, name: "x" }, undefined, base)).toEqual([{ _source_url: "u", total: "3", name: "x" }]);
+    expect(jsonRows({ data: [{ a: 1 }, { a: 2 }] }, "$.data", base)).toEqual([{ _source_url: "u", a: 1 }, { _source_url: "u", a: 2 }]);
+    expect(jsonRows({ meta: {}, data: { items: [{ a: 1 }] } }, undefined, base)).toEqual([{ _source_url: "u", a: 1 }]);
+    expect(jsonRows({ total: 3, name: "x" }, undefined, base)).toEqual([{ _source_url: "u", total: 3, name: "x" }]);
     expect(jsonRows({ data: [] , meta: {} }, "$.items", base)).toEqual([{ _source_url: "u", _status: "empty", _warning: "no array of objects at $.items — top-level keys: data, meta" }]);
   });
 });
@@ -47,7 +47,7 @@ describe("runJson", () => {
       return json({ data: [{ ok: true }] });
     });
     const rows = await run(job([{ url: "https://a.test/throttled" }, { url: "https://a.test/flaky" }, { url: "https://a.test/bad" }]));
-    expect(rows.slice(0, 2).map((r) => r.ok)).toEqual(["true", "true"]);
+    expect(rows.slice(0, 2).map((r) => r.ok)).toEqual([true, true]);
     expect(rows[2]).toEqual({ _source_url: "https://a.test/bad", _status: "http_error", _error: 'HTTP 400: {"error":"permaslug is required"}', _http_status: "400" });
     expect(calls.filter((c) => c.endsWith("throttled"))).toHaveLength(2);
     expect(calls.filter((c) => c.endsWith("bad"))).toHaveLength(1); // a 4xx other than 429 is not retried

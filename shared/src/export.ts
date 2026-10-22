@@ -1,8 +1,9 @@
+import { cellText } from "./cell";
 import type { Row } from "./index";
 
 // Scraped text is untrusted: stop spreadsheets from evaluating it as a formula.
 const guard = (v: string) => (/^[=+\-@\t\r]/.test(v) && !/^-?\d+([.,]\d+)*$/.test(v) ? `'${v}` : v);
-const matrix = (columns: string[], rows: Row[]) => rows.map((r) => columns.map((c) => guard(r[c] ?? "")));
+const matrix = (columns: string[], rows: Row[]) => rows.map((r) => columns.map((c) => guard(cellText(r[c]))));
 
 export function toCSV(columns: string[], rows: Row[]): string {
   const esc = (v: string) => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);

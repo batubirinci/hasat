@@ -1,4 +1,5 @@
 import { parseAmount, PRICE } from "./amount";
+import { cellText, type Cell } from "./cell";
 import type { Row } from "./index";
 
 export type CleanOptions = {
@@ -37,9 +38,9 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
   let columns = [...new Set(input.flatMap((r) => Object.keys(r)))];
   const rows = o.removeEmptyRows ? input.filter((r) => columns.some((c) => (r[c] ?? "") !== "")) : input;
   const n = rows.length;
-  const derived = new Map<string, (r: Row) => string>();
-  const val = (r: Row, c: string) => derived.get(c)?.(r) ?? r[c] ?? "";
-  const filled = (c: string) => rows.filter((r) => val(r, c) !== "").length;
+  const derived = new Map<string, (r: Row) => Cell>();
+  const val = (r: Row, c: string): Cell => derived.get(c)?.(r) ?? r[c] ?? "";
+  const filled = (c: string) => rows.filter((r) => cellText(val(r, c)) !== "").length;
   const keep = (pred: (c: string) => boolean) => (columns = columns.filter((c) => c.startsWith("_") || pred(c)));
 
   if (o.removeEmptyColumns) keep((c) => filled(c) > 0);
@@ -47,7 +48,7 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
   if (o.removeRepeatingColumns && n >= 5) {
     keep((c) => {
       const counts = new Map<string, number>();
-      for (const r of rows) counts.set(r[c] ?? "", (counts.get(r[c] ?? "") ?? 0) + 1);
+      for (const r of rows) counts.set(cellText(r[c]), (counts.get(cellText(r[c])) ?? 0) + 1);
       let max = 0;
       for (const v of counts.values()) if (v > max) max = v;
       return max / n < o.repeatingThreshold;
@@ -56,7 +57,7 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
   if (o.removeDuplicateColumns) {
     const seen = new Set<string>();
     keep((c) => {
-      const sig = rows.map((r) => r[c] ?? "").join("\u0000");
+      const sig = rows.map((r) => cellText(r[c])).join("\u0000");
       if (seen.has(sig)) return false;
       seen.add(sig);
       return true;
@@ -66,23 +67,26 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
   if (o.removeEchoColumns && n >= 5) {
     const NUM = /^[-+]?\d+(?:[.,]\d+)*$/;
     const echoes = (c: string, d: string) => rows.every((r) => {
-      const v = r[c] ?? "";
-      const w = r[d] ?? "";
+      const v = cellText(r[c]);
+      const w = cellText(r[d]);
       const at = w.indexOf(v);
       const word = at >= 0 && !/[\p{L}\d]/u.test(w[at - 1] ?? "") && !/[\p{L}\d]/u.test(w[at + v.length] ?? "");
       return !v || (word && !/\d/.test(w.replace(v, "")));
     });
     keep((c) => {
-      if (c.endsWith("_amount") || !rows.every((r) => !r[c] || NUM.test(r[c])) || !rows.some((r) => r[c])) return true;
+      if (c.endsWith("_amount") || !rows.every((r) => !cellText(r[c]) || NUM.test(cellText(r[c]))) || !rows.some((r) => cellText(r[c]))) return true;
       return !columns.some((d) => d !== c && !d.startsWith("_") && echoes(c, d));
     });
   }
   if (o.addAmountColumns) {
     for (const c of [...columns]) {
-      const vs = rows.map((r) => r[c] ?? "").filter((v) => v.trim());
+      const vs = rows.map((r) => cellText(r[c])).filter((v) => v.trim());
       const name = `${c}_amount`;
       if (c.startsWith("_") || columns.includes(name) || !vs.length || vs.filter((v) => PRICE.test(v.trim())).length / vs.length < 0.8) continue;
-      derived.set(name, (r) => parseAmount(r[c] ?? ""));
+      derived.set(name, (r) => {
+        const a = parseAmount(cellText(r[c]));
+        return a === "" ? "" : Number(a); // a number cell: sums and sorts as one
+      });
       columns.splice(columns.indexOf(c) + 1, 0, name);
     }
   }

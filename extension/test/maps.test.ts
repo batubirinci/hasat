@@ -94,7 +94,7 @@ async function maps(url: string, o: { max?: number; tabId?: number; signal?: Abo
   removed.length = 0;
   feedTab = nextId;
   await runMaps({ mode: "maps", url, options: { ...DEFAULT_OPTIONS, delayMs: 0, maxItems: o.max } }, { rows: async (r) => void rows.push(...r), progress: () => {} }, o.signal ?? new AbortController().signal, o.tabId);
-  return rows.map((r) => r._url);
+  return rows.map((r) => String(r._url));
 }
 
 describe("runMaps", () => {

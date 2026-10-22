@@ -42,14 +42,22 @@ export function findItemsPath(body: unknown): string | null {
   return best.path;
 }
 
-/** One level flat: nested object keys become "parent.child"; deeper values and arrays become JSON. */
+// ponytail: four levels keep a typical API flat without a column per leaf of a deep tree; a deeper field comes as JSON text
+const MAX_DEPTH = 4;
+
+/**
+ * An item as a row: nested objects open into "a.b.c" columns (four levels), arrays and deeper objects become JSON text;
+ * strings, numbers, booleans and null keep their type. One argument: it is used as .map(flatten).
+ */
 export function flatten(item: Record<string, unknown>): Row {
-  const str = (v: unknown) => (v === null || v === undefined ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
   const row: Row = {};
-  for (const [k, v] of Object.entries(item)) {
-    if (isObj(v)) for (const [k2, v2] of Object.entries(v)) row[`${k}.${k2}`] = str(v2);
-    else row[k] = str(v);
-  }
+  const walk = (o: Record<string, unknown>, prefix: string, depth: number) => {
+    for (const [k, v] of Object.entries(o)) {
+      if (isObj(v) && depth < MAX_DEPTH) walk(v, `${prefix}${k}.`, depth + 1);
+      else row[prefix + k] = v === undefined ? null : v === null || typeof v !== "object" ? (v as string | number | boolean | null) : JSON.stringify(v);
+    }
+  };
+  walk(item, "", 1);
   return row;
 }
 

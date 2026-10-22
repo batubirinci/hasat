@@ -1,4 +1,4 @@
-import type { Row } from "@hasat/shared";
+import { cellText, type Row } from "@hasat/shared";
 
 const SLOT = /\{(\+?)([A-Za-z0-9_.:-]+)\}/g;
 /** The columns a URL template uses: {col} (URL-encoded) or {+col} (as is, RFC 6570 reserved expansion). */
@@ -16,11 +16,11 @@ export function templateRequests(template: string, rows: Row[]): { url: string; 
   const seen = new Set<string>();
   const out: { url: string; vars: Record<string, string> }[] = [];
   for (const r of rows) {
-    if (cols.some((c) => !r[c])) continue;
-    const url = template.replace(SLOT, (_, raw: string, c: string) => (raw ? r[c] : encodeURIComponent(r[c])));
+    if (cols.some((c) => !cellText(r[c]))) continue;
+    const url = template.replace(SLOT, (_, raw: string, c: string) => (raw ? cellText(r[c]) : encodeURIComponent(cellText(r[c]))));
     if (seen.has(url)) continue;
     seen.add(url);
-    out.push({ url, vars: Object.fromEntries(cols.map((c) => [c, r[c]])) });
+    out.push({ url, vars: Object.fromEntries(cols.map((c) => [c, cellText(r[c])])) });
   }
   return out;
 }
@@ -56,5 +56,5 @@ export function capped<T>(xs: T[]): T[] {
 /** A column's distinct non-empty values (urls_from without a template). */
 export function columnValues(rows: Row[], column: string): string[] {
   if (rows.length && !rows.some((r) => column in r)) throw new Error(`the source run has no column ${column}; columns: ${columnsOf(rows).join(", ")}`);
-  return [...new Set(rows.map((r) => r[column]).filter(Boolean))];
+  return [...new Set(rows.map((r) => cellText(r[column])).filter(Boolean))];
 }

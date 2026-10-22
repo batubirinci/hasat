@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { clean, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie } from "@hasat/shared";
+import { clean, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell } from "@hasat/shared";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
@@ -204,6 +204,12 @@ function summary(d: Deps, r: RunRecord) {
   };
 }
 
+/** The columns that are not text (number, boolean, null, mixed); undefined when every column is text, as in DOM modes. */
+function columnTypes(d: Deps, runId: string) {
+  const t = d.store.columnTypes(runId);
+  return Object.keys(t).length ? t : undefined;
+}
+
 /**
  * A run and a page of its rows. b: cells cut and rows dropped from the end to fit the answer budget (next_offset then
  * points at the first row left out); with b off only the 1 MB page cap applies.
@@ -239,6 +245,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     sink_errors: r.sink_errors ? (JSON.parse(r.sink_errors) as string[]) : undefined,
     progress: progress.get(runId),
     columns: [...new Set(rows.flatMap((x) => Object.keys(x)))],
+    column_types: columnTypes(d, runId),
     rows,
     next_offset: offset + rows.length < s.row_count ? offset + rows.length : null,
     truncated,
@@ -516,7 +523,7 @@ export async function discoverUrls(d: Deps, raw: unknown) {
   const conn = await d.instance(a.browser ?? "auto");
   const job: RemoteJob = { mode: "crawl", url: a.url, depth: a.depth ?? 1, max, pattern: a.pattern, options: { ...DEFAULT_OPTIONS, delayMs: 500 } };
   const v = await waitView(d, startRun(d, conn, job, { mode: "crawl", url: a.url }, { cleaning: false }), a.wait_seconds);
-  const urls = d.store.rows(v.run_id).map((r) => r.url);
+  const urls = d.store.rows(v.run_id).map((r) => cellText(r.url));
   return urlsAnswer({ url: a.url, source: a.source, run_id: v.run_id, status: v.status, count: urls.length, tree: pathTree(urls), urls });
 }
 
@@ -546,7 +553,7 @@ export function diffRuns(d: Deps, raw: unknown) {
   const r = diffRows(rowsA, rowsB, key);
   const lists = [r.added, r.removed, r.changed];
   const b = budgetOf(a);
-  const cut = (v: string) => cutCell(v, b.cellChars);
+  const cut = (v: Cell) => (typeof v === "string" ? cutCell(v, b.cellChars) : v);
   const res = {
     run_a: runA,
     run_b: runB,

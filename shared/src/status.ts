@@ -1,3 +1,4 @@
+import { cellText } from "./cell";
 import type { DetailsStep, Row } from "./index";
 
 /** What came out of one visited page (modes details, text, contacts). */
@@ -18,7 +19,7 @@ export function pageKind(steps: DetailsStep[]): PageKind | null {
 
 /** _status of a page row, with _warning when content came but is suspect. A failed row keeps its _error. */
 export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _status: RowStatus; _warning?: string; _error?: string } {
-  const err = row._error;
+  const err = cellText(row._error);
   // Chrome shows a JSON response as a page: its "text" is the raw document, not content to read
   if (!err && /\bjson\b/.test(page.contentType ?? "")) return { _status: "unsupported_format", _error: `this URL returns JSON (${page.contentType}) — use scrape mode json` };
   if (err) return { _status: err.startsWith("blocked:") ? "blocked" : /^HTTP \d{3}$/.test(err) || (page.httpStatus ?? 0) >= 400 ? "http_error" : "error" };
@@ -34,7 +35,7 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
         : "the page shows little text (paywall, consent wall or content loaded later?)",
     };
   }
-  if (kind === "details" && !Object.entries(row).some(([k, v]) => !k.startsWith("_") && v.trim()))
+  if (kind === "details" && !Object.entries(row).some(([k, v]) => !k.startsWith("_") && cellText(v).trim()))
     return { _status: "empty", _warning: "nothing found on the page — try actions json_ld, page_metadata, phone, or CSS fields" };
   return { _status: "ok" };
 }

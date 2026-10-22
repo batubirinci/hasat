@@ -41,7 +41,7 @@ describe("clean", () => {
     const rows = [{ name: "a", price: "$1,299.99" }, { name: "b", price: "$399" }, { name: "c", price: "" }];
     const out = clean(rows);
     expect(out.columns).toEqual(["name", "price", "price_amount"]);
-    expect(out.rows.map((r) => r.price_amount)).toEqual(["1299.99", "399", ""]);
+    expect(out.rows.map((r) => r.price_amount)).toEqual([1299.99, 399, ""]); // number cells: they sum and sort as numbers
     expect(clean(out.rows).columns).toEqual(out.columns);
     expect(clean(rows, { ...clean.defaults, addAmountColumns: false }).columns).toEqual(["name", "price"]);
     expect(clean([{ n: "4 reviews" }, { n: "12" }]).columns).toEqual(["n"]);

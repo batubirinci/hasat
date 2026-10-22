@@ -505,6 +505,20 @@ describe("discover_urls crawl", () => {
   });
 });
 
+describe("typed cells", () => {
+  it("a page of rows says the type of every column that is not text (from the run's rows; empty cells do not count)", async () => {
+    const rows = [
+      { n: 1, s: "a", b: true, x: null, m: 1, e: "" },
+      { n: 2.5, s: "b", b: false, x: null, m: "one", e: 3 },
+    ];
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/x.json" });
+    expect(r.rows[0]).toMatchObject({ n: 1, b: true });
+    expect(r.column_types).toEqual({ n: "number", b: "boolean", m: "mixed", e: "number" }); // x, all null, is an empty column: cleaned away
+    const text = await scrape(deps([{ type: "rows", startIdx: 0, rows: [{ a: "x" }] }, { type: "done", status: "completed" }]), { url: "https://a.test" });
+    expect(text.column_types).toBeUndefined(); // all text: nothing to say
+  });
+});
+
 describe("mode json", () => {
   const models = [{ slug: "a/1", url: "https://a.test/m/1" }, { slug: "b/2", url: "https://a.test/m/2" }];
   const source = () => deps([{ type: "rows", startIdx: 0, rows: models }, { type: "done", status: "completed" }]);
