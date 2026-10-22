@@ -450,12 +450,25 @@ export async function captureApi(d: Deps, raw: unknown) {
   return res;
 }
 
-/** A site's URLs: from its sitemaps (fetched here), or by crawling links in the browser (a run: it continues past wait_seconds). */
+/** discover_urls' answer: the urls that fit the budget; next_offset = where get_run on run_id continues. */
+function urlsAnswer<T extends { urls: string[] }>(res: T) {
+  const more = fit(res, ["urls"], BUDGET.responseChars).urls;
+  return { ...res, next_offset: more ? res.urls.length : undefined };
+}
+
+/**
+ * A site's URLs: from its sitemaps (fetched here), or by crawling links in the browser (a run: it continues past
+ * wait_seconds). Both end up as a run of {url} rows, so a long list is paged with get_run instead of filling the answer.
+ */
 export async function discoverUrls(d: Deps, raw: unknown) {
   const a = discoverArgs.parse(raw);
   if (a.source === "sitemap") {
     const r = await sitemapUrls(a.url, a.max ?? 1000, a.pattern ? new RegExp(a.pattern) : undefined);
-    return { url: a.url, source: a.source, count: r.urls.length, tree: pathTree(r.urls), urls: r.urls, sitemaps: r.sitemaps, warnings: r.warnings.length ? r.warnings : undefined };
+    const runId = randomUUID();
+    d.store.createRun(runId, "daemon", JSON.stringify({ mode: "sitemap", url: a.url }));
+    d.store.addRows(runId, 0, r.urls.map((url) => ({ url })));
+    d.store.finishRun(runId, "completed", null);
+    return urlsAnswer({ url: a.url, source: a.source, run_id: runId, count: r.urls.length, tree: pathTree(r.urls), sitemaps: r.sitemaps, warnings: r.warnings.length ? r.warnings : undefined, urls: r.urls });
   }
   const max = a.max ?? 200;
   if (max > 500) throw new Error("crawl max is 500 — use source sitemap for more");
@@ -463,7 +476,7 @@ export async function discoverUrls(d: Deps, raw: unknown) {
   const job: RemoteJob = { mode: "crawl", url: a.url, depth: a.depth ?? 1, max, pattern: a.pattern, options: { ...DEFAULT_OPTIONS, delayMs: 500 } };
   const v = await waitView(d, startRun(d, conn, job, { mode: "crawl", url: a.url }, { cleaning: false }), a.wait_seconds);
   const urls = d.store.rows(v.run_id).map((r) => r.url);
-  return { url: a.url, source: a.source, run_id: v.run_id, status: v.status, count: urls.length, tree: pathTree(urls), urls };
+  return urlsAnswer({ url: a.url, source: a.source, run_id: v.run_id, status: v.status, count: urls.length, tree: pathTree(urls), urls });
 }
 
 /** What changed between two runs, by a key column (the recipe's key unless given). */

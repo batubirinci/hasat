@@ -487,6 +487,18 @@ describe("discover_urls crawl", () => {
   });
 });
 
+describe("discover_urls budget", () => {
+  it("a long URL list: the first that fit ~24k characters, the rest from get_run", async () => {
+    const urls = Array.from({ length: 600 }, (_, i) => ({ url: `https://a.test/product/a-rather-long-product-slug-${i}`, depth: "1" }));
+    const d = deps([{ type: "rows", startIdx: 0, rows: urls }, { type: "done", status: "completed" }]);
+    const r = await discoverUrls(d, { url: "https://a.test/", source: "crawl", max: 500 });
+    expect(r.count).toBe(600);
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+    expect(r.next_offset).toBe(r.urls.length);
+    expect(getRun(d, { run_id: r.run_id!, offset: r.next_offset!, limit: 1 }).rows[0].url).toBe(urls[r.next_offset!].url);
+  });
+});
+
 describe("use_session", () => {
   const cookie = { name: "sid", value: "SECRETVALUE", domain: ".shop.test", path: "/", secure: true, httpOnly: true, sameSite: "lax" as const };
   const chromeConn = { id: "c2", kind: "chrome" } as HubConn;
