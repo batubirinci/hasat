@@ -79,7 +79,7 @@ async function extractPage(steps: DetailsStep[]): Promise<{ row: Row; pageWords?
 /** The document's HTTP status (Chrome >= 109; absent for pages served from cache without one) and URL after redirects. */
 function pageInfo(): PageInfo {
   const nav = performance.getEntriesByType("navigation")[0] as (PerformanceNavigationTiming & { responseStatus?: number }) | undefined;
-  return { httpStatus: nav?.responseStatus || undefined, finalUrl: location.href };
+  return { httpStatus: nav?.responseStatus || undefined, finalUrl: location.href, contentType: document.contentType };
 }
 
 async function handle(m: ContentMsg): Promise<unknown> {

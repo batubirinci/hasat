@@ -13,7 +13,7 @@ import { runList } from "./list";
 import { runMaps } from "./maps";
 import { pagingFor } from "./paging";
 import { runShopify } from "./shopify";
-import { assertHttp, closeTab, inject, openTab, send, waitLoaded } from "./tabs";
+import { assertHttp, closeTab, inject, openTab, pageInfo, send, waitLoaded } from "./tabs";
 
 const firstCss = (s: SelectorSet) => s.candidates.find((c) => c.type === "css")?.value ?? "";
 
@@ -48,6 +48,7 @@ async function listFor(tabId: number, job: Extract<RemoteJob, { mode: "list" }>)
   // by item signature when given (the index shifts when the page changes); the index breaks ties between same-signature lists
   const byIndex = lists[job.candidate];
   const found = job.item === undefined ? byIndex : byIndex?.list.item === job.item ? byIndex : lists.find((l) => l.list.item === job.item);
+  if (!found && /\bjson\b/.test((await pageInfo(tabId)).contentType ?? "")) throw new Error(`${job.url} returns JSON, not a page with a list — use scrape mode json with this url`);
   if (!found)
     throw new Error(
       job.item === undefined
