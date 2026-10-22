@@ -505,6 +505,63 @@ describe("discover_urls crawl", () => {
   });
 });
 
+describe("mode json", () => {
+  const models = [{ slug: "a/1", url: "https://a.test/m/1" }, { slug: "b/2", url: "https://a.test/m/2" }];
+  const source = () => deps([{ type: "rows", startIdx: 0, rows: models }, { type: "done", status: "completed" }]);
+
+  it("one URL: a json job, concurrency 4 and delay 250 ms by default; items_path, retries and delay_ms pass through", () => {
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "json", url: "https://a.test/api/v1/models", json: { items_path: "$.data" } }))).toEqual({
+      mode: "json",
+      requests: [{ url: "https://a.test/api/v1/models" }],
+      json: { itemsPath: "$.data", retries: 2 },
+      options: { ...DEFAULT_OPTIONS, concurrency: 4, delayMs: 250 },
+    });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "json", urls: ["https://a.test/x"], json: { retries: 0 }, delay_ms: 0, concurrency: 8 }))).toMatchObject({ json: { retries: 0 }, options: { concurrency: 8, delayMs: 0 } });
+    expect(() => toRemoteJob(scrapeArgs.parse({ mode: "json" }))).toThrow(/url, urls, or urls_from/);
+    expect(() => toRemoteJob(scrapeArgs.parse({ mode: "json", json: { url_template: "https://a.test/s?p={slug}" } }))).toThrow(/needs urls_from/);
+  });
+
+  it("a URL template over urls_from: one request per source row, with its values", async () => {
+    const d = source();
+    const src = await scrape(d, { url: "https://a.test/list" });
+    await scrape(d, { mode: "json", json: { url_template: "https://a.test/s?p={slug}" }, urls_from: { run_id: src.run_id } });
+    expect(jobs.at(-1)).toMatchObject({ mode: "json", requests: [{ url: "https://a.test/s?p=a%2F1", vars: { slug: "a/1" } }, { url: "https://a.test/s?p=b%2F2", vars: { slug: "b/2" } }] });
+  });
+
+  it("urls_from feeds details too (column, default url) and must hold http(s) URLs; recipe_id = its last completed run", async () => {
+    const d = source();
+    const src = await scrape(d, { url: "https://a.test/list" });
+    await scrape(d, { mode: "details", urls_from: { run_id: src.run_id } });
+    expect(jobs.at(-1)).toMatchObject({ mode: "details", urls: ["https://a.test/m/1", "https://a.test/m/2"] });
+    await expect(scrape(d, { mode: "details", urls_from: { run_id: src.run_id, column: "slug" } })).rejects.toThrow(/not http\(s\) URLs, e.g. a\/1/);
+    await expect(scrape(d, { mode: "details", urls_from: { run_id: src.run_id, recipe_id: "r1" } })).rejects.toThrow(/run_id or recipe_id/);
+    const { recipe } = saveRecipe(d, { ...listRecipe });
+    await expect(scrape(d, { mode: "json", urls_from: { recipe_id: recipe.id } })).rejects.toThrow(/no completed run/);
+    await runRecipe(d, { id: recipe.id });
+    await scrape(d, { mode: "json", urls_from: { recipe_id: recipe.id } });
+    expect(jobs.at(-1)).toMatchObject({ mode: "json", requests: [{ url: "https://a.test/m/1" }, { url: "https://a.test/m/2" }] });
+  });
+
+  it("a json recipe fed by another recipe's last run, through its URL template", async () => {
+    const d = source();
+    const { recipe: models_ } = saveRecipe(d, { ...listRecipe, name: "models" });
+    await runRecipe(d, { id: models_.id });
+    const { recipe } = saveRecipe(d, { name: "stats", mode: "json", json: { urlTemplate: "https://a.test/s?p={slug}", itemsPath: "$.data" }, urlsFrom: { recipeId: models_.id } });
+    await runRecipe(d, { id: recipe.id });
+    expect(jobs.at(-1)).toMatchObject({ mode: "json", requests: [{ url: "https://a.test/s?p=a%2F1", vars: { slug: "a/1" } }, { url: "https://a.test/s?p=b%2F2" }], json: { itemsPath: "$.data", retries: 2 } });
+    expect(() => saveRecipe(d, { name: "x", mode: "json", json: { urlTemplate: "https://a.test/{slug}" } })).toThrow(/urlTemplate needs urlsFrom/);
+    expect(() => saveRecipe(d, { name: "x", mode: "json" })).toThrow(/json recipes need start.urls or urlsFrom/);
+    expect(saveRecipe(d, { name: "y", mode: "json", json: { urlTemplate: "https://a.test/{slug}" }, urlsFrom: { recipeId: models_.id }, schedule: { cron: "0 8 * * *", enabled: true } }).recipe.id).toBeTruthy();
+  });
+
+  it("a json run whose every URL failed is failed, and its hint counts the URLs", async () => {
+    const bad = (u: string) => ({ slug: u, _source_url: `https://a.test/s?slug=${u}`, _status: "http_error", _error: "HTTP 400: {\"error\":\"permaslug is required\"}", _http_status: "400" });
+    const d = deps([{ type: "rows", startIdx: 0, rows: [bad("a"), bad("b")] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "json", url: "https://a.test/s?slug=a" });
+    expect(r).toMatchObject({ status: "failed", error: expect.stringContaining("permaslug is required"), quality: { http_error: 2 }, hint: expect.stringMatching(/^2 URLs failed/) });
+  });
+});
+
 describe("discover_urls budget", () => {
   it("a long URL list: the first that fit ~24k characters, the rest from get_run", async () => {
     const urls = Array.from({ length: 600 }, (_, i) => ({ url: `https://a.test/product/a-rather-long-product-slug-${i}`, depth: "1" }));

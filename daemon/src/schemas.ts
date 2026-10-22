@@ -92,9 +92,9 @@ export const unblockerOptions = z
 
 export const detectShape = { url: httpUrl, browser };
 export const scrapeShape = {
-  mode: z.enum(["list", "details", "api", "contacts", "images", "text", "shopify", "maps"]).default("list"),
+  mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps"]).default("list"),
   url: httpUrl.optional().describe("list/api: the page; shopify: the store; maps: a Google Maps search URL"),
-  urls: z.array(httpUrl).max(5000).optional().describe("details, contacts, images, text: pages to visit"),
+  urls: z.array(httpUrl).max(5000).optional().describe("details, contacts, images, text: pages to visit; json: URLs to GET (or urls_from)"),
   item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists — pass it: it finds the same list even if the ranking changes"),
   candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best); used when item is absent or to pick among lists with the same item"),
   fields: z.array(field).optional().describe("override auto fields: CSS relative to each list item (list) or to the page (details)"),
@@ -107,12 +107,36 @@ export const scrapeShape = {
     .optional(),
   actions: z.array(z.enum(["json_ld", "page_metadata", "phone"])).optional().describe("details mode extractors (default json_ld when no fields)"),
   api: z.object({ url_pattern: z.string().min(1), items_path: z.string().min(1) }).optional().describe("api mode: url_pattern and items_path of an endpoint from capture_api"),
+  json: z
+    .object({
+      items_path: z.string().min(1).optional().describe('the items of each response, e.g. "$.data" (default: the largest array of objects; none = the response object is one row)'),
+      url_template: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('a URL with {column} slots filled from each urls_from row ({col} URL-encoded, {+col} as is), e.g. "https://x.com/stats?permaslug={slug}"'),
+      retries: z.number().int().min(0).max(5).default(2).describe("retries of a 429 / 5xx / network error (Retry-After honoured)"),
+    })
+    .strict()
+    .optional()
+    .describe("json mode options"),
+  urls_from: z
+    .object({
+      run_id: z.string().uuid().optional(),
+      recipe_id: recipeId.optional(),
+      column: z.string().min(1).optional().describe('the column holding the URLs (default "url"); with json.url_template the template names its columns'),
+    })
+    .strict()
+    .refine((u) => !!u.run_id !== !!u.recipe_id, "give run_id or recipe_id")
+    .optional()
+    .describe("take the urls (or the url_template's values) from an earlier run's rows: run_id, or recipe_id for that recipe's last completed run"),
   contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
   unblocker: unblockerOptions.optional(),
   max_items: z.number().int().positive().optional().describe("stop after about this many rows (shopify: after the whole product that reaches it; maps: places, default 500)"),
-  concurrency: z.number().int().min(1).max(10).optional().describe("details mode: parallel tabs (default 3)"),
+  concurrency: z.number().int().min(1).max(10).optional().describe("details: parallel tabs (default 3); json: parallel requests (default 4)"),
+  delay_ms: z.number().int().min(0).max(10_000).optional().describe("pause before each request / page load after the first, ±50% (default 1000 ms; json 250 ms)"),
   browser,
   clean: z.boolean().optional().describe("drop empty and duplicate columns (default true for list, details, api; false for the fixed-column modes)"),
   use_session: useSession,

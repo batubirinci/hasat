@@ -11,6 +11,7 @@ import { importLegacy } from "./legacy";
 import { recipeSchema, recipeToJob } from "./recipe";
 import { deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
+import { capped, jsonRequests, urlValues } from "./urls";
 import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { RunRecord, Store } from "./store";
 
@@ -30,7 +31,8 @@ const progress = new Map<string, { done: number; total?: number; message?: strin
 const MAX_RESPONSE_BYTES = 1_000_000; // rows per response; the rest via next_offset
 const HINTS: Record<string, string> = {
   list: "No rows — call detect_lists to see the lists on this page and pass item",
-  api: "No rows — call capture_api to see the JSON endpoints this page calls and pass their url_pattern and items_path",
+  api: "No rows — call capture_api to see the JSON endpoints this page calls and pass their url_pattern and items_path; a URL that is JSON itself takes mode json",
+  json: "No rows — the responses had no array of objects; pass json.items_path (the _warning rows name the top-level keys)",
   maps: "No places — pass a Google Maps search URL (https://www.google.com/maps/search/…)",
 };
 /** Modes with fixed columns (Shopify's import template, image and contact columns): cleaning would drop or reorder them. */
@@ -38,14 +40,14 @@ const FIXED_COLUMNS = new Set(["contacts", "images", "text", "shopify", "maps"])
 /** Cleaning for a run: given (clean: true → {}, clean: false → false) over the mode's default. An API names its own fields, so api runs keep a number column that another column repeats (an id beside "Item 1"). */
 export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | false) => {
   if (given === false) return false;
-  if (mode === "api") return { removeEchoColumns: false, ...given };
+  if (mode === "api" || mode === "json") return { removeEchoColumns: false, ...given };
   return given ?? (FIXED_COLUMNS.has(mode) ? false : undefined);
 };
 /** The answer budget an agent asked for (zod fills the defaults: ~24k characters, cells cut at 200). */
 const budgetOf = (a: { max_cell_chars: number; max_response_chars: number }): Budget => ({ cellChars: a.max_cell_chars, responseChars: a.max_response_chars });
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with Hasat connected (Hasat masası → Bağlantılar) — none is connected; or run with browser: "chrome"';
-const jobUrl = (job: RemoteJob) => ("urls" in job ? job.urls[0] : job.url);
+const jobUrl = (job: RemoteJob) => ("requests" in job ? job.requests[0].url : "urls" in job ? job.urls[0] : job.url);
 /**
  * use_session for a headless run: the connected Chrome asks the user, then hands over the cookies Chrome would send to url. They go into the
  * headless context in memory only (never SQLite, files or logs). Returns the cleanup that drops them after the run.
@@ -61,14 +63,28 @@ async function useSession(d: Deps, url: string): Promise<() => Promise<void>> {
   return () => session.remove(cookies); // exactly these: a concurrent run on the same site keeps its own
 }
 
-export function toRemoteJob(a: ScrapeArgs): RemoteJob {
-  return a.unblocker ? { ...jobOf(a), unblocker: a.unblocker } : jobOf(a);
+/** The job for scrape args; source = the urls_from run's rows (the caller reads them). */
+export function toRemoteJob(a: ScrapeArgs, source?: Row[]): RemoteJob {
+  return a.unblocker ? { ...jobOf(a, source), unblocker: a.unblocker } : jobOf(a, source);
 }
 
-function jobOf(a: ScrapeArgs): RemoteJob {
-  const options = { ...DEFAULT_OPTIONS, ...(a.concurrency ? { concurrency: a.concurrency } : {}), ...(a.max_items ? { maxItems: a.max_items } : {}) };
+function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
+  const options = {
+    ...DEFAULT_OPTIONS,
+    ...(a.mode === "json" ? { concurrency: 4, delayMs: 250 } : {}), // requests, not tabs: lighter on both ends
+    ...(a.concurrency ? { concurrency: a.concurrency } : {}),
+    ...(a.delay_ms !== undefined ? { delayMs: a.delay_ms } : {}),
+    ...(a.max_items ? { maxItems: a.max_items } : {}),
+  };
+  if (a.mode === "json")
+    return {
+      mode: "json",
+      requests: jsonRequests({ urls: a.urls ?? (a.url ? [a.url] : undefined), template: a.json?.url_template, source, column: a.urls_from?.column }),
+      json: { itemsPath: a.json?.items_path, retries: a.json?.retries ?? 2 },
+      options,
+    };
   if (a.mode === "details" || a.mode === "contacts" || a.mode === "images" || a.mode === "text") {
-    const urls = a.urls ?? (a.url ? [a.url] : []);
+    const urls = a.urls ?? (a.url ? [a.url] : source ? capped(urlValues(source, a.urls_from?.column ?? "url")) : []);
     if (!urls.length) throw new Error(`${a.mode} mode needs urls (or url)`);
     if (a.mode === "contacts") return { mode: "contacts", urls, contacts: a.contacts ?? DEFAULT_CONTACTS, options };
     if (a.mode === "images") return { mode: "images", urls, options };
@@ -92,10 +108,20 @@ function jobOf(a: ScrapeArgs): RemoteJob {
 
 /** Modes that visit pages: only their rows carry _status / _error of ours (images: page failures are _error rows). */
 const PAGE_MODES = new Set(["details", "text", "contacts", "images"]);
+/** json: a failed URL is a row with _status / _error; its other rows are items (no _status). */
+const FAILABLE = new Set([...PAGE_MODES, "json"]);
+
+/** The rows urls_from points at: a run, or a recipe's last completed run. */
+function sourceRows(d: Deps, u: { run_id?: string; recipe_id?: string }): Row[] {
+  const runId = u.run_id ?? d.store.recipeRuns(u.recipe_id ?? "", 1, "completed")[0]?.id;
+  if (!runId) throw new Error(`recipe ${u.recipe_id} has no completed run to take urls from — run it first (run_recipe)`);
+  if (!d.store.getRun(runId)) throw new Error(`unknown run_id ${runId}`);
+  return d.store.rows(runId);
+}
 
 function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, error: string | undefined, cleaning: Partial<CleanOptions> | false | undefined) {
   const n = d.store.countRows(runId);
-  const allFailed = status !== "cancelled" && PAGE_MODES.has(mode) ? d.store.allFailed(runId) : undefined; // every page has _error: nothing was extracted
+  const allFailed = status !== "cancelled" && FAILABLE.has(mode) ? d.store.allFailed(runId) : undefined; // every page has _error: nothing was extracted
   if (cleaning !== false && n) d.store.replaceRows(runId, clean(d.store.rows(runId), { ...clean.defaults, ...cleaning }).rows);
   if (allFailed !== undefined) d.store.finishRun(runId, "failed", allFailed);
   else d.store.finishRun(runId, status === "failed" && n > 0 ? "partial" : status, error ?? null);
@@ -198,9 +224,10 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     cuts.push(cut.n);
   }
   const empty = s.row_count === 0 && r.status !== "running" && r.status !== "cancelled";
-  const quality = PAGE_MODES.has(s.mode) ? d.store.quality(runId) : {};
+  const quality = FAILABLE.has(s.mode) ? d.store.quality(runId) : {};
   const pages = Object.values(quality).reduce((a, b) => a + b, 0);
   const notOk = pages - (quality.ok ?? 0);
+  const failedUrls = s.mode === "json" && pages ? `${pages} URLs failed — their rows have _status and _error (an HTTP error keeps the start of the response body)` : undefined;
   const v = {
     ...s,
     browser: r.browser,
@@ -215,7 +242,9 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     quality: pages ? quality : undefined,
     hint: empty
       ? HINTS[s.mode]
-      : notOk
+      : failedUrls
+        ? failedUrls
+        : notOk
         ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns`
         : undefined,
   };
@@ -241,7 +270,7 @@ export async function detectLists(d: Deps, raw: unknown) {
 
 export async function scrape(d: Deps, raw: unknown) {
   const a = scrapeArgs.parse(raw);
-  const job = toRemoteJob(a);
+  const job = toRemoteJob(a, a.urls_from ? sourceRows(d, a.urls_from) : undefined);
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
@@ -370,11 +399,11 @@ export function importRecipe(d: Deps, raw: unknown) {
  * headless, with the user's cookies for the site (use_session: the user is asked).
  */
 export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean } = {}): Promise<Started> {
-  const job = recipeToJob(r, o.urls);
+  const job = recipeToJob(r, o.urls, r.urlsFrom && !o.urls ? sourceRows(d, { recipe_id: r.urlsFrom.recipeId }) : undefined);
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...("urls" in job ? { urls: job.urls } : { url: job.url }) };
+  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
   return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 

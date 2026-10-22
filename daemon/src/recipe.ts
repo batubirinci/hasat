@@ -2,6 +2,8 @@ import { Cron } from "croner";
 import { z } from "zod";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@hasat/shared";
 import { contactsOptions, field as cssField, httpUrl, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
+import { capped, jsonRequests, urlValues } from "./urls";
+import type { Row } from "@hasat/shared";
 
 const ms = z.number().int().min(0).max(60_000);
 const selectorSet = z.object({
@@ -31,7 +33,7 @@ export const recipeObject = z.object({
   schemaVersion: z.literal(1).default(1),
   id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, _ and - only").optional().describe("omit to create; pass an existing id to replace that recipe"),
   name: z.string().min(1).max(200),
-  mode: z.enum(["list", "details", "api", "contacts", "images", "text", "shopify", "maps"]),
+  mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps"]),
   start: z
     .object({ urls: z.array(httpUrl).min(1).max(5000).optional() })
     .default({})
@@ -63,6 +65,16 @@ export const recipeObject = z.object({
     .object({ urlPattern: z.string().min(1), itemsPath: z.string().min(1) })
     .optional()
     .describe("api mode: an endpoint from capture_api (urlPattern = its url_pattern, itemsPath = its items_path)"),
+  json: z
+    .object({ itemsPath: z.string().min(1).optional(), urlTemplate: z.string().min(1).optional(), retries: z.number().int().min(0).max(5).optional() })
+    .strict()
+    .optional()
+    .describe("json mode: itemsPath (default: the largest array of objects), urlTemplate with {column} slots filled from urlsFrom's rows, retries (default 2)"),
+  urlsFrom: z
+    .object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), column: z.string().min(1).optional() })
+    .strict()
+    .optional()
+    .describe("json, details, text, contacts, images: the urls (column, default url) or urlTemplate's values come from this recipe's last completed run at each run"),
   contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
@@ -122,21 +134,31 @@ export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   const single = r.mode === "list" || r.mode === "api" || r.mode === "shopify" || r.mode === "maps";
   if (single && r.start.urls?.length !== 1) bad(`${r.mode} recipes need exactly one start url (start.urls)`);
   if (r.mode === "api" && !r.api) bad("api recipes need api {urlPattern, itemsPath} (from capture_api)");
+  if (r.json?.urlTemplate && !r.urlsFrom) bad("json.urlTemplate needs urlsFrom (the recipe whose last run fills its {column} slots)");
+  if (r.mode === "json" && !r.start.urls?.length && !r.urlsFrom) bad("json recipes need start.urls or urlsFrom");
+  if (r.urlsFrom && single) bad("urlsFrom feeds json, details, text, contacts and images recipes");
   const p = r.pagination;
   if (p && (p.method === "navigate" || p.method === "click_button") && !p.next && !p.nextCss) bad(`pagination ${p.method} needs next (picked) or nextCss`);
   if (r.list && (r.item !== undefined || r.candidate !== undefined)) bad("give either list (picked) or item/candidate (detect_lists), not both");
   if (r.mode !== "list" && r.mode !== "api" && (r.list || r.item !== undefined || r.candidate !== undefined || p)) bad(`${r.mode} recipes take no list, item, candidate or pagination`);
   if (r.mode !== "images" && r.sinks?.some((s) => typeof s === "object" && s.type === "images_dir")) bad("images_dir sinks need an images recipe");
-  if (r.schedule?.enabled && !r.start.urls?.length) bad("a scheduled recipe needs start.urls (urls given to run_recipe apply to that run only)");
+  if (r.schedule?.enabled && !r.start.urls?.length && !r.urlsFrom) bad("a scheduled recipe needs start.urls (urls given to run_recipe apply to that run only)");
 });
 
-/** The job for one run of r; urls (run_recipe) replace start.urls. */
-export function recipeToJob(r: Recipe, urls?: string[]): RemoteJob {
-  return r.unblocker ? { ...jobOf(r, urls), unblocker: r.unblocker } : jobOf(r, urls);
+/** The job for one run of r; urls (run_recipe) replace start.urls; source = urlsFrom's rows (the caller reads them). */
+export function recipeToJob(r: Recipe, urls?: string[], source?: Row[]): RemoteJob {
+  return r.unblocker ? { ...jobOf(r, urls, source), unblocker: r.unblocker } : jobOf(r, urls, source);
 }
 
-function jobOf(r: Recipe, urls?: string[]): RemoteJob {
-  const u = urls ?? r.start.urls ?? [];
+function jobOf(r: Recipe, urls?: string[], source?: Row[]): RemoteJob {
+  if (r.mode === "json")
+    return {
+      mode: "json",
+      requests: jsonRequests({ urls: urls ?? (source ? undefined : r.start.urls), template: urls ? undefined : r.json?.urlTemplate, source, column: r.urlsFrom?.column }),
+      json: { itemsPath: r.json?.itemsPath, retries: r.json?.retries ?? 2 },
+      options: r.options,
+    };
+  const u = urls ?? (source ? capped(urlValues(source, r.urlsFrom?.column ?? "url")) : (r.start.urls ?? []));
   if (!u.length) throw new Error(`recipe "${r.name}" has no start urls — pass urls to run_recipe`);
   if (r.mode === "details") {
     const actions: DetailsAction[] = r.details || r.fields?.length ? [] : ["json_ld"];
