@@ -219,9 +219,17 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
         ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns`
         : undefined,
   };
+  // the next call, ready: an agent that sees …(+N) and no way on fetches the data around Hasat. Set before fit so the
+  // budget counts it; fewer rows only shorten it.
+  const hint = v.hint;
+  const noteCuts = () => {
+    const n = cuts.slice(0, rows.length).reduce((a, x) => a + x, 0);
+    v.cells_cut = n || undefined;
+    v.hint = hint ?? (n ? `${n} cells cut to ${b.cellChars} characters — get_run ${JSON.stringify({ run_id: runId, max_cell_chars: 0 })} returns them whole` : undefined);
+  };
+  noteCuts();
   if (fit(v, ["rows"], b.responseChars, 1).rows) Object.assign(v, { truncated: true, next_offset: offset + rows.length, columns: [...new Set(rows.flatMap((x) => Object.keys(x)))] });
-  const cut = cuts.slice(0, rows.length).reduce((a, n) => a + n, 0);
-  if (cut) v.cells_cut = cut;
+  noteCuts();
   return v;
 }
 

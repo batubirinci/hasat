@@ -63,10 +63,10 @@ const isOff = (b: Block) =>
   /fetch|search/i.test(b.name ?? "") ||
   (b.name === "Bash" && NET.test(b.input?.command ?? ""));
 const OVERSIZE = /exceeds maximum allowed tokens|output too large|saved to:/i;
-/** A Hasat call: its MCP tool, or call.ts through Bash (the subagent eval). */
+/** A Hasat call: its MCP tool, or call.ts through Bash (the subagent eval), however the agent spells the path. */
 const isHasat = (b: Block) =>
   !!b.name?.startsWith("mcp__hasat__") ||
-  (b.name === "Bash" && !!b.input?.command?.includes("eval/call.ts"));
+  (b.name === "Bash" && /(^|[\s/])call\.ts\b/.test(b.input?.command ?? ""));
 const tokensOf = (u: Usage) =>
   (u.input_tokens ?? 0) +
   (u.cache_read_input_tokens ?? 0) +

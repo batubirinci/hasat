@@ -113,7 +113,7 @@ describe("eval measure", () => {
             name: "Bash",
             input: {
               command:
-                'node --experimental-strip-types /r/daemon/eval/call.ts /d t capture_api \'{"url":"http://x/"}\'',
+                'cd /r/daemon/eval && node --experimental-strip-types call.ts /d t capture_api \'{"url":"http://x/"}\'',
             },
           },
         ],

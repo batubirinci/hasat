@@ -84,18 +84,26 @@ if (cmd === "prompts") {
       ? readFileSync(log, "utf8")
           .split("\n")
           .filter(Boolean)
-          .map((l) => JSON.parse(l) as { chars: number })
+          .map((l) => JSON.parse(l) as { chars: number; whole?: boolean })
       : [];
     // Hasat's real response sizes: a subagent can pipe a call through head or a parser, an MCP client cannot
-    m.max_tool_response_chars = Math.max(0, ...calls.map((c) => c.chars));
-    m.oversize = calls.filter((c) => c.chars > BUDGET).length;
+    const budgeted = calls.filter((c) => !c.whole); // whole-data calls are over the budget on purpose
+    m.max_tool_response_chars = Math.max(0, ...budgeted.map((c) => c.chars));
+    m.oversize = budgeted.filter((c) => c.chars > BUDGET).length;
+    const whole = calls.length - budgeted.length;
     const live = text.includes('"name":"mcp__hasat__');
     results.push({
       task,
       m,
       ok: check(m.answer, task.expect),
       ms: (m.seconds ?? 0) * 1000,
-      note: live ? "used the live Hasat MCP" : undefined,
+      note:
+        [
+          live && "used the live Hasat MCP",
+          whole && `${whole} whole-data call${whole > 1 ? "s" : ""}`,
+        ]
+          .filter(Boolean)
+          .join(", ") || undefined,
     });
   }
   if (!results.length)

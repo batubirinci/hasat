@@ -27,14 +27,21 @@ await client.connect(
     },
   }),
 );
+let input: Record<string, unknown>;
+try {
+  input = JSON.parse(json) as Record<string, unknown>;
+} catch (e) {
+  console.log(`the tool input is not JSON: ${e instanceof Error ? e.message : String(e)}`);
+  process.exit(1);
+}
+/** the agent asked for whole data (max_cell_chars or max_response_chars 0): over the budget on purpose */
+const whole = input.max_cell_chars === 0 || input.max_response_chars === 0;
 let text: string;
 let isError = false;
 try {
-  const r = await client.callTool(
-    { name: tool, arguments: JSON.parse(json) as Record<string, unknown> },
-    undefined,
-    { timeout: 300_000 },
-  );
+  const r = await client.callTool({ name: tool, arguments: input }, undefined, {
+    timeout: 300_000,
+  });
   text = (r.content as { type: string; text?: string }[])
     .map((c) => c.text ?? "")
     .join("");
@@ -46,7 +53,7 @@ try {
 await client.close();
 appendFileSync(
   join(dir, `${task}.calls.jsonl`),
-  `${JSON.stringify({ tool, chars: text.length, error: isError })}\n`,
+  `${JSON.stringify({ tool, chars: text.length, error: isError, whole })}\n`,
 );
 console.log(text);
 process.exit(isError ? 1 : 0);

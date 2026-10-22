@@ -156,7 +156,7 @@ describe("scrape", () => {
     const r = await scrape(d, { url: "https://a.test" });
     expect(r.rows).toHaveLength(10); // preview_rows
     expect(r.rows[0].text).toBe(`${"t".repeat(200)}…(+4800)`);
-    expect(r).toMatchObject({ cells_cut: 10, next_offset: 10 });
+    expect(r).toMatchObject({ cells_cut: 10, next_offset: 10, hint: `10 cells cut to 200 characters — get_run {"run_id":"${r.run_id}","max_cell_chars":0} returns them whole` });
     expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
     const page = getRun(d, { run_id: r.run_id, limit: 500 });
     expect(JSON.stringify(page).length).toBeLessThanOrEqual(24_000);
