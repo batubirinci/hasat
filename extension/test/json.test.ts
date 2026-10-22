@@ -1,0 +1,71 @@
+// @vitest-environment node
+// node, not jsdom: runJson needs AbortSignal.any, which jsdom lacks (Chrome has it since 116)
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_OPTIONS, type RemoteJob, type Row } from "@hasat/shared";
+import { jsonRows, runJson } from "../src/sw/json";
+
+const json = (v: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json", ...headers } });
+type Job = Extract<RemoteJob, { mode: "json" }>;
+const job = (requests: Job["requests"], over: Partial<Job["json"]> = {}): Job => ({ mode: "json", requests, json: { retries: 2, ...over }, options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 4 } });
+async function run(j: Job) {
+  const rows: Row[] = [];
+  await runJson(j, { rows: async (r, start) => void rows.splice(start, r.length, ...r), progress: () => {} }, new AbortController().signal);
+  return rows;
+}
+afterEach(() => vi.unstubAllGlobals());
+
+describe("jsonRows", () => {
+  it("the items at items_path, else the largest array of objects, else the object itself; a missing path names the keys", () => {
+    const base = { _source_url: "u" };
+    expect(jsonRows({ data: [{ a: 1 }, { a: 2 }] }, "$.data", base)).toEqual([{ _source_url: "u", a: "1" }, { _source_url: "u", a: "2" }]);
+    expect(jsonRows({ meta: {}, data: { items: [{ a: 1 }] } }, undefined, base)).toEqual([{ _source_url: "u", a: "1" }]);
+    expect(jsonRows({ total: 3, name: "x" }, undefined, base)).toEqual([{ _source_url: "u", total: "3", name: "x" }]);
+    expect(jsonRows({ data: [] , meta: {} }, "$.items", base)).toEqual([{ _source_url: "u", _status: "empty", _warning: "no array of objects at $.items — top-level keys: data, meta" }]);
+  });
+});
+
+describe("runJson", () => {
+  it("items as rows with the template's values and _source_url, in request order though answers come out of order", async () => {
+    vi.stubGlobal("fetch", async (u: string) => {
+      const slug = new URL(u).searchParams.get("p");
+      if (slug === "a") await new Promise((r) => setTimeout(r, 30)); // the first answers last
+      return json({ data: { providers: [{ p: `${slug}-0` }, { p: `${slug}-1` }] } });
+    });
+    const rows = await run(job([{ url: "https://a.test/s?p=a", vars: { slug: "a" } }, { url: "https://a.test/s?p=b", vars: { slug: "b" } }], { itemsPath: "$.data.providers" }));
+    expect(rows.map((r) => `${r.slug}:${r.p}`)).toEqual(["a:a-0", "a:a-1", "b:b-0", "b:b-1"]);
+    expect(rows[0]._source_url).toBe("https://a.test/s?p=a");
+  });
+
+  it("retries 429 (Retry-After) and 5xx; a 4xx is one http_error row with the start of the body", async () => {
+    const calls: string[] = [];
+    let n = 0;
+    vi.stubGlobal("fetch", async (u: string) => {
+      calls.push(u);
+      if (u.endsWith("throttled") && n++ === 0) return json({ error: "rate limited" }, 429, { "retry-after": "0" });
+      if (u.endsWith("flaky") && calls.filter((c) => c === u).length === 1) return new Response("oops", { status: 503 });
+      if (u.endsWith("bad")) return json({ error: "permaslug is required" }, 400);
+      return json({ data: [{ ok: true }] });
+    });
+    const rows = await run(job([{ url: "https://a.test/throttled" }, { url: "https://a.test/flaky" }, { url: "https://a.test/bad" }]));
+    expect(rows.slice(0, 2).map((r) => r.ok)).toEqual(["true", "true"]);
+    expect(rows[2]).toEqual({ _source_url: "https://a.test/bad", _status: "http_error", _error: 'HTTP 400: {"error":"permaslug is required"}', _http_status: "400" });
+    expect(calls.filter((c) => c.endsWith("throttled"))).toHaveLength(2);
+    expect(calls.filter((c) => c.endsWith("bad"))).toHaveLength(1); // a 4xx other than 429 is not retried
+  });
+
+  it("no retries left: 503 is http_error; HTML is unsupported_format; a network error is error", async () => {
+    vi.stubGlobal("fetch", async (u: string) => {
+      if (u.endsWith("down")) return new Response("down", { status: 503 });
+      if (u.endsWith("html")) return new Response("<!doctype html><p>hi", { status: 200, headers: { "content-type": "text/html" } });
+      throw new TypeError("Failed to fetch");
+    });
+    const rows = await run(job([{ url: "https://a.test/down" }, { url: "https://a.test/html" }, { url: "https://a.test/net" }], { retries: 0 }));
+    expect(rows.map((r) => r._status)).toEqual(["http_error", "unsupported_format", "error"]);
+    expect(rows[1]._error).toMatch(/not JSON \(text\/html\) — use mode text or details/);
+    expect(rows[2]._error).toBe("network: Failed to fetch");
+  });
+
+  it("a non-http URL fails the job before any request", async () => {
+    await expect(run(job([{ url: "file:///etc/passwd" }]))).rejects.toThrow();
+  });
+});
