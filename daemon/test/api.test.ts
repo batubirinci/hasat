@@ -315,6 +315,24 @@ describe("diff_runs", () => {
     });
   });
 
+  it("answers within the budget: long values cut, lists shortened and marked truncated; whole when asked", async () => {
+    const long = (c: string) => c.repeat(1000);
+    const events: RunEvent[] = [{ type: "rows", startIdx: 0, rows: [{ u: "1", p: long("a") }] }, { type: "done", status: "completed" }];
+    const d = deps(events);
+    const { recipe } = saveRecipe(d, { ...listRecipe, key: "u" });
+    await runRecipe(d, { id: recipe.id });
+    events[0] = { type: "rows", startIdx: 0, rows: [{ u: "1", p: long("b") }, ...Array.from({ length: 150 }, (_, i) => ({ u: `n${i}`, p: long("c"), q: long("d") }))] };
+    await runRecipe(d, { id: recipe.id });
+    const r = diffRuns(d, { recipe_id: recipe.id });
+    expect(r.changed[0].changes.p).toEqual({ from: `${"a".repeat(200)}…(+800)`, to: `${"b".repeat(200)}…(+800)` });
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+    expect(r).toMatchObject({ counts: { added: 150 }, truncated: true });
+    expect(r.added.length).toBeLessThan(100);
+    const whole = diffRuns(d, { recipe_id: recipe.id, max_cell_chars: 0, max_response_chars: 0 });
+    expect(whole.changed[0].changes.p.to).toHaveLength(1000);
+    expect(whole.added).toHaveLength(100); // limit
+  });
+
   it("needs two runs and a key column; key can be given for ad-hoc runs", async () => {
     const d = deps([{ type: "rows", startIdx: 0, rows: [{ x: "1" }] }, { type: "done", status: "completed" }]);
     const { recipe } = saveRecipe(d, { ...listRecipe, key: undefined });

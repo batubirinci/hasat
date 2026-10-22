@@ -504,18 +504,22 @@ export function diffRuns(d: Deps, raw: unknown) {
   if (all.length && !all.some((x) => x[key])) throw new Error(`no row has column "${key}"; columns: ${[...new Set(all.flatMap((x) => Object.keys(x)))].join(", ")}`);
   const r = diffRows(rowsA, rowsB, key);
   const lists = [r.added, r.removed, r.changed];
-  return {
+  const b = budgetOf(a);
+  const cut = (v: string) => cutCell(v, b.cellChars);
+  const res = {
     run_a: runA,
     run_b: runB,
     key,
     counts: { added: r.added.length, removed: r.removed.length, changed: r.changed.length, unkeyed: r.unkeyed },
     columns_added: r.columns.added.length ? r.columns.added : undefined,
     columns_removed: r.columns.removed.length ? r.columns.removed : undefined,
-    added: r.added.slice(0, a.limit),
-    removed: r.removed.slice(0, a.limit),
-    changed: r.changed.slice(0, a.limit),
+    added: r.added.slice(0, a.limit).map((x) => cutRow(x, b.cellChars)),
+    removed: r.removed.slice(0, a.limit).map((x) => cutRow(x, b.cellChars)),
+    changed: r.changed.slice(0, a.limit).map((c) => ({ key: c.key, changes: Object.fromEntries(Object.entries(c.changes).map(([k, v]) => [k, { from: cut(v.from), to: cut(v.to) }])) })),
     truncated: lists.some((l) => l.length > a.limit) || undefined,
   };
+  if (Object.values(fit(res, ["added", "removed", "changed"], b.responseChars)).some(Boolean)) res.truncated = true;
+  return res;
 }
 
 /** The masa's Bağlantılar: sink names and types, whether a headless proxy is set — never a URL, secret or path. */
