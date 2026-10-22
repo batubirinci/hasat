@@ -33,6 +33,8 @@ Rows of details, text and contacts runs get new `_` columns (`_status`, `_warnin
 
 Answers to agents are budgeted: `scrape`, `get_run`, `run_recipe`, `capture_api`, `discover_urls` and `diff_runs` stay under ~24,000 characters (~8k tokens) by default. String cells are cut to 200 characters with `…(+N)`, `scrape` shows 10 rows (`preview_rows`), `capture_api` lists a summary per endpoint (`detail: true` or `endpoint` for samples), and long URL lists continue via `get_run` (a sitemap discovery is a run now). Pass `max_cell_chars: 0` and `max_response_chars: 0` for whole data, as the Hasat masası does; exports and sinks are never cut. MCP answers are compact JSON.
 
+A JSON URL given to text or details mode is now `unsupported_format`, with `_error` pointing at `mode: "json"` (a list run on one fails with the same advice). api and json runs no longer drop sparse columns by default: the fields of one item shape among several (a video model's `elo_video`) stay.
+
 ## Build & load
 
 ```bash
@@ -125,6 +127,7 @@ A failed delivery shows up as `sink_errors` on the run. `export_run {run_id, sin
 ## API capture and URL discovery
 
 - `capture_api {url, actions?}` lists the JSON endpoints a page calls. Then `scrape {mode: "api", url, api: {url_pattern, items_path}, pagination}` turns those responses into rows. Use this for SPAs.
+- `scrape {mode: "json", url | urls, json: {items_path}}` GETs JSON URLs directly (no page): the items at `items_path` (default: the largest array of objects) become rows. With `json.url_template` (`https://x.com/stats?permaslug={slug}`) and `urls_from {run_id | recipe_id}`, every row of an earlier run fills the `{column}` slots: one request per row, its values on the rows it returns (a join key), `concurrency` 4 and `delay_ms` 250 by default, 429 / 5xx retried (`json.retries`, honouring `Retry-After`). A URL that fails is a row with `_status` and `_error` (the start of the response body). The requests go out from the extension like a page's own (your Chrome's cookies, the headless proxy). Recipes chain the same way: `json.urlTemplate` + `urlsFrom: {recipeId}` takes the other recipe's last completed run. `urls_from` also feeds details, text, contacts and images runs (column `url` by default, e.g. a `discover_urls` run).
 - `discover_urls {url, source: "sitemap" | "crawl", pattern?}` returns a site's URLs:
   - `sitemap` reads robots.txt and the sitemaps of the start URL's site. Sitemaps on other sites, private addresses (unless the start URL is one) and redirects to other sites are skipped. The daemon fetches these directly, not through `headless.proxy`, so they come from your IP.
   - `crawl` follows same-origin links in the browser (the origin the start page redirects to), up to 2 hops and 500 matching URLs. Logout-, delete- and unsubscribe-like links are listed but never opened.

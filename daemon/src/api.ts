@@ -37,10 +37,14 @@ const HINTS: Record<string, string> = {
 };
 /** Modes with fixed columns (Shopify's import template, image and contact columns): cleaning would drop or reorder them. */
 const FIXED_COLUMNS = new Set(["contacts", "images", "text", "shopify", "maps"]);
-/** Cleaning for a run: given (clean: true → {}, clean: false → false) over the mode's default. An API names its own fields, so api runs keep a number column that another column repeats (an id beside "Item 1"). */
+/**
+ * Cleaning for a run: given (clean: true → {}, clean: false → false) over the mode's default. An API names its own fields,
+ * so api and json runs keep a number column that another column repeats (an id beside "Item 1") and sparse columns (the
+ * fields of one item shape among several: a video model's elo_video).
+ */
 export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | false) => {
   if (given === false) return false;
-  if (mode === "api" || mode === "json") return { removeEchoColumns: false, ...given };
+  if (mode === "api" || mode === "json") return { removeEchoColumns: false, removeSparseColumns: false, ...given };
   return given ?? (FIXED_COLUMNS.has(mode) ? false : undefined);
 };
 /** The answer budget an agent asked for (zod fills the defaults: ~24k characters, cells cut at 200). */

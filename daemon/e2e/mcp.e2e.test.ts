@@ -357,16 +357,6 @@ describe("capture and discovery over MCP (headless)", () => {
     expect(r.rows[0]).toMatchObject({ id: "1", name: "Item 1", "meta.sku": "SKU-1" });
   });
 
-  it("cuts a long cell in an agent's answer; get_run with max_cell_chars 0 and export_run have it whole", async () => {
-    const r = await call("scrape", { mode: "text", urls: [`${base}/api/v1/models`], browser: "headless" });
-    expect(r.rows[0].text).toMatch(/…\(\+\d+\)$/);
-    expect(r.cells_cut).toBeGreaterThan(0);
-    const whole = await call("get_run", { run_id: r.run_id, max_cell_chars: 0, max_response_chars: 0 });
-    expect(whole.rows[0].text.length).toBeGreaterThan(50_000);
-    const e = await call("export_run", { run_id: r.run_id, format: "json" });
-    expect((JSON.parse(readFileSync(e.path, "utf8")) as { text: string }[])[0].text).toBe(whole.rows[0].text);
-  });
-
   it("discovers URLs from the sitemap index", async () => {
     const r = await call("discover_urls", { url: `${base}/list`, source: "sitemap", pattern: "/product/" });
     expect(r).toMatchObject({ count: 12, tree: { "/product": 12 } });
@@ -379,6 +369,54 @@ describe("capture and discovery over MCP (headless)", () => {
     // depth 2 from list page 1: products 1–4 (linked from it) and 5–8 (from list page 2, opened at depth 1)
     const r = await call("discover_urls", { url: `${base}/list?page=1`, source: "crawl", depth: 2, pattern: "/product/\\d+$", browser: "headless", wait_seconds: 120 });
     expect(r).toMatchObject({ status: "completed", count: 8, tree: { "/product": 8 } });
+  });
+});
+
+describe("mode json over MCP (headless)", () => {
+  let models = "";
+  it("a JSON URL's items as rows; a long cell is cut in the answer, whole in get_run with max_cell_chars 0 and in export_run", async () => {
+    const r = await call("scrape", { mode: "json", url: `${base}/api/v1/models`, json: { items_path: "$.data" }, browser: "headless" });
+    expect(r).toMatchObject({ status: "completed", row_count: 30 });
+    expect(r.columns).toEqual(expect.arrayContaining(["slug", "model_type", "elo", "elo_video", "benchmark_data.categories", "_source_url"])); // every shape's fields
+    const llm = r.rows.find((x: Record<string, string>) => x.model_type === "llm");
+    expect(llm["benchmark_data.categories"]).toMatch(/…\(\+\d+\)$/);
+    models = r.run_id;
+    const whole = await call("get_run", { run_id: models, limit: 1, max_cell_chars: 0, max_response_chars: 0 });
+    expect(whole.rows[0]["benchmark_data.categories"].length).toBeGreaterThan(3000);
+    const e = await call("export_run", { run_id: models, format: "json" });
+    expect((JSON.parse(readFileSync(e.path, "utf8")) as Record<string, string>[])[0]["benchmark_data.categories"]).toBe(whole.rows[0]["benchmark_data.categories"]);
+  });
+
+  it("a URL template over the models run: every slug's providers, 429s retried, the slug on each row", async () => {
+    const r = await call("scrape", {
+      mode: "json",
+      json: { url_template: `${base}/stats/throughput?permaslug={slug}`, items_path: "$.data.providers" },
+      urls_from: { run_id: models },
+      browser: "headless",
+      wait_seconds: 120,
+    });
+    expect(r).toMatchObject({ status: "completed", row_count: 90 });
+    expect(r.quality).toBeUndefined(); // no URL failed
+    expect(r.rows[0]).toMatchObject({ slug: "lab1/model-1", provider: "provider-0", _source_url: `${base}/stats/throughput?permaslug=lab1%2Fmodel-1` });
+  });
+
+  it("a wrong parameter: every URL is an http_error row with the body's reason, and the run is failed", async () => {
+    const r = await call("scrape", { mode: "json", json: { url_template: `${base}/stats/throughput?slug={slug}` }, urls_from: { run_id: models }, browser: "headless", wait_seconds: 120 });
+    expect(r).toMatchObject({ status: "failed", row_count: 30, quality: { http_error: 30 }, error: expect.stringContaining("permaslug is required") });
+    expect(r.hint).toMatch(/^30 URLs failed/);
+  });
+
+  it("recipes chain: a json recipe takes its URLs from another recipe's last run", async () => {
+    const { recipe: m } = await call("save_recipe", { name: "models", mode: "json", start: { urls: [`${base}/api/v1/models`] }, json: { itemsPath: "$.data" } });
+    expect(await call("run_recipe", { id: m.id, browser: "headless" })).toMatchObject({ status: "completed", row_count: 30 });
+    const { recipe: st } = await call("save_recipe", { name: "stats", mode: "json", json: { urlTemplate: `${base}/stats/throughput?permaslug={slug}`, itemsPath: "$.data.providers" }, urlsFrom: { recipeId: m.id } });
+    expect(await call("run_recipe", { id: st.id, browser: "headless", wait_seconds: 120 })).toMatchObject({ status: "completed", row_count: 90 });
+  });
+
+  it("text mode on a JSON URL points at mode json", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/api/v1/models`], browser: "headless" });
+    expect(r).toMatchObject({ status: "failed", error: expect.stringContaining("use scrape mode json") });
+    expect(r.rows[0]._status).toBe("unsupported_format");
   });
 });
 
