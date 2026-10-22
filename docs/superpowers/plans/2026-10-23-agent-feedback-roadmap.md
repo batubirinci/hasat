@@ -77,6 +77,7 @@ Bilinen kısıtlar:
   
   Sonuçları `daemon/eval/results/<tarih>.md` tablosuna yazar. Framework yok, tek dosya.
 - **Bitti:** taban tablo commit'lendi. Oturum görevinin offline kopyasında `off_hasat > 0` ya da yanlış/boş cevap ve en az bir `oversize` görülüyor; bu, sorunun yeniden üretildiğini kanıtlar. Ayrıntılı uygulama planı: [2026-10-23-faz0-eval-baseline.md](2026-10-23-faz0-eval-baseline.md).
+- **Durum (2026-10-23): tamamlandı.** Taban ölçüm [results/2026-10-23-baseline.md](../../../daemon/eval/results/2026-10-23-baseline.md): 18/18 doğru ama 40 Hasat çağrısına karşı 34 Hasat dışı web erişimi, 11 yanıt 24k bütçenin üstünde (en büyüğü 87.779 karakter). Ölçüm `claude -p` yerine bu oturumun alt ajanlarıyla yapıldı (`daemon/eval/subagents.ts`); ek giriş ya da API anahtarı gerekmez.
 
 ## Faz 1 — Yanıt bütçesi (madde 3, ilke 2)
 
@@ -194,6 +195,7 @@ Bilinen kısıtlar:
   - JSON-LD: `structured.ts:34` parser'ı yeniden kullanılır.
   - Satır içi `self.__next_f.push([1,"…"])` script'leri: string'ler birleştirilir, `^[0-9a-f]+:` satırlarına bölünür, `[`/`{` ile başlayan payload'lar JSON.parse edilir.
   - `ponytail:` RSC biçimi belgelenmemiş; sezgisel bir okuma. Next sürümü değişirse fixture anlık görüntüsü yenilenir.
+- Eval'de bulunan ayrı açık: `details` modu varsayılan `json_ld` eylemiyle bir JSON-LD `ItemList`'i okumuyor ("nothing found on the page", `/ssr/jsonld`). `structured.ts` ItemList öğelerini de satıra çevirmeli.
 - Her kaynak bir `NetRecord` olur:
   - `url`: `embedded:next_data`, `embedded:next_f/<id>`, `embedded:json/<id|i>` ya da `embedded:ld_json/<i>`
   - `method`: `"EMBED"`
