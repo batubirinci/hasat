@@ -1,8 +1,12 @@
-/** What one `claude -p --output-format stream-json` session did: the numbers the agent-feedback roadmap tracks per Hasat version. */
+/**
+ * What one agent session did: the numbers the agent-feedback roadmap tracks per Hasat version. Reads a
+ * `claude -p --output-format stream-json` stream (run.ts) or a subagent's transcript (subagents.ts): both are one JSON
+ * event per line, assistant content blocks as separate lines of one message id.
+ */
 export type Metrics = {
   tool_calls: number;
   hasat_calls: number;
-  /** calls to tools other than Hasat's (Bash, WebFetch, Read…): the agent working around Hasat. Denied in the eval, still counted */
+  /** calls to tools other than Hasat's (Bash, WebFetch, Read…): the agent working around Hasat */
   off_hasat: number;
   off_tools: string[];
   /** tool results Claude Code cut or dumped to a file for being too large (the real size never reaches the stream) */
@@ -15,18 +19,70 @@ export type Metrics = {
   answer: string | null;
   /** the model the session ran (an alias like "sonnet" resolves per CLI version) */
   model?: string;
+  /** first to last timestamp (transcripts) */
+  seconds?: number;
   error?: string;
 };
 
-type Block = { type: string; name?: string; text?: string; content?: string | { type: string; text?: string }[] };
-type Event = { type: string; subtype?: string; model?: string; message?: { content?: Block[] | string }; result?: string; num_turns?: number; total_cost_usd?: number; usage?: Record<string, number> };
+type Block = {
+  type: string;
+  name?: string;
+  text?: string;
+  input?: { command?: string; file_path?: string };
+  content?: string | { type: string; text?: string }[];
+};
+type Usage = Record<string, number>;
+type Event = {
+  type: string;
+  subtype?: string;
+  model?: string;
+  timestamp?: string;
+  message?: {
+    id?: string;
+    model?: string;
+    content?: Block[] | string;
+    usage?: Usage;
+  };
+  result?: string;
+  num_turns?: number;
+  total_cost_usd?: number;
+  usage?: Usage;
+};
 
-/** Harness tools that are not the agent leaving Hasat: ToolSearch loads the deferred Hasat tools. */
-const HARNESS = new Set(["ToolSearch"]);
+/** Harness calls, not the agent leaving Hasat: ToolSearch loads the deferred Hasat tools; a subagent Reads its task prompt. */
+const isHarness = (b: Block) =>
+  b.name === "ToolSearch" ||
+  (b.name === "Read" && !!b.input?.file_path?.endsWith(".prompt.md"));
 const OVERSIZE = /exceeds maximum allowed tokens|output too large|saved to:/i;
+/** A Hasat call: its MCP tool, or call.ts through Bash (the subagent eval). */
+const isHasat = (b: Block) =>
+  !!b.name?.startsWith("mcp__hasat__") ||
+  (b.name === "Bash" && !!b.input?.command?.includes("eval/call.ts"));
+const tokensOf = (u: Usage) =>
+  (u.input_tokens ?? 0) +
+  (u.cache_read_input_tokens ?? 0) +
+  (u.cache_creation_input_tokens ?? 0) +
+  (u.output_tokens ?? 0);
+const lastAnswer = (text: string) =>
+  [...text.matchAll(/^ANSWER:\s*(.+)$/gm)].at(-1)?.[1].trim() ?? null;
 
 export function measure(lines: string[]): Metrics {
-  const m: Metrics = { tool_calls: 0, hasat_calls: 0, off_hasat: 0, off_tools: [], oversize: 0, max_tool_response_chars: 0, turns: 0, tokens: 0, cost_usd: 0, answer: null };
+  const m: Metrics = {
+    tool_calls: 0,
+    hasat_calls: 0,
+    off_hasat: 0,
+    off_tools: [],
+    oversize: 0,
+    max_tool_response_chars: 0,
+    turns: 0,
+    tokens: 0,
+    cost_usd: 0,
+    answer: null,
+  };
+  const usage = new Map<string, Usage>(); // per message id: its last line has the final output count
+  const times: number[] = [];
+  let lastText = "";
+  let result: Event | undefined;
   for (const l of lines) {
     let e: Event;
     try {
@@ -34,35 +90,62 @@ export function measure(lines: string[]): Metrics {
     } catch {
       continue; // a partial last line of a killed session
     }
+    if (e.timestamp) times.push(Date.parse(e.timestamp));
     if (e.type === "system" && e.subtype === "init") m.model = e.model;
     const blocks = Array.isArray(e.message?.content) ? e.message.content : [];
-    if (e.type === "assistant")
-      for (const b of blocks.filter((b) => b.type === "tool_use")) {
+    if (e.type === "assistant") {
+      m.model ??= e.message?.model;
+      if (e.message?.id && e.message.usage)
+        usage.set(e.message.id, e.message.usage);
+      for (const b of blocks) {
+        if (b.type === "text" && b.text) lastText = b.text;
+        if (b.type !== "tool_use") continue;
         m.tool_calls++;
-        if (b.name?.startsWith("mcp__hasat__")) m.hasat_calls++;
-        else if (!HARNESS.has(b.name ?? "")) {
+        if (isHasat(b)) m.hasat_calls++;
+        else if (!isHarness(b)) {
           m.off_hasat++;
           m.off_tools.push(b.name ?? "?");
         }
       }
+    }
     if (e.type === "user")
       for (const b of blocks.filter((b) => b.type === "tool_result")) {
-        const text = typeof b.content === "string" ? b.content : (b.content ?? []).map((c) => c.text ?? "").join("");
-        m.max_tool_response_chars = Math.max(m.max_tool_response_chars, text.length);
+        const text =
+          typeof b.content === "string"
+            ? b.content
+            : (b.content ?? []).map((c) => c.text ?? "").join("");
+        m.max_tool_response_chars = Math.max(
+          m.max_tool_response_chars,
+          text.length,
+        );
         if (OVERSIZE.test(text)) m.oversize++;
       }
-    if (e.type === "result") {
-      const u = e.usage ?? {};
-      m.turns = e.num_turns ?? 0;
-      m.cost_usd = e.total_cost_usd ?? 0;
-      m.tokens = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.output_tokens ?? 0);
-      const text = e.result ?? "";
-      m.answer = [...text.matchAll(/^ANSWER:\s*(.+)$/gm)].at(-1)?.[1].trim() ?? null;
-      if (/failed to authenticate|invalid api key|credit balance/i.test(text)) m.error = text.slice(0, 200);
-    }
+    if (e.type === "result") result = e;
   }
+  if (result) {
+    m.turns = result.num_turns ?? 0;
+    m.cost_usd = result.total_cost_usd ?? 0;
+    m.tokens = tokensOf(result.usage ?? {});
+    m.answer = lastAnswer(result.result ?? "");
+    if (
+      /failed to authenticate|invalid api key|credit balance/i.test(
+        result.result ?? "",
+      )
+    )
+      m.error = (result.result ?? "").slice(0, 200);
+  } else {
+    m.turns = usage.size;
+    m.tokens = [...usage.values()].reduce((a, u) => a + tokensOf(u), 0);
+    m.answer = lastAnswer(lastText);
+  }
+  if (times.length > 1)
+    m.seconds = Math.round((Math.max(...times) - Math.min(...times)) / 1000);
   return m;
 }
 
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, "");
-export const check = (answer: string | null, expect: string | RegExp) => answer !== null && (typeof expect === "string" ? norm(answer) === norm(expect) : expect.test(answer));
+export const check = (answer: string | null, expect: string | RegExp) =>
+  answer !== null &&
+  (typeof expect === "string"
+    ? norm(answer) === norm(expect)
+    : expect.test(answer));
