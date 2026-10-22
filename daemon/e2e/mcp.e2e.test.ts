@@ -449,6 +449,33 @@ describe("mode json over MCP (headless)", () => {
   });
 });
 
+describe("embedded data and the capture verdict over MCP (headless)", () => {
+  for (const [path, pattern, rows] of [
+    ["/ssr/next", "embedded:next_data", 12],
+    ["/ssr/app", "embedded:next_f/5", 12],
+    ["/ssr/jsonld", "embedded:ld_json/0", 10],
+    ["/ssr/script-json", "embedded:json/__NUXT_DATA__", 8],
+  ] as const)
+    it(`${path}: the data is embedded — the verdict says so and the embedded next_call gives its ${rows} rows`, async () => {
+      const c = await call("capture_api", { url: `${base}${path}`, browser: "headless" });
+      expect(c).toMatchObject({ verdict: "embedded_has_content", embedded: [expect.objectContaining({ url_pattern: pattern, item_count: rows })] });
+      const r = await call("scrape", { ...c.embedded[0].next_call.args, browser: "headless" });
+      expect(r).toMatchObject({ status: "completed", row_count: rows });
+    });
+
+  it("a response over 1 MB: response_skipped names it, and mode json reads it", async () => {
+    const c = await call("capture_api", { url: `${base}/feed`, browser: "headless" });
+    expect(c).toMatchObject({ verdict: "response_skipped", skipped: { too_large: 1, largest: `${base}/api/feed` } });
+    const r = await call("scrape", { mode: "json", url: c.skipped.largest, json: { items_path: "$.posts", fields: [{ name: "id", path: "$.id" }] }, browser: "headless", wait_seconds: 120 });
+    expect(r).toMatchObject({ status: "completed", row_count: 2000 });
+  });
+
+  it("details on a page whose JSON-LD is an ItemList: the empty row says how to read the list", async () => {
+    const r = await call("scrape", { mode: "details", urls: [`${base}/ssr/jsonld`], browser: "headless", max_cell_chars: 0 });
+    expect(r.rows[0]._warning).toContain('url_pattern: "embedded:ld_json/0", items_path: "$.itemListElement"');
+  });
+});
+
 describe("phase-4 tools over MCP (headless)", () => {
   it("contacts: obfuscated emails and profiles from sub-pages, the logout link never opened", async () => {
     const r = await call("scrape", { mode: "contacts", urls: [`${base}/company`], browser: "headless", wait_seconds: 120 });

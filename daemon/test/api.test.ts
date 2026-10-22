@@ -518,6 +518,23 @@ describe("capture_api / api mode", () => {
     expect((await captureApi(d, { url: "https://s.test/models/lab1/model-1", include_noise: true })).endpoints).toHaveLength(5);
   });
 
+  it("capture_api: a verdict and what to do; embedded data in its own list with a next_call; skipped responses counted", async () => {
+    const emb = { url_pattern: "embedded:next_data", method: "EMBED", count: 1, status: 200, items_path: "$.props.pageProps.models", item_count: 12, item_shape: { slug: "string" }, sample: [], page_text_match: 0.4 };
+    const reply = { endpoints: [emb], page_words: 40, skipped: { too_large: 0, not_json: 3 } };
+    const d = deps([], 0, { request: async () => reply });
+    const r = await captureApi(d, { url: "https://s.test/ssr/next" });
+    expect(r).toMatchObject({
+      verdict: "embedded_has_content",
+      suggestion: expect.stringContaining("embedded:next_data holds 12 items"),
+      endpoints: [],
+      embedded: [{ url_pattern: "embedded:next_data", item_count: 12, next_call: { tool: "scrape", args: { mode: "api", url: "https://s.test/ssr/next", api: { url_pattern: "embedded:next_data", items_path: "$.props.pageProps.models" } } } }],
+      skipped: { too_large: 0, not_json: 3 },
+      page_words: 40,
+    });
+    const big = deps([], 0, { request: async () => ({ endpoints: [], page_words: 3, skipped: { too_large: 1, not_json: 0, largest: "https://s.test/api/feed" } }) });
+    expect(await captureApi(big, { url: "https://s.test/feed" })).toMatchObject({ verdict: "response_skipped", suggestion: expect.stringContaining('url "https://s.test/api/feed"') });
+  });
+
   it("scrape mode api needs an endpoint; an empty api run hints at capture_api", async () => {
     const a = scrapeArgs.parse({ mode: "api", url: "https://a.test/spa", api: { url_pattern: "https://a.test/api/items", items_path: "$.data.items" }, pagination: { method: "scroll" } });
     expect(toRemoteJob(a)).toEqual({

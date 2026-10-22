@@ -4,7 +4,14 @@ import type { DetailsStep, Row } from "./index";
 /** What came out of one visited page (modes details, text, contacts). */
 export type RowStatus = "ok" | "partial" | "empty" | "http_error" | "blocked" | "robots_disallowed" | "unsupported_format" | "error";
 /** What the content script saw of the page besides its row. */
-export type PageInfo = { httpStatus?: number; finalUrl?: string; pageWords?: number; contentType?: string };
+export type PageInfo = {
+  httpStatus?: number;
+  finalUrl?: string;
+  pageWords?: number;
+  contentType?: string;
+  /** the page's biggest embedded list (__NEXT_DATA__, JSON-LD…): an empty row says how to read it */
+  embedded?: { url_pattern: string; items_path: string; count: number };
+};
 export type PageKind = "text" | "details" | "contacts";
 
 // ponytail: heuristic thresholds from one research session (a 27-word article); tune them on real pages
@@ -17,6 +24,12 @@ export function pageKind(steps: DetailsStep[]): PageKind | null {
   return steps.some((s) => s.kind === "text") ? "text" : "details";
 }
 
+/** The way to an embedded list, for the warning of an empty row; "" when the page embeds none. */
+const embeddedTip = (page: PageInfo) =>
+  page.embedded
+    ? `; the page embeds a list of ${page.embedded.count}: scrape mode api with url this page and api {url_pattern: "${page.embedded.url_pattern}", items_path: "${page.embedded.items_path}"}`
+    : "";
+
 /** _status of a page row, with _warning when content came but is suspect. A failed row keeps its _error. */
 export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _status: RowStatus; _warning?: string; _error?: string } {
   const err = cellText(row._error);
@@ -25,7 +38,7 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
   if (err) return { _status: err.startsWith("blocked:") ? "blocked" : /^HTTP \d{3}$/.test(err) || (page.httpStatus ?? 0) >= 400 ? "http_error" : "error" };
   if (kind === "text") {
     const words = Number(row.word_count) || 0;
-    if (!words) return { _status: "empty", _warning: "no main text" };
+    if (!words) return { _status: "empty", _warning: `no main text${embeddedTip(page)}` };
     if (words >= THIN_WORDS) return { _status: "ok" };
     const shown = page.pageWords ?? words;
     return {
@@ -36,7 +49,7 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
     };
   }
   if (kind === "details" && !Object.entries(row).some(([k, v]) => !k.startsWith("_") && cellText(v).trim()))
-    return { _status: "empty", _warning: "nothing found on the page — try actions json_ld, page_metadata, phone, or CSS fields" };
+    return { _status: "empty", _warning: `nothing found on the page — try actions json_ld, page_metadata, phone, or CSS fields${embeddedTip(page)}` };
   return { _status: "ok" };
 }
 

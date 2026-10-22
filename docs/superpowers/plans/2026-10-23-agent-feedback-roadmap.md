@@ -220,6 +220,8 @@ Bilinen kısıtlar:
   - 1,2 MB yanıt `response_skipped` veriyor; DOM'da içerik olan sayfa `content_in_dom` veriyor.
   - Unit: verdict tablosu.
 
+- **Durum (2026-10-23): tamamlandı.** `extension/src/core/embedded.ts` (`__NEXT_DATA__`, RSC `__next_f`, `application/json`, JSON-LD; yalnızca nesne listesi tutanlar) + `embedded` içerik komutu; api modu `embedded:…` desenini okur. Hook atlanan yanıtlar için taslak gönderir (`too_large`, `not_json`); bir tee kolunun `cancel()`'ının beklenmesinden doğan takılma da giderildi. `shared/src/verdict.ts`: `captureVerdict`. Boş details/text satırları ve list modu, sayfa veri gömüyorsa okuma yolunu söyler. e2e: 4 SSR sayfası, 1,28 MB feed, JSON-LD ItemList. Ayrıca Faz 5 commit'indeki (`42315a0`) `mcp.ts` sözdizimi hatası (açıklamadaki kaçırılmamış kesme işareti) burada düzeltildi.
+
 ## Faz 7 — robots.txt (madde 6, trust M2)
 
 - Trust spec §4 olduğu gibi uygulanır. RFC 9309 kuralları: 24 saatlik önbellek, 5xx gelirse tamamı yasak, `Crawl-delay`. Opt-out `respect_robots: false` ve recipe alanı `respectRobots`; Maps varsayılan olarak durur; side panel anahtarı da dahil.

@@ -12,6 +12,8 @@ export type ContentMsg =
   | { cmd: "click"; target: SelectorSet }
   | { cmd: "extractPage"; steps: DetailsStep[] }
   | { cmd: "pageInfo" }
+  /** the page's embedded data (__NEXT_DATA__, RSC, JSON scripts, JSON-LD) as capture records */
+  | { cmd: "embedded" }
   | { cmd: "detectLists" }
   | { cmd: "findNext"; container?: string }
   | { cmd: "resolveList"; list: RecipeList }

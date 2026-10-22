@@ -48,7 +48,13 @@ async function listFor(tabId: number, job: Extract<RemoteJob, { mode: "list" }>)
   // by item signature when given (the index shifts when the page changes); the index breaks ties between same-signature lists
   const byIndex = lists[job.candidate];
   const found = job.item === undefined ? byIndex : byIndex?.list.item === job.item ? byIndex : lists.find((l) => l.list.item === job.item);
-  if (!found && /\bjson\b/.test((await pageInfo(tabId)).contentType ?? "")) throw new Error(`${job.url} returns JSON, not a page with a list — use scrape mode json with this url`);
+  if (!found) {
+    const page = await pageInfo(tabId);
+    if (/\bjson\b/.test(page.contentType ?? "")) throw new Error(`${job.url} returns JSON, not a page with a list — use scrape mode json with this url`);
+    const e = page.embedded;
+    if (e && !lists.length)
+      throw new Error(`no list in ${job.url}'s HTML, but the page embeds one (${e.count} items): scrape mode api with this url and api {url_pattern: "${e.url_pattern}", items_path: "${e.items_path}"}`);
+  }
   if (!found)
     throw new Error(
       job.item === undefined

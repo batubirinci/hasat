@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { clean, isNoise, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell } from "@hasat/shared";
+import { captureVerdict, clean, isNoise, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell } from "@hasat/shared";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
@@ -509,23 +509,39 @@ function endpointSummary(e: Endpoint, page: string) {
   };
 }
 
-/** The JSON endpoints a page calls (fetch/XHR), for scrape mode "api": summaries, or one / all in detail (item_shape, cut samples). */
+const isEmbedded = (e: Endpoint) => e.url_pattern.startsWith("embedded:");
+
+/**
+ * The JSON endpoints a page calls (fetch/XHR) and the data it embeds, for scrape mode "api": a verdict with what to do,
+ * then summaries (or one / all in detail: item_shape, cut samples). Plumbing endpoints are hidden unless include_noise.
+ */
 export async function captureApi(d: Deps, raw: unknown) {
   const a = captureArgs.parse(raw);
   const conn = await d.instance(a.browser ?? "auto");
-  const all = await d.hub.request<Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions }, 120_000);
-  const content = a.include_noise ? all : all.filter((e) => !isNoise(e.url_pattern));
-  const shown = a.endpoint ? all.filter((e) => e.url_pattern === a.endpoint) : content;
+  const reply = await d.hub.request<CaptureResult | Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions }, 120_000);
+  // an extension from before the verdict answers the endpoints alone
+  const got: CaptureResult = Array.isArray(reply) ? { endpoints: reply, page_words: 0, skipped: { too_large: 0, not_json: 0 } } : reply;
+  const all = got.endpoints;
+  const network = all.filter((e) => !isEmbedded(e));
+  const site = network.filter((e) => !isNoise(e.url_pattern));
+  const embedded = all.filter(isEmbedded);
+  const pick = (list: Endpoint[]) => (a.endpoint ? list.filter((e) => e.url_pattern === a.endpoint) : list);
   const detail = a.detail || !!a.endpoint;
+  const view = (e: Endpoint) => (detail ? { ...e, sample: e.sample.map((r) => cutRow(r, BUDGET.cellChars)), next_call: nextCall(e, a.url), fan_out: fanOut(e) } : endpointSummary(e, a.url));
+  const found = pick(all).length;
   const res = {
     url: a.url,
     browser: conn.kind,
-    endpoints: shown.map((e) => (detail ? { ...e, sample: e.sample.map((r) => cutRow(r, BUDGET.cellChars)), next_call: nextCall(e, a.url), fan_out: fanOut(e) } : endpointSummary(e, a.url))),
+    ...(a.endpoint ? {} : captureVerdict({ endpoints: site, embedded, page_words: got.page_words, skipped: got.skipped })),
+    endpoints: pick(a.include_noise || a.endpoint ? network : site).map(view),
+    embedded: pick(embedded).map(view),
     endpoints_more: undefined as number | undefined,
-    hidden_noise: a.endpoint || all.length === content.length ? undefined : all.length - content.length,
-    hint: a.endpoint && !shown.length ? `no endpoint ${a.endpoint} on this load; it called: ${all.map((e) => e.url_pattern).join(", ") || "nothing"}` : undefined,
+    hidden_noise: a.endpoint || network.length === site.length ? undefined : network.length - site.length,
+    skipped: got.skipped.too_large || got.skipped.not_json ? got.skipped : undefined,
+    page_words: got.page_words || undefined,
+    hint: a.endpoint && !found ? `no endpoint ${a.endpoint} on this load; it called: ${all.map((e) => e.url_pattern).join(", ") || "nothing"}` : undefined,
   };
-  const more = fit(res, ["endpoints"], BUDGET.responseChars).endpoints;
+  const more = Object.values(fit(res, ["endpoints", "embedded"], BUDGET.responseChars)).reduce((x, y) => x + y, 0);
   if (more) res.endpoints_more = more;
   return res;
 }

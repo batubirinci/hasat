@@ -1,5 +1,6 @@
 import type { DetailsAction, DetailsStep, PaginationDelays, PaginationMethod, Row, RunOptions, SelectorSet } from "./index";
 import type { PathField } from "./jsonpath";
+import type { Skipped } from "./verdict";
 import type { ContactsOptions, ShopifyOptions, UnblockerPolicy } from "./modes";
 import type { RecipeList } from "./recipe";
 
@@ -64,6 +65,8 @@ export type Endpoint = {
   /** 0–1: the share of the page's distinctive words in the response's text values */
   page_text_match?: number;
 };
+/** What the extension answers a capture: endpoints (embedded data as "embedded:…" patterns), the page's word count, the responses not kept. */
+export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped };
 /** A cookie of the user's Chrome handed to one headless run (use_session); the daemon keeps it in memory only. */
 export type SessionCookie = { name: string; value: string; domain: string; path: string; secure: boolean; httpOnly: boolean; sameSite: "no_restriction" | "lax" | "strict" | "unspecified" };
 

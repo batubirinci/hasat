@@ -70,13 +70,14 @@ describe("capture", () => {
   });
 
   it("captureRemote: the endpoints after the actions", async () => {
-    const eps = await captureRemote("https://shop.test/spa", [{ type: "scroll" }]);
+    const { endpoints: eps, skipped } = await captureRemote("https://shop.test/spa", [{ type: "scroll" }]);
     expect(eps).toEqual([expect.objectContaining({ url_pattern: "https://shop.test/api/items", count: 2, items_path: "$.data.items", item_count: 2 })]);
+    expect(skipped).toEqual({ too_large: 0, not_json: 0, largest: undefined });
   });
 
   it("a redirect to another host: hooks that host too and reloads once", async () => {
     redirect = "https://www.shop.test/spa";
-    const eps = await captureRemote("https://shop.test/spa", []);
+    const { endpoints: eps } = await captureRemote("https://shop.test/spa", []);
     expect(eps).toEqual([expect.objectContaining({ url_pattern: "https://shop.test/api/items", count: 1 })]); // the reload's request only
     expect(chrome.tabs.reload).toHaveBeenCalledTimes(1);
     expect(registered.map((s) => s.matches)).toEqual([["https://shop.test/*"], ["https://shop.test/*"], ["https://www.shop.test/*"], ["https://www.shop.test/*"]]);
@@ -85,7 +86,7 @@ describe("capture", () => {
 
   it("captureRemote stops the actions at its time budget, then unhooks and closes the tab", async () => {
     const t = Date.now();
-    const eps = await captureRemote("https://shop.test/spa", [{ type: "wait", ms: 10000 }, { type: "wait", ms: 10000 }], 100);
+    const { endpoints: eps } = await captureRemote("https://shop.test/spa", [{ type: "wait", ms: 10000 }, { type: "wait", ms: 10000 }], 100);
     expect(Date.now() - t).toBeLessThan(1000);
     expect(eps).toEqual([expect.objectContaining({ count: 1 })]);
     expect(removedTabs).toEqual([TAB]);

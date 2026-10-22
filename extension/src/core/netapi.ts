@@ -1,13 +1,14 @@
 import { flatten, getPath, isObj, itemRow, parseFilter, type Endpoint, type PathField, type Row } from "@hasat/shared";
 import { MAX_BODY } from "./nethook";
 
-/** A JSON response recorded on a page by the MAIN-world hook. */
-export type NetRecord = { url: string; method: string; status: number; body: unknown };
+/** A JSON response recorded on a page by the MAIN-world hook; skipped = a response it did not keep (no body). */
+export type NetRecord = { url: string; method: string; status: number; body: unknown; skipped?: "too_large" | "not_json"; bytes?: number; content_type?: string };
 
 const ID = /^(\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 /** origin + path with numeric/uuid segments as :id, without the query: /api/items?page=2 groups with ?page=1. */
 export function pathTemplate(url: string): string {
+  if (!/^https?:/i.test(url)) return url; // embedded:next_data and the like are their own pattern
   try {
     const u = new URL(url);
     return u.origin + u.pathname.split("/").map((s) => (ID.test(s) ? ":id" : s)).join("/");
@@ -48,6 +49,8 @@ export function apiRows(records: NetRecord[], api: { urlPattern: string; itemsPa
 
 /** The relay's check on a posted hook record (the page can post anything): a JSON object or array of ≤ 1 MB, else null. */
 export function netRecord(d: unknown): NetRecord | null {
+  if (isObj(d) && (d.skipped === "too_large" || d.skipped === "not_json"))
+    return { url: String(d.url), method: String(d.method), status: Number(d.status), body: undefined, skipped: d.skipped, bytes: Number(d.bytes) || 0, content_type: String(d.content_type ?? "") };
   if (!isObj(d) || !d.body || typeof d.body !== "object") return null;
   try {
     if (JSON.stringify(d.body).length > MAX_BODY) return null;
@@ -123,7 +126,7 @@ const rank = (e: Endpoint) => (e.page_text_match ?? 0) + (e.item_count >= 3 ? 0.
  */
 export function summarize(records: NetRecord[], page?: { url: string; text: string }): Endpoint[] {
   const groups = new Map<string, NetRecord[]>();
-  for (const r of records) {
+  for (const r of records.filter((x) => !x.skipped)) {
     const k = `${r.method} ${pathTemplate(r.url)}`;
     groups.set(k, [...(groups.get(k) ?? []), r]);
   }
