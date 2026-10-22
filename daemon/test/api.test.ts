@@ -433,11 +433,27 @@ describe("scheduled runs", () => {
 });
 
 describe("capture_api / api mode", () => {
-  it("capture_api asks the browser for the endpoints", async () => {
+  it("capture_api: a summary per endpoint by default; detail or one endpoint brings item_shape and cut samples", async () => {
+    const ep = (u: string, n: number) => ({
+      url_pattern: u,
+      method: "GET",
+      count: 1,
+      status: 200,
+      items_path: "$.data",
+      item_count: n,
+      item_shape: Object.fromEntries(Array.from({ length: 35 }, (_, i) => [`f${i}`, "string"])),
+      sample: [{ f0: "s".repeat(1000) }],
+    });
     const asked: unknown[] = [];
-    const d = deps([], 0, { request: async (_c: HubConn, m: unknown) => (asked.push(m), [{ url_pattern: "https://a.test/api/items" }]) });
-    expect(await captureApi(d, { url: "https://a.test/spa", actions: [{ type: "scroll" }] })).toEqual({ url: "https://a.test/spa", browser: "headless", endpoints: [{ url_pattern: "https://a.test/api/items" }] });
+    const d = deps([], 0, { request: async (_c: HubConn, m: unknown) => (asked.push(m), [ep("https://a.test/api/a", 9), ep("https://a.test/api/b", 2)]) });
+    const s = await captureApi(d, { url: "https://a.test/spa", actions: [{ type: "scroll" }] });
     expect(asked).toEqual([{ type: "capture", url: "https://a.test/spa", actions: [{ type: "scroll" }] }]);
+    expect(s.endpoints[0]).toEqual({ url_pattern: "https://a.test/api/a", method: "GET", count: 1, status: 200, items_path: "$.data", item_count: 9, fields: Array.from({ length: 30 }, (_, i) => `f${i}`), fields_more: 5 });
+    const one = await captureApi(d, { url: "https://a.test/spa", endpoint: "https://a.test/api/b" });
+    expect(one.endpoints).toHaveLength(1);
+    expect(one.endpoints[0]).toMatchObject({ url_pattern: "https://a.test/api/b", item_shape: { f0: "string" }, sample: [{ f0: `${"s".repeat(200)}…(+800)` }] });
+    const none = await captureApi(d, { url: "https://a.test/spa", endpoint: "https://a.test/api/zzz" });
+    expect(none).toMatchObject({ endpoints: [], hint: expect.stringContaining("https://a.test/api/a") });
     await expect(captureApi(d, { url: "file:///x" })).rejects.toThrow(/http/);
   });
 

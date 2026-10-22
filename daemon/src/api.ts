@@ -415,11 +415,39 @@ export async function runRecipe(d: Deps, raw: unknown) {
   return waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session }), a.wait_seconds, a.preview_rows, budgetOf(a));
 }
 
-/** The JSON endpoints a page calls (fetch/XHR), for scrape mode "api". */
+const MAX_FIELDS = 30;
+/** capture_api's default view of an endpoint: what scrape mode "api" needs, and its field names. */
+function endpointSummary(e: Endpoint) {
+  const fields = Object.keys(e.item_shape);
+  return {
+    url_pattern: e.url_pattern,
+    method: e.method,
+    count: e.count,
+    status: e.status,
+    items_path: e.items_path,
+    item_count: e.item_count,
+    fields: fields.slice(0, MAX_FIELDS),
+    fields_more: fields.length > MAX_FIELDS ? fields.length - MAX_FIELDS : undefined,
+  };
+}
+
+/** The JSON endpoints a page calls (fetch/XHR), for scrape mode "api": summaries, or one / all in detail (item_shape, cut samples). */
 export async function captureApi(d: Deps, raw: unknown) {
   const a = captureArgs.parse(raw);
   const conn = await d.instance(a.browser ?? "auto");
-  return { url: a.url, browser: conn.kind, endpoints: await d.hub.request<Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions }, 120_000) };
+  const all = await d.hub.request<Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions }, 120_000);
+  const shown = a.endpoint ? all.filter((e) => e.url_pattern === a.endpoint) : all;
+  const detail = a.detail || !!a.endpoint;
+  const res = {
+    url: a.url,
+    browser: conn.kind,
+    endpoints: shown.map((e) => (detail ? { ...e, sample: e.sample.map((r) => cutRow(r, BUDGET.cellChars)) } : endpointSummary(e))),
+    endpoints_more: undefined as number | undefined,
+    hint: a.endpoint && !shown.length ? `no endpoint ${a.endpoint} on this load; it called: ${all.map((e) => e.url_pattern).join(", ") || "nothing"}` : undefined,
+  };
+  const more = fit(res, ["endpoints"], BUDGET.responseChars).endpoints;
+  if (more) res.endpoints_more = more;
+  return res;
 }
 
 /** A site's URLs: from its sitemaps (fetched here), or by crawling links in the browser (a run: it continues past wait_seconds). */
