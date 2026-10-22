@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BLOCKER_CATEGORIES, SOCIAL_PLATFORMS, type BlockerCategory } from "@hasat/shared";
+import { BLOCKER_CATEGORIES, parseFilter, parsePath, SOCIAL_PLATFORMS, type BlockerCategory } from "@hasat/shared";
 
 const browser = z.enum(["auto", "chrome", "headless"]).optional().describe('"chrome" = the user\'s Chrome (logged-in sessions), "headless" = background Chromium, "auto" (default) prefers chrome');
 export const field = z.object({ name: z.string().min(1), css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
@@ -38,6 +38,26 @@ const isRegex = (s: string) => {
     return false;
   }
 };
+/** A refinement that runs a parser and reports its message (a bad JSONPath or filter says how to write it). */
+const parses = (parse: (s: string) => unknown) => (s: string, ctx: z.RefinementCtx) => {
+  try {
+    parse(s);
+  } catch (e) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: e instanceof Error ? e.message : String(e) });
+  }
+};
+export const jsonPath = z.string().min(1).max(500).superRefine(parses(parsePath));
+export const pathFields = z
+  .array(z.object({ name: z.string().min(1).max(100), path: jsonPath }).strict())
+  .min(1)
+  .max(100)
+  .describe('pick columns by JSONPath instead of every field, typed: [{name: "intel", path: "$.benchmark_data.evaluations.artificial_analysis_intelligence_index"}] ($.a.b, $[\'a b\'], $.a[0])');
+export const itemFilter = z
+  .string()
+  .min(1)
+  .max(1000)
+  .superRefine(parses(parseFilter))
+  .describe("keep only the items that pass, e.g. \"$.model_type == 'llm' && $.price.output < 1\" (== != > >= < <=; text in quotes, numbers, true, false, null; joined with &&)");
 export const domain = z.string().regex(/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i, "a domain like example.com");
 // the columns a contacts row always has (extension core/contacts.ts contactsRow): a custom pattern must not overwrite them
 const CONTACTS_COLUMNS = new Set<string>(["emails", "pages_scanned", ...SOCIAL_PLATFORMS]);
@@ -106,15 +126,20 @@ export const scrapeShape = {
     })
     .optional(),
   actions: z.array(z.enum(["json_ld", "page_metadata", "phone"])).optional().describe("details mode extractors (default json_ld when no fields)"),
-  api: z.object({ url_pattern: z.string().min(1), items_path: z.string().min(1) }).optional().describe("api mode: url_pattern and items_path of an endpoint from capture_api"),
+  api: z
+    .object({ url_pattern: z.string().min(1), items_path: jsonPath, fields: pathFields.optional(), filter: itemFilter.optional() })
+    .optional()
+    .describe("api mode: url_pattern and items_path of an endpoint from capture_api; fields / filter pick columns and items"),
   json: z
     .object({
-      items_path: z.string().min(1).optional().describe('the items of each response, e.g. "$.data" (default: the largest array of objects; none = the response object is one row)'),
+      items_path: jsonPath.optional().describe('the items of each response, e.g. "$.data" (default: the largest array of objects; none = the response object is one row)'),
       url_template: z
         .string()
         .min(1)
         .optional()
         .describe('a URL with {column} slots filled from each urls_from row ({col} URL-encoded, {+col} as is), e.g. "https://x.com/stats?permaslug={slug}"'),
+      fields: pathFields.optional(),
+      filter: itemFilter.optional(),
       retries: z.number().int().min(0).max(5).default(2).describe("retries of a 429 / 5xx / network error (Retry-After honoured)"),
     })
     .strict()

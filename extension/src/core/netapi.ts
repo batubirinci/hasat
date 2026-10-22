@@ -1,10 +1,9 @@
-import type { Endpoint, Row } from "@hasat/shared";
+import { flatten, getPath, isObj, itemRow, parseFilter, type Endpoint, type PathField, type Row } from "@hasat/shared";
 import { MAX_BODY } from "./nethook";
 
 /** A JSON response recorded on a page by the MAIN-world hook. */
 export type NetRecord = { url: string; method: string; status: number; body: unknown };
 
-const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const ID = /^(\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 /** origin + path with numeric/uuid segments as :id, without the query: /api/items?page=2 groups with ?page=1. */
@@ -20,14 +19,8 @@ export function pathTemplate(url: string): string {
 /** A capture_api url_pattern, or any substring of the URL. */
 export const urlMatches = (url: string, pattern: string) => pathTemplate(url) === pattern || url.includes(pattern);
 
-/** "$" or "$.a.b" (object keys only). */
-export function getPath(body: unknown, path: string): unknown {
-  return path
-    .replace(/^\$\.?/, "")
-    .split(".")
-    .filter(Boolean)
-    .reduce<unknown>((v, k) => (isObj(v) ? v[k] : undefined), body);
-}
+// the JSONPath subset and the item → row rules live in @hasat/shared (the daemon validates paths and filters with them)
+export { flatten, getPath };
 
 /** The path of the largest array of objects in body (≤ 5 levels deep, through objects only), or null. */
 export function findItemsPath(body: unknown): string | null {
@@ -42,32 +35,14 @@ export function findItemsPath(body: unknown): string | null {
   return best.path;
 }
 
-// ponytail: four levels keep a typical API flat without a column per leaf of a deep tree; a deeper field comes as JSON text
-const MAX_DEPTH = 4;
-
-/**
- * An item as a row: nested objects open into "a.b.c" columns (four levels), arrays and deeper objects become JSON text;
- * strings, numbers, booleans and null keep their type. One argument: it is used as .map(flatten).
- */
-export function flatten(item: Record<string, unknown>): Row {
-  const row: Row = {};
-  const walk = (o: Record<string, unknown>, prefix: string, depth: number) => {
-    for (const [k, v] of Object.entries(o)) {
-      if (isObj(v) && depth < MAX_DEPTH) walk(v, `${prefix}${k}.`, depth + 1);
-      else row[prefix + k] = v === undefined ? null : v === null || typeof v !== "object" ? (v as string | number | boolean | null) : JSON.stringify(v);
-    }
-  };
-  walk(item, "", 1);
-  return row;
-}
-
-/** mode "api": the items at itemsPath of the responses matching urlPattern, flattened. */
-export function apiRows(records: NetRecord[], api: { urlPattern: string; itemsPath: string }): Row[] {
+/** mode "api": the items at itemsPath of the responses matching urlPattern that pass filter, as rows (fields, else flattened). */
+export function apiRows(records: NetRecord[], api: { urlPattern: string; itemsPath: string; fields?: PathField[]; filter?: string }): Row[] {
+  const keep = api.filter ? parseFilter(api.filter) : () => true;
   return records
     .filter((r) => urlMatches(r.url, api.urlPattern))
     .flatMap((r) => {
       const items = getPath(r.body, api.itemsPath);
-      return Array.isArray(items) ? items.filter(isObj).map(flatten) : [];
+      return Array.isArray(items) ? items.filter((x) => isObj(x) && keep(x)).map((x) => itemRow(x as Record<string, unknown>, api.fields)) : [];
     });
 }
 

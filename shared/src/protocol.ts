@@ -1,4 +1,5 @@
 import type { DetailsAction, DetailsStep, PaginationDelays, PaginationMethod, Row, RunOptions, SelectorSet } from "./index";
+import type { PathField } from "./jsonpath";
 import type { ContactsOptions, ShopifyOptions, UnblockerPolicy } from "./modes";
 import type { RecipeList } from "./recipe";
 
@@ -23,9 +24,9 @@ export type RemoteJob = (
   /** steps (recipes) come first, then fields, then actions. */
   | { mode: "details"; urls: string[]; fields?: CssField[]; actions: DetailsAction[]; steps?: DetailsStep[]; options: RunOptions }
   /** rows = the items at api.itemsPath of the page's JSON responses whose URL matches api.urlPattern (from capture_api) */
-  | { mode: "api"; url: string; api: { urlPattern: string; itemsPath: string }; pagination: RemotePagination; options: RunOptions }
+  | { mode: "api"; url: string; api: { urlPattern: string; itemsPath: string; fields?: PathField[]; filter?: string }; pagination: RemotePagination; options: RunOptions }
   /** direct JSON GETs (no tab): the items at json.itemsPath (else the largest array of objects) of each response, one row each; vars = the URL template's values for that request */
-  | { mode: "json"; requests: { url: string; vars?: Record<string, string> }[]; json: { itemsPath?: string; retries: number }; options: RunOptions }
+  | { mode: "json"; requests: { url: string; vars?: Record<string, string> }[]; json: { itemsPath?: string; fields?: PathField[]; filter?: string; retries: number }; options: RunOptions }
   /** discover_urls crawl: rows {url, depth} of same-origin links, breadth-first */
   | { mode: "crawl"; url: string; depth: number; max: number; pattern?: string; options: RunOptions }
   /** emails and social links of each url and its sub-pages: one row per url */

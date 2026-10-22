@@ -403,6 +403,19 @@ describe("mode json over MCP (headless)", () => {
     expect(r.rows[0]).toMatchObject({ slug: "lab1/model-1", provider: "provider-0", _source_url: `${base}/stats/throughput?permaslug=lab1%2Fmodel-1` });
   });
 
+  it("filter and fields: only the LLMs, picked columns typed; a fan-out over them makes 12 requests", async () => {
+    const llms = await call("scrape", {
+      mode: "json",
+      url: `${base}/api/v1/models`,
+      json: { items_path: "$.data", filter: "$.model_type == 'llm'", fields: [{ name: "slug", path: "$.slug" }, { name: "intel", path: "$.benchmark_data.evaluations.artificial_analysis_intelligence_index" }] },
+      browser: "headless",
+    });
+    expect(llms).toMatchObject({ status: "completed", row_count: 12, column_types: { intel: "number" } });
+    expect(llms.rows[0]).toEqual({ slug: "lab1/model-1", intel: 21.5, _source_url: `${base}/api/v1/models` });
+    const stats = await call("scrape", { mode: "json", json: { url_template: `${base}/stats/throughput?permaslug={slug}`, items_path: "$.data.providers" }, urls_from: { run_id: llms.run_id }, browser: "headless", wait_seconds: 120 });
+    expect(stats).toMatchObject({ status: "completed", row_count: 36 });
+  });
+
   it("a wrong parameter: every URL is an http_error row with the body's reason, and the run is failed", async () => {
     const r = await call("scrape", { mode: "json", json: { url_template: `${base}/stats/throughput?slug={slug}` }, urls_from: { run_id: models }, browser: "headless", wait_seconds: 120 });
     expect(r).toMatchObject({ status: "failed", row_count: 30, quality: { http_error: 30 }, error: expect.stringContaining("permaslug is required") });

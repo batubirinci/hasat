@@ -140,6 +140,8 @@ Bilinen kısıtlar:
 - Recipe şemasına (`daemon/src/recipe.ts`, `api` nesnesi) `fields` ve `filter` eklenir.
 - **Bitti:** jsonpath ve filtre için unit testler (tablo testi). Karışık fixture'da filtre 30 satırı 12'ye indiriyor ve `fields` yalnızca istenen tipli kolonları döndürüyor.
 
+- **Durum (2026-10-23): tamamlandı.** `shared/src/jsonpath.ts`: `parsePath`/`getAt` (`$`, `.key`, `['key']`, `[n]`), `parseFilter` (`== != > >= < <=`, `&&`), `itemRow`; `flatten` buraya taşındı. api ve json modları ile recipe'leri `fields`/`filter` alır; şema hatalı yolu ya da filtreyi nasıl yazılacağını söyleyerek reddeder. e2e: filtreli kaynak run, 30 yerine 12 isteklik toplu çekim.
+
 ## Faz 4 — `mode: "json"`, URL şablonu ve `urls_from` (madde 5)
 
 - Şema (`schemas.ts:82`):

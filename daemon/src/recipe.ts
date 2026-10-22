@@ -1,7 +1,7 @@
 import { Cron } from "croner";
 import { z } from "zod";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@hasat/shared";
-import { contactsOptions, field as cssField, httpUrl, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
+import { contactsOptions, field as cssField, httpUrl, itemFilter, jsonPath, pathFields, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
 import { capped, jsonRequests, urlValues } from "./urls";
 import type { Row } from "@hasat/shared";
 
@@ -62,11 +62,11 @@ export const recipeObject = z.object({
     })
     .optional(),
   api: z
-    .object({ urlPattern: z.string().min(1), itemsPath: z.string().min(1) })
+    .object({ urlPattern: z.string().min(1), itemsPath: jsonPath, fields: pathFields.optional(), filter: itemFilter.optional() })
     .optional()
     .describe("api mode: an endpoint from capture_api (urlPattern = its url_pattern, itemsPath = its items_path)"),
   json: z
-    .object({ itemsPath: z.string().min(1).optional(), urlTemplate: z.string().min(1).optional(), retries: z.number().int().min(0).max(5).optional() })
+    .object({ itemsPath: jsonPath.optional(), urlTemplate: z.string().min(1).optional(), fields: pathFields.optional(), filter: itemFilter.optional(), retries: z.number().int().min(0).max(5).optional() })
     .strict()
     .optional()
     .describe("json mode: itemsPath (default: the largest array of objects), urlTemplate with {column} slots filled from urlsFrom's rows, retries (default 2)"),
@@ -155,7 +155,7 @@ function jobOf(r: Recipe, urls?: string[], source?: Row[]): RemoteJob {
     return {
       mode: "json",
       requests: jsonRequests({ urls: urls ?? (source ? undefined : r.start.urls), template: urls ? undefined : r.json?.urlTemplate, source, column: r.urlsFrom?.column }),
-      json: { itemsPath: r.json?.itemsPath, retries: r.json?.retries ?? 2 },
+      json: { itemsPath: r.json?.itemsPath, fields: r.json?.fields, filter: r.json?.filter, retries: r.json?.retries ?? 2 },
       options: r.options,
     };
   const u = urls ?? (source ? capped(urlValues(source, r.urlsFrom?.column ?? "url")) : (r.start.urls ?? []));

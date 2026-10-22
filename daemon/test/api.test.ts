@@ -535,6 +535,19 @@ describe("mode json", () => {
     expect(() => toRemoteJob(scrapeArgs.parse({ mode: "json", json: { url_template: "https://a.test/s?p={slug}" } }))).toThrow(/needs urls_from/);
   });
 
+  it("fields and filter pass to api and json jobs; a bad path or filter is a clear error at the boundary", () => {
+    const fields = [{ name: "intel", path: "$.benchmark_data.evaluations.artificial_analysis_intelligence_index" }];
+    const filter = "$.model_type == 'llm'";
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "json", url: "https://a.test/m", json: { items_path: "$.data", fields, filter } }))).toMatchObject({ json: { itemsPath: "$.data", fields, filter } });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "api", url: "https://a.test/spa", api: { url_pattern: "/api", items_path: "$.items", fields, filter } }))).toMatchObject({ api: { urlPattern: "/api", itemsPath: "$.items", fields, filter } });
+    expect(() => scrapeArgs.parse({ mode: "json", url: "https://a.test/m", json: { filter: "model_type = llm" } })).toThrow(/use \$\.path == 'text'/);
+    expect(() => scrapeArgs.parse({ mode: "json", url: "https://a.test/m", json: { fields: [{ name: "x", path: "$..x" }] } })).toThrow(/use \$\.a\.b/);
+    expect(() => scrapeArgs.parse({ mode: "api", url: "https://a.test/spa", api: { url_pattern: "/api", items_path: "$.items[*]" } })).toThrow(/use \$\.a\.b/);
+    const d = deps([]);
+    expect(saveRecipe(d, { name: "m", mode: "json", start: { urls: ["https://a.test/m"] }, json: { itemsPath: "$.data", fields, filter } }).recipe.json).toMatchObject({ fields, filter });
+    expect(() => saveRecipe(d, { name: "m", mode: "json", start: { urls: ["https://a.test/m"] }, json: { filter: "$.a ~ 1" } })).toThrow(/bad filter/);
+  });
+
   it("a URL template over urls_from: one request per source row, with its values", async () => {
     const d = source();
     const src = await scrape(d, { url: "https://a.test/list" });

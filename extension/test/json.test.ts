@@ -17,10 +17,17 @@ afterEach(() => vi.unstubAllGlobals());
 describe("jsonRows", () => {
   it("the items at items_path, else the largest array of objects, else the object itself; a missing path names the keys", () => {
     const base = { _source_url: "u" };
-    expect(jsonRows({ data: [{ a: 1 }, { a: 2 }] }, "$.data", base)).toEqual([{ _source_url: "u", a: 1 }, { _source_url: "u", a: 2 }]);
-    expect(jsonRows({ meta: {}, data: { items: [{ a: 1 }] } }, undefined, base)).toEqual([{ _source_url: "u", a: 1 }]);
-    expect(jsonRows({ total: 3, name: "x" }, undefined, base)).toEqual([{ _source_url: "u", total: 3, name: "x" }]);
-    expect(jsonRows({ data: [] , meta: {} }, "$.items", base)).toEqual([{ _source_url: "u", _status: "empty", _warning: "no array of objects at $.items — top-level keys: data, meta" }]);
+    expect(jsonRows({ data: [{ a: 1 }, { a: 2 }] }, { itemsPath: "$.data" }, base)).toEqual([{ _source_url: "u", a: 1 }, { _source_url: "u", a: 2 }]);
+    expect(jsonRows({ meta: {}, data: { items: [{ a: 1 }] } }, {}, base)).toEqual([{ _source_url: "u", a: 1 }]);
+    expect(jsonRows({ total: 3, name: "x" }, {}, base)).toEqual([{ _source_url: "u", total: 3, name: "x" }]);
+    expect(jsonRows({ data: [], meta: {} }, { itemsPath: "$.items" }, base)).toEqual([{ _source_url: "u", _status: "empty", _warning: "no array of objects at $.items — top-level keys: data, meta" }]);
+  });
+});
+
+describe("jsonRows fields and filter", () => {
+  it("filter keeps the items that pass; fields pick typed columns by path", () => {
+    const body = { data: [{ slug: "a", model_type: "llm", ev: { i: 60.5 } }, { slug: "b", model_type: "image", ev: { i: 1 } }] };
+    expect(jsonRows(body, { itemsPath: "$.data", filter: "$.model_type == 'llm'", fields: [{ name: "slug", path: "$.slug" }, { name: "intel", path: "$.ev.i" }] }, { _source_url: "u" })).toEqual([{ _source_url: "u", slug: "a", intel: 60.5 }]);
   });
 });
 

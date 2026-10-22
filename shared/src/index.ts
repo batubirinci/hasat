@@ -34,6 +34,7 @@ export * from "./amount";
 export * from "./cell";
 export * from "./clean";
 export * from "./export";
+export * from "./jsonpath";
 export * from "./modes";
 export * from "./protocol";
 export * from "./recipe";

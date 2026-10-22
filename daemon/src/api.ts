@@ -84,7 +84,7 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
     return {
       mode: "json",
       requests: jsonRequests({ urls: a.urls ?? (a.url ? [a.url] : undefined), template: a.json?.url_template, source, column: a.urls_from?.column }),
-      json: { itemsPath: a.json?.items_path, retries: a.json?.retries ?? 2 },
+      json: { itemsPath: a.json?.items_path, fields: a.json?.fields, filter: a.json?.filter, retries: a.json?.retries ?? 2 },
       options,
     };
   if (a.mode === "details" || a.mode === "contacts" || a.mode === "images" || a.mode === "text") {
@@ -105,7 +105,7 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
   const pagination = { method: p.method, nextCss: p.next_css, maxPages: p.max_pages };
   if (a.mode === "api") {
     if (!a.api) throw new Error("api mode needs api {url_pattern, items_path} — call capture_api first");
-    return { mode: "api", url: a.url, api: { urlPattern: a.api.url_pattern, itemsPath: a.api.items_path }, pagination, options };
+    return { mode: "api", url: a.url, api: { urlPattern: a.api.url_pattern, itemsPath: a.api.items_path, fields: a.api.fields, filter: a.api.filter }, pagination, options };
   }
   return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, pagination, options };
 }

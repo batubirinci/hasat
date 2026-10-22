@@ -1,19 +1,24 @@
-import type { RemoteJob, Row } from "@hasat/shared";
-import { findItemsPath, flatten, getPath } from "../core/netapi";
+import { getPath, isObj, itemRow, parseFilter, type PathField, type RemoteJob, type Row } from "@hasat/shared";
+import { findItemsPath } from "../core/netapi";
 import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { assertHttp } from "./tabs";
 
 const MAX_WAIT = 30_000;
-const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 type Got = { body: unknown; status: number } | { unsupported: string; status: number } | { error: string; status?: number };
 
-/** A response as rows: the objects at itemsPath (else the largest array of objects; else the object itself), or one "empty" row naming the keys. */
-export function jsonRows(body: unknown, itemsPath: string | undefined, base: Row): Row[] {
+/**
+ * A response as rows: the objects at itemsPath (else the largest array of objects; else the object itself) that pass
+ * filter, each as fields (else flattened) after base; or one "empty" row naming the keys when itemsPath finds nothing.
+ */
+export function jsonRows(body: unknown, spec: { itemsPath?: string; fields?: PathField[]; filter?: string }, base: Row): Row[] {
+  const { itemsPath, fields } = spec;
+  const keep = spec.filter ? parseFilter(spec.filter) : () => true;
+  const row = (x: Record<string, unknown>) => ({ ...base, ...itemRow(x, fields) });
   const path = itemsPath ?? findItemsPath(body);
   const items = path ? getPath(body, path) : undefined;
-  if (Array.isArray(items)) return items.filter(isObj).map((x) => ({ ...base, ...flatten(x) }));
-  if (!itemsPath && isObj(body)) return [{ ...base, ...flatten(body) }];
+  if (Array.isArray(items)) return items.filter((x): x is Record<string, unknown> => isObj(x) && keep(x)).map(row);
+  if (!itemsPath && isObj(body)) return keep(body) ? [row(body)] : [];
   const keys = isObj(body) ? Object.keys(body).join(", ") : Array.isArray(body) ? "(an array)" : typeof body;
   return [{ ...base, _status: "empty", _warning: `no array of objects at ${itemsPath} — top-level keys: ${keys}` }];
 }
@@ -83,7 +88,7 @@ export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: E
         const r = await getJson(q.url, job.json.retries, o, signal);
         rows =
           "body" in r
-            ? jsonRows(r.body, job.json.itemsPath, base)
+            ? jsonRows(r.body, job.json, base)
             : "unsupported" in r
               ? [{ ...base, _status: "unsupported_format", _error: `not JSON (${r.unsupported}) — use mode text or details`, _http_status: String(r.status) }]
               : [{ ...base, _status: r.status ? "http_error" : "error", _error: r.error, ...(r.status ? { _http_status: String(r.status) } : {}) }];

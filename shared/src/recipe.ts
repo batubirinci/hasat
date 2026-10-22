@@ -1,4 +1,5 @@
 import type { CleanOptions } from "./clean";
+import type { PathField } from "./jsonpath";
 import type { DetailsStep, Field, RunOptions, SelectorSet } from "./index";
 import type { ContactsOptions, ShopifyOptions, TextOptions, UnblockerPolicy } from "./modes";
 import type { CssField, RemotePagination } from "./protocol";
@@ -27,9 +28,9 @@ export type Recipe = {
   fields?: CssField[];
   pagination?: RemotePagination;
   details?: { steps: DetailsStep[] };
-  api?: { urlPattern: string; itemsPath: string };
+  api?: { urlPattern: string; itemsPath: string; fields?: PathField[]; filter?: string };
   /** json mode: urlTemplate's {column} slots are filled from the urlsFrom run's rows */
-  json?: { itemsPath?: string; urlTemplate?: string; retries?: number };
+  json?: { itemsPath?: string; urlTemplate?: string; fields?: PathField[]; filter?: string; retries?: number };
   /** the urls (column, default url) or the urlTemplate's values come from this recipe's last completed run */
   urlsFrom?: { recipeId: string; column?: string };
   contacts?: ContactsOptions;
