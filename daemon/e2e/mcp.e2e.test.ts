@@ -23,10 +23,14 @@ let base = "";
 let fx: Awaited<ReturnType<typeof fixtureServer>> | undefined;
 const client = new Client({ name: "e2e", version: "0" });
 
+/** The roadmap's answer budget (~8k tokens): every answer an agent gets without opting out must fit it. */
+const BUDGET = 24_000;
+
 async function call(name: string, args: Record<string, unknown>) {
   const r = await client.callTool({ name, arguments: args });
   const text = (r.content as { text: string }[])[0].text;
   if (r.isError) throw new Error(text);
+  if (args.max_response_chars !== 0) expect(text.length, `${name} answer size`).toBeLessThanOrEqual(BUDGET);
   return JSON.parse(text);
 }
 
@@ -339,7 +343,8 @@ describe("recipes over MCP (headless)", () => {
 describe("capture and discovery over MCP (headless)", () => {
   it("captures a page's JSON API and scrapes it in api mode", async () => {
     const c = await call("capture_api", { url: `${base}/spa`, actions: [{ type: "scroll" }], browser: "headless" });
-    expect(c.endpoints[0]).toMatchObject({ url_pattern: `${base}/api/items`, method: "GET", count: 2, items_path: "$.data.items", item_count: 4 });
+    expect(c.endpoints[0]).toMatchObject({ url_pattern: `${base}/api/items`, method: "GET", count: 2, items_path: "$.data.items", item_count: 4, fields: ["id", "name", "price", "meta"] });
+    expect(c.endpoints[0].sample).toBeUndefined(); // a summary unless detail / endpoint
     const ep = c.endpoints[0];
     const r = await call("scrape", {
       mode: "api",
@@ -352,9 +357,21 @@ describe("capture and discovery over MCP (headless)", () => {
     expect(r.rows[0]).toMatchObject({ id: "1", name: "Item 1", "meta.sku": "SKU-1" });
   });
 
+  it("cuts a long cell in an agent's answer; get_run with max_cell_chars 0 and export_run have it whole", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/api/v1/models`], browser: "headless" });
+    expect(r.rows[0].text).toMatch(/…\(\+\d+\)$/);
+    expect(r.cells_cut).toBeGreaterThan(0);
+    const whole = await call("get_run", { run_id: r.run_id, max_cell_chars: 0, max_response_chars: 0 });
+    expect(whole.rows[0].text.length).toBeGreaterThan(50_000);
+    const e = await call("export_run", { run_id: r.run_id, format: "json" });
+    expect((JSON.parse(readFileSync(e.path, "utf8")) as { text: string }[])[0].text).toBe(whole.rows[0].text);
+  });
+
   it("discovers URLs from the sitemap index", async () => {
     const r = await call("discover_urls", { url: `${base}/list`, source: "sitemap", pattern: "/product/" });
     expect(r).toMatchObject({ count: 12, tree: { "/product": 12 } });
+    expect(r.next_offset).toBeUndefined(); // 12 urls fit
+    expect((await call("get_run", { run_id: r.run_id, limit: 500 })).rows).toHaveLength(12); // a run like a crawl
     expect(r.sitemaps).toEqual([`${base}/sitemap_index.xml`, `${base}/sitemap-products.xml`, `${base}/sitemap-pages.xml`]);
   });
 
@@ -427,7 +444,7 @@ describe("shopify and maps over MCP (headless)", () => {
 
 describe("unblocker over MCP (headless)", () => {
   it("unblocker: rejects the cookie banner and confirms the age gate before extracting", async () => {
-    const r = await call("scrape", { mode: "text", urls: [`${base}/blocked/overlays`], unblocker: { minDelayBetweenAttempts: 300 }, browser: "headless" });
+    const r = await call("scrape", { mode: "text", urls: [`${base}/blocked/overlays`], unblocker: { minDelayBetweenAttempts: 300 }, browser: "headless", max_cell_chars: 0 }); // the state line ends the text
     expect(r.rows[0].text).toContain("state: consent:rejected age:confirmed");
   });
 

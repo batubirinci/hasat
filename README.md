@@ -31,6 +31,8 @@ for s in -wal -shm; do [ -e ~/.scraper61/hasat.db$s ] && mv ~/.scraper61/hasat.d
 
 Rows of details, text and contacts runs get new `_` columns (`_status`, `_warning`, `_http_status`, `_final_url`, `_fetched_at`); they appear in exports and sinks. The first `diff_runs` after the update lists `_status`, `_http_status` and `_final_url` under added columns. A run whose every page failed now ends `failed`; a recipe run like that delivers nothing to its sinks.
 
+Answers to agents are budgeted: `scrape`, `get_run`, `run_recipe`, `capture_api`, `discover_urls` and `diff_runs` stay under ~24,000 characters (~8k tokens) by default. String cells are cut to 200 characters with `…(+N)`, `scrape` shows 10 rows (`preview_rows`), `capture_api` lists a summary per endpoint (`detail: true` or `endpoint` for samples), and long URL lists continue via `get_run` (a sitemap discovery is a run now). Pass `max_cell_chars: 0` and `max_response_chars: 0` for whole data, as the Hasat masası does; exports and sinks are never cut. MCP answers are compact JSON.
+
 ## Build & load
 
 ```bash

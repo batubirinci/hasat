@@ -155,7 +155,7 @@ function DaemonRunView({ id }: { id: string }) {
         let from = tick === 0 ? 0 : have.current.length;
         let all = have.current.slice(0, from);
         for (let offset: number | null = from; offset !== null; ) {
-          const page: DaemonRunPage = await daemonCall<DaemonRunPage>("get_run", { run_id: id, offset, limit: 500 });
+          const page: DaemonRunPage = await daemonCall<DaemonRunPage>("get_run", { run_id: id, offset, limit: 500, max_cell_chars: 0, max_response_chars: 0 }); // whole rows: the budget is for agents
           if (!alive) return;
           if (offset === from) {
             setInfo(page);

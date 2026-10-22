@@ -178,7 +178,7 @@ describe("a run's diff partner", () => {
       return new Response(JSON.stringify({ key: "title", counts: { added: 0, removed: 0, changed: 0 }, added: [], removed: [], changed: [] }));
     });
     expect(await diffWithPrevious({ run_id: "n0", recipe_id: "rcp_1", status: "completed" })).not.toBeNull();
-    expect(calls("diff_runs")).toEqual([{ run_a: "old", run_b: "n0", limit: 50 }]);
+    expect(calls("diff_runs")).toEqual([{ run_a: "old", run_b: "n0", limit: 50, max_cell_chars: 0, max_response_chars: 0 }]);
     expect(calls("list_runs").map((a) => a.offset)).toEqual([0, 200]);
   });
 });

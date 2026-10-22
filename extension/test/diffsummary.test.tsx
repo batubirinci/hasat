@@ -31,7 +31,7 @@ describe("diff summary", () => {
     await settle();
     expect(calls()).toEqual([
       ["list_runs", { recipe_id: "rcp_1", offset: 0, limit: 200 }],
-      ["diff_runs", { run_a: "a", run_b: "b", limit: 50 }],
+      ["diff_runs", { run_a: "a", run_b: "b", limit: 50, max_cell_chars: 0, max_response_chars: 0 }],
     ]);
     expect(el.querySelector("summary")?.textContent).toBe("Önceki çalıştırmaya göre: +3 yeni · −1 kalkan · 4 değişti");
     expect([...el.querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["Yeni (3)", "Kalkan (1)", "Değişen (4)"]);

@@ -42,7 +42,7 @@ export async function runMcp(cfg: Config) {
       });
       const body = (await r.json()) as { error?: string };
       if (!r.ok) return { isError: true, content: [{ type: "text" as const, text: body.error ?? `HTTP ${r.status}` }] };
-      return { content: [{ type: "text" as const, text: JSON.stringify(body, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(body) }] };
     } catch (e) {
       return { isError: true, content: [{ type: "text" as const, text: e instanceof Error ? e.message : String(e) }] };
     }
@@ -56,13 +56,13 @@ export async function runMcp(cfg: Config) {
   );
   server.tool(
     "scrape",
-    'Extract data. mode "list": the list on url — pass item (and candidate) from detect_lists; without them the best list is used, optionally across pages — pagination.method "auto" finds a next/load-more control and falls back to infinite scroll. Fields are auto-detected unless you pass fields [{name, css, attr?}] (CSS relative to each item). mode "details": visit urls (e.g. a *_url column of a previous run from get_run) and extract schema.org/JSON-LD (actions ["json_ld"], default), "page_metadata", "phone", and/or fields with page-level CSS. mode "api": the items of the JSON responses the page at url fetches — pass api {url_pattern, items_path} from capture_api; pagination (e.g. "scroll") triggers more requests. mode "contacts": emails (plain, obfuscated, mailto) and social profile links of urls and their sub-pages (contacts {maxDepth, maxLinksPerPage, stayOnDomain, platforms, customPatterns, domainFilters}), one row per url. mode "text": the main text, word count and metadata of urls (text {cleanText, removeAds, removeNavigation, includeMetadata}). mode "images": every image of urls, one row each (url, width, height, alt, page, group, size, source) — export_run format "images_dir" downloads them. mode "shopify": url = a Shopify store; its products as Shopify product-import CSV rows, one per variant (shopify {detailPass, inStockOnly, collections}). mode "maps": url = a Google Maps search URL; one row per place (name, rating, review_count, category, address, latitude, longitude, phone, website, hours, images). Blockers (cookie banners, popups, captchas) are handled per the unblocker policy; a page that stays blocked becomes a row with _error "blocked:<category>". Rows of details, text and contacts carry _status (ok, partial, empty, http_error, blocked, error), _warning (partial / empty: what and what to try) or _error, _http_status, _final_url and _fetched_at; the run quality counts them. Returns the run_id quickly: waits up to wait_seconds (default 25, max 240) and returns status, row_count and the first 20 rows; longer runs continue — poll get_run with the run_id (list_runs finds it again).',
+    'Extract data. mode "list": the list on url — pass item (and candidate) from detect_lists; without them the best list is used, optionally across pages — pagination.method "auto" finds a next/load-more control and falls back to infinite scroll. Fields are auto-detected unless you pass fields [{name, css, attr?}] (CSS relative to each item). mode "details": visit urls (e.g. a *_url column of a previous run from get_run) and extract schema.org/JSON-LD (actions ["json_ld"], default), "page_metadata", "phone", and/or fields with page-level CSS. mode "api": the items of the JSON responses the page at url fetches — pass api {url_pattern, items_path} from capture_api; pagination (e.g. "scroll") triggers more requests. mode "contacts": emails (plain, obfuscated, mailto) and social profile links of urls and their sub-pages (contacts {maxDepth, maxLinksPerPage, stayOnDomain, platforms, customPatterns, domainFilters}), one row per url. mode "text": the main text, word count and metadata of urls (text {cleanText, removeAds, removeNavigation, includeMetadata}). mode "images": every image of urls, one row each (url, width, height, alt, page, group, size, source) — export_run format "images_dir" downloads them. mode "shopify": url = a Shopify store; its products as Shopify product-import CSV rows, one per variant (shopify {detailPass, inStockOnly, collections}). mode "maps": url = a Google Maps search URL; one row per place (name, rating, review_count, category, address, latitude, longitude, phone, website, hours, images). Blockers (cookie banners, popups, captchas) are handled per the unblocker policy; a page that stays blocked becomes a row with _error "blocked:<category>". Rows of details, text and contacts carry _status (ok, partial, empty, http_error, blocked, error), _warning (partial / empty: what and what to try) or _error, _http_status, _final_url and _fetched_at; the run quality counts them. Returns the run_id quickly: waits up to wait_seconds (default 25, max 240) and returns status, row_count and the first preview_rows (default 10) rows; longer runs continue — poll get_run with the run_id (list_runs finds it again). Answers stay under ~24,000 characters (max_response_chars): string cells are cut at 200 characters to …(+N), N = the characters left out (max_cell_chars: 0 for whole cells; export_run always writes them whole), and rows past the budget move to next_offset.',
     scrapeShape,
     (a) => call("scrape", a),
   );
   server.tool(
     "get_run",
-    "Status, progress and a page of rows of a run (offset/limit, limit ≤ 500; a page stops at ~1 MB and says truncated: true). next_offset is null on the last page. quality counts the rows of details, text and contacts runs by _status; a run whose every page failed is failed.",
+    "Status, progress and a page of rows of a run (offset/limit, limit ≤ 500; a page cut short says truncated: true). next_offset is null on the last page. Answers stay under ~24,000 characters (max_response_chars): string cells are cut at 200 characters to …(+N), N = the characters left out (max_cell_chars: 0 for whole cells; export_run always writes them whole), and rows past the budget move to next_offset. cells_cut counts the cut cells. quality counts the rows of details, text and contacts runs by _status; a run whose every page failed is failed.",
     getRunShape,
     (a) => call("get_run", a),
   );
@@ -97,28 +97,28 @@ export async function runMcp(cfg: Config) {
   );
   server.tool(
     "run_recipe",
-    "Run a saved recipe now, in the recipe's browser (default auto) or the one given. urls replaces start.urls for this run. Waits up to wait_seconds (default 25) like scrape, then poll get_run. When the run ends its rows go to the recipe's sinks; failures show as sink_errors on the run.",
+    "Run a saved recipe now, in the recipe's browser (default auto) or the one given. urls replaces start.urls for this run. Waits up to wait_seconds (default 25) like scrape and answers like it (preview_rows, cut cells), then poll get_run. When the run ends its rows go to the recipe's sinks; failures show as sink_errors on the run.",
     runRecipeShape,
     (a) => call("run_recipe", a),
   );
 
   server.tool(
     "diff_runs",
-    "Compare two runs by a key column: added and removed rows, and changed rows with field-level from → to; a column only one run has is listed once in columns_added / columns_removed instead of as a change of every row. Pass recipe_id for its last two completed runs, or run_a (older) and run_b; key defaults to the recipe's key. _fetched_at, _warning and _duplicate_of are ignored. Lists are cut at limit (default 100); counts are complete.",
+    "Compare two runs by a key column: added and removed rows, and changed rows with field-level from → to; a column only one run has is listed once in columns_added / columns_removed instead of as a change of every row. Pass recipe_id for its last two completed runs, or run_a (older) and run_b; key defaults to the recipe's key. _fetched_at, _warning and _duplicate_of are ignored. Lists are cut at limit (default 100) and to fit ~24,000 characters (truncated: true), long values to 200 characters (max_cell_chars 0 / max_response_chars 0 for all of it); counts are complete.",
     diffShape,
     (a) => call("diff_runs", a),
   );
 
   server.tool(
     "capture_api",
-    'Open a page and record the JSON responses it fetches (fetch and XHR, ≤ 1 MB each, ≤ 200), optionally after actions (scroll, click css, wait ms). Returns endpoints grouped by url_pattern (numeric/uuid path segments → :id, no query) with method, count, items_path (the largest array of objects, e.g. $.data.items), item_shape and 2 flattened sample items. Then call scrape with mode "api" and api {url_pattern, items_path}. Use it for SPAs whose DOM is empty or hard to select.',
+    'Open a page and record the JSON responses it fetches (fetch and XHR, ≤ 1 MB each, ≤ 200), optionally after actions (scroll, click css, wait ms). Returns endpoints grouped by url_pattern (numeric/uuid path segments → :id, no query), each summarised: method, count, status, items_path (the largest array of objects, e.g. $.data.items), item_count and its field names. detail: true, or endpoint: <url_pattern> for one, adds item_shape and 2 flattened sample items (cells cut at 200 characters). Then call scrape with mode "api" and api {url_pattern, items_path}. Use it for SPAs whose DOM is empty or hard to select.',
     captureShape,
     (a) => call("capture_api", a),
   );
 
   server.tool(
     "discover_urls",
-    'Find a site\'s URLs. source "sitemap": robots.txt Sitemap: lines and /sitemap.xml, sitemap indexes followed (not .gz); max default 1000. source "crawl": the browser follows same-origin links breadth-first up to depth hops (1–2), max default 200 (≤ 500); it is a run (run_id) that waits up to wait_seconds (default 25). pattern = a regex filter. Returns urls, count and a tree of counts by first path segment. Feed the urls to scrape mode "details".',
+    'Find a site\'s URLs. source "sitemap": robots.txt Sitemap: lines and /sitemap.xml, sitemap indexes followed (not .gz); max default 1000. source "crawl": the browser follows same-origin links breadth-first up to depth hops (1–2), max default 200 (≤ 500); it is a run (run_id) that waits up to wait_seconds (default 25). pattern = a regex filter. Returns a run_id, count, a tree of counts by first path segment and urls — the first that fit ~24,000 characters; next_offset says where get_run on the run_id continues. Feed the urls to scrape mode "details".',
     discoverShape,
     (a) => call("discover_urls", a),
   );
