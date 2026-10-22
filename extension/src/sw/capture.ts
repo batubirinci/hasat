@@ -1,5 +1,5 @@
 import { DEFAULT_DELAYS, type CaptureAction, type CaptureResult, type RemoteJob } from "@hasat/shared";
-import { apiRows, summarize, type NetRecord } from "../core/netapi";
+import { apiEmptyReason, apiRows, summarize, type NetRecord } from "../core/netapi";
 import { sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { paginate } from "./list";
@@ -137,9 +137,13 @@ export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emi
     await sleep(job.pagination.delays?.pageLoadMs ?? DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
     const pagination = await pagingFor(tabId, job.pagination);
     const seen = new Set<string>(); // embedded data: a scroll re-reads the same document
+    const all: NetRecord[] = []; // what the page answered, to say why a run made no rows
+    let made = 0;
+    const counting: Emit = { ...emit, rows: (rows, start) => ((made += rows.length), emit.rows(rows, start)) };
     const read = async () => {
       await clearBlockers(tabId, policy, signal);
       const recs = take();
+      all.push(...recs.slice(0, Math.max(0, 200 - all.length)));
       if (job.api.urlPattern.startsWith("embedded:"))
         for (const r of await embeddedOf(tabId)) {
           const k = JSON.stringify(r.body);
@@ -149,6 +153,7 @@ export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emi
         }
       return apiRows(recs, job.api);
     };
-    await paginate(tabId, pagination, job.options, read, emit, signal, respect);
+    await paginate(tabId, pagination, job.options, read, counting, signal, respect);
+    if (!made && !signal.aborted) throw new Error(apiEmptyReason(all, job.api));
   });
 }

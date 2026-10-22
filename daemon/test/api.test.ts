@@ -611,6 +611,22 @@ describe("typed cells", () => {
   });
 });
 
+describe("shape groups", () => {
+  it("a json run of mixed shapes says so: groups, and a filter for the largest in the hint", async () => {
+    const llm = (i: number) => ({ slug: `m${i}`, model_type: "llm", intel: i, _source_url: "u" });
+    const img = (i: number) => ({ slug: `i${i}`, model_type: "image", elo: i, _source_url: "u" });
+    const rows = [...[1, 2, 3, 4, 5, 6].map(llm), ...[1, 2, 3, 4].map(img)];
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/m" });
+    expect(r.shape_groups).toEqual([
+      { key: "model_type=llm", count: 6, columns: ["intel"] },
+      { key: "model_type=image", count: 4, columns: ["elo"] },
+    ]);
+    expect(r.hint).toBe("rows have 2 shapes (model_type=llm 6, model_type=image 4) — json.filter \"$.model_type == 'llm'\" keeps the first");
+    const one = await scrape(deps([{ type: "rows", startIdx: 0, rows: rows.slice(0, 6) }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/m" });
+    expect(one.shape_groups).toBeUndefined();
+  });
+});
+
 describe("mode json", () => {
   const models = [{ slug: "a/1", url: "https://a.test/m/1" }, { slug: "b/2", url: "https://a.test/m/2" }];
   const source = () => deps([{ type: "rows", startIdx: 0, rows: models }, { type: "done", status: "completed" }]);

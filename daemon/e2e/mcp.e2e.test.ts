@@ -358,6 +358,11 @@ describe("capture and discovery over MCP (headless)", () => {
     expect(r.column_types).toMatchObject({ id: "number", price: "number" });
   });
 
+  it("api mode with a wrong items_path fails saying which path holds the list", async () => {
+    const r = await call("scrape", { mode: "api", url: `${base}/spa`, api: { url_pattern: `${base}/api/items`, items_path: "$.items" }, browser: "headless" });
+    expect(r).toMatchObject({ status: "failed", error: expect.stringContaining("try items_path $.data.items") });
+  });
+
   it("discovers URLs from the sitemap index", async () => {
     const r = await call("discover_urls", { url: `${base}/list`, source: "sitemap", pattern: "/product/" });
     expect(r).toMatchObject({ count: 12, tree: { "/product": 12 } });
@@ -384,6 +389,8 @@ describe("mode json over MCP (headless)", () => {
     expect(r.column_types).toMatchObject({ "benchmark_data.evaluations.artificial_analysis_intelligence_index": "number", open_weights: "boolean", elo: "number" });
     expect(llm["benchmark_data.categories"]).toMatch(/…\(\+\d+\)$/);
     models = r.run_id;
+    expect(r.shape_groups.map((g: { key: string; count: number }) => `${g.key}:${g.count}`)).toEqual(["model_type=llm:12", "model_type=image:12", "model_type=video:6"]);
+    expect(r.hint).toContain(`json.filter "$.model_type == 'llm'"`);
     const whole = await call("get_run", { run_id: models, limit: 1, max_cell_chars: 0, max_response_chars: 0 });
     expect(whole.rows[0]["benchmark_data.categories"].length).toBeGreaterThan(3000);
     const e = await call("export_run", { run_id: models, format: "json" });

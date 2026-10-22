@@ -40,5 +40,6 @@ export * from "./noise";
 export * from "./protocol";
 export * from "./recipe";
 export * from "./robots";
+export * from "./shapes";
 export * from "./status";
 export * from "./verdict";

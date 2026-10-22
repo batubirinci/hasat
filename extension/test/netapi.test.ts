@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apiRows, findItemsPath, flatten, getPath, netRecord, pathTemplate, summarize, type NetRecord } from "../src/core/netapi";
+import { apiEmptyReason, apiRows, findItemsPath, flatten, getPath, netRecord, pathTemplate, summarize, type NetRecord } from "../src/core/netapi";
 
 const rec = (url: string, body: unknown, method = "GET"): NetRecord => ({ url, method, status: 200, body });
 const items = (n: number, from = 1) => Array.from({ length: n }, (_, k) => ({ id: from + k, name: `Item ${from + k}`, meta: { sku: `S${from + k}`, tags: ["a"] }, price: null }));
@@ -78,6 +78,15 @@ describe("netapi", () => {
     expect(eps[0].page_text_match).toBe(0.5); // "throughput" and "model" of throughput, chart, model, providers
     expect(eps[1]).toMatchObject({ url_pattern: "https://x.test/v1/client", item_count: 4, page_text_match: 0 }); // more items, nothing of the page
     expect(eps[1].query_params).toBeUndefined();
+  });
+
+  it("apiEmptyReason: no response matched (naming what the page called), the path holds no list (naming candidates), or the filter kept none", () => {
+    const recs = [rec("https://s.test/api/items?page=1", { data: { items: items(2) } }), rec("https://s.test/api/me", { name: "x" })];
+    expect(apiEmptyReason(recs, { urlPattern: "https://s.test/api/products", itemsPath: "$.data" })).toBe(
+      "no rows: no JSON response matched url_pattern https://s.test/api/products — the page called https://s.test/api/items, https://s.test/api/me; capture_api lists them",
+    );
+    expect(apiEmptyReason(recs, { urlPattern: "/api/items", itemsPath: "$.items" })).toBe("no rows: url_pattern matched 1 response but items_path $.items holds no list of objects — try items_path $.data.items");
+    expect(apiEmptyReason(recs, { urlPattern: "/api/items", itemsPath: "$.data.items", filter: "$.id > 99" })).toBe("no rows: filter $.id > 99 kept none of the items at $.data.items");
   });
 
   it("netRecord: the relay forwards JSON objects/arrays ≤ 1 MB only", () => {

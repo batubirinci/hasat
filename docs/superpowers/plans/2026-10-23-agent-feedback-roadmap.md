@@ -259,6 +259,8 @@ Bilinen kısıtlar:
   - Unit: AA benzeri fixture `model_type` ile 3 grup veriyor; tek yapılı run'da `shape_groups` yok.
   - e2e: yanlış `items_path` verildiğinde hint doğru yolu söylüyor.
 
+- **Durum (2026-10-23): tamamlandı.** `shared/src/shapes.ts` `shapeGroups` (Jaccard ≥ 0,7 ile kümeler, ≥ %5 paylı gruplar, %90 baskın değerli ayırıcı kolon, en büyük grup için `filter`); görünüm api/json run'larında (ilk 5000 satır, yalnızca bütçeli ajan yanıtlarında) `shape_groups` ve ipucu verir. `apiEmptyReason`: satırsız api run'ı hiçbir yanıt eşleşmediyse sayfanın çağırdıklarını, eşleştiyse `items_path` adaylarını, filtre her şeyi elediyse onu söyleyerek başarısız olur. json'un boş ipucu filtreyi de anar. e2e: 30 karışık model → 3 grup ve filtre; yanlış `items_path` → doğru yolu söyleyen hata.
+
 ## Faz 9 — Skill, README, araç açıklamaları ve canlıya alma
 
 - `skill/SKILL.md`:

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { captureVerdict, clean, isNoise, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell } from "@hasat/shared";
+import { captureVerdict, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell } from "@hasat/shared";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
@@ -32,7 +32,7 @@ const MAX_RESPONSE_BYTES = 1_000_000; // rows per response; the rest via next_of
 const HINTS: Record<string, string> = {
   list: "No rows — call detect_lists to see the lists on this page and pass item",
   api: "No rows — call capture_api to see the JSON endpoints this page calls and pass their url_pattern and items_path; a URL that is JSON itself takes mode json",
-  json: "No rows — the responses had no array of objects; pass json.items_path (the _warning rows name the top-level keys)",
+  json: "No rows — json.filter kept no item, or the responses held no array of objects at json.items_path",
   maps: "No places — pass a Google Maps search URL (https://www.google.com/maps/search/…)",
 };
 /** Modes with fixed columns (Shopify's import template, image and contact columns): cleaning would drop or reorder them. */
@@ -247,6 +247,11 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const quality = FAILABLE.has(s.mode) ? d.store.quality(runId) : {};
   const pages = Object.values(quality).reduce((a, b) => a + b, 0);
   const notOk = pages - (quality.ok ?? 0);
+  // ponytail: the first 5000 rows of an api / json run, for agents only (the masa reads with the budget off)
+  const shapes = (s.mode === "api" || s.mode === "json") && b.responseChars ? shapeGroups(d.store.rows(runId, 0, 5000)) : undefined;
+  const shapeHint = shapes
+    ? `rows have ${shapes.groups.length} shapes (${shapes.groups.map((g) => `${g.key} ${g.count}`).join(", ")})${shapes.filter ? ` — ${s.mode}.filter "${shapes.filter}" keeps the first` : " — fields picks the columns of one"}`
+    : undefined;
   const failedUrls = s.mode === "json" && pages ? `${pages} URLs failed — their rows have _status and _error (an HTTP error keeps the start of the response body)` : undefined;
   const v = {
     ...s,
@@ -262,13 +267,14 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     cells_cut: undefined as number | undefined,
     quality: pages ? quality : undefined,
     robots: robotsOf(JSON.parse(r.spec) as RunSpec, r.error, quality, pages),
+    shape_groups: shapes?.groups,
     hint: empty
       ? HINTS[s.mode]
       : failedUrls
         ? failedUrls
         : notOk
         ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns`
-        : undefined,
+        : shapeHint,
   };
   // the next call, ready: an agent that sees …(+N) and no way on fetches the data around Hasat. Set before fit so the
   // budget counts it; fewer rows only shorten it.

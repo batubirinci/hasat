@@ -47,6 +47,18 @@ export function apiRows(records: NetRecord[], api: { urlPattern: string; itemsPa
     });
 }
 
+/** Why mode api made no rows, from the responses it saw: none matched (what the page called instead), no list at items_path (the candidates), or filter kept none. */
+export function apiEmptyReason(recs: NetRecord[], api: { urlPattern: string; itemsPath: string; filter?: string }): string {
+  const json = recs.filter((r) => !r.skipped);
+  const hit = json.filter((r) => urlMatches(r.url, api.urlPattern));
+  if (!hit.length)
+    return `no rows: no JSON response matched url_pattern ${api.urlPattern} — the page called ${[...new Set(json.map((r) => pathTemplate(r.url)))].slice(0, 8).join(", ") || "no JSON endpoint"}; capture_api lists them`;
+  if (api.filter && hit.some((r) => Array.isArray(getPath(r.body, api.itemsPath)))) return `no rows: filter ${api.filter} kept none of the items at ${api.itemsPath}`;
+  const lists = [...new Set(hit.map((r) => findItemsPath(r.body)).filter((p): p is string => !!p))];
+  const n = `${hit.length} response${hit.length > 1 ? "s" : ""}`;
+  return `no rows: url_pattern matched ${n} but items_path ${api.itemsPath} holds no list of objects — ${lists.length ? `try items_path ${lists.join(" or ")}` : "they hold no list (mode json reads an object as one row)"}`;
+}
+
 /** The relay's check on a posted hook record (the page can post anything): a JSON object or array of ≤ 1 MB, else null. */
 export function netRecord(d: unknown): NetRecord | null {
   if (isObj(d) && (d.skipped === "too_large" || d.skipped === "not_json"))
