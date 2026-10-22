@@ -195,6 +195,8 @@ Bilinen kısıtlar:
   - Test, `next_call.args`'ı **değiştirmeden** scrape'e veriyor ve satır sayısı > 0 geliyor.
   - Unit: maskeleme tablosu.
 
+- **Durum (2026-10-23): tamamlandı.** `summarize(records, page)`: `query_params` (maskeli), `example_url`, `varying_params`, `page_params`, `page_text_match` ve sıralama. `shared/src/noise.ts` + `include_noise`/`hidden_noise`. `next_call` olduğu gibi çalışır; `fan_out` bir `json.url_template` ve nasıl besleneceğini verir. e2e: model sayfası yakalaması → `next_call` → `fan_out` + filtreli ve yeniden adlandırılmış kaynak run → 36 satır.
+
 ## Faz 6 — Gömülü veri ve capture verdict'i (madde 1, trust M4, ilke 4)
 
 - Yeni `extension/src/core/embedded.ts`. Saf fonksiyondur, jsdom ile test edilir ve DOM'u okur, MAIN world gerekmez.

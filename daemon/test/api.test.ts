@@ -466,13 +466,56 @@ describe("capture_api / api mode", () => {
     const d = deps([], 0, { request: async (_c: HubConn, m: unknown) => (asked.push(m), [ep("https://a.test/api/a", 9), ep("https://a.test/api/b", 2)]) });
     const s = await captureApi(d, { url: "https://a.test/spa", actions: [{ type: "scroll" }] });
     expect(asked).toEqual([{ type: "capture", url: "https://a.test/spa", actions: [{ type: "scroll" }] }]);
-    expect(s.endpoints[0]).toEqual({ url_pattern: "https://a.test/api/a", method: "GET", count: 1, status: 200, items_path: "$.data", item_count: 9, fields: Array.from({ length: 30 }, (_, i) => `f${i}`), fields_more: 5 });
+    expect(s.endpoints[0]).toEqual({
+      url_pattern: "https://a.test/api/a",
+      method: "GET",
+      count: 1,
+      status: 200,
+      items_path: "$.data",
+      item_count: 9,
+      fields: Array.from({ length: 30 }, (_, i) => `f${i}`),
+      fields_more: 5,
+      next_call: { tool: "scrape", args: { mode: "api", url: "https://a.test/spa", api: { url_pattern: "https://a.test/api/a", items_path: "$.data" } } },
+    });
     const one = await captureApi(d, { url: "https://a.test/spa", endpoint: "https://a.test/api/b" });
     expect(one.endpoints).toHaveLength(1);
     expect(one.endpoints[0]).toMatchObject({ url_pattern: "https://a.test/api/b", item_shape: { f0: "string" }, sample: [{ f0: `${"s".repeat(200)}…(+800)` }] });
     const none = await captureApi(d, { url: "https://a.test/spa", endpoint: "https://a.test/api/zzz" });
     expect(none).toMatchObject({ endpoints: [], hint: expect.stringContaining("https://a.test/api/a") });
     await expect(captureApi(d, { url: "file:///x" })).rejects.toThrow(/http/);
+  });
+
+  it("capture_api hides plumbing (sign-in, flags, newsletter) unless include_noise; each endpoint has a ready next_call, a page param a fan_out template", async () => {
+    const stats = {
+      url_pattern: "https://s.test/stats",
+      method: "GET",
+      count: 1,
+      status: 200,
+      items_path: "$.data.providers",
+      item_count: 3,
+      item_shape: { provider: "string" },
+      sample: [],
+      query_params: { permaslug: "lab1/model-1", period: "week" },
+      example_url: "https://s.test/stats?permaslug=lab1%2Fmodel-1&period=week",
+      page_params: ["permaslug"],
+      page_text_match: 0.5,
+    };
+    const obj = { url_pattern: "https://s.test/api/me", method: "GET", count: 1, status: 200, items_path: null, item_count: 0, item_shape: {}, sample: [] };
+    const noise = (u: string) => ({ url_pattern: u, method: "GET", count: 1, status: 200, items_path: null, item_count: 0, item_shape: {}, sample: [] });
+    const all = [stats, obj, noise("http://localhost:1/v1/client"), noise("https://s.test/initialize"), noise("https://api.segment.io/v1/t")];
+    const d = deps([], 0, { request: async () => all });
+    const r = await captureApi(d, { url: "https://s.test/models/lab1/model-1" });
+    expect(r.endpoints.map((e) => e.url_pattern)).toEqual(["https://s.test/stats", "https://s.test/api/me"]);
+    expect(r.hidden_noise).toBe(3);
+    expect(r.endpoints[0]).toMatchObject({
+      query_params: { permaslug: "lab1/model-1", period: "week" },
+      page_params: ["permaslug"],
+      next_call: { tool: "scrape", args: { mode: "api", url: "https://s.test/models/lab1/model-1", api: { url_pattern: "https://s.test/stats", items_path: "$.data.providers" } } },
+      fan_out: { url_template: "https://s.test/stats?permaslug={permaslug}&period=week", items_path: "$.data.providers" },
+    });
+    expect(r.endpoints[0].fan_out!.how).toMatch(/urls_from/);
+    expect(r.endpoints[1].next_call).toEqual({ tool: "scrape", args: { mode: "json", url: "https://s.test/api/me" } }); // no list: the object as one row
+    expect((await captureApi(d, { url: "https://s.test/models/lab1/model-1", include_noise: true })).endpoints).toHaveLength(5);
   });
 
   it("scrape mode api needs an endpoint; an empty api run hints at capture_api", async () => {

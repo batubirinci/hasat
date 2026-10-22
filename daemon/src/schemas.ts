@@ -221,6 +221,7 @@ export const captureShape = {
     .describe("before summarising: scroll (loads more), click a CSS selector, wait ms"),
   detail: z.boolean().default(false).describe("also each endpoint's item_shape and 2 sample items (cells cut at 200 characters)"),
   endpoint: z.string().min(1).optional().describe("only this url_pattern, in detail"),
+  include_noise: z.boolean().default(false).describe("also list sign-in, analytics, feature-flag and newsletter calls (hidden by default; hidden_noise counts them)"),
   browser,
 };
 export const captureArgs = z.object(captureShape);

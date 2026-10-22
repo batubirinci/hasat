@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { clean, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell } from "@hasat/shared";
+import { clean, isNoise, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell } from "@hasat/shared";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
@@ -464,8 +464,32 @@ export async function runRecipe(d: Deps, raw: unknown) {
 }
 
 const MAX_FIELDS = 30;
-/** capture_api's default view of an endpoint: what scrape mode "api" needs, and its field names. */
-function endpointSummary(e: Endpoint) {
+
+/** The call that scrapes an endpoint as it is: api mode on the page (its list), else its URL as JSON (the object as one row). */
+function nextCall(e: Endpoint, page: string) {
+  if (e.items_path) return { tool: "scrape", args: { mode: "api", url: page, api: { url_pattern: e.url_pattern, items_path: e.items_path } } };
+  if (e.method === "GET" && !e.url_pattern.includes("/:id")) return { tool: "scrape", args: { mode: "json", url: e.example_url ?? e.url_pattern } };
+  return undefined;
+}
+
+/** For an endpoint whose query follows the page (one model's stats per model page): a json URL template over a run's column. */
+function fanOut(e: Endpoint) {
+  const q = e.query_params;
+  if (e.method !== "GET" || !e.page_params?.length || !q || !e.example_url) return undefined;
+  const slot = new Set(e.page_params);
+  const query = Object.entries(q)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${slot.has(k) ? `{${k}}` : encodeURIComponent(v)}`)
+    .join("&");
+  const col = e.page_params[0];
+  return {
+    url_template: `${e.example_url.split("?")[0]}?${query}`,
+    items_path: e.items_path ?? undefined,
+    how: `scrape mode json with this json.url_template and urls_from {run_id} of a run with a column named ${e.page_params.join(", ")} — e.g. fields [{name: "${col}", path: "$.slug"}] on the list run`,
+  };
+}
+
+/** capture_api's default view of an endpoint: what to call next, its query, and its field names. */
+function endpointSummary(e: Endpoint, page: string) {
   const fields = Object.keys(e.item_shape);
   return {
     url_pattern: e.url_pattern,
@@ -476,6 +500,12 @@ function endpointSummary(e: Endpoint) {
     item_count: e.item_count,
     fields: fields.slice(0, MAX_FIELDS),
     fields_more: fields.length > MAX_FIELDS ? fields.length - MAX_FIELDS : undefined,
+    query_params: e.query_params,
+    varying_params: e.varying_params,
+    page_params: e.page_params,
+    page_text_match: e.page_text_match,
+    next_call: nextCall(e, page),
+    fan_out: fanOut(e),
   };
 }
 
@@ -484,13 +514,15 @@ export async function captureApi(d: Deps, raw: unknown) {
   const a = captureArgs.parse(raw);
   const conn = await d.instance(a.browser ?? "auto");
   const all = await d.hub.request<Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions }, 120_000);
-  const shown = a.endpoint ? all.filter((e) => e.url_pattern === a.endpoint) : all;
+  const content = a.include_noise ? all : all.filter((e) => !isNoise(e.url_pattern));
+  const shown = a.endpoint ? all.filter((e) => e.url_pattern === a.endpoint) : content;
   const detail = a.detail || !!a.endpoint;
   const res = {
     url: a.url,
     browser: conn.kind,
-    endpoints: shown.map((e) => (detail ? { ...e, sample: e.sample.map((r) => cutRow(r, BUDGET.cellChars)) } : endpointSummary(e))),
+    endpoints: shown.map((e) => (detail ? { ...e, sample: e.sample.map((r) => cutRow(r, BUDGET.cellChars)), next_call: nextCall(e, a.url), fan_out: fanOut(e) } : endpointSummary(e, a.url))),
     endpoints_more: undefined as number | undefined,
+    hidden_noise: a.endpoint || all.length === content.length ? undefined : all.length - content.length,
     hint: a.endpoint && !shown.length ? `no endpoint ${a.endpoint} on this load; it called: ${all.map((e) => e.url_pattern).join(", ") || "nothing"}` : undefined,
   };
   const more = fit(res, ["endpoints"], BUDGET.responseChars).endpoints;

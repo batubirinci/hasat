@@ -53,6 +53,16 @@ export type Endpoint = {
   item_count: number;
   item_shape: Record<string, string>;
   sample: Row[];
+  /** the query of the response described, credentials as <masked> */
+  query_params?: Record<string, string>;
+  /** its URL with credentials masked: a direct GET for mode json */
+  example_url?: string;
+  /** params whose value differs between this endpoint's requests (a page, a slug…) */
+  varying_params?: string[];
+  /** params whose value is in the page's own URL: they change with the page (one model's stats per model page) */
+  page_params?: string[];
+  /** 0–1: the share of the page's distinctive words in the response's text values */
+  page_text_match?: number;
 };
 /** A cookie of the user's Chrome handed to one headless run (use_session); the daemon keeps it in memory only. */
 export type SessionCookie = { name: string; value: string; domain: string; path: string; secure: boolean; httpOnly: boolean; sameSite: "no_restriction" | "lax" | "strict" | "unspecified" };

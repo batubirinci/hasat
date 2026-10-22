@@ -57,15 +57,79 @@ export function netRecord(d: unknown): NetRecord | null {
   return { url: String(d.url), method: String(d.method), status: Number(d.status), body: d.body };
 }
 
-/** capture_api: responses grouped by method + url pattern, the endpoint with the most items first. */
-export function summarize(records: NetRecord[]): Endpoint[] {
+// A query value that is a credential is never shown (a next_call carries <masked>, the agent learns it is needed).
+// ponytail: a name and JWT heuristic; a long random value under another name is shown (slugs look the same)
+const SECRET = /^(?:.*[_-])?(?:api_?key|key|token|access_token|secret|sig|signature|auth|authorization|session(?:_?id)?|sid|password|passwd|pwd|code|nonce|jwt|hash)$/i;
+const JWT = /^eyJ[\w-]+\.[\w-]+\./;
+const MASK = "<masked>";
+const hidden = (k: string, v: string) => SECRET.test(k) || JWT.test(v);
+
+/** The page's distinctive words (5+ letters), lower case, at most 300. */
+const pageWords = (text: string) => [...new Set(text.toLowerCase().match(/\p{L}{5,}/gu) ?? [])].slice(0, 300);
+/** A JSON body's text values, lower case: what the page could have shown from it. */
+function textOf(body: unknown): string {
+  const out: string[] = [];
+  const walk = (x: unknown): void => {
+    if (typeof x === "string") out.push(x.toLowerCase());
+    else if (Array.isArray(x)) x.forEach(walk);
+    else if (isObj(x)) Object.values(x).forEach(walk);
+  };
+  walk(body);
+  return out.join("\n");
+}
+const decode = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
+/** The query of the response shown, masked; the params whose values differ between the group's requests; those the page URL holds. */
+function queryOf(url: string, urls: string[], pageUrl?: string) {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return {};
+  }
+  const params = [...u.searchParams];
+  if (!params.length) return {};
+  const example = new URL(url);
+  for (const [k, v] of params) if (hidden(k, v)) example.searchParams.set(k, MASK);
+  const valuesOf = (k: string) => new Set(urls.map((x) => (URL.canParse(x) ? new URL(x).searchParams.get(k) : null)));
+  const varying = params.filter(([k]) => valuesOf(k).size > 1).map(([k]) => k);
+  const page = pageUrl ? decode(pageUrl) : "";
+  const onPage = params.filter(([k, v]) => !hidden(k, v) && v.length >= 3 && page.includes(v)).map(([k]) => k);
+  return {
+    query_params: Object.fromEntries(params.map(([k, v]) => [k, hidden(k, v) ? MASK : v])),
+    example_url: example.href,
+    varying_params: varying.length ? varying : undefined,
+    page_params: onPage.length ? onPage : undefined,
+  };
+}
+
+/** The share of the page's distinctive words found in the body's text values (rounded to 0.01). */
+const textMatch = (words: string[], body: unknown) => {
+  const text = textOf(body);
+  return Math.round((words.filter((w) => text.includes(w)).length / words.length) * 100) / 100;
+};
+// ponytail: a hand-weighted rank — text the page shows first, then a list of ≥ 3 items, then the item count
+const rank = (e: Endpoint) => (e.page_text_match ?? 0) + (e.item_count >= 3 ? 0.5 : 0) + Math.min(e.item_count, 1000) / 10_000;
+
+/**
+ * capture_api: responses grouped by method + url pattern, each described by its response with the most items, best
+ * first. page (the URL and visible text after the actions) adds page_params and page_text_match.
+ */
+export function summarize(records: NetRecord[], page?: { url: string; text: string }): Endpoint[] {
   const groups = new Map<string, NetRecord[]>();
   for (const r of records) {
     const k = `${r.method} ${pathTemplate(r.url)}`;
     groups.set(k, [...(groups.get(k) ?? []), r]);
   }
+  const words = page ? pageWords(page.text) : [];
   return [...groups.values()]
-    .map((rs) => {
+    .map((rs): Endpoint => {
       // the response with the most items: one GraphQL / ?action= endpoint answers many different queries
       const { r, items_path, items } = rs
         .map((r) => {
@@ -74,7 +138,22 @@ export function summarize(records: NetRecord[]): Endpoint[] {
         })
         .reduce((a, b) => (b.items.length > a.items.length ? b : a));
       const item_shape = Object.fromEntries(Object.entries(items[0] ?? {}).map(([k, v]) => [k, Array.isArray(v) ? "array" : v === null ? "null" : typeof v]));
-      return { url_pattern: pathTemplate(r.url), method: r.method, count: rs.length, status: r.status, items_path, item_count: items.length, item_shape, sample: items.slice(0, 2).map(flatten) };
+      return {
+        url_pattern: pathTemplate(r.url),
+        method: r.method,
+        count: rs.length,
+        status: r.status,
+        items_path,
+        item_count: items.length,
+        item_shape,
+        sample: items.slice(0, 2).map(flatten),
+        ...queryOf(
+          r.url,
+          rs.map((x) => x.url),
+          page?.url,
+        ),
+        page_text_match: words.length ? textMatch(words, r.body) : undefined,
+      };
     })
-    .sort((a, b) => b.item_count - a.item_count);
+    .sort((a, b) => rank(b) - rank(a));
 }

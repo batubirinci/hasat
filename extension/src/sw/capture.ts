@@ -78,8 +78,18 @@ export function captureRemote(url: string, actions: CaptureAction[], budgetMs = 
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeUp = new Promise<void>((r) => (timer = setTimeout(r, Math.max(0, end - Date.now()))));
     await Promise.race([replay(tabId, actions, end), timeUp]).finally(() => clearTimeout(timer));
-    return summarize(take());
+    return summarize(take(), await pageOf(tabId));
   });
+}
+
+/** The page as the user would see it after the actions: its URL (page_params) and visible text (page_text_match). */
+async function pageOf(tabId: number): Promise<{ url: string; text: string } | undefined> {
+  try {
+    const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: () => document.body?.innerText ?? "" });
+    return { url: (await chrome.tabs.get(tabId)).url ?? "", text: String(r?.result ?? "") };
+  } catch {
+    return undefined; // a page that navigated away or closed: the endpoints without page matching
+  }
 }
 
 async function replay(tabId: number, actions: CaptureAction[], end: number): Promise<void> {

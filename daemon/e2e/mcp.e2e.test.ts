@@ -14,7 +14,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EXTENSION_ID } from "@hasat/shared";
-import { fixtureServer } from "./fixtures";
+import { fixtureServer, LLMS, throughput } from "./fixtures";
 
 const CLI = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "s61-e2e-"));
@@ -414,6 +414,19 @@ describe("mode json over MCP (headless)", () => {
     expect(llms.rows[0]).toEqual({ slug: "lab1/model-1", intel: 21.5, _source_url: `${base}/api/v1/models` });
     const stats = await call("scrape", { mode: "json", json: { url_template: `${base}/stats/throughput?permaslug={slug}`, items_path: "$.data.providers" }, urls_from: { run_id: llms.run_id }, browser: "headless", wait_seconds: 120 });
     expect(stats).toMatchObject({ status: "completed", row_count: 36 });
+  });
+
+  it("capture_api on a model page: the stats endpoint first with its query and page param, plumbing hidden; next_call and fan_out run as given", async () => {
+    const slug = LLMS.map((m) => m.slug).find((x) => !throughput(x).throttled)!; // a page whose first stats request is answered
+    const c = await call("capture_api", { url: `${base}/models/${slug}`, browser: "headless" });
+    const ep = c.endpoints[0];
+    expect(ep).toMatchObject({ url_pattern: `${base}/stats/throughput`, query_params: { permaslug: slug }, page_params: ["permaslug"], items_path: "$.data.providers" });
+    expect(c.hidden_noise).toBeGreaterThanOrEqual(3); // client, environment, initialize, newsletter
+    const one = await call("scrape", { ...ep.next_call.args, browser: "headless" });
+    expect(one).toMatchObject({ status: "completed", row_count: 3 });
+    const src = await call("scrape", { mode: "json", url: `${base}/api/v1/models`, json: { items_path: "$.data", filter: "$.model_type == 'llm'", fields: [{ name: "permaslug", path: "$.slug" }] }, browser: "headless" });
+    const all = await call("scrape", { mode: "json", json: { url_template: ep.fan_out.url_template, items_path: ep.fan_out.items_path }, urls_from: { run_id: src.run_id }, browser: "headless", wait_seconds: 120 });
+    expect(all).toMatchObject({ status: "completed", row_count: 36 });
   });
 
   it("a wrong parameter: every URL is an http_error row with the body's reason, and the run is failed", async () => {

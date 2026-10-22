@@ -46,6 +46,9 @@ describe("netapi", () => {
       item_count: 4,
       item_shape: { id: "number", name: "string", meta: "object", price: "null" },
       sample: [flatten(items(1)[0]), flatten(items(1, 2)[0])],
+      query_params: { page: "1" },
+      example_url: "https://s.test/api/items?page=1",
+      varying_params: ["page"],
     });
     expect(eps[1]).toMatchObject({ url_pattern: "https://s.test/api/me", items_path: null, item_count: 0 });
   });
@@ -54,6 +57,27 @@ describe("netapi", () => {
     const [ep] = summarize([rec("https://s.test/graphql", { data: { me: { id: 1 } } }, "POST"), rec("https://s.test/graphql", { data: { search: { items: items(3) } } }, "POST")]);
     expect(ep).toMatchObject({ url_pattern: "https://s.test/graphql", count: 2, items_path: "$.data.search.items", item_count: 3 });
     expect(ep.sample).toHaveLength(2);
+  });
+
+  it("summarize: the query of the response with the most items, secrets masked, the params that vary and the ones the page URL holds; ranked by page text", () => {
+    const eps = summarize(
+      [
+        rec("https://s.test/stats?permaslug=lab1%2Fmodel-1&period=week&api_key=SECRET", { data: { providers: items(3), model: "lab1/model-1 throughput" } }),
+        rec("https://s.test/stats?permaslug=lab2%2Fmodel-2&period=week&api_key=SECRET", { data: { providers: items(1) } }),
+        rec("https://x.test/v1/client", { response: { sessions: items(4) } }),
+      ],
+      { url: "https://s.test/models/lab1/model-1", text: "Throughput chart for lab1/model-1 providers" },
+    );
+    expect(eps[0]).toMatchObject({
+      url_pattern: "https://s.test/stats",
+      query_params: { permaslug: "lab1/model-1", period: "week", api_key: "<masked>" },
+      example_url: "https://s.test/stats?permaslug=lab1%2Fmodel-1&period=week&api_key=%3Cmasked%3E",
+      varying_params: ["permaslug"],
+      page_params: ["permaslug"],
+    });
+    expect(eps[0].page_text_match).toBe(0.5); // "throughput" and "model" of throughput, chart, model, providers
+    expect(eps[1]).toMatchObject({ url_pattern: "https://x.test/v1/client", item_count: 4, page_text_match: 0 }); // more items, nothing of the page
+    expect(eps[1].query_params).toBeUndefined();
   });
 
   it("netRecord: the relay forwards JSON objects/arrays ≤ 1 MB only", () => {
