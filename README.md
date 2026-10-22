@@ -188,8 +188,11 @@ The **captcha solver** is off by default. Turn it on in ⚙ Settings with your o
 npm test                                # unit tests (Vitest + jsdom)
 npm run test:e2e                        # headless end-to-end over MCP (offline fixture site)
 npm run test:parity                     # webscraper.io parity (network)
+npm run eval -- --label <name>          # agent eval (needs a logged-in claude CLI; costs API usage)
 npm run typecheck
 npm run dev -w @hasat/extension     # rebuild on change
 ```
+
+The agent eval (`daemon/eval/`) runs each task as a fresh `claude -p` session that may use only the Hasat tools, against the offline fixture site and an isolated daemon (its own `HASAT_HOME` and port). It counts Hasat calls, calls to other tools (the agent working around Hasat), oversize tool results, tokens and cost, and checks the answer; results go to `daemon/eval/results/`. Options: `--model` (default `sonnet`), `--budget` (USD per task, default 3), `--only id,id`, `--live` (adds real sites, reported only).
 
 Reverse-engineering notes on the original extension are in [docs/research](docs/research/2026-10-19-ultimate-web-scraper-re.md). The implementation plan is in [docs/superpowers/plans](docs/superpowers/plans/2026-10-19-scraper61-phase1.md).
