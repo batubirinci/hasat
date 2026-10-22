@@ -321,7 +321,9 @@ Bilinen kısıtlar:
 
 ## Sıra ve bağımlılıklar
 
-Faz 0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11.
+Faz 0 → 1 → **4** → 2 → 3 → 5 → 6 → 7 → 8 → 9 → 10 → 11.
+
+- **2026-10-23 sıra değişikliği (kullanıcı kararı):** Faz 4 (json modu), Faz 1'in spot ölçümünde Hasat dışı erişimi artıran doğrudan JSON açığını kapatmak için Faz 2–3'ten önce yapılıyor. json satırları önce string gelir; tipler (Faz 2) ve `fields`/`filter` (Faz 3) api ve json'a birlikte eklenir. Plan: [2026-10-23-faz4-json-mode.md](2026-10-23-faz4-json-mode.md).
 
 - 2 ve 3, 4'ten önce gelir: json modu ilk günden tipli ve filtreli satır üretir.
 - 5 ve 6 aynı dosyaya (`netapi.ts summarize`) dokunur; bu yüzden sıralıdır.
