@@ -104,6 +104,8 @@ Bilinen kısıtlar:
   - 5.000 karakterlik hücre önizlemede `…(+4800)` olarak görünüyor; `export_run` json çıktısında tam.
   - Masa testi tam hücreyi görüyor.
 
+- **Durum (2026-10-23): tamamlandı.** Plan: [2026-10-23-faz1-response-budget.md](2026-10-23-faz1-response-budget.md). e2e her yanıtı ≤ 24.000 karakterle sınırlar. Spot eval [results/2026-10-23-faz1-spot.md](../../../daemon/eval/results/2026-10-23-faz1-spot.md): aynı 6 görevde bütçe aşımı 11 → 0, ama Hasat dışı erişim 1 → 10 (doğrudan JSON URL'si artık kesik geliyor; json modu Faz 4'te). Plana ek: kesilen hücreli yanıt, tam veriyi veren `get_run` çağrısını `hint` olarak verir.
+
 ## Faz 2 — Tipli hücreler (madde 4a, ilke 3)
 
 - `shared/src/index.ts:27`:
