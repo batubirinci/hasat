@@ -2,6 +2,7 @@ import { pageKind, pageRow, type PageInfo, type Row } from "@hasat/shared";
 import { jitter, pool, sleep } from "../core/pool";
 import type { DetailsJob, Emit } from "../jobs";
 import { assertHttp, assertOk, inject, laneTabs, pageInfo, send } from "./tabs";
+import { politeOptions, respectsRobots } from "./robots";
 import { clearBlockers, unblockerPolicy } from "./unblock";
 
 /**
@@ -9,9 +10,10 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
  * text runs are stamped with _status, _http_status, _final_url and _fetched_at (Maps place rows are not).
  */
 export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSignal): Promise<void> {
-  const o = job.options;
+  const respect = await respectsRobots(job.respectRobots);
+  const o = await politeOptions(job.options, job.urls[0], respect);
   const kind = pageKind(job.steps);
-  const tabs = laneTabs(o.timeoutMs);
+  const tabs = laneTabs(o.timeoutMs, respect);
   const policy = await unblockerPolicy(job.unblocker);
   let done = 0;
   try {

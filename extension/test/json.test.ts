@@ -4,6 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPTIONS, type RemoteJob, type Row } from "@hasat/shared";
 import { jsonRows, runJson } from "../src/sw/json";
 
+const robots = { allowed: true };
+vi.mock("../src/sw/robots", () => ({
+  robotsCheck: async () => (robots.allowed ? { allowed: true } : { allowed: false, reason: "robots.txt disallows /s (Disallow: /s)" }),
+  respectsRobots: async (j?: boolean) => j ?? true,
+  politeOptions: async (o: unknown) => o,
+}));
+
 const json = (v: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json", ...headers } });
 type Job = Extract<RemoteJob, { mode: "json" }>;
 const job = (requests: Job["requests"], over: Partial<Job["json"]> = {}): Job => ({ mode: "json", requests, json: { retries: 2, ...over }, options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 4 } });
@@ -70,6 +77,19 @@ describe("runJson", () => {
     expect(rows.map((r) => r._status)).toEqual(["http_error", "unsupported_format", "error"]);
     expect(rows[1]._error).toMatch(/not JSON \(text\/html\) — use mode text or details/);
     expect(rows[2]._error).toBe("network: Failed to fetch");
+  });
+
+  it("a URL robots.txt disallows is a robots_disallowed row, never fetched; respectRobots false fetches it", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (u: string) => (calls.push(u), json({ data: [{ a: 1 }] })));
+    robots.allowed = false;
+    try {
+      expect(await run(job([{ url: "https://a.test/s" }]))).toEqual([{ _source_url: "https://a.test/s", _status: "robots_disallowed", _error: "robots.txt disallows /s (Disallow: /s) — pass respect_robots: false to take responsibility" }]);
+      expect(calls).toEqual([]);
+      expect(await run({ ...job([{ url: "https://a.test/s" }]), respectRobots: false })).toEqual([{ _source_url: "https://a.test/s", a: 1 }]);
+    } finally {
+      robots.allowed = true;
+    }
   });
 
   it("a non-http URL fails the job before any request", async () => {

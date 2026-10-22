@@ -565,6 +565,38 @@ describe("discover_urls crawl", () => {
   });
 });
 
+describe("robots.txt", () => {
+  it("respect_robots false goes to the job, detect and capture; the default leaves it to the extension (which follows robots.txt)", async () => {
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "details", urls: ["https://a.test/x"] }))).not.toHaveProperty("respectRobots");
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "details", urls: ["https://a.test/x"], respect_robots: false }))).toMatchObject({ respectRobots: false });
+    const asked: unknown[] = [];
+    const d = deps([{ type: "done", status: "completed" }], 0, { request: async (_c: HubConn, m: unknown) => (asked.push(m), []) });
+    await captureApi(d, { url: "https://a.test/spa", respect_robots: false });
+    expect(asked.at(-1)).toMatchObject({ type: "capture", respectRobots: false });
+    const { recipe } = saveRecipe(d, { ...listRecipe, respectRobots: false });
+    await runRecipe(d, { id: recipe.id });
+    expect(jobs.at(-1)).toMatchObject({ mode: "list", respectRobots: false });
+    const { recipe: r2 } = saveRecipe(d, { ...listRecipe });
+    await runRecipe(d, { id: r2.id, respect_robots: false });
+    expect(jobs.at(-1)).toMatchObject({ respectRobots: false });
+  });
+
+  it("a run says what robots.txt did: allowed, how many pages it disallowed, the start page it disallowed, or not checked", async () => {
+    const ok = await scrape(deps([{ type: "rows", startIdx: 0, rows: [{ _url: "u1", _status: "ok", t: "x" }] }, { type: "done", status: "completed" }]), { mode: "text", urls: ["https://a.test/1"] });
+    expect(ok.robots).toBe("allowed");
+    const rows: Row[] = [
+      { _url: "u1", _status: "ok", t: "x" },
+      { _url: "u2", _status: "robots_disallowed", _error: "robots.txt disallows /seo/x (Disallow: /seo/) — pass respect_robots: false to take responsibility" },
+    ];
+    const some = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "text", urls: ["https://a.test/1", "https://a.test/seo/x"] });
+    expect(some.robots).toBe("1 of 2 pages disallowed by robots.txt — their rows have _status robots_disallowed");
+    const start = await scrape(deps([{ type: "done", status: "failed", error: "robots.txt disallows /seo/ (Disallow: /seo/) — pass respect_robots: false to take responsibility" }]), { url: "https://a.test/seo/" });
+    expect(start.robots).toBe("disallowed: /seo/ (Disallow: /seo/)");
+    const off = await scrape(deps([{ type: "done", status: "completed" }]), { url: "https://a.test/seo/", respect_robots: false });
+    expect(off.robots).toBe("not checked (respect_robots: false)");
+  });
+});
+
 describe("typed cells", () => {
   it("a page of rows says the type of every column that is not text (from the run's rows; empty cells do not count)", async () => {
     const rows = [

@@ -24,6 +24,10 @@ const maxResponseChars = z
   .default(24_000)
   .describe("cap of this answer in characters (~8k tokens): rows past it move to next_offset; 0 = no cap but the 1 MB page");
 const previewRows = z.number().int().min(0).max(100).default(10).describe("rows shown in this answer; the run has all of them (get_run pages them, export_run writes them)");
+const respectRobots = z
+  .boolean()
+  .optional()
+  .describe("follow robots.txt (default true): a disallowed page is not opened — its row is _status robots_disallowed, a single-page job fails. false only when the user takes responsibility");
 const recipeId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "a recipe id from list_recipes");
 const useSession = z
   .boolean()
@@ -110,7 +114,7 @@ export const unblockerOptions = z
     "per blocker category: handle | warn | error, over the extension's settings. Defaults: consent_banner, age_verification, cloudflare_turnstile handle; newsletter_popup, other_popup, country_chooser warn; recaptcha_v2, hcaptcha, recaptcha_v3, datadome, custom_captcha error (a page that stays blocked gets _error \"blocked:<category>\"). The captcha solver is a setting of the user's extension only.",
   );
 
-export const detectShape = { url: httpUrl, browser };
+export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots };
 export const scrapeShape = {
   mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps"]).default("list"),
   url: httpUrl.optional().describe("list/api: the page; shopify: the store; maps: a Google Maps search URL"),
@@ -166,6 +170,7 @@ export const scrapeShape = {
   clean: z.boolean().optional().describe("drop empty and duplicate columns (default true for list, details, api; false for the fixed-column modes)"),
   use_session: useSession,
   wait_seconds: waitSeconds,
+  respect_robots: respectRobots,
   preview_rows: previewRows,
   max_cell_chars: maxCellChars,
   max_response_chars: maxResponseChars,
@@ -197,6 +202,7 @@ export const runRecipeShape = {
   browser,
   use_session: useSession,
   wait_seconds: waitSeconds,
+  respect_robots: respectRobots.describe("override the recipe's respectRobots for this run (default: the recipe's, else true)"),
   preview_rows: previewRows,
   max_cell_chars: maxCellChars,
   max_response_chars: maxResponseChars,
@@ -221,6 +227,7 @@ export const captureShape = {
     .describe("before summarising: scroll (loads more), click a CSS selector, wait ms"),
   detail: z.boolean().default(false).describe("also each endpoint's item_shape and 2 sample items (cells cut at 200 characters)"),
   endpoint: z.string().min(1).optional().describe("only this url_pattern, in detail"),
+  respect_robots: respectRobots,
   include_noise: z.boolean().default(false).describe("also list sign-in, analytics, feature-flag and newsletter calls (hidden by default; hidden_noise counts them)"),
   browser,
 };
@@ -231,6 +238,7 @@ export const discoverShape = {
   pattern: z.string().max(500).refine(isRegex, "pattern must be a valid regular expression").optional().describe("keep only URLs matching this regex"),
   max: z.number().int().min(1).max(10_000).optional().describe("max URLs (sitemap: default 1000; crawl: default 200, at most 500)"),
   depth: z.number().int().min(1).max(2).optional().describe("crawl: link hops from url (default 1)"),
+  respect_robots: respectRobots.describe("leave out the URLs robots.txt disallows (default true): sitemap URLs are filtered, a crawl neither opens nor lists them"),
   browser,
   wait_seconds: waitSeconds,
 };

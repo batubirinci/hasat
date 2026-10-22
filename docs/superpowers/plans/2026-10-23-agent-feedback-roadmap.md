@@ -241,6 +241,8 @@ Bilinen kısıtlar:
   - Unit: Maps varsayılan olarak hata veriyor.
   - Parity testlerindeki webscraper.io yolları robots'a izinli (`npm run test:parity` yeşil).
 
+- **Durum (2026-10-23): tamamlandı.** `shared/src/robots.ts` (`parseRobots`, `robotsDecision`; yeni bağımlılık yok, `robots-parser` yerine ~50 satır), `extension/src/sw/robots.ts` (origin başına 24 saat önbellek, eşzamanlı tek fetch; 4xx/HTML izin; 5xx iki kez → tamamı yasak; `Crawl-delay`). `laneTabs` URL başına denetler (details, text, contacts, images); list/api/capture/detect/shopify/maps başlangıçta; list'in navigate sayfalaması; crawl bağlantıları; json URL başına. Daemon `respect_robots` (scrape, run_recipe, detect_lists, capture_api, discover_urls) + recipe `respectRobots`; daemon işleri extension'a girerken varsayılan `true` alır, panel işleri masa ayarına ("Follow robots.txt") uyar. Run görünümü `robots` özeti; sitemap URL'leri süzülür. e2e: yasaklı sayfa açılmaz (fixture isteği almaz), opt-out açar, tek sayfalık iş hemen düşer.
+
 ## Faz 8 — `shape_groups` ve tüm modlarda "neden boş?" (madde 8, ilke 4)
 
 - Yeni `shared/src/shapes.ts shapeGroups(rows)`:

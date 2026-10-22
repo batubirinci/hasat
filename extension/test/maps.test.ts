@@ -4,6 +4,14 @@ import { coordinates, isMapsUrl, mapsFeed, mapsPlace } from "../src/core/maps";
 import { runDetails } from "../src/sw/details";
 import { runMaps } from "../src/sw/maps";
 
+// robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch
+vi.mock("../src/sw/robots", () => ({
+  assertRobots: async () => {},
+  robotsCheck: async () => ({ allowed: true }),
+  respectsRobots: async (j?: boolean) => j ?? true,
+  politeOptions: async (o: unknown) => o,
+}));
+
 vi.mock("../src/core/pool", async (orig) => ({ ...(await orig<typeof import("../src/core/pool")>()), sleep: async () => {} }));
 
 const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");

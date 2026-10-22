@@ -7,6 +7,14 @@ const runDetails = vi.fn(async (..._a: unknown[]) => {});
 vi.mock("../src/sw/details", () => ({ runDetails: (...a: unknown[]) => runDetails(...a) }));
 import { detectRemote, runRemote } from "../src/sw/remote";
 
+// robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch
+vi.mock("../src/sw/robots", () => ({
+  assertRobots: async () => {},
+  robotsCheck: async () => ({ allowed: true }),
+  respectsRobots: async (j?: boolean) => j ?? true,
+  politeOptions: async (o: unknown) => o,
+}));
+
 const lists = [
   { list: { container: { candidates: [{ type: "css", value: "#a" }] }, item: "div.a", fields: [] }, count: 3, sample: [] },
   { list: { container: { candidates: [{ type: "xpath", value: "/x" }, { type: "css", value: "#b" }] }, item: "li.b", fields: [] }, count: 4, sample: [] },

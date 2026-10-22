@@ -33,6 +33,19 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
 describe("sitemapUrls", () => {
+  it("robots.txt's rules leave out the URLs Hasat may not fetch, counted; respect false keeps them", async () => {
+    const was = robots;
+    robots = () => `User-agent: *\nDisallow: /blog/\nSitemap: ${base}/index.xml\n`;
+    try {
+      const r = await sitemapUrls(`${base}/any/page`, 100);
+      expect(r.urls).toEqual([1, 2, 3].map((i) => `${base}/product/${i}?c=1&d=2`));
+      expect(r.disallowed).toBe(1);
+      expect((await sitemapUrls(`${base}/any/page`, 100, undefined, false)).urls).toContain(`${base}/blog/x`);
+    } finally {
+      robots = was;
+    }
+  });
+
   it("follows robots.txt and sitemap indexes, decodes entities, keeps http(s) only, filters and caps", async () => {
     const r = await sitemapUrls(`${base}/any/page`, 100);
     expect(r.sitemaps).toEqual([`${base}/index.xml`, `${base}/a.xml`, `${base}/b.xml`]);

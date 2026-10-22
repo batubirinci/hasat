@@ -13,6 +13,7 @@ import { runList } from "./list";
 import { runMaps } from "./maps";
 import { pagingFor } from "./paging";
 import { runShopify } from "./shopify";
+import { assertRobots, respectsRobots, robotsCheck } from "./robots";
 import { assertHttp, closeTab, inject, openTab, pageInfo, send, waitLoaded } from "./tabs";
 
 const firstCss = (s: SelectorSet) => s.candidates.find((c) => c.type === "css")?.value ?? "";
@@ -30,7 +31,9 @@ async function withTab<T>(url: string, timeoutMs: number, fn: (tabId: number) =>
   }
 }
 
-export function detectRemote(url: string): Promise<Candidate[]> {
+export async function detectRemote(url: string, respectRobots = true): Promise<Candidate[]> {
+  assertHttp(url);
+  await assertRobots(url, respectRobots);
   return withTab(url, 30000, async (tabId) => {
     const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" });
     return lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample }));
@@ -75,11 +78,18 @@ export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon
       out({ type: "progress", runId, done, total, message });
     },
   };
-  await runMode(job, emit, signal);
+  await runMode({ ...job, respectRobots: job.respectRobots ?? true }, emit, signal); // an agent's job follows robots.txt unless it says not to
 }
 
 /** A job of any mode, for the daemon and for the side panel's tools (tabId = the user's tab, used by maps). */
 export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, tabId?: number): Promise<void> {
+  if ("url" in job) assertHttp(job.url); // first: a file:, chrome: or javascript: URL never reaches a robots.txt fetch
+  const respect = await respectsRobots(job.respectRobots);
+  // the one page a single-URL mode starts from (list, shopify's products.json, maps' place pages); the multi-URL modes check each URL
+  if (job.mode === "list" && tabId === undefined) await assertRobots(job.url, respect);
+  if (job.mode === "shopify") await assertRobots(`${new URL(job.url).origin}/products.json`, respect);
+  if (job.mode === "maps" && respect && !(await robotsCheck(`${new URL(job.url).origin}/maps/place/x`)).allowed)
+    throw new Error(`${new URL(job.url).hostname}'s robots.txt disallows Maps place pages — run with respect_robots: false to take responsibility`);
   if (job.mode === "contacts") return runContacts(job, emit, signal);
   if (job.mode === "images") return runImages(job, emit, signal);
   if (job.mode === "shopify") return runShopify(job, emit, signal);
@@ -92,7 +102,7 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
     const steps: DetailsStep[] = [...(job.steps ?? [])];
     if (job.fields?.length) steps.push({ kind: "elements", fields: cssFields(job.fields) });
     for (const action of job.actions) steps.push({ kind: "action", action });
-    await runDetails({ kind: "details", title: "", url: job.urls[0], urls: job.urls, steps, options: job.options, clean: false, unblocker: job.unblocker }, emit, signal);
+    await runDetails({ kind: "details", title: "", url: job.urls[0], urls: job.urls, steps, options: job.options, clean: false, unblocker: job.unblocker, respectRobots: respect }, emit, signal);
     return;
   }
   await withTab(job.url, job.options.timeoutMs, async (tabId) => {
@@ -100,6 +110,6 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
     if (signal.aborted) return;
     const list: ConcreteList = job.fields?.length ? { ...found, fields: cssFields(job.fields) } : found;
     const pagination = await pagingFor(tabId, job.pagination, firstCss(found.container));
-    await runList({ kind: "list", title: "", url: job.url, tabId, list, pagination, options: job.options, clean: false, unblocker: job.unblocker }, emit, signal);
+    await runList({ kind: "list", title: "", url: job.url, tabId, list, pagination, options: job.options, clean: false, unblocker: job.unblocker, respectRobots: respect }, emit, signal);
   });
 }

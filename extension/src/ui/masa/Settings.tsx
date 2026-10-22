@@ -9,17 +9,19 @@ const ACTIONS: BlockerAction[] = ["handle", "warn", "error"];
 
 /**
  * Settings in chrome.storage.local: the theme (applied at once), and on Save the language ("lang"; a change reloads the panel,
- * so it is saved with everything else rather than on its own), the unblocker policy ("unblocker") and the opt-in captcha
- * solver ("solver", key included).
+ * so it is saved with everything else rather than on its own), the unblocker policy ("unblocker"), whether the side panel's
+ * runs follow robots.txt ("robots", default on; an agent's runs say it themselves) and the opt-in captcha solver ("solver", key included).
  */
 export function Settings() {
   const [lang, setLang] = useState<LangSetting>("auto");
   const [theme, setTheme] = useState<ThemeSetting>("system");
   const [policy, setPolicy] = useState<UnblockerPolicy>(DEFAULT_UNBLOCKER);
   const [solver, setSolver] = useState<SolverConfig>({ enabled: false, provider: "2captcha", key: "" });
+  const [robots, setRobots] = useState(true);
   const [msg, setMsg] = useState("");
   useEffect(() => {
-    void chrome.storage.local.get(["unblocker", "solver", "lang", "theme"]).then((s) => {
+    void chrome.storage.local.get(["unblocker", "solver", "lang", "theme", "robots"]).then((s) => {
+      setRobots(s.robots !== false);
       setPolicy({ ...DEFAULT_UNBLOCKER, ...(s.unblocker as Partial<UnblockerPolicy> | undefined) });
       if (s.solver) setSolver(s.solver as SolverConfig);
       if (s.lang === "tr" || s.lang === "en") setLang(s.lang);
@@ -29,7 +31,7 @@ export function Settings() {
   async function save() {
     if (solver.enabled && !solver.key.trim()) return setMsg(t("settings.needKey"));
     if (solver.endpoint && !okEndpoint(solver.endpoint)) return setMsg(t("settings.badEndpoint"));
-    await chrome.storage.local.set({ lang, unblocker: policy, solver: { ...solver, key: solver.key.trim() } });
+    await chrome.storage.local.set({ lang, unblocker: policy, robots, solver: { ...solver, key: solver.key.trim() } });
     setMsg(t("settings.saved"));
   }
   return (
@@ -69,6 +71,10 @@ export function Settings() {
             <Select<BlockerAction> label={t(`blocker.${c}` as const)} value={policy[c]} options={ACTIONS.map((a) => ({ value: a, label: t(`action.${a}` as const) }))} onChange={(a) => setPolicy({ ...policy, [c]: a })} />
           </div>
         ))}
+      </Card>
+      <Card title={t("settings.robots")}>
+        <p className="muted">{t("settings.robotsHow")}</p>
+        <Toggle label={t("settings.followRobots")} checked={robots} onChange={setRobots} />
       </Card>
       <Card title={t("settings.solver")}>
         <p className="muted">{t("settings.solverHow", { max: MAX_SOLVES })}</p>

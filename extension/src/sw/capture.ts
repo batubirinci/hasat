@@ -5,6 +5,7 @@ import type { Emit } from "../jobs";
 import { paginate } from "./list";
 import { cssSet, pagingFor } from "./paging";
 import { assertHttp, closeTab, inject, navigateTo, openTab, send, waitLoaded } from "./tabs";
+import { assertRobots, respectsRobots } from "./robots";
 import { clearBlockers, unblockerPolicy } from "./unblock";
 
 const MAX_RECORDS = 200;
@@ -72,7 +73,9 @@ export async function withCapture<T>(url: string, timeoutMs: number, fn: (tabId:
  * capture_api: load the page, replay the actions, summarise the JSON endpoints it called. The whole capture is capped at
  * budgetMs: past it the remaining actions are dropped and what was recorded so far is summarised.
  */
-export function captureRemote(url: string, actions: CaptureAction[], budgetMs = CAPTURE_MS): Promise<CaptureResult> {
+export async function captureRemote(url: string, actions: CaptureAction[], budgetMs = CAPTURE_MS, respectRobots = true): Promise<CaptureResult> {
+  assertHttp(url);
+  await assertRobots(url, respectRobots);
   const end = Date.now() + budgetMs;
   return withCapture(url, Math.min(30000, budgetMs), async (tabId, take) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -127,6 +130,9 @@ async function replay(tabId: number, actions: CaptureAction[], end: number): Pro
 /** mode "api": the items of the page's JSON responses that match api.urlPattern, paged like a list (scroll / click / navigate). */
 export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   const policy = await unblockerPolicy(job.unblocker);
+  assertHttp(job.url);
+  const respect = await respectsRobots(job.respectRobots);
+  await assertRobots(job.url, respect);
   await withCapture(job.url, job.options.timeoutMs, async (tabId, take) => {
     await sleep(job.pagination.delays?.pageLoadMs ?? DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
     const pagination = await pagingFor(tabId, job.pagination);
@@ -143,6 +149,6 @@ export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emi
         }
       return apiRows(recs, job.api);
     };
-    await paginate(tabId, pagination, job.options, read, emit, signal);
+    await paginate(tabId, pagination, job.options, read, emit, signal, respect);
   });
 }

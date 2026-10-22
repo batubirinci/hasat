@@ -113,6 +113,7 @@ export const recipeObject = z.object({
   unblocker: unblockerOptions.optional(),
   key: z.string().min(1).optional().describe("the column that identifies an item, for diff_runs (e.g. title_url)"),
   requiresSession: z.boolean().optional().describe("needs the user's logged-in Chrome"),
+  respectRobots: z.boolean().optional().describe("false: do not follow robots.txt (the user takes responsibility); default true"),
   browser: z.enum(["auto", "chrome", "headless"]).optional(),
   // a name refers to ~/.hasat/config.json (secrets live only there); an inline sink is a secret-free file (strict: no url/secret/path keys)
   sinks: z
@@ -146,8 +147,9 @@ export const recipeSchema = recipeObject.superRefine((r, ctx) => {
 });
 
 /** The job for one run of r; urls (run_recipe) replace start.urls; source = urlsFrom's rows (the caller reads them). */
-export function recipeToJob(r: Recipe, urls?: string[], source?: Row[]): RemoteJob {
-  return r.unblocker ? { ...jobOf(r, urls, source), unblocker: r.unblocker } : jobOf(r, urls, source);
+export function recipeToJob(r: Recipe, urls?: string[], source?: Row[], respectRobots?: boolean): RemoteJob {
+  const job: RemoteJob = r.unblocker ? { ...jobOf(r, urls, source), unblocker: r.unblocker } : jobOf(r, urls, source);
+  return (respectRobots ?? r.respectRobots) === false ? { ...job, respectRobots: false } : job; // the extension follows robots.txt unless told not to
 }
 
 function jobOf(r: Recipe, urls?: string[], source?: Row[]): RemoteJob {

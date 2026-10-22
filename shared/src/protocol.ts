@@ -15,7 +15,7 @@ export type Instance = "chrome" | "headless";
 export type CssField = { name: string; css: string; attr?: string };
 /** next = a picked SelectorSet (panel recipes, legacy imports); nextCss = an agent's CSS. */
 export type RemotePagination = { method: PaginationMethod | "auto"; nextCss?: string; next?: SelectorSet; maxPages?: number; delays?: Partial<PaginationDelays> };
-/** unblocker overrides the extension's policy (Settings) for this run's pages. */
+/** unblocker overrides the extension's policy (Settings) for this run's pages; respectRobots (the daemon always sets it) overrides the panel's robots.txt setting. */
 export type RemoteJob = (
   /**
    * list (recipes) = use this list, no detection. Otherwise item (from detect_lists) picks the list by its item signature;
@@ -38,7 +38,7 @@ export type RemoteJob = (
   | { mode: "shopify"; url: string; shopify: ShopifyOptions; options: RunOptions }
   /** a Google Maps search URL: every place of its results feed (or one place URL), extracted from its place page */
   | { mode: "maps"; url: string; options: RunOptions }
-) & { unblocker?: Partial<UnblockerPolicy> };
+) & { unblocker?: Partial<UnblockerPolicy>; respectRobots?: boolean };
 /** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
 export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[] };
 export type RemoteStatus = "completed" | "failed" | "cancelled";
@@ -88,8 +88,8 @@ export type ToExtension =
   | { type: "challenge"; nonce: string }
   | { type: "welcome"; instanceId: string; mac: string }
   | { type: "pong" }
-  | { type: "detect"; reqId: string; url: string }
-  | { type: "capture"; reqId: string; url: string; actions: CaptureAction[] }
+  | { type: "detect"; reqId: string; url: string; respectRobots?: boolean }
+  | { type: "capture"; reqId: string; url: string; actions: CaptureAction[]; respectRobots?: boolean }
   | { type: "cookies"; reqId: string; url: string }
   | { type: "run"; runId: string; job: RemoteJob }
   | { type: "cancel"; runId: string };

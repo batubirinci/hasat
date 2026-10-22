@@ -41,6 +41,8 @@ export type Recipe = {
   unblocker?: Partial<UnblockerPolicy>;
   key?: string;
   requiresSession?: boolean;
+  /** false: the user takes responsibility for ignoring robots.txt */
+  respectRobots?: boolean;
   browser?: "auto" | "chrome" | "headless";
   sinks?: SinkRef[];
   schedule?: { cron: string; enabled: boolean };

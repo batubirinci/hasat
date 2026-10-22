@@ -69,7 +69,8 @@ async function useSession(d: Deps, url: string): Promise<() => Promise<void>> {
 
 /** The job for scrape args; source = the urls_from run's rows (the caller reads them). */
 export function toRemoteJob(a: ScrapeArgs, source?: Row[]): RemoteJob {
-  return a.unblocker ? { ...jobOf(a, source), unblocker: a.unblocker } : jobOf(a, source);
+  const job: RemoteJob = a.unblocker ? { ...jobOf(a, source), unblocker: a.unblocker } : jobOf(a, source);
+  return a.respect_robots === false ? { ...job, respectRobots: false } : job; // the extension follows robots.txt unless told not to
 }
 
 function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
@@ -180,7 +181,16 @@ async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Bud
   return view(d, s.runId, 0, rows, b);
 }
 
-type RunSpec = { mode?: string; url?: string; urls?: string[]; recipe?: string; scheduled?: boolean };
+type RunSpec = { mode?: string; url?: string; urls?: string[]; recipe?: string; scheduled?: boolean; respect_robots?: boolean };
+
+/** What robots.txt did to a run: allowed, how many pages it disallowed, the start page it disallowed, or not checked. */
+function robotsOf(spec: RunSpec, error: string | null, quality: Record<string, number>, pages: number): string {
+  if (spec.respect_robots === false) return "not checked (respect_robots: false)";
+  const n = quality.robots_disallowed ?? 0;
+  if (n) return `${n} of ${pages} pages disallowed by robots.txt — their rows have _status robots_disallowed`;
+  if (error?.startsWith("robots.txt")) return `disallowed: ${error.replace(/^robots\.txt disallows /, "").replace(/ — .*$/, "")}`;
+  return "allowed";
+}
 
 /** Where a run came from: a recipe's schedule, a recipe run on request (run_recipe), or an agent's / API call (scrape, discover_urls). */
 export const runSource = (r: Pick<RunRecord, "recipe_id" | "spec">): "schedule" | "recipe" | "mcp" =>
@@ -251,6 +261,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     truncated,
     cells_cut: undefined as number | undefined,
     quality: pages ? quality : undefined,
+    robots: robotsOf(JSON.parse(r.spec) as RunSpec, r.error, quality, pages),
     hint: empty
       ? HINTS[s.mode]
       : failedUrls
@@ -276,7 +287,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
 export async function detectLists(d: Deps, raw: unknown) {
   const a = detectArgs.parse(raw);
   const conn = await d.instance(a.browser ?? "auto");
-  return { url: a.url, browser: conn.kind, candidates: await d.hub.detect(conn, a.url) };
+  return { url: a.url, browser: conn.kind, candidates: await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined) };
 }
 
 export async function scrape(d: Deps, raw: unknown) {
@@ -409,12 +420,12 @@ export function importRecipe(d: Deps, raw: unknown) {
  * One run of r (run_recipe, the scheduler). A recipe that needs a session runs in the user's Chrome, or, when told to run
  * headless, with the user's cookies for the site (use_session: the user is asked).
  */
-export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean } = {}): Promise<Started> {
-  const job = recipeToJob(r, o.urls, r.urlsFrom && !o.urls ? sourceRows(d, { recipe_id: r.urlsFrom.recipeId }) : undefined);
+export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean; respectRobots?: boolean } = {}): Promise<Started> {
+  const job = recipeToJob(r, o.urls, r.urlsFrom && !o.urls ? sourceRows(d, { recipe_id: r.urlsFrom.recipeId }) : undefined, o.respectRobots);
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
+  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(job.respectRobots === false ? { respect_robots: false } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
   return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
@@ -460,7 +471,7 @@ export async function runScheduled(d: Deps, id: string): Promise<void> {
 export async function runRecipe(d: Deps, raw: unknown) {
   const a = runRecipeArgs.parse(raw);
   const { recipe } = getRecipe(d, { id: a.id });
-  return waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session }), a.wait_seconds, a.preview_rows, budgetOf(a));
+  return waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session, respectRobots: a.respect_robots }), a.wait_seconds, a.preview_rows, budgetOf(a));
 }
 
 const MAX_FIELDS = 30;
@@ -518,7 +529,7 @@ const isEmbedded = (e: Endpoint) => e.url_pattern.startsWith("embedded:");
 export async function captureApi(d: Deps, raw: unknown) {
   const a = captureArgs.parse(raw);
   const conn = await d.instance(a.browser ?? "auto");
-  const reply = await d.hub.request<CaptureResult | Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions }, 120_000);
+  const reply = await d.hub.request<CaptureResult | Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions, ...(a.respect_robots === false ? { respectRobots: false } : {}) }, 120_000);
   // an extension from before the verdict answers the endpoints alone
   const got: CaptureResult = Array.isArray(reply) ? { endpoints: reply, page_words: 0, skipped: { too_large: 0, not_json: 0 } } : reply;
   const all = got.endpoints;
@@ -559,20 +570,22 @@ function urlsAnswer<T extends { urls: string[] }>(res: T) {
 export async function discoverUrls(d: Deps, raw: unknown) {
   const a = discoverArgs.parse(raw);
   if (a.source === "sitemap") {
-    const r = await sitemapUrls(a.url, a.max ?? 1000, a.pattern ? new RegExp(a.pattern) : undefined);
+    const r = await sitemapUrls(a.url, a.max ?? 1000, a.pattern ? new RegExp(a.pattern) : undefined, a.respect_robots !== false);
     const runId = randomUUID();
     d.store.createRun(runId, "daemon", JSON.stringify({ mode: "sitemap", url: a.url }));
     d.store.addRows(runId, 0, r.urls.map((url) => ({ url })));
     d.store.finishRun(runId, "completed", null);
-    return urlsAnswer({ url: a.url, source: a.source, run_id: runId, count: r.urls.length, tree: pathTree(r.urls), sitemaps: r.sitemaps, warnings: r.warnings.length ? r.warnings : undefined, urls: r.urls });
+    const robots = a.respect_robots === false ? "not checked (respect_robots: false)" : r.disallowed ? `${r.disallowed} sitemap URLs left out: robots.txt disallows them` : "allowed";
+    return urlsAnswer({ url: a.url, source: a.source, run_id: runId, count: r.urls.length, robots, tree: pathTree(r.urls), sitemaps: r.sitemaps, warnings: r.warnings.length ? r.warnings : undefined, urls: r.urls });
   }
   const max = a.max ?? 200;
   if (max > 500) throw new Error("crawl max is 500 — use source sitemap for more");
   const conn = await d.instance(a.browser ?? "auto");
-  const job: RemoteJob = { mode: "crawl", url: a.url, depth: a.depth ?? 1, max, pattern: a.pattern, options: { ...DEFAULT_OPTIONS, delayMs: 500 } };
+  const job: RemoteJob = { mode: "crawl", url: a.url, depth: a.depth ?? 1, max, pattern: a.pattern, options: { ...DEFAULT_OPTIONS, delayMs: 500 }, ...(a.respect_robots === false ? { respectRobots: false } : {}) };
   const v = await waitView(d, startRun(d, conn, job, { mode: "crawl", url: a.url }, { cleaning: false }), a.wait_seconds);
   const urls = d.store.rows(v.run_id).map((r) => cellText(r.url));
-  return urlsAnswer({ url: a.url, source: a.source, run_id: v.run_id, status: v.status, count: urls.length, tree: pathTree(urls), urls });
+  const robots = a.respect_robots === false ? "not checked (respect_robots: false)" : "followed: links robots.txt disallows were neither opened nor listed";
+  return urlsAnswer({ url: a.url, source: a.source, run_id: v.run_id, status: v.status, count: urls.length, robots, tree: pathTree(urls), urls });
 }
 
 /** What changed between two runs, by a key column (the recipe's key unless given). */

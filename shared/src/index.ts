@@ -39,5 +39,6 @@ export * from "./modes";
 export * from "./noise";
 export * from "./protocol";
 export * from "./recipe";
+export * from "./robots";
 export * from "./status";
 export * from "./verdict";

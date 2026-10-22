@@ -2,10 +2,11 @@ import { getPath, isObj, itemRow, parseFilter, type PathField, type RemoteJob, t
 import { findItemsPath } from "../core/netapi";
 import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";
+import { politeOptions, respectsRobots, robotsCheck } from "./robots";
 import { assertHttp } from "./tabs";
 
 const MAX_WAIT = 30_000;
-type Got = { body: unknown; status: number } | { unsupported: string; status: number } | { error: string; status?: number };
+type Got = { body: unknown; status: number } | { unsupported: string; status: number } | { error: string; status?: number; robots?: boolean };
 
 /**
  * A response as rows: the objects at itemsPath (else the largest array of objects; else the object itself) that pass
@@ -62,7 +63,8 @@ async function getJson(url: string, retries: number, o: RemoteJob["options"], si
  */
 export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   job.requests.forEach((q) => assertHttp(q.url));
-  const o = job.options;
+  const respect = await respectsRobots(job.respectRobots);
+  const o = await politeOptions(job.options, job.requests[0]?.url, respect);
   const ready = new Map<number, Row[]>(); // answered out of order, emitted in order
   let next = 0;
   let count = 0;
@@ -85,13 +87,14 @@ export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: E
       let rows: Row[] = [];
       if (!signal.aborted && !(o.maxItems && count >= o.maxItems)) {
         const base: Row = { ...q.vars, _source_url: q.url };
-        const r = await getJson(q.url, job.json.retries, o, signal);
+        const robots = respect ? await robotsCheck(q.url) : { allowed: true };
+        const r: Got = robots.allowed ? await getJson(q.url, job.json.retries, o, signal) : { error: `${robots.reason} — pass respect_robots: false to take responsibility`, robots: true };
         rows =
           "body" in r
             ? jsonRows(r.body, job.json, base)
             : "unsupported" in r
               ? [{ ...base, _status: "unsupported_format", _error: `not JSON (${r.unsupported}) — use mode text or details`, _http_status: String(r.status) }]
-              : [{ ...base, _status: r.status ? "http_error" : "error", _error: r.error, ...(r.status ? { _http_status: String(r.status) } : {}) }];
+              : [{ ...base, _status: r.robots ? "robots_disallowed" : r.status ? "http_error" : "error", _error: r.error, ...(r.status ? { _http_status: String(r.status) } : {}) }];
       }
       ready.set(i, rows); // skipped requests too: later answers must not wait for them
       await flush();

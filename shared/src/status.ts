@@ -35,7 +35,10 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
   const err = cellText(row._error);
   // Chrome shows a JSON response as a page: its "text" is the raw document, not content to read
   if (!err && /\bjson\b/.test(page.contentType ?? "")) return { _status: "unsupported_format", _error: `this URL returns JSON (${page.contentType}) — use scrape mode json` };
-  if (err) return { _status: err.startsWith("blocked:") ? "blocked" : /^HTTP \d{3}$/.test(err) || (page.httpStatus ?? 0) >= 400 ? "http_error" : "error" };
+  if (err)
+    return {
+      _status: err.startsWith("blocked:") ? "blocked" : err.startsWith("robots.txt") ? "robots_disallowed" : /^HTTP \d{3}$/.test(err) || (page.httpStatus ?? 0) >= 400 ? "http_error" : "error",
+    };
   if (kind === "text") {
     const words = Number(row.word_count) || 0;
     if (!words) return { _status: "empty", _warning: `no main text${embeddedTip(page)}` };

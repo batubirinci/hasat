@@ -476,6 +476,29 @@ describe("embedded data and the capture verdict over MCP (headless)", () => {
   });
 });
 
+describe("robots.txt over MCP (headless)", () => {
+  it("a page robots.txt disallows is not opened: its row is robots_disallowed, the run says so; respect_robots false opens it", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/seo/x`, `${base}/article`], browser: "headless" });
+    expect(r.rows.find((x: Record<string, unknown>) => x._url === `${base}/seo/x`)).toMatchObject({ _status: "robots_disallowed", _error: expect.stringContaining("Disallow: /seo/") });
+    expect(r.robots).toBe("1 of 2 pages disallowed by robots.txt — their rows have _status robots_disallowed");
+    expect(fx!.hits).not.toContain("/seo/x");
+    const off = await call("scrape", { mode: "text", urls: [`${base}/seo/x`], browser: "headless", respect_robots: false });
+    expect(off).toMatchObject({ status: "completed", robots: "not checked (respect_robots: false)" });
+    expect(fx!.hits).toContain("/seo/x");
+  });
+
+  it("a single-page job on a disallowed path fails at once, naming the rule and the opt-out", async () => {
+    await expect(call("capture_api", { url: `${base}/seo/x`, browser: "headless" })).rejects.toThrow(/robots\.txt disallows \/seo\/x \(Disallow: \/seo\/\) — pass respect_robots: false/);
+    const list = await call("scrape", { url: `${base}/seo/`, browser: "headless" });
+    expect(list).toMatchObject({ status: "failed", robots: "disallowed: /seo/ (Disallow: /seo/)" });
+  });
+
+  it("discover_urls says it followed robots.txt", async () => {
+    const r = await call("discover_urls", { url: `${base}/list`, source: "sitemap" });
+    expect(r.robots).toBe("allowed"); // the fixture's sitemaps list no /seo/ page
+  });
+});
+
 describe("phase-4 tools over MCP (headless)", () => {
   it("contacts: obfuscated emails and profiles from sub-pages, the logout link never opened", async () => {
     const r = await call("scrape", { mode: "contacts", urls: [`${base}/company`], browser: "headless", wait_seconds: 120 });

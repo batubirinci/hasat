@@ -2,6 +2,14 @@
 import { createHmac } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+// robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch
+vi.mock("../src/sw/robots", () => ({
+  assertRobots: async () => {},
+  robotsCheck: async () => ({ allowed: true }),
+  respectsRobots: async (j?: boolean) => j ?? true,
+  politeOptions: async (o: unknown) => o,
+}));
+
 const TOKEN = "cd".repeat(32);
 const mac = (msg: string) => createHmac("sha256", TOKEN).update(msg).digest("hex");
 const tick = () => new Promise((r) => setTimeout(r, 0));
