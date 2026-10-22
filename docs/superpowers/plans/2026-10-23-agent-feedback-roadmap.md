@@ -169,6 +169,8 @@ Bilinen kısıtlar:
   - `save_recipe` + `run_recipe` (`urlsFrom.recipeId` ile) çalışıyor.
   - Oturumun offline kopyası en çok 5 Hasat çağrısında bitiyor: capture → json models → json template → export.
 
+- **Faz 4 durumu (2026-10-23): tamamlandı**, Faz 2–3'ten önce. Plan: [2026-10-23-faz4-json-mode.md](2026-10-23-faz4-json-mode.md). e2e: json modu, 429 retry'lı şablonlu toplu çekim, yanlış parametrede gövdeyi taşıyan `http_error` satırları, recipe zinciri, JSON URL'si uyarısı. Spot eval [results/2026-10-23-faz4-spot.md](../../../daemon/eval/results/2026-10-23-faz4-spot.md): veri çekimi Hasat'a döndü; oturum görevi 5 Hasat çağrısı. Kalan Hasat dışı iş: sorgu parametresinin adını sayfa HTML'inden bulmak (Faz 5). Plana ek: api ve json run'ları seyrek kolonları silmez (bir öğe şeklinin alanları, ör. `elo_video`).
+
 ## Faz 5 — capture_api: sorgu parametreleri, gürültü, sıralama, `next_call` (madde 2, 7, ilke 1)
 
 - `netapi.ts summarize`, her grup için şunları hesaplar:
