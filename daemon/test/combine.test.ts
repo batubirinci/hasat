@@ -43,6 +43,11 @@ describe("aggregate", () => {
     expect(() => aggregate([{ a: 1 }], { by: "constructor", columns: [{ name: "m", of: "y", fn: "max" }] })).toThrow(/aggregate.by: no column constructor/);
   });
 
+  it("a misspelt of is an error, not a silent null; a map's of.<key> columns are read", () => {
+    expect(() => aggregate([{ k: "a", y: 1 }], { by: "k", columns: [{ name: "m", of: "yy", fn: "max" }] })).toThrow(/aggregate.columns\[0\].of: no column yy; columns: k, y/);
+    expect(aggregate([{ k: "a", "y.u": 1 }], { by: "k", columns: [{ name: "m", of: "y", fn: "max" }] })).toEqual([{ k: "a", m: 1 }]);
+  });
+
   it("last compares numbers written as text as numbers", () => {
     expect(aggregate([{ k: "a", t: "9", y: 1 }, { k: "a", t: "10", y: 2 }], { by: "k", last: "t", columns: [{ name: "m", of: "y", fn: "max" }] })).toEqual([{ k: "a", t: "10", m: 2 }]);
   });
@@ -64,6 +69,12 @@ describe("aggregate", () => {
 
 describe("joinRows", () => {
   const models = [{ permaslug: "a", name: "A", price: 1 }, { permaslug: "b", name: "B", price: 2 }, { permaslug: "c", name: "C", price: 3 }];
+
+  it("the columns an error lists are capped at 100", () => {
+    const wide = Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`c${i + 1}`, i]));
+    expect(() => joinRows([{ k: "a" }], [wide], { on: { k: "zz" } })).toThrow(/…\(\+50\)/);
+    expect(() => joinRows([{ k: "a" }], [wide], { on: { k: "zz" } })).not.toThrow(/c150/);
+  });
 
   it("a left join: every base row in order with the other run's columns, null where no row matches", () => {
     const intel = [{ slug: "b", intel: 60 }, { slug: "a", intel: 50 }];

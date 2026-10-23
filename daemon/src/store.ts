@@ -17,7 +17,7 @@ export type RunRecord = {
   recipe_id: string | null;
   /** JSON string[] of failed sink deliveries */
   sink_errors: string | null;
-  /** JSON: per join, the other run_id and its matched / unmatched / duplicate_keys counts */
+  /** JSON: per join, the other run_id and its matched / unmatched / duplicate_keys / skipped_columns counts */
   join_stats: string | null;
 };
 

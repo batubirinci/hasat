@@ -960,6 +960,16 @@ describe("aggregate and join", () => {
     expect(getRun(d, { run_id: v.run_id }).join).toEqual(v.join);
   });
 
+  it("a join or urls_from source that is still running is refused, and no job goes out", async () => {
+    const d = fanOut();
+    const running = randomUUID();
+    d.store.createRun(running, "headless", "{}");
+    const n = jobs.length;
+    await expect(scrape(d, { mode: "json", urls: ["https://a.test/s"], join: [{ run_id: running, on: { a: "a" } }] })).rejects.toThrow(/still running/);
+    await expect(scrape(d, { mode: "json", urls_from: { run_id: running } })).rejects.toThrow(/still running/);
+    expect(jobs.length).toBe(n);
+  });
+
   it("a wrong join column leaves the rows unjoined and the run partial, naming the columns", async () => {
     const d = fanOut();
     const other = seeded(d, [{ slug: "a" }]);

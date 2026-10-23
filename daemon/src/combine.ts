@@ -17,6 +17,8 @@ function numbers(v: Cell | undefined): number[] {
   }
   return NUMERIC.test(v.trim()) ? [Number(v)] : [];
 }
+/** Column names for an error message: the first 100, then how many more (the run's error is never cut). */
+const listed = (cols: string[]) => cols.slice(0, 100).join(", ") + (cols.length > 100 ? ` …(+${cols.length - 100})` : "");
 /** Whether column k is read by `of`: the cell itself, or a map whose keys are names, opened into of.<key> columns. */
 const reads = (k: string, of: string) => k === of || k.startsWith(`${of}.`);
 const valuesOf = (r: Row, of: string) => Object.keys(r).filter((k) => reads(k, of)).flatMap((k) => numbers(r[k]));
@@ -59,7 +61,10 @@ function groupRow(g: Row[], a: Aggregate): Row {
  */
 export function aggregate(rows: Row[], a: Aggregate): Row[] {
   for (const [what, c] of [["by", a.by], ["last", a.last]] as const)
-    if (c !== undefined && rows.length && !rows.some((r) => Object.hasOwn(r, c))) throw new Error(`aggregate.${what}: no column ${c}; columns: ${columnsOf(rows).join(", ")}`);
+    if (c !== undefined && rows.length && !rows.some((r) => Object.hasOwn(r, c))) throw new Error(`aggregate.${what}: no column ${c}; columns: ${listed(columnsOf(rows))}`);
+  a.columns.forEach((c, i) => {
+    if (rows.length && !rows.some((r) => Object.keys(r).some((k) => reads(k, c.of)))) throw new Error(`aggregate.columns[${i}].of: no column ${c.of}; columns: ${listed(columnsOf(rows))}`);
+  });
   const order: (Row | string)[] = [];
   const groups = new Map<string, Row[]>();
   for (const r of rows) {
@@ -83,7 +88,7 @@ export type JoinCounts = { matched: number; unmatched: number; duplicate_keys: n
 function need(rows: Row[], cols: string[], which: string) {
   const have = columnsOf(rows);
   const missing = rows.length ? cols.filter((c) => !have.includes(c)) : [];
-  if (missing.length) throw new Error(`${which} has no column ${missing.join(", ")}; columns: ${have.join(", ")}`);
+  if (missing.length) throw new Error(`${which} has no column ${missing.join(", ")}; columns: ${listed(have)}`);
 }
 
 /**
