@@ -519,7 +519,7 @@ describe("the whole answer fits the budget", () => {
     expect(await getRun(d, { run_id: r.run_id, max_response_chars: 0 })).toMatchObject({ row_count: 1 });
   });
 
-  it("a small max_response_chars holds: past half of it the meta shrinks first — shape groups to key + count, column types to counts, fewer columns", async () => {
+  it("a small max_response_chars holds: the meta shrinks first when it and one row would not fit — shape groups to key + count, column types to counts, fewer columns", async () => {
     // 485 columns in 7 shapes, like OpenRouter's catalog: each shape fills 60 columns of its own beside 64 shared ones
     const row = (i: number) => {
       const g = i % 7;
@@ -546,6 +546,41 @@ describe("the whole answer fits the budget", () => {
     expect(full).toMatchObject({ columns_more: 385, column_types_cut: undefined });
     expect(full.columns).toHaveLength(100);
     expect((full.shape_groups?.[0] as { columns?: string[] }).columns?.length).toBeGreaterThan(0);
+  });
+
+  // 484 columns in 7 shapes with long dotted names and 60-char string cells beside numbers
+  const catalogRows = Array.from({ length: 70 }, (_, i) => {
+    const g = i % 7;
+    const name = (p: string, c: number) => `benchmark_data.evaluations.${p}_metric_${c}`;
+    const shared = Object.fromEntries(Array.from({ length: 64 }, (_, c) => [name("shared", c), c % 2 ? i * 100 + c : `${"s".repeat(58)}${c % 10}${i % 10}`]));
+    const own = Object.fromEntries(Array.from({ length: 60 }, (_, c) => [name(`metric_${g}`, c), c % 3 ? c + 0.5 : `${"o".repeat(58)}${c % 10}${g}`]));
+    return { model_type: `type_${g}`, ...shared, ...own };
+  });
+  const listRow = (i: number) => Object.fromEntries(Array.from({ length: 60 }, (_, c) => [`product_specification.detail_${String(c).padStart(3, "0")}`, `${"z".repeat(58)}${c % 10}${i % 10}`]));
+  it("the answer stays inside the budget on every max from 2000 to 30000, json catalog and list row alike", async () => {
+    const runs = [
+      { label: "json catalog", d: deps([{ type: "rows", startIdx: 0, rows: catalogRows }, { type: "done", status: "completed" }]), args: { mode: "json" as const, url: "https://a.test/catalog", clean: false } },
+      { label: "list row", d: deps([{ type: "rows", startIdx: 0, rows: [listRow(1), listRow(2), listRow(3)] }, { type: "done", status: "completed" }]), args: { url: "https://a.test/list", clean: false } },
+    ];
+        for (const { label, d, args } of runs) {
+      const r = await scrape(d, { ...args, preview_rows: 0 });
+      for (let max = 2000; max <= 30_000; max += 250)
+        for (const limit of [1, 3]) {
+          const v = await getRun(d, { run_id: r.run_id, limit, max_response_chars: max });
+          const len = JSON.stringify(v).length;
+          expect(len, `${label} max ${max} limit ${limit}`).toBeLessThanOrEqual(max);
+          expect(v.rows.length, `${label} max ${max} limit ${limit}`).toBeGreaterThanOrEqual(1);
+        }
+    }
+  });
+
+  it("at the default budget a wide catalog keeps today's content: column type names and whole shape groups", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: catalogRows }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "json", url: "https://a.test/catalog", clean: false, preview_rows: 0 });
+    const v = await getRun(d, { run_id: r.run_id, limit: 5 });
+    expect(v.column_types_cut).toBeUndefined();
+    expect(v.columns).toHaveLength(100);
+    expect((v.shape_groups?.[0] as { columns?: string[] }).columns?.length).toBeGreaterThan(0);
   });
 
   it("with the budget off nothing shrinks: every column, every type name, whole shape groups", async () => {

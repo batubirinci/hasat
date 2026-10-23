@@ -324,16 +324,16 @@ function columnTypes(types: Record<string, string>, shown: Set<string>) {
   return t.length ? Object.fromEntries(t) : undefined;
 }
 /** Column types as a count per type ({number: 5, boolean: 31}), when the budget has no room for their names. */
-const typeCounts = (t: Record<string, string>) => Object.values(t).reduce<Record<string, number>>((m, x) => ({ ...m, [x]: (m[x] ?? 0) + 1 }), {});
+const typeCounts = (t: Record<string, string>) => Object.values(t).reduce<Record<string, number>>((m, x) => ((m[x] = (m[x] ?? 0) + 1), m), {});
 
 /**
- * A run and a page of its rows. b: the budget goes to the meta first — past half of it shape groups shrink to key + count,
- * column types to a count per type (column_types_cut) and the columns shown halve down to 10 — then rows are dropped from the
+ * A run and a page of its rows. b: the budget goes to the meta first — when it and one row cut hardest would not fit, shape groups
+ * shrink to key + count, column types to a count per type (column_types_cut) and the columns shown halve down to 10 — then rows are dropped from the
  * end to fit (next_offset then points at the first row left out) and a lone row over it is cut harder (row_cut); with b off
  * only the 1 MB page cap applies.
  */
 function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET) {
-  // ponytail: error, url and sink_errors are never cut — a run whose error alone is over the budget answers over it
+  // ponytail: error, url, sink_errors, hint, join stats and failed-URL text are never cut — a run whose meta is still over the budget at 10 columns answers over it
   const r = d.store.getRun(runId);
   if (!r) throw new Error(`unknown run_id ${runId}`);
   const s = summary(d, r);
@@ -400,7 +400,15 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   };
   let n = MAX_COLUMNS;
   let slim = false;
-  const over = () => !!b.responseChars && JSON.stringify(meta(n, slim)).length > b.responseChars / 2;
+  const first = limit ? d.store.rows(runId, offset, 1)[0] : undefined;
+  // a page always shows one row: the meta shrinks until it fits beside that row cut hardest (row_cut's 10 characters)
+  const over = () => {
+    if (!b.responseChars) return false;
+    const m = meta(n, slim);
+    const shownNow = new Set(m.columns);
+    const one = first ? JSON.stringify(cutRow(Object.fromEntries(Object.entries(first).filter(([k]) => shownNow.has(k))), 10)).length : 0;
+    return JSON.stringify(m).length + one + 300 > b.responseChars; // 300: next_offset, truncated, row_cut, cells_cut and the cells-cut hint
+  };
   if (over()) slim = true;
   while (n > MIN_COLUMNS && over()) n = Math.max(MIN_COLUMNS, n >> 1);
   const v = meta(n, slim);
