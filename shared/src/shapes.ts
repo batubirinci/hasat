@@ -72,7 +72,7 @@ export function shapeGroups(rows: Row[]): { groups: ShapeGroup[]; filter?: strin
       if (!byValue.has(v)) byValue.set(v, []);
       byValue.get(v)!.push(r);
     }
-    big = [...byValue].filter(([v, rs]) => v && rs.length >= 2).map(([, rs]) => ({ rows: rs })).sort(bySize).slice(0, MAX_KINDS);
+    big = [...byValue].filter(([v, rs]) => v && rs.length >= 2).map(([, rs]) => ({ rows: rs })).sort(bySize); // at most MAX_KINDS: the kind has no more values
   } else big = clusters.filter((c) => c.rows.length >= Math.max(2, rows.length * MIN_SHARE)).sort(bySize);
   if (big.length < 2) return undefined;
   const cols = big.map(colsOf);
