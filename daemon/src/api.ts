@@ -7,7 +7,7 @@ import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
 import { writeExport } from "./exportfile";
-import type { Hub, HubConn } from "./hub";
+import type { Hub, HubConn, RunEvent } from "./hub";
 import { importLegacy } from "./legacy";
 import { JSON_OPTIONS, recipeSchema, recipeToJob } from "./recipe";
 import { deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
@@ -177,12 +177,22 @@ function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, erro
 
 type Started = { runId: string; done: Promise<void> };
 
-/** Creates the run and streams its rows into SQLite. done resolves once the run has ended and `after` (sinks, cleanup) has run. */
-function startRun(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOpts = {}): Started {
+/** What starts a run and reports its rows, progress and end to on: a browser job through the hub, or mode join's own work. */
+type Exec = (runId: string, on: (e: RunEvent) => void) => void;
+const viaHub =
+  (d: Deps, conn: HubConn, job: RemoteJob): Exec =>
+  (runId, on) =>
+    d.hub.run(conn, runId, job, on);
+
+/**
+ * Creates the run (browser = kind) and streams its rows into SQLite; exec starts the work. done resolves once the run has
+ * ended and `after` (sinks, cleanup) has run.
+ */
+function startRun(d: Deps, kind: string, exec: Exec, spec: object, o: RunOpts = {}): Started {
   const runId = randomUUID();
-  d.store.createRun(runId, conn.kind, JSON.stringify(spec), o.recipeId ?? null);
+  d.store.createRun(runId, kind, JSON.stringify(spec), o.recipeId ?? null);
   const ended = new Promise<void>((resolve) =>
-    d.hub.run(conn, runId, job, (e) => {
+    exec(runId, (e) => {
       if (e.type === "rows") d.store.addRows(runId, e.startIdx, e.rows);
       else if (e.type === "progress") progress.set(runId, { done: e.done, total: e.total, message: e.message });
       else {
@@ -207,10 +217,10 @@ function startRun(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOp
  * A failing cleanup is logged and never skips `after` (the recipe's sinks).
  */
 async function startWithSession(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOpts, cleanup?: () => Promise<void>): Promise<Started> {
-  if (!cleanup) return startRun(d, conn, job, spec, o);
+  if (!cleanup) return startRun(d, conn.kind, viaHub(d, conn, job), spec, o);
   const drop = () => cleanup().catch((e) => console.error(`hasat: dropping the session cookies: ${errorText(e)}`));
   try {
-    return startRun(d, conn, job, spec, {
+    return startRun(d, conn.kind, viaHub(d, conn, job), spec, {
       ...o,
       after: async (runId) => {
         await drop();
@@ -690,7 +700,7 @@ export async function discoverUrls(d: Deps, raw: unknown) {
   if (max > 500) throw new Error("crawl max is 500 — use source sitemap for more");
   const conn = await d.instance(a.browser ?? "auto");
   const job: RemoteJob = { mode: "crawl", url: a.url, depth: a.depth ?? 1, max, pattern: a.pattern, options: { ...DEFAULT_OPTIONS, delayMs: 500 }, ...(a.respect_robots === false ? { respectRobots: false } : {}) };
-  const v = await waitView(d, startRun(d, conn, job, { mode: "crawl", url: a.url }, { cleaning: false }), a.wait_seconds);
+  const v = await waitView(d, startRun(d, conn.kind, viaHub(d, conn, job), { mode: "crawl", url: a.url }, { cleaning: false }), a.wait_seconds);
   const urls = d.store.rows(v.run_id).map((r) => cellText(r.url));
   const robots = a.respect_robots === false ? "not checked (respect_robots: false)" : "followed: links robots.txt disallows were neither opened nor listed";
   return urlsAnswer({ url: a.url, source: a.source, run_id: v.run_id, status: v.status, count: urls.length, robots, tree: pathTree(urls), urls });
