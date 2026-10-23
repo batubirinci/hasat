@@ -40,10 +40,9 @@ describe("shapeGroups", () => {
   it("shapes that share a value of one column are one group by that value: AA's LLM shapes are all model_type=llm", () => {
     // five LLM shapes (each with its own evaluations), then image, video and speech models, and one lone music model
     const llmShape = (s: number) => (i: number): Row => ({ slug: `l${s}-${i}`, model_type: "llm", intel: i, [`e${s}_1`]: 1, [`e${s}_2`]: 2, [`e${s}_3`]: 3, [`e${s}_4`]: 4 });
-    const t2i = (i: number): Row => ({ slug: `i${i}`, model_type: "text-to-image", elo: 1000 + i, style: "photo" });
-    const t2v = (i: number): Row => ({ slug: `v${i}`, model_type: "text-to-video", elo_video: 900 + i, max_seconds: 10 });
-    const tts = (i: number): Row => ({ slug: `s${i}`, model_type: "text-to-speech", voices: i });
-    const rows = [...[1, 2, 3, 4, 5].flatMap((s) => range(20).map(llmShape(s))), ...range(6).map(t2i), ...range(3).map(t2v), ...range(2).map(tts), { slug: "m1", model_type: "music", bpm: 120 }];
+    // image, video and speech models fill the same columns: one mixed cluster, model_type has no dominant value in it
+    const media = (type: string) => (i: number): Row => ({ slug: `${type}${i}`, model_type: type, elo: 1000 + i, style: "photo" });
+    const rows = [...[1, 2, 3, 4, 5].flatMap((s) => range(20).map(llmShape(s))), ...range(6).map(media("text-to-image")), ...range(3).map(media("text-to-video")), ...range(2).map(media("text-to-speech")), { slug: "m1", model_type: "music", bpm: 120 }];
     const g = shapeGroups(rows)!;
     expect(g.by).toBe("model_type");
     expect(g.filter).toBe("$.model_type == 'llm'");
@@ -55,6 +54,16 @@ describe("shapeGroups", () => {
       "other 1",
     ]);
     expect(g.groups[0].columns).toEqual(["intel"]); // each evaluation set is under half of the LLMs
+    // failed fan-out rows (too few to count as a shape) do not hide the kind
+    const failed = range(3).map((): Row => ({ slug: "x", _status: "http_error", _error: "e" }));
+    expect(shapeGroups([...rows, ...failed])!.by).toBe("model_type");
+  });
+
+  it("a column with more than 10 values is no kind, so there are never more than 10 groups by value", () => {
+    const a = range(30).map((i): Row => ({ id: i, kind: "a", x: i }));
+    const b = range(30).map((i): Row => ({ id: i, kind: "b", y: i, z: i, w: i }));
+    const rare = range(12).flatMap((n) => range(2).map((i): Row => ({ id: i, kind: `r${n}`, x: i })));
+    expect(shapeGroups([...a, ...b, ...rare])!.by).toBeUndefined();
   });
 
   it("a column of many values (an id, a name) is no kind; among kinds, the one with more values wins", () => {

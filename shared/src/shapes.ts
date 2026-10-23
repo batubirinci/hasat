@@ -50,13 +50,18 @@ export function shapeGroups(rows: Row[]): { groups: ShapeGroup[]; filter?: strin
     return count >= c.rows.length * DOMINANT ? v : undefined;
   };
   const bySize = (a: Cluster, b: Cluster) => b.rows.length - a.rows.length;
-  // a kind: a column every shape of 2+ rows fills with one value of its own — 2 to MAX_KINDS values; the most values wins
-  const shaped = clusters.filter((c) => c.rows.length >= 2);
+  // a kind: a column every shape (of the 5% that count) fills; a shape holds one value of its own, or a mix of values no
+  // other shape holds as its own (image, video and speech models fill the same columns); 2 to MAX_KINDS values over the rows
+  const shaped = clusters.filter((c) => c.rows.length >= Math.max(2, rows.length * MIN_SHARE));
   const kinds =
     shaped.length >= 2
       ? commonOf(shaped)
-          .map((k) => ({ k, vs: new Set(shaped.map((c) => dominant(c, k))) }))
-          .filter(({ vs }) => !vs.has(undefined) && vs.size >= 2 && vs.size <= MAX_KINDS)
+          .map((k) => {
+            const ds = shaped.map((c) => dominant(c, k));
+            const ok = ds.some((x) => x !== undefined) && new Set(ds).size >= 2 && shaped.every((c, i) => ds[i] !== undefined || !c.rows.some((r) => ds.includes(cellText(r[k]))));
+            return { k, ok, vs: new Set(rows.map((r) => cellText(r[k])).filter(Boolean)) };
+          })
+          .filter(({ ok, vs }) => ok && vs.size >= 2 && vs.size <= MAX_KINDS)
       : [];
   const by = kinds.sort((a, b) => b.vs.size - a.vs.size)[0]?.k;
   let big: Cluster[];
@@ -67,7 +72,7 @@ export function shapeGroups(rows: Row[]): { groups: ShapeGroup[]; filter?: strin
       if (!byValue.has(v)) byValue.set(v, []);
       byValue.get(v)!.push(r);
     }
-    big = [...byValue].filter(([v, rs]) => v && rs.length >= 2).map(([, rs]) => ({ rows: rs })).sort(bySize);
+    big = [...byValue].filter(([v, rs]) => v && rs.length >= 2).map(([, rs]) => ({ rows: rs })).sort(bySize).slice(0, MAX_KINDS);
   } else big = clusters.filter((c) => c.rows.length >= Math.max(2, rows.length * MIN_SHARE)).sort(bySize);
   if (big.length < 2) return undefined;
   const cols = big.map(colsOf);
