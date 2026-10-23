@@ -152,6 +152,7 @@ export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   if (r.mode === "join" && !r.base) bad("join recipes need base {recipeId}: the recipe whose last completed run the table starts from");
   if (r.mode === "join" && !r.join?.length) bad("join recipes need join [{recipeId, on}]: the recipes to add by key");
   if (r.mode === "join" && (r.start.urls?.length || r.urlsFrom)) bad("join recipes take no start.urls or urlsFrom — they read runs only");
+  if (r.mode === "join" && (r.browser || r.requiresSession)) bad("join recipes open no page — drop browser and requiresSession");
   if (r.base && r.mode !== "join") bad('base is for join recipes (mode "join")');
   const p = r.pagination;
   if (p && (p.method === "navigate" || p.method === "click_button") && !p.next && !p.nextCss) bad(`pagination ${p.method} needs next (picked) or nextCss`);

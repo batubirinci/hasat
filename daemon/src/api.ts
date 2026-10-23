@@ -177,7 +177,7 @@ function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, erro
 
 type Started = { runId: string; done: Promise<void> };
 
-/** What starts a run and reports its rows, progress and end to on: a browser job through the hub, or mode join's own work. */
+/** What starts a run and reports its rows, progress and end to on: a browser job through the hub, or mode join's own work. It must end with a done event and never reject (a lost rejection leaves the run running). */
 type Exec = (runId: string, on: (e: RunEvent) => void) => void;
 const viaHub =
   (d: Deps, conn: HubConn, job: RemoteJob): Exec =>

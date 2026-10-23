@@ -1066,6 +1066,7 @@ describe("aggregate and join", () => {
     expect(() => saveRecipe(d, { name: "t", mode: "join", join })).toThrow(/join recipes need base/);
     expect(() => saveRecipe(d, { name: "t", mode: "join", base: { recipeId: "rcp_m" } })).toThrow(/join recipes need join/);
     expect(() => saveRecipe(d, { name: "t", mode: "join", base: { recipeId: "rcp_m" }, join, start: { urls: ["https://a.test"] } })).toThrow(/take no start.urls or urlsFrom/);
+    expect(() => saveRecipe(d, { name: "t", mode: "join", base: { recipeId: "rcp_m" }, join, browser: "chrome" })).toThrow(/join recipes open no page/);
     expect(() => saveRecipe(d, { name: "t", mode: "json", start: { urls: ["https://a.test"] }, base: { recipeId: "rcp_m" } })).toThrow(/base is for join recipes/);
   });
 
