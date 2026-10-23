@@ -174,7 +174,7 @@ describe("Hasat over MCP (headless)", () => {
       browser: "headless",
     });
     expect(r).toMatchObject({ status: "completed", row_count: 12 });
-    expect(r.rows[0]).toMatchObject({ type: "Product", currency: "USD", _status: "ok", _http_status: "200" });
+    expect(r.rows[0]).toMatchObject({ type: "Product", currency: "USD", _status: "ok", _http_status: 200 });
     expect(r.quality).toEqual({ ok: 12 });
   });
 
@@ -619,17 +619,17 @@ describe("phase-4 tools over MCP (headless)", () => {
 
   it("text: the article without navigation and share blocks, with word count, metadata and a status", async () => {
     const r = await call("scrape", { mode: "text", urls: [`${base}/article`], browser: "headless" });
-    expect(r.rows[0]).toMatchObject({ _url: `${base}/article`, title: "An article", description: "An article about text", word_count: "17" });
+    expect(r.rows[0]).toMatchObject({ _url: `${base}/article`, title: "An article", description: "An article about text", word_count: 17 });
     expect(r.rows[0].text).toBe("Readable text\nThe first paragraph has exactly ten words in it, see.\nThe second paragraph is short.");
     // 17 words on a page that shows little more: partial, with the thin-page warning
-    expect(r.rows[0]).toMatchObject({ _status: "partial", _warning: expect.stringMatching(/little text/), _http_status: "200", _final_url: `${base}/article` });
+    expect(r.rows[0]).toMatchObject({ _status: "partial", _warning: expect.stringMatching(/little text/), _http_status: 200, _final_url: `${base}/article` });
     expect(Number.isNaN(Date.parse(r.rows[0]._fetched_at))).toBe(false);
   });
 
   it("text: a 404 is http_error, not content; a run of only failed pages is failed", async () => {
     const r = await call("scrape", { mode: "text", urls: [`${base}/missing`], browser: "headless" });
     expect(r).toMatchObject({ status: "failed", error: "HTTP 404", quality: { http_error: 1 } });
-    expect(r.rows[0]).toMatchObject({ _status: "http_error", _error: "HTTP 404", _http_status: "404" });
+    expect(r.rows[0]).toMatchObject({ _status: "http_error", _error: "HTTP 404", _http_status: 404 });
     expect(r.rows[0].text).toBeUndefined();
   });
 

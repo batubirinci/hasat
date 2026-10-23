@@ -927,7 +927,7 @@ describe("mode json", () => {
   });
 
   it("a json run whose every URL failed is failed, and its hint counts the URLs", async () => {
-    const bad = (u: string) => ({ slug: u, _source_url: `https://a.test/s?slug=${u}`, _status: "http_error", _error: "HTTP 400: {\"error\":\"permaslug is required\"}", _http_status: "400" });
+    const bad = (u: string) => ({ slug: u, _source_url: `https://a.test/s?slug=${u}`, _status: "http_error", _error: "HTTP 400: {\"error\":\"permaslug is required\"}", _http_status: 400 });
     const d = deps([{ type: "rows", startIdx: 0, rows: [bad("a"), bad("b")] }, { type: "done", status: "completed" }]);
     const r = await scrape(d, { mode: "json", url: "https://a.test/s?slug=a" });
     expect(r).toMatchObject({ status: "failed", error: expect.stringContaining("permaslug is required"), quality: { http_error: 2 }, hint: expect.stringMatching(/^2 URLs failed/) });

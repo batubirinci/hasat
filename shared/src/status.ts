@@ -42,7 +42,7 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
   if (kind === "text") {
     const words = Number(row.word_count) || 0;
     if (!words) return { _status: "empty", _warning: `no main text${embeddedTip(page)}` };
-    if (words >= THIN_WORDS) return { _status: "ok" };
+    if (words >= THIN_WORDS || /^text\/plain\b/.test(page.contentType ?? "")) return { _status: "ok" };
     const shown = page.pageWords ?? words;
     return {
       _status: "partial",
@@ -59,7 +59,7 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
 /** The row stamped for the run: its data, then _status (+ _warning), _http_status and _final_url when known, _fetched_at. */
 export function pageRow(row: Row, kind: PageKind, page: PageInfo, fetchedAt: string): Row {
   const out: Row = { ...row, ...assessRow(row, kind, page) };
-  if (page.httpStatus) out._http_status = String(page.httpStatus);
+  if (page.httpStatus) out._http_status = page.httpStatus;
   if (page.finalUrl) out._final_url = page.finalUrl;
   out._fetched_at = fetchedAt;
   return out;

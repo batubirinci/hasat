@@ -75,7 +75,7 @@ describe("runJson", () => {
     });
     const rows = await run(job([{ url: "https://a.test/throttled" }, { url: "https://a.test/flaky" }, { url: "https://a.test/bad" }]));
     expect(rows.slice(0, 2).map((r) => r.ok)).toEqual([true, true]);
-    expect(rows[2]).toEqual({ _source_url: "https://a.test/bad", _status: "http_error", _error: 'HTTP 400: {"error":"permaslug is required"}', _http_status: "400" });
+    expect(rows[2]).toEqual({ _source_url: "https://a.test/bad", _status: "http_error", _error: 'HTTP 400: {"error":"permaslug is required"}', _http_status: 400 });
     expect(calls.filter((c) => c.endsWith("throttled"))).toHaveLength(2);
     expect(calls.filter((c) => c.endsWith("bad"))).toHaveLength(1); // a 4xx other than 429 is not retried
   });

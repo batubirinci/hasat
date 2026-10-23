@@ -110,8 +110,8 @@ export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: E
           "body" in r
             ? jsonRows(r.body, job.json, base)
             : "unsupported" in r
-              ? [{ ...base, _status: "unsupported_format", _error: `not JSON (${r.unsupported}) — use mode text or details`, _http_status: String(r.status) }]
-              : [{ ...base, _status: r.robots ? "robots_disallowed" : r.status ? "http_error" : "error", _error: r.error, ...(r.status ? { _http_status: String(r.status) } : {}) }];
+              ? [{ ...base, _status: "unsupported_format", _error: `not JSON (${r.unsupported}) — use mode text or details`, _http_status: r.status }]
+              : [{ ...base, _status: r.robots ? "robots_disallowed" : r.status ? "http_error" : "error", _error: r.error, ...(r.status ? { _http_status: r.status } : {}) }];
       }
       ready.set(i, rows); // skipped requests too: later answers must not wait for them
       await flush();

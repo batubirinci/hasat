@@ -66,7 +66,7 @@ export function mainTextPage(doc: Document, o: TextOptions): { row: Row; pageWor
     text = [...new Set(text.split("\n").map((l) => l.replace(/\s+/g, " ").trim()))] // ponytail: repeated lines (cards, footers) are kept once
       .filter(Boolean)
       .join("\n");
-  const row = { ...(o.includeMetadata ? pageMetadata(doc) : { title: doc.title.trim() }), text, word_count: String(countWords(text)) };
+  const row = { ...(o.includeMetadata ? pageMetadata(doc) : { title: doc.title.trim() }), text, word_count: countWords(text) };
   return { row, pageWords };
 }
 

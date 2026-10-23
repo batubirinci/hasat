@@ -144,7 +144,7 @@ describe("runContacts", () => {
 
   it("scans sub-pages (depth 1), never opens the logout link, one row per start URL", async () => {
     const [row] = await run([`${B}/`], 1);
-    expect(row).toMatchObject({ _url: `${B}/`, emails: "hi@s.test; ceo@s.test", github: "https://github.com/s-test", pages_scanned: "3", _status: "ok", _http_status: "200", _final_url: `${B}/` });
+    expect(row).toMatchObject({ _url: `${B}/`, emails: "hi@s.test; ceo@s.test", github: "https://github.com/s-test", pages_scanned: "3", _status: "ok", _http_status: 200, _final_url: `${B}/` });
     expect(Number.isNaN(Date.parse(String(row._fetched_at)))).toBe(false);
     expect(opened).toEqual([`${B}/`, `${B}/contact`, `${B}/team`]);
   });
@@ -152,7 +152,7 @@ describe("runContacts", () => {
   it("depth 0 = the start page only; a failing start page is an _error row", async () => {
     expect((await run([`${B}/`], 0))[0]).toMatchObject({ emails: "", pages_scanned: "1" });
     expect((await run([`${B}/gone`], 1))[0]).toMatchObject({ _url: `${B}/gone`, _error: "page load failed", _status: "error" });
-    expect((await run([`${B}/missing`], 1))[0]).toMatchObject({ _url: `${B}/missing`, _error: "HTTP 404", _status: "http_error", _http_status: "404" });
+    expect((await run([`${B}/missing`], 1))[0]).toMatchObject({ _url: `${B}/missing`, _error: "HTTP 404", _status: "http_error", _http_status: 404 });
     expect(opened).toEqual([`${B}/missing`]); // a 404 start page's sub-pages are never visited
   });
 

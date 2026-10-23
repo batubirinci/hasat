@@ -59,10 +59,17 @@ describe("assessRow", () => {
   });
 });
 
+describe("assessRow text/plain", () => {
+  it("text: a plain-text file (robots.txt) with a few words is ok, not a paywall", () => {
+    expect(assessRow({ _url: "u", text: "User-Agent: * Allow: /", word_count: 5 }, "text", { contentType: "text/plain" })).toEqual({ _status: "ok" });
+    expect(assessRow({ _url: "u", text: "", word_count: 0 }, "text", { contentType: "text/plain" })).toEqual({ _status: "empty", _warning: "no main text" });
+  });
+});
+
 describe("pageRow", () => {
   it("adds status, http status, final url and fetch time after the data", () => {
     const r = pageRow({ _url: "http://a/x", word_count: "120" }, "text", { httpStatus: 200, finalUrl: "https://a/x", pageWords: 130 }, "2026-10-21T10:00:00.000Z");
-    expect(r).toEqual({ _url: "http://a/x", word_count: "120", _status: "ok", _http_status: "200", _final_url: "https://a/x", _fetched_at: "2026-10-21T10:00:00.000Z" });
+    expect(r).toEqual({ _url: "http://a/x", word_count: "120", _status: "ok", _http_status: 200, _final_url: "https://a/x", _fetched_at: "2026-10-21T10:00:00.000Z" });
   });
 
   it("an http status of 0 is left out, the final url stays", () => {
