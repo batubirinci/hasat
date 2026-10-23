@@ -318,6 +318,13 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     ?.map((j, i) => (j.picked === "first" ? `join[${i}]: ${j.duplicate_keys} extra rows of repeated keys — the first row of each key was taken; pick {max: "<column>"} or {min: "<column>"} chooses one` : ""))
     .filter(Boolean)
     .join("; ");
+  const rest = failedUrls
+    ? failedUrls
+    : notOk
+      ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns`
+      : columnsMore
+        ? `${columnsMore} more columns not shown (rows show the first ${MAX_COLUMNS}) — ${s.mode === "api" || s.mode === "json" ? `${s.mode}.fields picks the ones you need; ` : ""}export_run writes all`
+        : shapeHint;
   const v = {
     ...s,
     browser: r.browser,
@@ -335,17 +342,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     robots: robotsOf(spec, r.error, quality, pages),
     join: joins,
     shape_groups: shapes?.groups,
-    hint: empty
-      ? HINTS[s.mode]
-      : firstTaken
-        ? firstTaken
-        : failedUrls
-          ? failedUrls
-          : notOk
-            ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns`
-            : columnsMore
-              ? `${columnsMore} more columns not shown (rows show the first ${MAX_COLUMNS}) — ${s.mode === "api" || s.mode === "json" ? `${s.mode}.fields picks the ones you need; ` : ""}export_run writes all`
-              : shapeHint,
+    hint: empty ? HINTS[s.mode] : [firstTaken, rest].filter(Boolean).join("; ") || undefined,
   };
   // the next call, ready: an agent that sees …(+N) and no way on fetches the data around Hasat. Set before fit so the
   // budget counts it; fewer rows only shorten it.
