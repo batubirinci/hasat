@@ -854,7 +854,7 @@ describe("shape groups", () => {
       { key: "model_type=llm", count: 6, columns: ["intel"] },
       { key: "model_type=image", count: 4, columns: ["elo"] },
     ]);
-    expect(r.hint).toBe("rows have 2 shapes (model_type=llm 6, model_type=image 4) — json.filter \"$.model_type == 'llm'\" keeps the first");
+    expect(r.hint).toBe("rows have 2 shapes by model_type (shape_groups) — json.filter \"$.model_type == 'llm'\" keeps the largest (6 rows)");
     expect((await getRun(d, { run_id: r.run_id, limit: 0 })).shape_groups).toBeUndefined(); // status only: no scan
     const one = await scrape(deps([{ type: "rows", startIdx: 0, rows: rows.slice(0, 6) }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/m" });
     expect(one.shape_groups).toBeUndefined();

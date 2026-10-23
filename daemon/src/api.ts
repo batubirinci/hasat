@@ -347,7 +347,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const spec = JSON.parse(r.spec) as RunSpec;
   const shapes = (s.mode === "api" || s.mode === "json") && limit && b.responseChars && !picked(spec) ? shapeGroups(d.store.rows(runId, 0, 5000)) : undefined;
   const shapeHint = shapes
-    ? `rows have ${shapes.groups.length} shapes (${shapes.groups.map((g) => `${g.key} ${g.count}`).join(", ")})${shapes.filter ? ` — ${s.mode}.filter "${shapes.filter}" keeps the first` : " — fields picks the columns of one"}`
+    ? `rows have ${shapes.groups.length} shapes${shapes.by ? ` by ${shapes.by}` : ""} (shape_groups)${shapes.filter ? ` — ${s.mode}.filter "${shapes.filter}" keeps the largest (${shapes.groups[0].count} rows)` : " — fields picks the columns of one"}`
     : undefined;
   const emptyUrls = quality.empty ?? 0;
   const failedUrls =
