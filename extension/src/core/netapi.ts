@@ -133,7 +133,9 @@ type List = { e: Endpoint; rows: Row[] };
 /**
  * For a query value the page URL does not hold (permaslug=lab/model-20260921 on /lab/model): the fields of other endpoints'
  * items that hold it, the one with the most distinct values first — where a fan-out over that param gets its values. A list
- * of only some models (benchmarked ones) has many rows but fewer values; alternatives names the next two.
+ * of only some models (benchmarked ones) has many rows but fewer values; alternatives names the next two. A list whose rows
+ * all carry this one value (a sibling stats endpoint of this model) is no source.
+ * ponytail: distinct counts one response per URL pattern (the one with most items), so a paginated list is judged by its first page.
  */
 function valuesFrom(e: Endpoint, lists: List[]): Endpoint["values_from"] {
   for (const [k, v] of Object.entries(e.query_params ?? {})) {
@@ -144,6 +146,7 @@ function valuesFrom(e: Endpoint, lists: List[]): Endpoint["values_from"] {
         const f = l.rows.map((r) => Object.keys(r).find((c) => cellText(r[c]) === v)).find(Boolean);
         return f ? [{ url_pattern: l.e.url_pattern, items_path: l.e.items_path!, path: `$.${f}`, distinct: new Set(l.rows.map((r) => cellText(r[f])).filter(Boolean)).size }] : [];
       })
+      .filter((c) => c.distinct > 1)
       .sort((a, b) => b.distinct - a.distinct);
     if (found.length) return { param: k, ...found[0], ...(found.length > 1 ? { alternatives: found.slice(1, 3) } : {}) };
   }

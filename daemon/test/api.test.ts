@@ -703,7 +703,7 @@ describe("capture_api / api mode", () => {
     expect(r.endpoints[0].fan_out).toEqual({ url_template: "https://s.test/stats?permaslug={permaslug}&range=1w", items_path: "$.data", values_from: undefined });
     expect(r).toMatchObject({
       values_from: [{ param: "permaslug", source: "https://s.test/author-models $.data.models[*].permaslug" }],
-      fan_out_how: [expect.stringContaining('fields [{name: "permaslug", path: "$.permaslug"}]')],
+      fan_out_how: [expect.stringContaining("run values_from's next_call")],
       values_note: undefined,
     });
   });
@@ -738,9 +738,13 @@ describe("capture_api / api mode", () => {
     expect(text.split("then scrape mode json").length - 1).toBe(1);
     expect(text.split("https://s.test/api/aa/all $.data[*].permaslug").length - 1).toBe(3); // values_from, fan_out_how and values_note — not once per endpoint
     expect(r.endpoints.every((e) => e.fan_out && e.fan_out.values_from === undefined && e.fan_out.url_template.includes("{permaslug}"))).toBe(true);
-    expect(r.values_from).toEqual([
+    expect(r.values_from).toMatchObject([
       { param: "permaslug", source: "https://s.test/api/aa/all $.data[*].permaslug", distinct: 355, alternatives: [{ source: "https://s.test/api/author-models $.data.models[*].permaslug", distinct: 4 }] },
     ]);
+    expect(r.values_from?.[0].next_call).toEqual({
+      tool: "scrape",
+      args: { mode: "api", url: "https://s.test/lab/m1", api: { url_pattern: "https://s.test/api/aa/all", items_path: "$.data", fields: [{ name: "permaslug", path: "$.permaslug" }] } },
+    });
     expect(r.values_note).toContain("(355 distinct)");
     expect(r.values_note).toContain("https://s.test/api/catalog/models");
     expect(r.endpoints_more).toBeUndefined();

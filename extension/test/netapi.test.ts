@@ -111,6 +111,7 @@ describe("netapi", () => {
         rec("https://s.test/stats?permaslug=lab%2Fm1-2026&range=1w", { data: [{ x: "d1", y: 1 }] }),
         rec("https://s.test/aa/all", { data: aa }),
         rec("https://s.test/catalog", { data: catalog }),
+        rec("https://s.test/this-model", { data: Array.from({ length: 700 }, (_, k) => ({ permaslug: "lab/m1-2026", day: k })) }), // one value only: no source
       ],
       { url: "https://s.test/lab/m1", text: "M1" },
     );

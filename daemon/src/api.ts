@@ -706,22 +706,30 @@ function fanOut(e: Endpoint, shared = false) {
  * distinct values that list holds (values_from — compare it with the list you will fan out over) and, when a response over
  * 1 MB was not kept, that it may hold more (values_note). shared: one source, so the endpoints need not name it.
  */
-function fanOutGuide(eps: Endpoint[], skipped: CaptureResult["skipped"]) {
+function fanOutGuide(eps: Endpoint[], skipped: CaptureResult["skipped"], page: string) {
   const fans = eps.filter((e) => fanOut(e));
   const froms = [...new Map(fans.flatMap((e) => (e.values_from && !e.page_params?.length ? [[`${e.values_from.param} ${sourceOf(e.values_from)}`, e.values_from] as const] : []))).values()];
   const how = [
-    ...froms.map((f) => `fan_out with values_from ${sourceOf(f)}: first a run with a ${f.param} column — that endpoint's next_call with fields [{name: "${f.param}", path: "${f.path}"}] — then scrape mode json with the fan_out's url_template and urls_from {run_id}`),
+    ...froms.map((f) => `fan_out with values_from ${sourceOf(f)}: first run values_from's next_call (a run with a ${f.param} column), then scrape mode json with the fan_out's url_template and urls_from {run_id}`),
     ...(fans.some((e) => e.page_params?.length) ? ['fan_out without values_from: scrape mode json with its url_template and urls_from {run_id} of a run with a column named after each {slot} — e.g. fields [{name: "<slot>", path: "$.slug"}] on the list run'] : []),
   ];
   const note = skipped.too_large && skipped.largest
     ? froms
-        .map((f) => `${f.param} values come from ${sourceOf(f)}${f.distinct ? ` (${f.distinct} distinct)` : ""}; a larger response was not kept (${skipped.largest}) — scrape skipped.next_call with fields [{name: "${f.param}", path: …}] may hold more`)
+        .map((f) => `${f.param} values come from ${sourceOf(f)}${f.distinct ? ` (${f.distinct} distinct)` : ""}; a larger response was not kept (${skipped.largest}) — scrape skipped.next_call without max_items and with json.fields [{name: "${f.param}", path: ${f.path}}] may hold more`)
         .join("; ")
     : "";
   return {
     shared: froms.length === 1,
     fan_out_how: how.length ? how : undefined,
-    values_from: froms.length ? froms.map((f) => ({ param: f.param, source: sourceOf(f), distinct: f.distinct, alternatives: f.alternatives?.map((x) => ({ source: sourceOf(x), distinct: x.distinct })) })) : undefined,
+    values_from: froms.length
+      ? froms.map((f) => ({
+          param: f.param,
+          source: sourceOf(f),
+          distinct: f.distinct,
+          alternatives: f.alternatives?.map((x) => ({ source: sourceOf(x), distinct: x.distinct })),
+          next_call: { tool: "scrape", args: { mode: "api", url: page, api: { url_pattern: f.url_pattern, items_path: f.items_path, fields: [{ name: f.param, path: f.path }] } } },
+        }))
+      : undefined,
     values_note: note || undefined,
   };
 }
@@ -768,9 +776,9 @@ export async function captureApi(d: Deps, raw: unknown) {
   const pick = (list: Endpoint[]) => (a.endpoint ? list.filter((e) => e.url_pattern === a.endpoint) : list);
   const detail = a.detail || !!a.endpoint;
   const shown = pick(a.include_noise || a.endpoint ? network : site);
-  const guide = fanOutGuide([...shown, ...pick(embedded)], got.skipped);
+  const guide = fanOutGuide([...shown, ...pick(embedded)], got.skipped, a.url);
   const view = (e: Endpoint) =>
-    detail ? { ...e, sample: e.sample.map((r) => cutRow(r, BUDGET.cellChars)), next_call: nextCall(e, a.url), fan_out: fanOut(e, guide.shared) } : endpointSummary(e, a.url, guide.shared);
+    detail ? { ...e, sample: e.sample.map((r) => cutRow(r, BUDGET.cellChars)), next_call: nextCall(e, a.url), fan_out: fanOut(e, guide.shared), values_from: guide.shared ? undefined : e.values_from } : endpointSummary(e, a.url, guide.shared);
   const found = pick(all).length;
   const res = {
     url: a.url,
