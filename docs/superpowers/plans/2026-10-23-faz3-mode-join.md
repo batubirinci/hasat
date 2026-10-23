@@ -475,6 +475,7 @@ Task 3'ün testlerinin altına ekle (`readdirSync` ve `join` dosyanın başında
     expect(readdirSync(join(d.cfg.home, "exports")).some((f) => /^table-.*\.json$/.test(f))).toBe(true);
     await runScheduled(d, t.id);
     expect(d.store.recipeRuns(t.id, 1)[0]).toMatchObject({ status: "completed", browser: "none" });
+    await expect(runRecipe(d, { id: t.id, urls: ["https://a.test"] })).rejects.toThrow(/takes no urls/);
   });
 ```
 
@@ -489,6 +490,7 @@ Expected: FAIL. `launchRecipe`, `recipeToJob`'u çağırıyor ve join modu için
 
 ```ts
   if (r.mode === "join") {
+    if (o.urls) throw new Error("a join recipe opens no page — run_recipe takes no urls for it");
     const plan = { base: sourceRun(d, { recipe_id: r.base!.recipeId }), combine: combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, recipe_id: recipeId })))! };
     return startJoin(d, plan, { mode: "join", recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}) }, { recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) });
   }
