@@ -91,8 +91,37 @@ describe("netapi", () => {
       ],
       { url: "https://s.test/lab/m1", text: "M1" },
     );
-    expect(eps.find((e) => e.url_pattern === "https://s.test/stats")?.values_from).toEqual({ param: "permaslug", url_pattern: "https://s.test/author-models", items_path: "$.data.models", path: "$.permaslug" });
+    expect(eps.find((e) => e.url_pattern === "https://s.test/stats")?.values_from).toEqual({
+      param: "permaslug",
+      url_pattern: "https://s.test/author-models",
+      items_path: "$.data.models",
+      path: "$.permaslug",
+      distinct: 5,
+      alternatives: [{ url_pattern: "https://s.test/featured", items_path: "$.data", path: "$.permaslug", distinct: 2 }],
+    });
     expect(eps.find((e) => e.url_pattern === "https://s.test/author-models")?.values_from).toBeUndefined();
+  });
+
+  it("summarize: values_from takes the list with the most distinct values, not the most rows; the next ones are alternatives", () => {
+    // AA's benchmarks: 616 rows but 355 models; the catalog: fewer rows, 382 models — a fan-out over AA would miss 27
+    const aa = Array.from({ length: 616 }, (_, k) => ({ permaslug: `lab/m${k % 355}-2026`, score: k }));
+    const catalog = Array.from({ length: 400 }, (_, k) => ({ permaslug: `lab/m${k % 382}-2026`, provider: k }));
+    const eps = summarize(
+      [
+        rec("https://s.test/stats?permaslug=lab%2Fm1-2026&range=1w", { data: [{ x: "d1", y: 1 }] }),
+        rec("https://s.test/aa/all", { data: aa }),
+        rec("https://s.test/catalog", { data: catalog }),
+      ],
+      { url: "https://s.test/lab/m1", text: "M1" },
+    );
+    expect(eps.find((e) => e.url_pattern === "https://s.test/stats")?.values_from).toEqual({
+      param: "permaslug",
+      url_pattern: "https://s.test/catalog",
+      items_path: "$.data",
+      path: "$.permaslug",
+      distinct: 382,
+      alternatives: [{ url_pattern: "https://s.test/aa/all", items_path: "$.data", path: "$.permaslug", distinct: 355 }],
+    });
   });
 
   it("apiEmptyReason: no response matched (naming what the page called), the path holds no list (naming candidates), or the filter kept none", () => {

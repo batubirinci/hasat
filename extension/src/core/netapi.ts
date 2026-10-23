@@ -131,19 +131,21 @@ const rank = (e: Endpoint) => (e.page_text_match ?? 0) + (e.item_count >= 3 ? 0.
 
 type List = { e: Endpoint; rows: Row[] };
 /**
- * For a query value the page URL does not hold (permaslug=lab/model-20260921 on /lab/model): the field of another
- * endpoint's items that holds it, in the list with the most items — where a fan-out over that param gets its values.
+ * For a query value the page URL does not hold (permaslug=lab/model-20260921 on /lab/model): the fields of other endpoints'
+ * items that hold it, the one with the most distinct values first — where a fan-out over that param gets its values. A list
+ * of only some models (benchmarked ones) has many rows but fewer values; alternatives names the next two.
  */
 function valuesFrom(e: Endpoint, lists: List[]): Endpoint["values_from"] {
   for (const [k, v] of Object.entries(e.query_params ?? {})) {
     if (v.length < 3 || v === MASK || e.page_params?.includes(k)) continue;
-    let best: { l: List; f: string } | undefined;
-    for (const l of lists) {
-      if (l.e === e || !l.e.items_path || (best && best.l.rows.length >= l.rows.length)) continue;
-      const f = l.rows.map((r) => Object.keys(r).find((c) => cellText(r[c]) === v)).find(Boolean);
-      if (f) best = { l, f };
-    }
-    if (best) return { param: k, url_pattern: best.l.e.url_pattern, items_path: best.l.e.items_path!, path: `$.${best.f}` };
+    const found = lists
+      .filter((l) => l.e !== e && l.e.items_path)
+      .flatMap((l) => {
+        const f = l.rows.map((r) => Object.keys(r).find((c) => cellText(r[c]) === v)).find(Boolean);
+        return f ? [{ url_pattern: l.e.url_pattern, items_path: l.e.items_path!, path: `$.${f}`, distinct: new Set(l.rows.map((r) => cellText(r[f])).filter(Boolean)).size }] : [];
+      })
+      .sort((a, b) => b.distinct - a.distinct);
+    if (found.length) return { param: k, ...found[0], ...(found.length > 1 ? { alternatives: found.slice(1, 3) } : {}) };
   }
   return undefined;
 }
