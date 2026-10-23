@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Row } from "@hasat/shared";
+import { cellText, type Row } from "@hasat/shared";
 import { moveItem, reshapeRows } from "../../core/arrange";
 import { FieldChips, InlineEdit } from "../edit";
 import { t } from "../i18n";
@@ -95,17 +95,17 @@ export function PreviewGrid<C extends Col>({ cols, rows, limit = 5, onCols, onRo
                 {cols.map((c) =>
                   edit?.i === i && edit.col.name === c.name ? (
                     <td key={c.name} className="editing">
-                      <InlineEdit value={r[c.name] ?? ""} onSave={(v) => save(i, c, v)} onCancel={() => setEdit(null)} />
+                      <InlineEdit value={cellText(r[c.name])} onSave={(v) => save(i, c, v)} onCancel={() => setEdit(null)} />
                     </td>
                   ) : (
                     <td
                       key={c.name}
-                      title={r[c.name]}
+                      title={cellText(r[c.name])}
                       tabIndex={onRows ? 0 : undefined}
                       onDoubleClick={onRows ? () => setEdit({ i, col: c }) : undefined}
                       onKeyDown={onRows ? (e) => e.key === "Enter" && setEdit({ i, col: c }) : undefined}
                     >
-                      {IMG.test(r[c.name] ?? "") ? <img className="thumb" src={r[c.name]} alt="" loading="lazy" /> : r[c.name]}
+                      {IMG.test(cellText(r[c.name])) ? <img className="thumb" src={cellText(r[c.name])} alt="" loading="lazy" /> : cellText(r[c.name])}
                     </td>
                   ),
                 )}

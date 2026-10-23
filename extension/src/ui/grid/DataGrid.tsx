@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import type { Row } from "@hasat/shared";
+import { cellText, type Row } from "@hasat/shared";
 import { insertAt, moveItem } from "../../core/arrange";
 import { InlineEdit } from "../edit";
 import { t } from "../i18n";
@@ -82,8 +82,8 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
 
   const shown = useMemo(() => {
     const ql = q.trim().toLowerCase();
-    const r = ql ? rows.filter((x) => columns.some((c) => (x[c] ?? "").toLowerCase().includes(ql))) : rows;
-    return sort ? [...r].sort((a, b) => sort.dir * compare(a[sort.col] ?? "", b[sort.col] ?? "")) : r;
+    const r = ql ? rows.filter((x) => columns.some((c) => cellText(x[c]).toLowerCase().includes(ql))) : rows;
+    return sort ? [...r].sort((a, b) => sort.dir * compare(cellText(a[sort.col]), cellText(b[sort.col]))) : r;
   }, [rows, columns, q, sort]);
   const v = useVirtualizer({ count: shown.length, getScrollElement: () => scroller.current, estimateSize: () => 34, overscan: 20 });
   useLayoutEffect(() => {
@@ -265,7 +265,7 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
                 {columns.map((c) => (
                   <Cell
                     key={c}
-                    v={r[c] ?? ""}
+                    v={cellText(r[c])}
                     editing={editing?.row === r && editing.col === c}
                     onEdit={edit ? () => setEditing({ row: r, col: c }) : undefined}
                     onSave={(val) => commitCell(r, c, val)}

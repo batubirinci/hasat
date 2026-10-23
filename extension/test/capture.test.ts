@@ -2,6 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPTIONS, type Row } from "@hasat/shared";
 import { captureRemote, recordNet, runApi } from "../src/sw/capture";
 
+// robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch
+vi.mock("../src/sw/robots", () => ({
+  assertRobots: async () => {},
+  robotsCheck: async () => ({ allowed: true }),
+  respectsRobots: async (j?: boolean) => j ?? true,
+  politeOptions: async (o: unknown) => o,
+}));
+
 const TAB = 9;
 let url = "about:blank";
 let next = 1; // the API page the next request loads
@@ -61,7 +69,7 @@ describe("capture", () => {
       emit,
       new AbortController().signal,
     );
-    expect(rows.map((r) => r.id)).toEqual(["11", "12", "21", "22", "31", "32"]);
+    expect(rows.map((r) => r.id)).toEqual([11, 12, 21, 22, 31, 32]);
     expect(registered).toEqual([
       expect.objectContaining({ js: ["nethook.js"], matches: ["https://shop.test/*"], runAt: "document_start", world: "MAIN", persistAcrossSessions: false }),
       expect.objectContaining({ js: ["netrelay.js"], matches: ["https://shop.test/*"], runAt: "document_start", persistAcrossSessions: false }),
@@ -70,13 +78,14 @@ describe("capture", () => {
   });
 
   it("captureRemote: the endpoints after the actions", async () => {
-    const eps = await captureRemote("https://shop.test/spa", [{ type: "scroll" }]);
+    const { endpoints: eps, skipped } = await captureRemote("https://shop.test/spa", [{ type: "scroll" }]);
     expect(eps).toEqual([expect.objectContaining({ url_pattern: "https://shop.test/api/items", count: 2, items_path: "$.data.items", item_count: 2 })]);
+    expect(skipped).toEqual({ too_large: 0, not_json: 0, largest: undefined });
   });
 
   it("a redirect to another host: hooks that host too and reloads once", async () => {
     redirect = "https://www.shop.test/spa";
-    const eps = await captureRemote("https://shop.test/spa", []);
+    const { endpoints: eps } = await captureRemote("https://shop.test/spa", []);
     expect(eps).toEqual([expect.objectContaining({ url_pattern: "https://shop.test/api/items", count: 1 })]); // the reload's request only
     expect(chrome.tabs.reload).toHaveBeenCalledTimes(1);
     expect(registered.map((s) => s.matches)).toEqual([["https://shop.test/*"], ["https://shop.test/*"], ["https://www.shop.test/*"], ["https://www.shop.test/*"]]);
@@ -85,7 +94,7 @@ describe("capture", () => {
 
   it("captureRemote stops the actions at its time budget, then unhooks and closes the tab", async () => {
     const t = Date.now();
-    const eps = await captureRemote("https://shop.test/spa", [{ type: "wait", ms: 10000 }, { type: "wait", ms: 10000 }], 100);
+    const { endpoints: eps } = await captureRemote("https://shop.test/spa", [{ type: "wait", ms: 10000 }, { type: "wait", ms: 10000 }], 100);
     expect(Date.now() - t).toBeLessThan(1000);
     expect(eps).toEqual([expect.objectContaining({ count: 1 })]);
     expect(removedTabs).toEqual([TAB]);

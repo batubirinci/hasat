@@ -1,6 +1,6 @@
 ---
 name: hasat
-description: Extract data from websites with the Hasat MCP tools — lists across pages, detail pages, JSON APIs of SPAs, emails and social links, main text, images, Shopify stores and Google Maps — and save recipes that run on a schedule, diff their runs and deliver rows to files, webhooks or databases. Use when the user wants data scraped, monitored or exported from web pages.
+description: Extract data from websites with the Hasat MCP tools — lists across pages, detail pages, JSON APIs of SPAs, data embedded in server-rendered pages, JSON URLs fetched one by one or for every row of an earlier run, emails and social links, main text, images, Shopify stores and Google Maps — and save recipes that run on a schedule, diff their runs and deliver rows to files, webhooks or databases. Use when the user wants data scraped, monitored or exported from web pages.
 ---
 
 # Hasat
@@ -14,9 +14,11 @@ If the tools are missing, tell the user to set it up (see the repository README)
 | The user wants… | Do this |
 |---|---|
 | Items of a list page (products, results, rows) | `detect_lists` → pick a candidate → `scrape` with its `item` and `pagination: {method: "auto"}` → `get_run` → `export_run` |
-| Data from a SPA, or the list DOM is empty / hard to select | `capture_api` → `scrape` with `mode: "api"` and `api: {url_pattern, items_path}` from the endpoint it found |
+| Data from a SPA, a server-rendered page (Next.js, Nuxt), or the list DOM is empty / hard to select | `capture_api`, then follow its `verdict` / `suggestion` and run an endpoint's (or `embedded` entry's) `next_call` as given |
+| A URL that returns JSON itself (`/api/v1/models`) | `scrape` `mode: "json"` with `url` and `json: {items_path}` |
+| The same API for every item of a list (stats per model, details per id) | first the list (any mode; `json.fields` can name the column after the query parameter), then `scrape` `mode: "json"` with `json: {url_template: "https://…?permaslug={slug}", items_path}` and `urls_from: {run_id}` — capture_api's `fan_out` gives the template (its `values_from` names the endpoint whose items hold the parameter's values); try it with `max_urls: 3` first |
 | Fields of detail pages | first a list run, then `scrape` with `mode: "details"` and `urls` = the `*_url` column of that run (from `get_run`); default extractor is schema.org/JSON-LD; `actions` replaces that default, so pass `actions: ["json_ld", "page_metadata", "phone"]` to add the others, or CSS `fields` |
-| All URLs of a site | `discover_urls` with `source: "sitemap"`; if it finds nothing, `source: "crawl"` (a run: while it runs, poll `get_run` with its `run_id`; each row's `url` column is a found URL) |
+| All URLs of a site | `discover_urls` with `source: "sitemap"`; if it finds nothing, `source: "crawl"`. Both are runs (`run_id`, a `url` column): feed them to the next `scrape` with `urls_from: {run_id}` instead of copying URLs |
 | Emails and social profiles | `scrape` `mode: "contacts"` with `urls` (sub-pages are followed, `contacts.maxDepth` ≤ 3) |
 | Article text | `scrape` `mode: "text"` |
 | Images of pages | `scrape` `mode: "images"`, then `export_run` with `format: "images_dir"` to download them |
@@ -28,22 +30,32 @@ If the tools are missing, tell the user to set it up (see the repository README)
 
 Before every run that follows pagination or visits more than a few pages, in this order — even when the site looks small:
 
-1. Read the site's `/robots.txt` (the tools do not); stop and tell the user if it disallows the path.
-2. Run it small: `max_items: 20`, or `pagination.max_pages: 2`.
+1. Hasat follows robots.txt itself: a page it disallows is not opened (row `_status: "robots_disallowed"`, or a single-page job fails naming the rule) and every run says `robots`. Tell the user what it disallowed; pass `respect_robots: false` only when the user explicitly takes responsibility.
+2. Run it small: `max_items: 20` (rows, in every mode), `max_urls: 3` for a json fan-out, or `pagination.max_pages: 2`.
 3. Check the sample rows: a value still ending in `...` or `…` (cut by the site and not kept in a `title` attribute), a column repeating another one in other words (cleaning already drops a number column another column shows as "2 reviews"), or a column empty in most rows → pass CSS `fields` for the columns you want instead.
 4. Show the user the columns, then start the full run.
 
-Price columns (values like `$1,299.99` or `1.299,99 TL`) get a `<column>_amount` column next to them with the number (`1299.99`); `export_run` `xlsx` writes it as number cells, which is what to give a user who wants to sum or sort prices in Excel (a CSV number with a `.` decimal point is text in Turkish or German Excel). `clean: false` (recipe `cleaning: {addAmountColumns: false}`) leaves it out.
+Price columns (values like `$1,299.99` or `1.299,99 TL`) get a `<column>_amount` number column next to them (`1299.99`); `export_run` `xlsx` writes it as number cells, which is what to give a user who wants to sum or sort prices in Excel (a CSV number with a `.` decimal point is text in Turkish or German Excel). `clean: false` (recipe `cleaning: {addAmountColumns: false}`) leaves it out.
+
+## Answers, types and shapes
+
+- Get web data only through Hasat: do not fetch a page or an API yourself (curl, fetch, WebFetch) to look at it first or to check Hasat's answer. `capture_api` and `detect_lists` show what a page holds, `get_run` with `max_cell_chars: 0` or `export_run` gives whole values, and a request of your own skips robots.txt and the site's rate limits.
+
+- Answers stay under ~24,000 characters: `scrape` shows 10 rows (`preview_rows`), string cells are cut at 200 characters to `…(+N)` (the hint names the `get_run` call with `max_cell_chars: 0` that returns them whole), rows past the budget move to `next_offset`; a run of more than 100 columns lists the first 100 (`columns_more` counts the rest; pick yours with `fields`), and a lone row over the budget has its cells cut shorter (`row_cut`). The run always has everything: `export_run` writes it whole — prefer that over pulling big data into the conversation.
+- api and json cells keep their JSON type (`0.74`, `true`); nested objects open into `a.b.c` columns, except maps keyed by ids (`{"<uuid>": 81.5, …}`), which stay one JSON text cell; a missing value is `null`; `column_types` lists the columns that are not text. `fields: [{name, path: "$.a.b"}]` picks typed columns, `filter: "$.model_type == 'llm' && $.price < 1"` keeps items (api and json modes).
+- `shape_groups` means the rows mix item shapes (`model_type=llm`, `=image`…, or named by their own columns, with the rest as `other`): use the filter in the hint, or tell the user the columns differ per group.
+- json runs: a URL that answered no items is a row with `_status: "empty"` and a `_warning` (0 items, or the filter kept none) — `quality.empty` counts them, so a fan-out says which values had no data.
+- `capture_api` hides sign-in, analytics, feature-flag and newsletter calls (`hidden_noise`); `query_params` shows an endpoint's query (credentials as `<masked>`), `page_params` the ones that change with the page. A `response_skipped` verdict means the page's content was in a response over 1 MB: run `skipped.next_call`.
 
 ## Long runs and large results
 
 - `scrape`, `run_recipe` and `discover_urls` (crawl) return a `run_id` after at most `wait_seconds` (default 25, max 240). The run keeps going: poll `get_run` every few seconds until `status` is not `running`.
 - Lost the id? `list_runs`. Wrong run? `cancel_run` keeps the rows so far.
 - `get_run` pages rows: `limit` ≤ 500, continue with `next_offset` until it is null. Do not pull thousands of rows into the conversation: summarise a page, and give the user a file with `export_run` (`csv`, `json`, `jsonl`, `xlsx`; written to `~/.hasat/exports/`, never overwriting).
-- `urls` takes at most 5000 per run (`scrape`, `run_recipe`). To feed a column of a big run into the next one, page through `get_run` (≤ 500 rows per call) collecting that column, then start runs in batches of ≤ 5000 URLs.
+- `urls` takes at most 5000 per run (`scrape`, `run_recipe`). To feed a column of an earlier run into the next one, pass `urls_from: {run_id, column}` (or `recipe_id` for a recipe's last completed run) — never copy URLs through the conversation.
 - `status` is how the run went; `quality` is what came out of the pages (details, text, contacts). `status: "partial"` means some rows came in before an error; `failed` with rows means every page failed. After every run, read `quality`: anything but `ok` needs a look before you use the rows.
   - `_status: "partial"` / `"empty"`: content came but is suspect — `_warning` says what and what to try (e.g. a 27-word article: `text.removeNavigation: false`, or CSS `fields`). Tell the user instead of presenting it as the page's content.
-  - `http_error` (`_error: "HTTP 404"`), `blocked` (`_error: "blocked:<category>"` — a blocker the policy did not clear), `error`: the page gave nothing.
+  - `http_error` (`_error: "HTTP 404"`; in json mode the start of the response body, which often names a missing parameter), `blocked` (`_error: "blocked:<category>"` — a blocker the policy did not clear), `robots_disallowed`, `unsupported_format` (e.g. a JSON URL in text mode: use mode json), `error`: the page gave nothing.
   - `_final_url` is where the page ended up after redirects; `_fetched_at` when it was read.
 
 ## Recipes, schedules and sinks
@@ -54,14 +66,17 @@ Price columns (values like `$1,299.99` or `1.299,99 TL`) get a `<column>_amount`
   | `scrape` | recipe (`save_recipe`) |
   |---|---|
   | `url`, `urls` | `start.urls` (a list) |
-  | `max_items`, `concurrency` | `options.maxItems`, `options.concurrency` |
+  | `max_items`, `concurrency`, `delay_ms` | `options.maxItems`, `options.concurrency`, `options.delayMs` (defaults: 3 and 1000 ms; json 4 and 250 ms, as in `scrape`) |
   | `pagination.next_css`, `pagination.max_pages` | `pagination.nextCss`, `pagination.maxPages` |
   | `api.url_pattern`, `api.items_path` | `api.urlPattern`, `api.itemsPath` |
+  | `json.items_path`, `json.url_template` | `json.itemsPath`, `json.urlTemplate` |
+  | `urls_from: {recipe_id, column}` | `urlsFrom: {recipeId, column}` (that recipe's last completed run, at every run) |
+  | `respect_robots: false` | `respectRobots: false` |
   | `actions: ["json_ld", "phone"]` | `details.steps: [{kind: "action", action: "json_ld"}, {kind: "action", action: "phone"}]` |
   | `use_session: true` | `requiresSession: true` (runs in the user's Chrome; headless runs ask for the session) |
   | `clean: false` / `clean: true` | `cleaning: false` / `cleaning: {}` |
 
-  Same name in both: `mode`, `item`, `candidate`, `fields`, `pagination.method`, `contacts`, `shopify`, `text`, `unblocker`, `browser`.
+  Same name in both: `mode`, `item`, `candidate`, `fields`, `pagination.method`, `contacts`, `shopify`, `text`, `unblocker`, `browser`, and `fields` / `filter` inside `api` and `json`.
 - `key` names the column that identifies an item: the item link column for lists (e.g. `name_url` or `title_url`), `_url` for details/contacts, `Variant SKU` for Shopify. `diff_runs` uses it to report added, removed and changed rows; a key that repeats keeps its last row, and rows with an empty key are only counted (`unkeyed`). Shopify rows are one per variant plus image-only rows with the same `Handle`, so variants without a SKU cannot be matched, and `Handle` as key would only show products added or removed.
 - A column only one of the two runs has (a new `price_amount`, a field the site dropped) comes back once in `columns_added` / `columns_removed`, not as a change of every row.
 - `diff_runs` with `recipe_id` compares the recipe's last two completed runs (partial and failed runs are skipped); pass `run_a` and `run_b` to compare others.
@@ -71,8 +86,8 @@ Price columns (values like `$1,299.99` or `1.299,99 TL`) get a `<column>_amount`
 ## Be a good citizen
 
 - Keep the defaults (3 tabs for details, polite delays) unless the user asks otherwise; raise `concurrency` only for the user's own sites.
-- The tools do not check robots.txt (`discover_urls` reads only its `Sitemap:` lines): read the site's robots.txt yourself before crawling or scraping many pages, and respect it and the site's terms. Do not scrape behind logins the user does not own, and collect personal data (emails, phones) only for the user's stated, legitimate purpose.
-- Prefer a sitemap (`discover_urls`) over crawling; prefer `capture_api` over clicking through a SPA.
+- Hasat follows robots.txt (and its `Crawl-delay`); respect the site's terms too. Do not scrape behind logins the user does not own, and collect personal data (emails, phones) only for the user's stated, legitimate purpose.
+- Prefer a sitemap (`discover_urls`) over crawling; prefer `capture_api` over clicking through a SPA; a json fan-out keeps the default `concurrency` (4) and `delay_ms` (250) unless the site is the user's own.
 
 ## Blockers and captchas
 
@@ -89,7 +104,10 @@ Cookie banners are rejected, age gates confirmed and popups closed automatically
 | `Hasat daemon did not start on port` | the port is taken or the daemon fails at start: ask the user to run `node daemon/dist/cli.mjs daemon` in a terminal and show you its error |
 | `pagination.next_css is required` | use `pagination: {method: "auto"}` or pass `next_css` |
 | the wrong list was scraped | call `detect_lists` and pass the right candidate's `item` |
-| 0 rows on a SPA | `capture_api`, then `mode: "api"` |
+| 0 rows on a SPA | `capture_api`, then its `next_call` |
+| `no rows: no JSON response matched` / `holds no list of objects` | the error names what the page called or the `items_path` to try |
+| `robots.txt disallows` / `robots.txt unreachable` | tell the user; `respect_robots: false` only if they take responsibility |
+| `returns JSON` | `mode: "json"` with that URL |
 | `blocked:` + a captcha category | see "Blockers and captchas" |
 | `must be an http(s) URL` | only `http://` and `https://` pages can be scraped |
 

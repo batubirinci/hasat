@@ -3,6 +3,14 @@ import { DEFAULT_OPTIONS, type Row } from "@hasat/shared";
 import { DESTRUCTIVE, runCrawl } from "../src/sw/crawl";
 import { send } from "../src/sw/tabs";
 
+// robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch
+vi.mock("../src/sw/robots", () => ({
+  assertRobots: async () => {},
+  robotsCheck: async () => ({ allowed: true }),
+  respectsRobots: async (j?: boolean) => j ?? true,
+  politeOptions: async (o: unknown) => o,
+}));
+
 const B = "https://s.test";
 const site: Record<string, string[]> = {
   [`${B}/`]: [`${B}/a`, `${B}/b#top`, `${B}/a`, "https://other.test/x", "mailto:x@s.test", `${B}/logo.png`],

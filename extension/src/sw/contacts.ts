@@ -4,6 +4,7 @@ import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { ASSET, DESTRUCTIVE } from "./crawl";
 import { assertHttp, assertOk, inject, laneTabs, pageInfo, send } from "./tabs";
+import { politeOptions, respectsRobots } from "./robots";
 import { clearBlockers, unblockerPolicy } from "./unblock";
 
 // the crawl's guard: assets and logout/delete-like links are never opened (the scan may run in a logged-in Chrome)
@@ -18,9 +19,10 @@ const MAX_PAGES = 100;
  */
 export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   job.urls.forEach(assertHttp);
-  const o = job.options;
+  const respect = await respectsRobots(job.respectRobots);
+  const o = await politeOptions(job.options, job.urls[0], respect);
   const c = job.contacts;
-  const tabs = laneTabs(o.timeoutMs);
+  const tabs = laneTabs(o.timeoutMs, respect); // a disallowed sub-page is skipped like an unreachable one
   const policy = await unblockerPolicy(job.unblocker);
   const pause = () => (signal.aborted ? undefined : sleep(jitter(Math.min(o.delayMs, 10000), o.jitterPct)));
   let done = 0;

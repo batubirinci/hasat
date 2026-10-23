@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { DEFAULT_OPTIONS, type DetailsStep, type Field } from "@hasat/shared";
+import { cellText, DEFAULT_OPTIONS, type DetailsStep, type Field } from "@hasat/shared";
 import { columnsOf } from "../../core/arrange";
 import { unique } from "../../core/fields";
 import { getRows, listTables, type TableMeta } from "../../db";
@@ -72,7 +72,7 @@ export function PageTool({ run, onRun, onStop, onHome }: ToolProps) {
     setErr("");
     try {
       const rows = await getRows(id);
-      const cols = columnsOf(rows).filter((c) => rows.some((r) => /^https?:\/\//.test(r[c] ?? "")));
+      const cols = columnsOf(rows).filter((c) => rows.some((r) => /^https?:\/\//.test(cellText(r[c]))));
       setSource({ id, columns: cols });
       if (cols.length === 1) await useColumn(id, cols[0]);
     } catch (e) {

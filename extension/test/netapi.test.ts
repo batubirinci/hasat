@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { apiRows, findItemsPath, flatten, getPath, netRecord, pathTemplate, summarize, type NetRecord } from "../src/core/netapi";
+import { flatten, getPath } from "@hasat/shared";
+import { apiEmptyReason, apiRows, findItemsPath, netRecord, pathTemplate, summarize, type NetRecord } from "../src/core/netapi";
 
 const rec = (url: string, body: unknown, method = "GET"): NetRecord => ({ url, method, status: 200, body });
 const items = (n: number, from = 1) => Array.from({ length: n }, (_, k) => ({ id: from + k, name: `Item ${from + k}`, meta: { sku: `S${from + k}`, tags: ["a"] }, price: null }));
@@ -17,13 +18,17 @@ describe("netapi", () => {
     expect(getPath({ data: { items: [1] } }, "$.data.items")).toEqual([1]);
   });
 
-  it("flatten goes one level deep", () => {
-    expect(flatten({ id: 1, meta: { sku: "S1", tags: ["a"] }, price: null, ok: true })).toEqual({ id: "1", "meta.sku": "S1", "meta.tags": '["a"]', price: "", ok: "true" });
+  it("flatten keeps JSON types and opens nested objects as a.b.c, four levels deep; arrays and deeper objects are JSON text", () => {
+    expect(flatten({ id: 1, meta: { sku: "S1", tags: ["a"] }, price: null, ok: true })).toEqual({ id: 1, "meta.sku": "S1", "meta.tags": '["a"]', price: null, ok: true });
+    expect(flatten({ benchmark_data: { evaluations: { artificial_analysis_intelligence_index: 60.5 } }, a: { b: { c: { d: { e: 1 } } } } })).toEqual({
+      "benchmark_data.evaluations.artificial_analysis_intelligence_index": 60.5,
+      "a.b.c.d": '{"e":1}',
+    });
   });
 
   it("apiRows keeps the matching responses only", () => {
     const recs = [rec("https://s.test/api/items?page=1", { data: { items: items(2) } }), rec("https://s.test/api/other", { data: { items: items(5) } })];
-    expect(apiRows(recs, { urlPattern: "https://s.test/api/items", itemsPath: "$.data.items" }).map((r) => r.id)).toEqual(["1", "2"]);
+    expect(apiRows(recs, { urlPattern: "https://s.test/api/items", itemsPath: "$.data.items" }).map((r) => r.id)).toEqual([1, 2]);
     expect(apiRows(recs, { urlPattern: "/api/items", itemsPath: "$.data.items" })).toHaveLength(2); // a plain substring works too
   });
 
@@ -42,6 +47,9 @@ describe("netapi", () => {
       item_count: 4,
       item_shape: { id: "number", name: "string", meta: "object", price: "null" },
       sample: [flatten(items(1)[0]), flatten(items(1, 2)[0])],
+      query_params: { page: "1" },
+      example_url: "https://s.test/api/items?page=1",
+      varying_params: ["page"],
     });
     expect(eps[1]).toMatchObject({ url_pattern: "https://s.test/api/me", items_path: null, item_count: 0 });
   });
@@ -50,6 +58,50 @@ describe("netapi", () => {
     const [ep] = summarize([rec("https://s.test/graphql", { data: { me: { id: 1 } } }, "POST"), rec("https://s.test/graphql", { data: { search: { items: items(3) } } }, "POST")]);
     expect(ep).toMatchObject({ url_pattern: "https://s.test/graphql", count: 2, items_path: "$.data.search.items", item_count: 3 });
     expect(ep.sample).toHaveLength(2);
+  });
+
+  it("summarize: the query of the response with the most items, secrets masked, the params that vary and the ones the page URL holds; ranked by page text", () => {
+    const eps = summarize(
+      [
+        rec("https://s.test/stats?permaslug=lab1%2Fmodel-1&period=week&api_key=SECRET", { data: { providers: items(3), model: "lab1/model-1 throughput" } }),
+        rec("https://s.test/stats?permaslug=lab2%2Fmodel-2&period=week&api_key=SECRET", { data: { providers: items(1) } }),
+        rec("https://x.test/v1/client", { response: { sessions: items(4) } }),
+      ],
+      { url: "https://s.test/models/lab1/model-1", text: "Throughput chart for lab1/model-1 providers" },
+    );
+    expect(eps[0]).toMatchObject({
+      url_pattern: "https://s.test/stats",
+      query_params: { permaslug: "lab1/model-1", period: "week", api_key: "<masked>" },
+      example_url: "https://s.test/stats?permaslug=lab1%2Fmodel-1&period=week&api_key=%3Cmasked%3E",
+      varying_params: ["permaslug"],
+      page_params: ["permaslug"],
+    });
+    expect(eps[0].page_text_match).toBe(0.5); // "throughput" and "model" of throughput, chart, model, providers
+    expect(eps[1]).toMatchObject({ url_pattern: "https://x.test/v1/client", item_count: 4, page_text_match: 0 }); // more items, nothing of the page
+    expect(eps[1].query_params).toBeUndefined();
+  });
+
+  it("summarize: values_from names the endpoint whose items hold a query value the page URL does not (the most items wins)", () => {
+    const models = (n: number) => Array.from({ length: n }, (_, k) => ({ slug: `lab/m${k}`, permaslug: `lab/m${k}-2026`, name: `M${k}` }));
+    const eps = summarize(
+      [
+        rec("https://s.test/stats?permaslug=lab%2Fm1-2026&range=1w", { data: [{ x: "d1", y: 1 }] }),
+        rec("https://s.test/author-models?author=lab", { data: { models: models(5) } }),
+        rec("https://s.test/featured", { data: models(2) }),
+      ],
+      { url: "https://s.test/lab/m1", text: "M1" },
+    );
+    expect(eps.find((e) => e.url_pattern === "https://s.test/stats")?.values_from).toEqual({ param: "permaslug", url_pattern: "https://s.test/author-models", items_path: "$.data.models", path: "$.permaslug" });
+    expect(eps.find((e) => e.url_pattern === "https://s.test/author-models")?.values_from).toBeUndefined();
+  });
+
+  it("apiEmptyReason: no response matched (naming what the page called), the path holds no list (naming candidates), or the filter kept none", () => {
+    const recs = [rec("https://s.test/api/items?page=1", { data: { items: items(2) } }), rec("https://s.test/api/me", { name: "x" })];
+    expect(apiEmptyReason(recs, { urlPattern: "https://s.test/api/products", itemsPath: "$.data" })).toBe(
+      "no rows: no JSON response matched url_pattern https://s.test/api/products — the page called https://s.test/api/items, https://s.test/api/me; capture_api lists them",
+    );
+    expect(apiEmptyReason(recs, { urlPattern: "/api/items", itemsPath: "$.items" })).toBe("no rows: url_pattern matched 1 response but items_path $.items holds no list of objects — try items_path $.data.items");
+    expect(apiEmptyReason(recs, { urlPattern: "/api/items", itemsPath: "$.data.items", filter: "$.id > 99" })).toBe("no rows: filter $.id > 99 kept none of the items at $.data.items");
   });
 
   it("netRecord: the relay forwards JSON objects/arrays ≤ 1 MB only", () => {

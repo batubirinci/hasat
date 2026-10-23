@@ -111,7 +111,8 @@ export function createHub() {
       });
     },
     request,
-    detect: (conn: HubConn, url: string, timeoutMs = 60000) => request<Candidate[]>(conn, { type: "detect", url }, timeoutMs),
+    /** respectRobots false: the user takes responsibility (the extension follows robots.txt otherwise) */
+    detect: (conn: HubConn, url: string, respectRobots?: false, timeoutMs = 60000) => request<Candidate[]>(conn, { type: "detect", url, ...(respectRobots === false ? { respectRobots } : {}) }, timeoutMs),
     run(conn: HubConn, runId: string, job: RemoteJob, on: (e: RunEvent) => void) {
       conn.runs.add(runId);
       listeners.set(runId, on);

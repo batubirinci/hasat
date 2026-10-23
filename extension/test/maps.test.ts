@@ -4,6 +4,14 @@ import { coordinates, isMapsUrl, mapsFeed, mapsPlace } from "../src/core/maps";
 import { runDetails } from "../src/sw/details";
 import { runMaps } from "../src/sw/maps";
 
+// robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch
+vi.mock("../src/sw/robots", () => ({
+  assertRobots: async () => {},
+  robotsCheck: async () => ({ allowed: true }),
+  respectsRobots: async (j?: boolean) => j ?? true,
+  politeOptions: async (o: unknown) => o,
+}));
+
 vi.mock("../src/core/pool", async (orig) => ({ ...(await orig<typeof import("../src/core/pool")>()), sleep: async () => {} }));
 
 const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");
@@ -94,7 +102,7 @@ async function maps(url: string, o: { max?: number; tabId?: number; signal?: Abo
   removed.length = 0;
   feedTab = nextId;
   await runMaps({ mode: "maps", url, options: { ...DEFAULT_OPTIONS, delayMs: 0, maxItems: o.max } }, { rows: async (r) => void rows.push(...r), progress: () => {} }, o.signal ?? new AbortController().signal, o.tabId);
-  return rows.map((r) => r._url);
+  return rows.map((r) => String(r._url));
 }
 
 describe("runMaps", () => {

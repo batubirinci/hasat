@@ -2,6 +2,7 @@ import { DEFAULT_DELAYS, type PaginationSpec, type Row, type RunOptions } from "
 import { countPending, PENDING_EVENT } from "../core/nethook";
 import { sleep } from "../core/pool";
 import type { Emit, ListJob } from "../jobs";
+import { robotsCheck } from "./robots";
 import { inject, send, waitLoaded } from "./tabs";
 import { clearBlockers, unblockerPolicy } from "./unblock";
 
@@ -11,11 +12,12 @@ export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Pr
     await clearBlockers(job.tabId, policy, signal); // before every page: a banner may come with the next one
     return (await send<{ rows: Row[] }>(job.tabId, { cmd: "extractList", list: job.list })).rows;
   };
-  return paginate(job.tabId, job.pagination, job.options, read, emit, signal);
+  return paginate(job.tabId, job.pagination, job.options, read, emit, signal, job.respectRobots ?? false);
 }
 
 /** Reads rows, then pages (scroll / click next) until a page adds nothing, maxPages or maxItems; each distinct row is emitted once. */
-export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, read: () => Promise<Row[]>, emit: Emit, signal: AbortSignal): Promise<void> {
+/** respectRobots: a page that robots.txt disallows ends the pagination (a side-panel run on the user's tab does not check). */
+export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, read: () => Promise<Row[]>, emit: Emit, signal: AbortSignal, respectRobots = false): Promise<void> {
   const d = { ...DEFAULT_DELAYS, ...p.delays };
   const max = o.maxItems ?? Infinity;
   // ponytail: dedupe by full row — two genuinely identical items collapse into one; add a position key if that matters
@@ -95,6 +97,8 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
       if (p.method === "navigate") {
         await sleep(d.navigationMs);
         await waitLoaded(tabId, o.timeoutMs, before);
+        const now = (await chrome.tabs.get(tabId)).url;
+        if (respectRobots && now && !(await robotsCheck(now)).allowed) break; // fetched by the click already; not extracted
         await sleep(d.pageLoadMs);
       } else await sleep(d.contentLoadMs);
     }

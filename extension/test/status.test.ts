@@ -9,6 +9,20 @@ describe("assessRow", () => {
     expect(assessRow({ _url: "u", _error: "page did not answer" }, "text", { httpStatus: 503 })).toEqual({ _status: "http_error" });
   });
 
+  it("a JSON document (text / details on a JSON URL) is unsupported_format and points at mode json", () => {
+    const why = { _status: "unsupported_format", _error: "this URL returns JSON (application/json) — use scrape mode json" };
+    expect(assessRow({ _url: "u", text: '{"data":[]}', word_count: "300" }, "text", { contentType: "application/json" })).toEqual(why);
+    expect(assessRow({ _url: "u", title: "x" }, "details", { contentType: "application/json" })).toEqual(why);
+    expect(assessRow({ _url: "u", text: "a page", word_count: "300" }, "text", { contentType: "text/html" })).toEqual({ _status: "ok" });
+  });
+
+  it("an empty row on a page that embeds a list says how to read the list", () => {
+    const page = { embedded: { url_pattern: "embedded:ld_json/0", items_path: "$.itemListElement", count: 10 } };
+    expect(assessRow({ _url: "u", type: "" }, "details", page)._warning).toBe(
+      'nothing found on the page — try actions json_ld, page_metadata, phone, or CSS fields; the page embeds a list of 10: scrape mode api with url this page and api {url_pattern: "embedded:ld_json/0", items_path: "$.itemListElement"}',
+    );
+  });
+
   it("text: 0 words is empty", () => {
     expect(assessRow({ _url: "u", text: "", word_count: "0" }, "text")).toEqual({ _status: "empty", _warning: "no main text" });
   });

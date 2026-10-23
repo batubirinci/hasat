@@ -1,3 +1,4 @@
+import { cellText } from "@hasat/shared";
 import { columnsOf } from "../core/arrange";
 import { clean } from "../core/clean";
 import { addRows, createTable, getRows, replaceRows, updateTable, type TableStatus } from "../db";
@@ -36,7 +37,7 @@ export async function runJob(job: Job, post: (m: JobProgress) => void, signal: A
     const raw = await getRows(tableId);
     if (status !== "cancelled" && job.kind !== "list" && raw.length && raw.every((r) => r._error)) {
       status = "failed";
-      error = raw[0]._error;
+      error = cellText(raw[0]._error);
     }
     const out = job.clean ? clean(raw) : { rows: raw, columns: columnsOf(raw) };
     await replaceRows(tableId, out.rows);

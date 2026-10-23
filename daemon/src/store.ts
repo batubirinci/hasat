@@ -78,6 +78,35 @@ export function openStore(file: string) {
         .all(runId) as { s: string; n: number }[];
       return Object.fromEntries(rs.map((r) => [r.s, Number(r.n)]));
     },
+    /**
+     * The JSON type of each column that holds something besides text: number, boolean, null, or mixed. Empty text and
+     * null do not count when the column has other values (a field one item lacks).
+     * ponytail: read from the first 5000 rows; a type that appears only later is not seen.
+     */
+    columnTypes(runId: string): Record<string, string> {
+      const rs = db
+        .prepare(
+          "SELECT j.key AS k, j.type AS t FROM (SELECT data FROM rows WHERE run_id = ? ORDER BY idx LIMIT 5000) r, json_each(r.data) j WHERE NOT (j.type = 'text' AND j.atom = '') GROUP BY k, t",
+        )
+        .all(runId) as { k: string; t: string }[];
+      const NAME: Record<string, string> = { integer: "number", real: "number", true: "boolean", false: "boolean", text: "string", null: "null", array: "json", object: "json" };
+      const types = new Map<string, Set<string>>();
+      for (const r of rs) types.set(r.k, (types.get(r.k) ?? new Set()).add(NAME[r.t] ?? r.t));
+      const out: Record<string, string> = {};
+      for (const [k, ts] of types) {
+        if (ts.size > 1) ts.delete("null");
+        const t = ts.size === 1 ? [...ts][0] : "mixed";
+        if (t !== "string") out[k] = t;
+      }
+      return out;
+    },
+    /** The columns of the run in the order they first appear (row, then place in the row). ponytail: the first 5000 rows, as columnTypes. */
+    columns(runId: string): string[] {
+      const rs = db
+        .prepare("SELECT j.key AS k FROM (SELECT idx, data FROM rows WHERE run_id = ? ORDER BY idx LIMIT 5000) r, json_each(r.data) j GROUP BY k ORDER BY min(r.idx * 1000000 + j.id)")
+        .all(runId) as { k: string }[];
+      return rs.map((r) => r.k);
+    },
     /** The first row's _error when the run has rows and every one of them failed, else undefined. */
     allFailed(runId: string): string | undefined {
       const ok = Number((db.prepare("SELECT count(*) AS n FROM rows WHERE run_id = ? AND json_extract(data, '$._error') IS NULL").get(runId) as { n: number }).n);

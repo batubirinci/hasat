@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseAmount } from "@hasat/shared";
+import { parseAmount, type Row } from "@hasat/shared";
 import { clean } from "../src/core/clean";
 
 describe("clean", () => {
@@ -41,7 +41,7 @@ describe("clean", () => {
     const rows = [{ name: "a", price: "$1,299.99" }, { name: "b", price: "$399" }, { name: "c", price: "" }];
     const out = clean(rows);
     expect(out.columns).toEqual(["name", "price", "price_amount"]);
-    expect(out.rows.map((r) => r.price_amount)).toEqual(["1299.99", "399", ""]);
+    expect(out.rows.map((r) => r.price_amount)).toEqual([1299.99, 399, ""]); // number cells: they sum and sort as numbers
     expect(clean(out.rows).columns).toEqual(out.columns);
     expect(clean(rows, { ...clean.defaults, addAmountColumns: false }).columns).toEqual(["name", "price"]);
     expect(clean([{ n: "4 reviews" }, { n: "12" }]).columns).toEqual(["n"]);
@@ -84,4 +84,12 @@ describe("parseAmount", () => {
     ["$.99", "0.99"],
     ["n/a", ""],
   ])("%s → %s", (v, n) => expect(parseAmount(v)).toBe(n));
+});
+
+describe("clean: missing cells", () => {
+  it("null stays null; a cell a row lacks is null for typed runs (missingAsNull), else empty text", () => {
+    const rows: Row[] = [{ a: 1, b: 5 }, { a: 2, b: null }, { a: 3 }];
+    expect(clean(rows, { ...clean.defaults, missingAsNull: true }).rows).toEqual([{ a: 1, b: 5 }, { a: 2, b: null }, { a: 3, b: null }]);
+    expect(clean([{ a: "x", b: "y" }, { a: "z" }]).rows).toEqual([{ a: "x", b: "y" }, { a: "z", b: "" }]);
+  });
 });

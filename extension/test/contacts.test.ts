@@ -4,6 +4,14 @@ import { contactsRow, findEmails, pageContacts, socialLinks, subPages } from "..
 import { runContacts } from "../src/sw/contacts";
 import { DESTRUCTIVE } from "../src/sw/crawl";
 
+// robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch
+vi.mock("../src/sw/robots", () => ({
+  assertRobots: async () => {},
+  robotsCheck: async () => ({ allowed: true }),
+  respectsRobots: async (j?: boolean) => j ?? true,
+  politeOptions: async (o: unknown) => o,
+}));
+
 const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");
 const skip = (u: URL) => DESTRUCTIVE.test(u.pathname + u.search);
 

@@ -38,45 +38,53 @@ export function countPending(event: string): void {
 export const MAX_BODY = 1_000_000;
 const MAX_RECORDS = 200;
 
-/**
- * Wraps the page's fetch and XMLHttpRequest and posts each JSON response (≤ 1 MB, ≤ 200 per page) with window.postMessage
- * for the ISOLATED relay (content/netrelay.ts). Runs in the MAIN world at document_start, before the page's own scripts.
- * The page gets its responses unchanged: fetch hands it the original and reads a clone.
- */
-/** The body as text, or "" once it passes MAX_BODY bytes (the read is cancelled: a tee'd clone must not buffer the rest). */
-async function cappedText(body: ReadableStream<Uint8Array> | null): Promise<string> {
-  if (!body) return "";
+/** The body as text, or null with the bytes read once it passes MAX_BODY (the read is cancelled: a tee'd clone must not buffer the rest). */
+async function cappedText(body: ReadableStream<Uint8Array> | null): Promise<{ text: string | null; bytes: number }> {
+  if (!body) return { text: "", bytes: 0 };
   const reader = body.getReader();
   const dec = new TextDecoder();
   let text = "";
   let size = 0;
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) return text + dec.decode();
+    if (done) return { text: text + dec.decode(), bytes: size };
     size += value.length;
     if (size > MAX_BODY) {
-      await reader.cancel();
-      return "";
+      // not awaited: a tee'd branch's cancel settles only once the page's branch is done too
+      reader.cancel().catch(() => {});
+      return { text: null, bytes: size };
     }
     text += dec.decode(value, { stream: true });
   }
 }
+
+/**
+ * Wraps the page's fetch and XMLHttpRequest and posts each JSON response (≤ 1 MB, ≤ 200 per page) with window.postMessage
+ * for the ISOLATED relay (content/netrelay.ts); a response it skips (over 1 MB, not JSON) is posted as a stub without
+ * its body, so capture_api can say what it did not keep. Runs in the MAIN world at document_start, before the page's
+ * own scripts. The page gets its responses unchanged: fetch hands it the original and reads a clone.
+ */
 
 export function installNetHook(win: Window & typeof globalThis): void {
   const flags = win as unknown as Record<string, boolean>;
   if (flags[NET_TAG]) return;
   flags[NET_TAG] = true;
   let n = 0;
-  const report = (url: string, method: string, status: number, text: string) => {
-    if (n >= MAX_RECORDS || text.length > MAX_BODY || !/^\s*[[{]/.test(text)) return;
+  let stubs = 0;
+  const stub = (url: string, method: string, status: number, skipped: "too_large" | "not_json", bytes: number, type: string) => {
+    if (stubs++ < MAX_RECORDS) win.postMessage({ [NET_TAG]: true, url, method, status, skipped, bytes, content_type: type }, "*");
+  };
+  /** text null = cut off past MAX_BODY after bytes */
+  const report = (url: string, method: string, status: number, text: string | null, type: string, bytes = text?.length ?? 0) => {
+    if (text === null || text.length > MAX_BODY) return stub(url, method, status, "too_large", bytes, type);
     let body: unknown;
     try {
-      body = JSON.parse(text);
+      body = /^\s*[[{]/.test(text) ? JSON.parse(text) : undefined;
     } catch {
-      return;
+      body = undefined;
     }
-    n++;
-    win.postMessage({ [NET_TAG]: true, url, method, status, body }, "*");
+    if (body === undefined) return stub(url, method, status, "not_json", bytes, type);
+    if (n++ < MAX_RECORDS) win.postMessage({ [NET_TAG]: true, url, method, status, body }, "*");
   };
   const abs = (u: string) => {
     try {
@@ -92,8 +100,10 @@ export function installNetHook(win: Window & typeof globalThis): void {
     const req = typeof input === "object" && "method" in input ? input : null; // a Request
     const method = (init?.method ?? req?.method ?? "GET").toUpperCase();
     const url = res.url || abs(typeof input === "string" ? input : req ? req.url : String(input));
-    if (Number(res.headers.get("content-length") ?? 0) <= MAX_BODY)
-      cappedText(res.clone().body).then((t) => report(url, method, res.status, t), () => {});
+    const type = res.headers.get("content-type") ?? "";
+    const length = Number(res.headers.get("content-length") ?? 0);
+    if (length > MAX_BODY) stub(url, method, res.status, "too_large", length, type);
+    else cappedText(res.clone().body).then((t) => report(url, method, res.status, t.text, type, t.bytes), () => {});
     return res;
   }) as typeof fetch;
 
@@ -110,7 +120,7 @@ export function installNetHook(win: Window & typeof globalThis): void {
       const m = meta.get(this);
       if (!m) return;
       const t = this.responseType === "" || this.responseType === "text" ? this.responseText : this.responseType === "json" ? JSON.stringify(this.response) : "";
-      report(this.responseURL || m.url, m.method, this.status, t ?? "");
+      report(this.responseURL || m.url, m.method, this.status, t ?? "", this.getResponseHeader?.("content-type") ?? "");
     };
     this.addEventListener("loadend", onEnd, { once: true }); // once per send: a reused XHR must not report twice
     try {

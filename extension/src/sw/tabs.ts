@@ -1,3 +1,4 @@
+import { assertRobots } from "./robots";
 import type { PageInfo } from "@hasat/shared";
 import { sleep } from "../core/pool";
 import type { ContentMsg } from "../messages";
@@ -68,10 +69,11 @@ export async function navigateTo(tabId: number, url: string, timeoutMs: number):
  * One background tab per pool lane: load(w, url) opens lane w's tab or navigates it; after a failure, reset(w) forgets a
  * tab that got closed, so the lane's next URL opens a new one; close() closes them all.
  */
-export function laneTabs(timeoutMs: number) {
+export function laneTabs(timeoutMs: number, respectRobots = false) {
   const tabs: (number | undefined)[] = [];
   return {
     async load(w: number, url: string): Promise<number> {
+      await assertRobots(url, respectRobots); // before the page is fetched: a disallowed URL becomes its row's error
       const t = tabs[w];
       if (t !== undefined) {
         await navigateTo(t, url, timeoutMs);

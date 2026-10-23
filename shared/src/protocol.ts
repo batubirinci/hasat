@@ -1,4 +1,6 @@
 import type { DetailsAction, DetailsStep, PaginationDelays, PaginationMethod, Row, RunOptions, SelectorSet } from "./index";
+import type { PathField } from "./jsonpath";
+import type { Skipped } from "./verdict";
 import type { ContactsOptions, ShopifyOptions, UnblockerPolicy } from "./modes";
 import type { RecipeList } from "./recipe";
 
@@ -13,7 +15,7 @@ export type Instance = "chrome" | "headless";
 export type CssField = { name: string; css: string; attr?: string };
 /** next = a picked SelectorSet (panel recipes, legacy imports); nextCss = an agent's CSS. */
 export type RemotePagination = { method: PaginationMethod | "auto"; nextCss?: string; next?: SelectorSet; maxPages?: number; delays?: Partial<PaginationDelays> };
-/** unblocker overrides the extension's policy (Settings) for this run's pages. */
+/** unblocker overrides the extension's policy (Settings) for this run's pages; respectRobots (the daemon always sets it) overrides the panel's robots.txt setting. */
 export type RemoteJob = (
   /**
    * list (recipes) = use this list, no detection. Otherwise item (from detect_lists) picks the list by its item signature;
@@ -23,7 +25,9 @@ export type RemoteJob = (
   /** steps (recipes) come first, then fields, then actions. */
   | { mode: "details"; urls: string[]; fields?: CssField[]; actions: DetailsAction[]; steps?: DetailsStep[]; options: RunOptions }
   /** rows = the items at api.itemsPath of the page's JSON responses whose URL matches api.urlPattern (from capture_api) */
-  | { mode: "api"; url: string; api: { urlPattern: string; itemsPath: string }; pagination: RemotePagination; options: RunOptions }
+  | { mode: "api"; url: string; api: { urlPattern: string; itemsPath: string; fields?: PathField[]; filter?: string }; pagination: RemotePagination; options: RunOptions }
+  /** direct JSON GETs (no tab): the items at json.itemsPath (else the largest array of objects) of each response, one row each; vars = the URL template's values for that request */
+  | { mode: "json"; requests: { url: string; vars?: Record<string, string> }[]; json: { itemsPath?: string; fields?: PathField[]; filter?: string; retries: number }; options: RunOptions }
   /** discover_urls crawl: rows {url, depth} of same-origin links, breadth-first */
   | { mode: "crawl"; url: string; depth: number; max: number; pattern?: string; options: RunOptions }
   /** emails and social links of each url and its sub-pages: one row per url */
@@ -34,7 +38,7 @@ export type RemoteJob = (
   | { mode: "shopify"; url: string; shopify: ShopifyOptions; options: RunOptions }
   /** a Google Maps search URL: every place of its results feed (or one place URL), extracted from its place page */
   | { mode: "maps"; url: string; options: RunOptions }
-) & { unblocker?: Partial<UnblockerPolicy> };
+) & { unblocker?: Partial<UnblockerPolicy>; respectRobots?: boolean };
 /** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
 export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[] };
 export type RemoteStatus = "completed" | "failed" | "cancelled";
@@ -50,7 +54,21 @@ export type Endpoint = {
   item_count: number;
   item_shape: Record<string, string>;
   sample: Row[];
+  /** the query of the response described, credentials as <masked> */
+  query_params?: Record<string, string>;
+  /** its URL with credentials masked: a direct GET for mode json */
+  example_url?: string;
+  /** params whose value differs between this endpoint's requests (a page, a slug…) */
+  varying_params?: string[];
+  /** params whose value is in the page's own URL: they change with the page (one model's stats per model page) */
+  page_params?: string[];
+  /** 0–1: the share of the page's distinctive words in the response's text values */
+  page_text_match?: number;
+  /** a query param whose value another response's items hold (permaslug from the model list): where its values come from */
+  values_from?: { param: string; url_pattern: string; items_path: string; path: string };
 };
+/** What the extension answers a capture: endpoints (embedded data as "embedded:…" patterns), the page's word count, the responses not kept. */
+export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped };
 /** A cookie of the user's Chrome handed to one headless run (use_session); the daemon keeps it in memory only. */
 export type SessionCookie = { name: string; value: string; domain: string; path: string; secure: boolean; httpOnly: boolean; sameSite: "no_restriction" | "lax" | "strict" | "unspecified" };
 
@@ -72,8 +90,8 @@ export type ToExtension =
   | { type: "challenge"; nonce: string }
   | { type: "welcome"; instanceId: string; mac: string }
   | { type: "pong" }
-  | { type: "detect"; reqId: string; url: string }
-  | { type: "capture"; reqId: string; url: string; actions: CaptureAction[] }
+  | { type: "detect"; reqId: string; url: string; respectRobots?: boolean }
+  | { type: "capture"; reqId: string; url: string; actions: CaptureAction[]; respectRobots?: boolean }
   | { type: "cookies"; reqId: string; url: string }
   | { type: "run"; runId: string; job: RemoteJob }
   | { type: "cancel"; runId: string };

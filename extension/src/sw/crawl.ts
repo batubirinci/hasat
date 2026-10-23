@@ -2,6 +2,7 @@ import type { RemoteJob, Row } from "@hasat/shared";
 import { DESTRUCTIVE } from "../core/dom";
 import { jitter, sleep } from "../core/pool";
 import type { Emit } from "../jobs";
+import { assertRobots, respectsRobots, robotsCheck } from "./robots";
 import { assertHttp, closeTab, inject, navigateTo, openTab, send, waitLoaded } from "./tabs";
 
 // discovered, never opened
@@ -17,6 +18,8 @@ const PAGES_PER_MATCH = 5; // pages opened ≤ 5 × max, so a rare pattern canno
  */
 export async function runCrawl(job: Extract<RemoteJob, { mode: "crawl" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   assertHttp(job.url);
+  const respect = await respectsRobots(job.respectRobots);
+  await assertRobots(job.url, respect);
   let origin = new URL(job.url).origin;
   const pattern = job.pattern ? new RegExp(job.pattern) : null;
   const noHash = (u: string) => {
@@ -70,6 +73,7 @@ export async function runCrawl(job: Extract<RemoteJob, { mode: "crawl" }>, emit:
         if (emitted + fresh.length >= job.max) break;
         if (seen.has(u) || new URL(u).origin !== origin) continue;
         seen.add(u);
+        if (respect && !(await robotsCheck(u)).allowed) continue; // neither opened nor listed
         queue.push({ url: u, depth: page.depth + 1 });
         if (!pattern || pattern.test(u)) fresh.push({ url: u, depth: String(page.depth + 1) });
       }

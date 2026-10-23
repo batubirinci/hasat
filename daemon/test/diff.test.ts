@@ -15,6 +15,13 @@ describe("diffRows", () => {
     });
   });
 
+  it("a run from before typed cells and one after: the same number written two ways is no change; a numeric key matches its text", () => {
+    const before: Row[] = [{ id: "7", price: "100.00", ok: "true", n: "" }];
+    const after: Row[] = [{ id: 7, price: 100, ok: true, n: null }];
+    expect(diffRows(before, after, "id")).toMatchObject({ added: [], removed: [], changed: [] });
+    expect(diffRows(before, [{ id: 7, price: 101, ok: true, n: null }], "id").changed).toEqual([{ key: "7", changes: { price: { from: "100.00", to: 101 } } }]);
+  });
+
   it("identical runs have no differences; a repeated key keeps its last row", () => {
     expect(diffRows([{ u: "1", p: "a" }, { u: "1", p: "b" }], [{ u: "1", p: "b" }], "u")).toEqual({ added: [], removed: [], changed: [], unkeyed: 0, columns: { added: [], removed: [] } });
   });

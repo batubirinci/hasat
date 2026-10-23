@@ -12,7 +12,7 @@ describe("installNetHook", () => {
     window.fetch = realFetch;
   });
 
-  it("reports JSON fetch responses (≤ 1 MB) once and hands the page its response untouched", async () => {
+  it("reports JSON fetch responses (≤ 1 MB) once, a stub for one it skips (not JSON, over 1 MB), and hands the page its response untouched", async () => {
     window.fetch = (async (input: RequestInfo | URL) => new Response(replies[String(input)] ?? "", { status: 200 })) as typeof fetch;
     const posted = vi.spyOn(window, "postMessage").mockImplementation(() => {});
     installNetHook(window);
@@ -23,7 +23,11 @@ describe("installNetHook", () => {
     await window.fetch("https://shop.test/api/huge", { method: "post" });
     await vi.waitFor(() => expect(posted).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 20));
-    expect(posted.mock.calls.map((c) => c[0])).toEqual([{ [NET_TAG]: true, url: "https://shop.test/api/items?page=1", method: "GET", status: 200, body: { data: { items: [{ id: 1 }] } } }]);
+    expect(posted.mock.calls.map((c) => c[0])).toEqual([
+      { [NET_TAG]: true, url: "https://shop.test/api/items?page=1", method: "GET", status: 200, body: { data: { items: [{ id: 1 }] } } },
+      { [NET_TAG]: true, url: "https://shop.test/page.html", method: "GET", status: 200, skipped: "not_json", bytes: 13, content_type: "text/plain;charset=UTF-8" },
+      { [NET_TAG]: true, url: "https://shop.test/api/huge", method: "POST", status: 200, skipped: "too_large", bytes: expect.any(Number), content_type: "text/plain;charset=UTF-8" },
+    ]);
     posted.mockRestore();
   });
 
@@ -71,6 +75,6 @@ describe("installNetHook", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(pulls).toBeLessThan(40);
     expect((await res.arrayBuffer()).byteLength).toBe(80 * chunk.length);
-    expect(win.postMessage).not.toHaveBeenCalled();
+    expect(win.postMessage).toHaveBeenCalledWith({ [NET_TAG]: true, url: "https://shop.test/api/big", method: "GET", status: 200, skipped: "too_large", bytes: expect.any(Number), content_type: "" }, "*"); // a stub, no body
   });
 });

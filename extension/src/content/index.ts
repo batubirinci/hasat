@@ -5,6 +5,7 @@ import { pageContacts } from "../core/contacts";
 import { norm } from "../core/dom";
 import { extractList, extractRow } from "../core/extract";
 import { autoFields, checkCss, fieldsForElement } from "../core/fields";
+import { embeddedHint, embeddedRecords } from "../core/embedded";
 import { collectImages } from "../core/images";
 import { mapsFeed, mapsPlace } from "../core/maps";
 import { resolve, selectorSetFor } from "../core/selectors";
@@ -79,7 +80,7 @@ async function extractPage(steps: DetailsStep[]): Promise<{ row: Row; pageWords?
 /** The document's HTTP status (Chrome >= 109; absent for pages served from cache without one) and URL after redirects. */
 function pageInfo(): PageInfo {
   const nav = performance.getEntriesByType("navigation")[0] as (PerformanceNavigationTiming & { responseStatus?: number }) | undefined;
-  return { httpStatus: nav?.responseStatus || undefined, finalUrl: location.href };
+  return { httpStatus: nav?.responseStatus || undefined, finalUrl: location.href, contentType: document.contentType, embedded: embeddedHint(document) };
 }
 
 async function handle(m: ContentMsg): Promise<unknown> {
@@ -150,6 +151,8 @@ async function handle(m: ContentMsg): Promise<unknown> {
       return extractPage(m.steps);
     case "pageInfo":
       return pageInfo();
+    case "embedded":
+      return embeddedRecords(document);
     case "contacts":
       await waitForContent(document, 8000, 400, 2);
       return pageContacts(document, m.options);

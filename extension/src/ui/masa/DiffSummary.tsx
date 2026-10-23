@@ -32,8 +32,8 @@ export async function diffWithPrevious(run: { run_id: string; recipe_id?: string
     prev = previousCompleted([...runs.values()], run.run_id);
     if (r.runs.length < PAGE) break;
   }
-  // a recipe without a key column has no diff: diff_runs says so, and that is not an error worth showing
-  return prev ? daemonCall<Diff>("diff_runs", { run_a: prev.run_id, run_b: run.run_id, limit }).catch(() => null) : null;
+  // a recipe without a key column has no diff: diff_runs says so, and that is not an error worth showing; whole values: the budget is for agents
+  return prev ? daemonCall<Diff>("diff_runs", { run_a: prev.run_id, run_b: run.run_id, limit, max_cell_chars: 0, max_response_chars: 0 }).catch(() => null) : null;
 }
 
 /** Under a recipe run's grid: "+3 yeni · −1 kalkan · 4 değişti" since the previous completed run, opening into the lists. */

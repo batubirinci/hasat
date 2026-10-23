@@ -3,6 +3,7 @@ import { imageRow, type FoundImage } from "../core/images";
 import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { assertHttp, inject, laneTabs, send } from "./tabs";
+import { politeOptions, respectsRobots } from "./robots";
 import { clearBlockers, unblockerPolicy } from "./unblock";
 
 /**
@@ -11,8 +12,9 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
  */
 export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   job.urls.forEach(assertHttp);
-  const o = job.options;
-  const tabs = laneTabs(o.timeoutMs);
+  const respect = await respectsRobots(job.respectRobots);
+  const o = await politeOptions(job.options, job.urls[0], respect);
+  const tabs = laneTabs(o.timeoutMs, respect);
   const policy = await unblockerPolicy(job.unblocker);
   const reps: [number, number][] = [];
   const seen = new Set<string>();

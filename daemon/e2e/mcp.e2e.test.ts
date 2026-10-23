@@ -14,7 +14,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EXTENSION_ID } from "@hasat/shared";
-import { fixtureServer } from "./fixtures";
+import { fixtureServer, LLMS, throughput } from "./fixtures";
 
 const CLI = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "s61-e2e-"));
@@ -23,10 +23,14 @@ let base = "";
 let fx: Awaited<ReturnType<typeof fixtureServer>> | undefined;
 const client = new Client({ name: "e2e", version: "0" });
 
+/** The roadmap's answer budget (~8k tokens): every answer an agent gets without opting out must fit it. */
+const BUDGET = 24_000;
+
 async function call(name: string, args: Record<string, unknown>) {
   const r = await client.callTool({ name, arguments: args });
   const text = (r.content as { text: string }[])[0].text;
   if (r.isError) throw new Error(text);
+  if (args.max_response_chars !== 0) expect(text.length, `${name} answer size`).toBeLessThanOrEqual(BUDGET);
   return JSON.parse(text);
 }
 
@@ -339,7 +343,8 @@ describe("recipes over MCP (headless)", () => {
 describe("capture and discovery over MCP (headless)", () => {
   it("captures a page's JSON API and scrapes it in api mode", async () => {
     const c = await call("capture_api", { url: `${base}/spa`, actions: [{ type: "scroll" }], browser: "headless" });
-    expect(c.endpoints[0]).toMatchObject({ url_pattern: `${base}/api/items`, method: "GET", count: 2, items_path: "$.data.items", item_count: 4 });
+    expect(c.endpoints[0]).toMatchObject({ url_pattern: `${base}/api/items`, method: "GET", count: 2, items_path: "$.data.items", item_count: 4, fields: ["id", "name", "price", "meta"] });
+    expect(c.endpoints[0].sample).toBeUndefined(); // a summary unless detail / endpoint
     const ep = c.endpoints[0];
     const r = await call("scrape", {
       mode: "api",
@@ -349,12 +354,20 @@ describe("capture and discovery over MCP (headless)", () => {
       browser: "headless",
     });
     expect(r).toMatchObject({ status: "completed", row_count: 12 });
-    expect(r.rows[0]).toMatchObject({ id: "1", name: "Item 1", "meta.sku": "SKU-1" });
+    expect(r.rows[0]).toMatchObject({ id: 1, name: "Item 1", price: 11, "meta.sku": "SKU-1" }); // JSON types kept
+    expect(r.column_types).toMatchObject({ id: "number", price: "number" });
+  });
+
+  it("api mode with a wrong items_path fails saying which path holds the list", async () => {
+    const r = await call("scrape", { mode: "api", url: `${base}/spa`, api: { url_pattern: `${base}/api/items`, items_path: "$.items" }, browser: "headless" });
+    expect(r).toMatchObject({ status: "failed", error: expect.stringContaining("try items_path $.data.items") });
   });
 
   it("discovers URLs from the sitemap index", async () => {
     const r = await call("discover_urls", { url: `${base}/list`, source: "sitemap", pattern: "/product/" });
     expect(r).toMatchObject({ count: 12, tree: { "/product": 12 } });
+    expect(r.next_offset).toBeUndefined(); // 12 urls fit
+    expect((await call("get_run", { run_id: r.run_id, limit: 500 })).rows).toHaveLength(12); // a run like a crawl
     expect(r.sitemaps).toEqual([`${base}/sitemap_index.xml`, `${base}/sitemap-products.xml`, `${base}/sitemap-pages.xml`]);
   });
 
@@ -362,6 +375,134 @@ describe("capture and discovery over MCP (headless)", () => {
     // depth 2 from list page 1: products 1–4 (linked from it) and 5–8 (from list page 2, opened at depth 1)
     const r = await call("discover_urls", { url: `${base}/list?page=1`, source: "crawl", depth: 2, pattern: "/product/\\d+$", browser: "headless", wait_seconds: 120 });
     expect(r).toMatchObject({ status: "completed", count: 8, tree: { "/product": 8 } });
+  });
+});
+
+describe("mode json over MCP (headless)", () => {
+  let models = "";
+  it("a JSON URL's items as rows; a long cell is cut in the answer, whole in get_run with max_cell_chars 0 and in export_run", async () => {
+    const r = await call("scrape", { mode: "json", url: `${base}/api/v1/models`, json: { items_path: "$.data" }, browser: "headless" });
+    expect(r).toMatchObject({ status: "completed", row_count: 30 });
+    expect(r.columns).toEqual(expect.arrayContaining(["slug", "model_type", "elo", "elo_video", "benchmark_data.categories", "_source_url"])); // every shape's fields
+    const llm = r.rows.find((x: Record<string, unknown>) => x.model_type === "llm");
+    expect(llm).toMatchObject({ open_weights: false, "benchmark_data.evaluations.artificial_analysis_intelligence_index": 21.5, "pricing.output": 0.3 }); // typed, opened to its own column
+    expect(r.column_types).toMatchObject({ "benchmark_data.evaluations.artificial_analysis_intelligence_index": "number", open_weights: "boolean", elo: "number" });
+    expect(llm["benchmark_data.categories"]).toMatch(/…\(\+\d+\)$/);
+    models = r.run_id;
+    expect(r.shape_groups.map((g: { key: string; count: number }) => `${g.key}:${g.count}`)).toEqual(["model_type=llm:12", "model_type=image:12", "model_type=video:6"]);
+    expect(r.hint).toContain(`json.filter "$.model_type == 'llm'"`);
+    const whole = await call("get_run", { run_id: models, limit: 1, max_cell_chars: 0, max_response_chars: 0 });
+    expect(whole.rows[0]["benchmark_data.categories"].length).toBeGreaterThan(3000);
+    const e = await call("export_run", { run_id: models, format: "json" });
+    expect((JSON.parse(readFileSync(e.path, "utf8")) as Record<string, string>[])[0]["benchmark_data.categories"]).toBe(whole.rows[0]["benchmark_data.categories"]);
+  });
+
+  it("a URL template over the models run: every slug's providers, 429s retried, the slug on each row", async () => {
+    const r = await call("scrape", {
+      mode: "json",
+      json: { url_template: `${base}/stats/throughput?permaslug={slug}`, items_path: "$.data.providers" },
+      urls_from: { run_id: models },
+      browser: "headless",
+      wait_seconds: 120,
+    });
+    expect(r).toMatchObject({ status: "completed", row_count: 90 });
+    expect(r.quality).toBeUndefined(); // no URL failed
+    expect(r.rows[0]).toMatchObject({ slug: "lab1/model-1", provider: "provider-0", _source_url: `${base}/stats/throughput?permaslug=lab1%2Fmodel-1` });
+  });
+
+  it("filter and fields: only the LLMs, picked columns typed; a fan-out over them makes 12 requests", async () => {
+    const llms = await call("scrape", {
+      mode: "json",
+      url: `${base}/api/v1/models`,
+      json: { items_path: "$.data", filter: "$.model_type == 'llm'", fields: [{ name: "slug", path: "$.slug" }, { name: "intel", path: "$.benchmark_data.evaluations.artificial_analysis_intelligence_index" }] },
+      browser: "headless",
+    });
+    expect(llms).toMatchObject({ status: "completed", row_count: 12, column_types: { intel: "number" } });
+    expect(llms.rows[0]).toEqual({ slug: "lab1/model-1", intel: 21.5, _source_url: `${base}/api/v1/models` });
+    const stats = await call("scrape", { mode: "json", json: { url_template: `${base}/stats/throughput?permaslug={slug}`, items_path: "$.data.providers" }, urls_from: { run_id: llms.run_id }, browser: "headless", wait_seconds: 120 });
+    expect(stats).toMatchObject({ status: "completed", row_count: 36 });
+  });
+
+  it("capture_api on a model page: the stats endpoint first with its query and page param, plumbing hidden; next_call and fan_out run as given", async () => {
+    const slug = LLMS.map((m) => m.slug).find((x) => !throughput(x).throttled)!; // a page whose first stats request is answered
+    const c = await call("capture_api", { url: `${base}/models/${slug}`, browser: "headless" });
+    const ep = c.endpoints[0];
+    expect(ep).toMatchObject({ url_pattern: `${base}/stats/throughput`, query_params: { permaslug: slug }, page_params: ["permaslug"], items_path: "$.data.providers" });
+    expect(c.hidden_noise).toBeGreaterThanOrEqual(3); // client, environment, initialize, newsletter
+    const one = await call("scrape", { ...ep.next_call.args, browser: "headless" });
+    expect(one).toMatchObject({ status: "completed", row_count: 3 });
+    const src = await call("scrape", { mode: "json", url: `${base}/api/v1/models`, json: { items_path: "$.data", filter: "$.model_type == 'llm'", fields: [{ name: "permaslug", path: "$.slug" }] }, browser: "headless" });
+    const all = await call("scrape", { mode: "json", json: { url_template: ep.fan_out.url_template, items_path: ep.fan_out.items_path }, urls_from: { run_id: src.run_id }, browser: "headless", wait_seconds: 120 });
+    expect(all).toMatchObject({ status: "completed", row_count: 36 });
+  });
+
+  it("a wrong parameter: every URL is an http_error row with the body's reason, and the run is failed", async () => {
+    const r = await call("scrape", { mode: "json", json: { url_template: `${base}/stats/throughput?slug={slug}` }, urls_from: { run_id: models }, browser: "headless", wait_seconds: 120 });
+    expect(r).toMatchObject({ status: "failed", row_count: 30, quality: { http_error: 30 }, error: expect.stringContaining("permaslug is required") });
+    expect(r.hint).toMatch(/^30 URLs failed/);
+  });
+
+  it("recipes chain: a json recipe takes its URLs from another recipe's last run", async () => {
+    const { recipe: m } = await call("save_recipe", { name: "models", mode: "json", start: { urls: [`${base}/api/v1/models`] }, json: { itemsPath: "$.data" } });
+    expect(await call("run_recipe", { id: m.id, browser: "headless" })).toMatchObject({ status: "completed", row_count: 30 });
+    const { recipe: st } = await call("save_recipe", { name: "stats", mode: "json", json: { urlTemplate: `${base}/stats/throughput?permaslug={slug}`, itemsPath: "$.data.providers" }, urlsFrom: { recipeId: m.id } });
+    expect(await call("run_recipe", { id: st.id, browser: "headless", wait_seconds: 120 })).toMatchObject({ status: "completed", row_count: 90 });
+  });
+
+  it("text mode on a JSON URL points at mode json", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/api/v1/models`], browser: "headless" });
+    expect(r).toMatchObject({ status: "failed", error: expect.stringContaining("use scrape mode json") });
+    expect(r.rows[0]._status).toBe("unsupported_format");
+  });
+});
+
+describe("embedded data and the capture verdict over MCP (headless)", () => {
+  for (const [path, pattern, rows] of [
+    ["/ssr/next", "embedded:next_data", 12],
+    ["/ssr/app", "embedded:next_f/5", 12],
+    ["/ssr/jsonld", "embedded:ld_json/0", 10],
+    ["/ssr/script-json", "embedded:json/__NUXT_DATA__", 8],
+  ] as const)
+    it(`${path}: the data is embedded — the verdict says so and the embedded next_call gives its ${rows} rows`, async () => {
+      const c = await call("capture_api", { url: `${base}${path}`, browser: "headless" });
+      expect(c).toMatchObject({ verdict: "embedded_has_content", embedded: [expect.objectContaining({ url_pattern: pattern, item_count: rows })] });
+      const r = await call("scrape", { ...c.embedded[0].next_call.args, browser: "headless" });
+      expect(r).toMatchObject({ status: "completed", row_count: rows });
+    });
+
+  it("a response over 1 MB: response_skipped names it, and mode json reads it", async () => {
+    const c = await call("capture_api", { url: `${base}/feed`, browser: "headless" });
+    expect(c).toMatchObject({ verdict: "response_skipped", skipped: { too_large: 1, largest: `${base}/api/feed` } });
+    const r = await call("scrape", { mode: "json", url: c.skipped.largest, json: { items_path: "$.posts", fields: [{ name: "id", path: "$.id" }] }, browser: "headless", wait_seconds: 120 });
+    expect(r).toMatchObject({ status: "completed", row_count: 2000 });
+  });
+
+  it("details on a page whose JSON-LD is an ItemList: the empty row says how to read the list", async () => {
+    const r = await call("scrape", { mode: "details", urls: [`${base}/ssr/jsonld`], browser: "headless", max_cell_chars: 0 });
+    expect(r.rows[0]._warning).toContain('url_pattern: "embedded:ld_json/0", items_path: "$.itemListElement"');
+  });
+});
+
+describe("robots.txt over MCP (headless)", () => {
+  it("a page robots.txt disallows is not opened: its row is robots_disallowed, the run says so; respect_robots false opens it", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/seo/x`, `${base}/article`], browser: "headless" });
+    expect(r.rows.find((x: Record<string, unknown>) => x._url === `${base}/seo/x`)).toMatchObject({ _status: "robots_disallowed", _error: expect.stringContaining("Disallow: /seo/") });
+    expect(r.robots).toBe("1 of 2 pages disallowed by robots.txt — their rows have _status robots_disallowed");
+    expect(fx!.hits).not.toContain("/seo/x");
+    const off = await call("scrape", { mode: "text", urls: [`${base}/seo/x`], browser: "headless", respect_robots: false });
+    expect(off).toMatchObject({ status: "completed", robots: "not checked (respect_robots: false)" });
+    expect(fx!.hits).toContain("/seo/x");
+  });
+
+  it("a single-page job on a disallowed path fails at once, naming the rule and the opt-out", async () => {
+    await expect(call("capture_api", { url: `${base}/seo/x`, browser: "headless" })).rejects.toThrow(/robots\.txt disallows \/seo\/x \(Disallow: \/seo\/\) — pass respect_robots: false/);
+    const list = await call("scrape", { url: `${base}/seo/`, browser: "headless" });
+    expect(list).toMatchObject({ status: "failed", robots: "disallowed: /seo/ (Disallow: /seo/)" });
+  });
+
+  it("discover_urls says it followed robots.txt", async () => {
+    const r = await call("discover_urls", { url: `${base}/list`, source: "sitemap" });
+    expect(r.robots).toBe("allowed"); // the fixture's sitemaps list no /seo/ page
   });
 });
 
@@ -427,7 +568,7 @@ describe("shopify and maps over MCP (headless)", () => {
 
 describe("unblocker over MCP (headless)", () => {
   it("unblocker: rejects the cookie banner and confirms the age gate before extracting", async () => {
-    const r = await call("scrape", { mode: "text", urls: [`${base}/blocked/overlays`], unblocker: { minDelayBetweenAttempts: 300 }, browser: "headless" });
+    const r = await call("scrape", { mode: "text", urls: [`${base}/blocked/overlays`], unblocker: { minDelayBetweenAttempts: 300 }, browser: "headless", max_cell_chars: 0 }); // the state line ends the text
     expect(r.rows[0].text).toContain("state: consent:rejected age:confirmed");
   });
 

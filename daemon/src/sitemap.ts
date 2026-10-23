@@ -1,3 +1,4 @@
+import { parseRobots, robotsDecision, type RobotsRules } from "@hasat/shared";
 import { lookup as dnsLookup } from "node:dns";
 import { lookup } from "node:dns/promises";
 import { get as httpGet, type IncomingMessage } from "node:http";
@@ -109,7 +110,7 @@ const warning = (url: string, e: unknown) => `${url}: ${e instanceof Error && SK
  * URLs from robots.txt Sitemap: lines and /sitemap.xml, following sitemap indexes (≤ 50 files; .gz is skipped). Every fetch
  * (redirects included) stays on the start URL's site and off private addresses, unless the start itself is private (local dev).
  */
-export async function sitemapUrls(start: string, max: number, pattern?: RegExp): Promise<{ urls: string[]; sitemaps: string[]; warnings: string[] }> {
+export async function sitemapUrls(start: string, max: number, pattern?: RegExp, respectRobots = true): Promise<{ urls: string[]; sitemaps: string[]; warnings: string[]; disallowed: number }> {
   const { origin, hostname } = new URL(start);
   const site = registrableDomain(hostname);
   const local = await privateHost(hostname).catch(() => false);
@@ -121,8 +122,11 @@ export async function sitemapUrls(start: string, max: number, pattern?: RegExp):
   };
   const warnings: string[] = [];
   const queue: string[] = [];
+  let rules: RobotsRules | undefined; // the URLs it disallows are left out (none when robots.txt is missing)
   try {
-    for (const m of (await fetchText(`${origin}/robots.txt`, o)).matchAll(/^\s*sitemap:\s*(\S+)/gim)) queue.push(m[1]);
+    const text = await fetchText(`${origin}/robots.txt`, o);
+    for (const m of text.matchAll(/^\s*sitemap:\s*(\S+)/gim)) queue.push(m[1]);
+    if (respectRobots && !/^\s*<(?:!doctype|html)/i.test(text)) rules = parseRobots(text);
   } catch (e) {
     warnings.push(warning(`${origin}/robots.txt`, e));
   }
@@ -130,6 +134,7 @@ export async function sitemapUrls(start: string, max: number, pattern?: RegExp):
   const seen = new Set<string>();
   const sitemaps: string[] = [];
   const urls = new Set<string>();
+  const disallowed = new Set<string>();
   while (queue.length && seen.size < MAX_FILES && urls.size < max) {
     const sm = queue.shift()!;
     if (seen.has(sm)) continue;
@@ -147,9 +152,14 @@ export async function sitemapUrls(start: string, max: number, pattern?: RegExp):
     }
     sitemaps.push(sm);
     if (/<sitemapindex[\s>]/i.test(xml)) queue.push(...locs(xml));
-    else for (const u of locs(xml)) if (urls.size < max && /^https?:\/\//i.test(u) && URL.canParse(u) && (!pattern || pattern.test(u))) urls.add(u);
+    else
+      for (const u of locs(xml)) {
+        if (urls.size >= max || !/^https?:\/\//i.test(u) || !URL.canParse(u) || (pattern && !pattern.test(u))) continue;
+        if (rules && !robotsDecision(rules, u).allowed) disallowed.add(u);
+        else urls.add(u);
+      }
   }
-  return { urls: [...urls], sitemaps, warnings };
+  return { urls: [...urls], sitemaps, warnings, disallowed: disallowed.size };
 }
 
 /** URL counts by first path segment ("/product": 12). */

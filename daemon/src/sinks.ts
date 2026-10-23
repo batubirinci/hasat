@@ -2,7 +2,7 @@ import { createHmac, createSign } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { imageFileName, type Row, type SinkRef } from "@hasat/shared";
+import { imageFileName, type Row, type SinkRef, cellText } from "@hasat/shared";
 import type { SinkDef } from "./config";
 import { writeExport } from "./exportfile";
 import { fetchBody, privateHost } from "./sitemap";
@@ -94,7 +94,7 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
   const dir = join(exportsRoot(t.exportsDir), `${t.base}-images-${stamp()}`);
   mkdirSync(dir, { mode: 0o700 }); // fails if it exists
   const template = def.template ?? "{index}-{name}";
-  const rows = t.rows.filter((r) => /^https?:\/\//i.test(r.url ?? "")).slice(0, MAX_IMAGES);
+  const rows = t.rows.filter((r) => /^https?:\/\//i.test(cellText(r.url))).slice(0, MAX_IMAGES);
   const deadline = Date.now() + b.deadlineMs;
   let saved = 0;
   let bytes = 0;
@@ -104,7 +104,7 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
   const save = async (r: Row, k: number) => {
     const left = deadline - Date.now();
     if (left <= 0 || bytes >= b.maxBytes) return void skipped++; // ponytail: 4 downloads in flight may overshoot maxBytes by ≤ 80 MB
-    const { body, type } = await fetchBody(r.url, { allowPrivate, maxBytes: Math.min(MAX_IMAGE_BYTES, b.maxBytes - bytes), timeoutMs: Math.min(30_000, left) });
+    const { body, type } = await fetchBody(cellText(r.url), { allowPrivate, maxBytes: Math.min(MAX_IMAGE_BYTES, b.maxBytes - bytes), timeoutMs: Math.min(30_000, left) });
     const mime = type.split(";")[0].trim().toLowerCase();
     if (!mime.startsWith("image/")) throw new Error(`${r.url}: not an image (${mime || "no content-type"})`);
     let name = imageFileName(template, r, k + 1, TYPE_EXT[mime]);
@@ -233,7 +233,7 @@ export async function toSheets(def: { serviceAccountFile: string; spreadsheetId:
   const got = await fetch(range("1:1"), { headers: auth, signal: AbortSignal.timeout(30_000) });
   if (!got.ok) throw new Error(`reading the header row failed: HTTP ${got.status}`);
   let header = ((await got.json()) as { values?: string[][] }).values?.[0] ?? [];
-  const values: string[][] = [];
+  const values: (string | number | boolean)[][] = []; // RAW: a number cell stays a number in the sheet
   // ponytail: later runs follow the sheet's existing header and drop new columns — merge headers if schemas drift
   if (!header.length) values.push((header = [...new Set(t.rows.flatMap((r) => Object.keys(r)))]));
   for (const r of t.rows) values.push(header.map((c) => r[c] ?? ""));

@@ -1,10 +1,11 @@
-import { DEFAULT_DELAYS, type CaptureAction, type Endpoint, type RemoteJob } from "@hasat/shared";
-import { apiRows, summarize, type NetRecord } from "../core/netapi";
+import { DEFAULT_DELAYS, type CaptureAction, type CaptureResult, type RemoteJob } from "@hasat/shared";
+import { apiEmptyReason, apiRows, summarize, type NetRecord } from "../core/netapi";
 import { sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { paginate } from "./list";
 import { cssSet, pagingFor } from "./paging";
 import { assertHttp, closeTab, inject, navigateTo, openTab, send, waitLoaded } from "./tabs";
+import { assertRobots, respectsRobots } from "./robots";
 import { clearBlockers, unblockerPolicy } from "./unblock";
 
 const MAX_RECORDS = 200;
@@ -72,14 +73,44 @@ export async function withCapture<T>(url: string, timeoutMs: number, fn: (tabId:
  * capture_api: load the page, replay the actions, summarise the JSON endpoints it called. The whole capture is capped at
  * budgetMs: past it the remaining actions are dropped and what was recorded so far is summarised.
  */
-export function captureRemote(url: string, actions: CaptureAction[], budgetMs = CAPTURE_MS): Promise<Endpoint[]> {
+export async function captureRemote(url: string, actions: CaptureAction[], budgetMs = CAPTURE_MS, respectRobots = true): Promise<CaptureResult> {
+  assertHttp(url);
+  await assertRobots(url, respectRobots);
   const end = Date.now() + budgetMs;
   return withCapture(url, Math.min(30000, budgetMs), async (tabId, take) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeUp = new Promise<void>((r) => (timer = setTimeout(r, Math.max(0, end - Date.now()))));
     await Promise.race([replay(tabId, actions, end), timeUp]).finally(() => clearTimeout(timer));
-    return summarize(take());
+    const page = await pageOf(tabId);
+    const recs = take();
+    const big = recs.filter((r) => r.skipped === "too_large").sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0));
+    return {
+      endpoints: summarize([...recs, ...(await embeddedOf(tabId))], page),
+      page_words: page?.text.match(/\p{L}+/gu)?.length ?? 0,
+      skipped: { too_large: big.length, not_json: recs.filter((r) => r.skipped === "not_json").length, largest: big[0]?.url },
+    };
   });
+}
+
+/** The page's embedded data (__NEXT_DATA__, RSC, JSON scripts, JSON-LD) as records; none when the page cannot answer. */
+async function embeddedOf(tabId: number): Promise<NetRecord[]> {
+  try {
+    await inject(tabId); // a click may have navigated
+    const recs = await send<NetRecord[]>(tabId, { cmd: "embedded" });
+    return Array.isArray(recs) ? recs : []; // a content script from an older build does not know the command
+  } catch {
+    return [];
+  }
+}
+
+/** The page as the user would see it after the actions: its URL (page_params) and visible text (page_text_match). */
+async function pageOf(tabId: number): Promise<{ url: string; text: string } | undefined> {
+  try {
+    const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: () => document.body?.innerText ?? "" });
+    return { url: (await chrome.tabs.get(tabId)).url ?? "", text: String(r?.result ?? "") };
+  } catch {
+    return undefined; // a page that navigated away or closed: the endpoints without page matching
+  }
 }
 
 async function replay(tabId: number, actions: CaptureAction[], end: number): Promise<void> {
@@ -99,13 +130,30 @@ async function replay(tabId: number, actions: CaptureAction[], end: number): Pro
 /** mode "api": the items of the page's JSON responses that match api.urlPattern, paged like a list (scroll / click / navigate). */
 export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   const policy = await unblockerPolicy(job.unblocker);
+  assertHttp(job.url);
+  const respect = await respectsRobots(job.respectRobots);
+  await assertRobots(job.url, respect);
   await withCapture(job.url, job.options.timeoutMs, async (tabId, take) => {
     await sleep(job.pagination.delays?.pageLoadMs ?? DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
     const pagination = await pagingFor(tabId, job.pagination);
+    const seen = new Set<string>(); // embedded data: a scroll re-reads the same document
+    const all: NetRecord[] = []; // what the page answered, to say why a run made no rows
+    let made = 0;
+    const counting: Emit = { ...emit, rows: (rows, start) => ((made += rows.length), emit.rows(rows, start)) };
     const read = async () => {
       await clearBlockers(tabId, policy, signal);
-      return apiRows(take(), job.api);
+      const recs = take();
+      all.push(...recs.slice(0, Math.max(0, 200 - all.length)));
+      if (job.api.urlPattern.startsWith("embedded:"))
+        for (const r of await embeddedOf(tabId)) {
+          const k = JSON.stringify(r.body);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          recs.push(r);
+        }
+      return apiRows(recs, job.api);
     };
-    await paginate(tabId, pagination, job.options, read, emit, signal);
+    await paginate(tabId, pagination, job.options, read, counting, signal, respect);
+    if (!made && !signal.aborted) throw new Error(apiEmptyReason(all, job.api));
   });
 }

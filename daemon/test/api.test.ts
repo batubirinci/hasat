@@ -137,16 +137,34 @@ describe("scrape", () => {
     expect(r.hint).toBeUndefined();
   });
 
-  it("caps a response at ~1 MB of rows and marks it truncated", async () => {
+  it("without a budget (the masa): caps a response at ~1 MB of rows and marks it truncated", async () => {
     const big = "x".repeat(400_000);
+    const whole = { max_cell_chars: 0, max_response_chars: 0 };
     const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: big }, { a: big }, { a: big }, { a: big }] }, { type: "done", status: "completed" }]);
-    const r = await scrape(d, { url: "https://a.test" });
+    const r = await scrape(d, { url: "https://a.test", ...whole });
     expect(r).toMatchObject({ row_count: 4, next_offset: 2, truncated: true });
     expect(r.rows).toHaveLength(2);
-    expect(getRun(d, { run_id: r.run_id, offset: 2 })).toMatchObject({ next_offset: null, truncated: undefined });
+    expect(getRun(d, { run_id: r.run_id, offset: 2, ...whole })).toMatchObject({ next_offset: null, truncated: undefined });
     // a single row over the cap is still returned, so paging always advances
     const huge = deps([{ type: "rows", startIdx: 0, rows: [{ a: "y".repeat(1_100_000) }] }, { type: "done", status: "completed" }]);
-    expect((await scrape(huge, { url: "https://a.test" })).rows).toHaveLength(1);
+    expect((await scrape(huge, { url: "https://a.test", ...whole })).rows).toHaveLength(1);
+  });
+
+  it("an agent's answer: cells cut at 200, rows up to ~24k characters, next_offset for the rest; whole when asked", async () => {
+    const rows = Array.from({ length: 200 }, (_, i) => ({ i: String(i), text: "t".repeat(5000) }));
+    const d = deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { url: "https://a.test" });
+    expect(r.rows).toHaveLength(10); // preview_rows
+    expect(r.rows[0].text).toBe(`${"t".repeat(200)}…(+4800)`);
+    expect(r).toMatchObject({ cells_cut: 10, next_offset: 10, hint: `10 cells cut to 200 characters — get_run {"run_id":"${r.run_id}","max_cell_chars":0} returns them whole` });
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+    const page = getRun(d, { run_id: r.run_id, limit: 500 });
+    expect(JSON.stringify(page).length).toBeLessThanOrEqual(24_000);
+    expect(page).toMatchObject({ truncated: true, next_offset: page.rows.length });
+    expect(page.rows.length).toBeGreaterThan(10);
+    const whole = getRun(d, { run_id: r.run_id, limit: 2, max_cell_chars: 0 });
+    expect(whole.rows[0].text).toHaveLength(5000);
+    expect(whole.cells_cut).toBeUndefined();
   });
 });
 
@@ -297,6 +315,24 @@ describe("diff_runs", () => {
     });
   });
 
+  it("answers within the budget: long values cut, lists shortened and marked truncated; whole when asked", async () => {
+    const long = (c: string) => c.repeat(1000);
+    const events: RunEvent[] = [{ type: "rows", startIdx: 0, rows: [{ u: "1", p: long("a") }] }, { type: "done", status: "completed" }];
+    const d = deps(events);
+    const { recipe } = saveRecipe(d, { ...listRecipe, key: "u" });
+    await runRecipe(d, { id: recipe.id });
+    events[0] = { type: "rows", startIdx: 0, rows: [{ u: "1", p: long("b") }, ...Array.from({ length: 150 }, (_, i) => ({ u: `n${i}`, p: long("c"), q: long("d") }))] };
+    await runRecipe(d, { id: recipe.id });
+    const r = diffRuns(d, { recipe_id: recipe.id });
+    expect(r.changed[0].changes.p).toEqual({ from: `${"a".repeat(200)}…(+800)`, to: `${"b".repeat(200)}…(+800)` });
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+    expect(r).toMatchObject({ counts: { added: 150 }, truncated: true });
+    expect(r.added.length).toBeLessThan(100);
+    const whole = diffRuns(d, { recipe_id: recipe.id, max_cell_chars: 0, max_response_chars: 0 });
+    expect(whole.changed[0].changes.p.to).toHaveLength(1000);
+    expect(whole.added).toHaveLength(100); // limit
+  });
+
   it("needs two runs and a key column; key can be given for ad-hoc runs", async () => {
     const d = deps([{ type: "rows", startIdx: 0, rows: [{ x: "1" }] }, { type: "done", status: "completed" }]);
     const { recipe } = saveRecipe(d, { ...listRecipe, key: undefined });
@@ -414,13 +450,141 @@ describe("scheduled runs", () => {
   });
 });
 
+describe("the whole answer fits the budget", () => {
+  it("a run of 300 columns: the first 100 with their types, rows of those only, columns_more; columns even with preview_rows 0", async () => {
+    const row = (i: number) => Object.fromEntries(Array.from({ length: 300 }, (_, c) => [`c${c}`, c % 2 ? i * 1000 + c : `${c}`.padEnd(150, "v")]));
+    const d = deps([{ type: "rows", startIdx: 0, rows: [row(1), row(2)] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "json", url: "https://a.test/catalog", preview_rows: 2 });
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+    expect(r).toMatchObject({ columns_more: 200, hint: expect.stringMatching(/^200 more columns not shown .* json\.fields picks/) });
+    expect(r.columns).toHaveLength(100);
+    expect(Object.keys(r.column_types!)).toHaveLength(50); // the odd columns of the first 100 are numbers
+    expect(Object.keys(r.rows[0]).every((k) => r.columns.includes(k))).toBe(true);
+    const none = await getRun(d, { run_id: r.run_id, limit: 1, offset: 2 });
+    expect(none.columns).toHaveLength(100);
+  });
+
+  it("a lone row over the budget has its cells cut shorter (row_cut), never the answer over the budget", async () => {
+    const wide = Object.fromEntries(Array.from({ length: 100 }, (_, c) => [`column_number_${c}`, `${c}`.padEnd(1000, "w")]));
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows: [wide] }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/one" });
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+    expect(r).toMatchObject({ row_cut: true, cells_cut: 100 });
+    expect(r.rows[0].column_number_0).toBe(`0${"w".repeat(49)}…(+950)`);
+  });
+});
+
 describe("capture_api / api mode", () => {
-  it("capture_api asks the browser for the endpoints", async () => {
+  it("capture_api: a summary per endpoint by default; detail or one endpoint brings item_shape and cut samples", async () => {
+    const ep = (u: string, n: number) => ({
+      url_pattern: u,
+      method: "GET",
+      count: 1,
+      status: 200,
+      items_path: "$.data",
+      item_count: n,
+      item_shape: Object.fromEntries(Array.from({ length: 35 }, (_, i) => [`f${i}`, "string"])),
+      sample: [{ f0: "s".repeat(1000) }],
+    });
     const asked: unknown[] = [];
-    const d = deps([], 0, { request: async (_c: HubConn, m: unknown) => (asked.push(m), [{ url_pattern: "https://a.test/api/items" }]) });
-    expect(await captureApi(d, { url: "https://a.test/spa", actions: [{ type: "scroll" }] })).toEqual({ url: "https://a.test/spa", browser: "headless", endpoints: [{ url_pattern: "https://a.test/api/items" }] });
+    const d = deps([], 0, { request: async (_c: HubConn, m: unknown) => (asked.push(m), [ep("https://a.test/api/a", 9), ep("https://a.test/api/b", 2)]) });
+    const s = await captureApi(d, { url: "https://a.test/spa", actions: [{ type: "scroll" }] });
     expect(asked).toEqual([{ type: "capture", url: "https://a.test/spa", actions: [{ type: "scroll" }] }]);
+    expect(s.endpoints[0]).toEqual({
+      url_pattern: "https://a.test/api/a",
+      method: "GET",
+      count: 1,
+      status: 200,
+      items_path: "$.data",
+      item_count: 9,
+      fields: Array.from({ length: 30 }, (_, i) => `f${i}`),
+      fields_more: 5,
+      next_call: { tool: "scrape", args: { mode: "api", url: "https://a.test/spa", api: { url_pattern: "https://a.test/api/a", items_path: "$.data" } } },
+    });
+    const one = await captureApi(d, { url: "https://a.test/spa", endpoint: "https://a.test/api/b" });
+    expect(one.endpoints).toHaveLength(1);
+    expect(one.endpoints[0]).toMatchObject({ url_pattern: "https://a.test/api/b", item_shape: { f0: "string" }, sample: [{ f0: `${"s".repeat(200)}…(+800)` }] });
+    const none = await captureApi(d, { url: "https://a.test/spa", endpoint: "https://a.test/api/zzz" });
+    expect(none).toMatchObject({ endpoints: [], hint: expect.stringContaining("https://a.test/api/a") });
     await expect(captureApi(d, { url: "file:///x" })).rejects.toThrow(/http/);
+  });
+
+  it("capture_api hides plumbing (sign-in, flags, newsletter) unless include_noise; each endpoint has a ready next_call, a page param a fan_out template", async () => {
+    const stats = {
+      url_pattern: "https://s.test/stats",
+      method: "GET",
+      count: 1,
+      status: 200,
+      items_path: "$.data.providers",
+      item_count: 3,
+      item_shape: { provider: "string" },
+      sample: [],
+      query_params: { permaslug: "lab1/model-1", period: "week" },
+      example_url: "https://s.test/stats?permaslug=lab1%2Fmodel-1&period=week",
+      page_params: ["permaslug"],
+      page_text_match: 0.5,
+    };
+    const obj = { url_pattern: "https://s.test/api/me", method: "GET", count: 1, status: 200, items_path: null, item_count: 0, item_shape: {}, sample: [] };
+    const noise = (u: string) => ({ url_pattern: u, method: "GET", count: 1, status: 200, items_path: null, item_count: 0, item_shape: {}, sample: [] });
+    const all = [stats, obj, noise("http://localhost:1/v1/client"), noise("https://s.test/initialize"), noise("https://api.segment.io/v1/t")];
+    const d = deps([], 0, { request: async () => all });
+    const r = await captureApi(d, { url: "https://s.test/models/lab1/model-1" });
+    expect(r.endpoints.map((e) => e.url_pattern)).toEqual(["https://s.test/stats", "https://s.test/api/me"]);
+    expect(r.hidden_noise).toBe(3);
+    expect(r.endpoints[0]).toMatchObject({
+      query_params: { permaslug: "lab1/model-1", period: "week" },
+      page_params: ["permaslug"],
+      next_call: { tool: "scrape", args: { mode: "api", url: "https://s.test/models/lab1/model-1", api: { url_pattern: "https://s.test/stats", items_path: "$.data.providers" } } },
+      fan_out: { url_template: "https://s.test/stats?permaslug={permaslug}&period=week", items_path: "$.data.providers" },
+    });
+    expect(r.endpoints[0].fan_out!.how).toMatch(/urls_from/);
+    expect(r.robots).toBe("allowed");
+    expect(r.endpoints[1].next_call).toEqual({ tool: "scrape", args: { mode: "json", url: "https://s.test/api/me" } }); // no list: the object as one row
+    expect((await captureApi(d, { url: "https://s.test/models/lab1/model-1", include_noise: true })).endpoints).toHaveLength(5);
+  });
+
+  it("capture_api: a verdict and what to do; embedded data in its own list with a next_call; skipped responses counted", async () => {
+    const emb = { url_pattern: "embedded:next_data", method: "EMBED", count: 1, status: 200, items_path: "$.props.pageProps.models", item_count: 12, item_shape: { slug: "string" }, sample: [], page_text_match: 0.4 };
+    const reply = { endpoints: [emb], page_words: 40, skipped: { too_large: 0, not_json: 3 } };
+    const d = deps([], 0, { request: async () => reply });
+    const r = await captureApi(d, { url: "https://s.test/ssr/next" });
+    expect(r).toMatchObject({
+      verdict: "embedded_has_content",
+      suggestion: expect.stringContaining("embedded:next_data holds 12 items"),
+      endpoints: [],
+      embedded: [{ url_pattern: "embedded:next_data", item_count: 12, next_call: { tool: "scrape", args: { mode: "api", url: "https://s.test/ssr/next", api: { url_pattern: "embedded:next_data", items_path: "$.props.pageProps.models" } } } }],
+      skipped: { too_large: 0, not_json: 3 },
+      page_words: 40,
+    });
+    const big = deps([], 0, { request: async () => ({ endpoints: [], page_words: 3, skipped: { too_large: 1, not_json: 0, largest: "https://s.test/api/feed" } }) });
+    expect(await captureApi(big, { url: "https://s.test/feed" })).toMatchObject({
+      verdict: "response_skipped",
+      suggestion: expect.stringContaining('url "https://s.test/api/feed"'),
+      skipped: { largest: "https://s.test/api/feed", next_call: { tool: "scrape", args: { mode: "json", url: "https://s.test/api/feed", max_items: 20 } } },
+    });
+  });
+
+  it("capture_api: a query value another endpoint's items hold gets a fan_out that names where the values come from", async () => {
+    const stats = {
+      url_pattern: "https://s.test/stats",
+      method: "GET",
+      count: 1,
+      status: 200,
+      items_path: "$.data",
+      item_count: 8,
+      item_shape: {},
+      sample: [],
+      query_params: { permaslug: "lab/m1-2026", range: "1w" },
+      example_url: "https://s.test/stats?permaslug=lab%2Fm1-2026&range=1w",
+      values_from: { param: "permaslug", url_pattern: "https://s.test/author-models", items_path: "$.data.models", path: "$.permaslug" },
+    };
+    const r = await captureApi(deps([], 0, { request: async () => [stats] }), { url: "https://s.test/lab/m1" });
+    expect(r.endpoints[0]).toMatchObject({
+      fan_out: {
+        url_template: "https://s.test/stats?permaslug={permaslug}&range=1w",
+        values_from: "https://s.test/author-models $.data.models[*].permaslug",
+        how: expect.stringContaining('fields [{name: "permaslug", path: "$.permaslug"}]'),
+      },
+    });
   });
 
   it("scrape mode api needs an endpoint; an empty api run hints at capture_api", async () => {
@@ -450,6 +614,168 @@ describe("discover_urls crawl", () => {
     expect(jobs.at(-1)).toMatchObject({ mode: "crawl", url: "https://a.test/", depth: 2, max: 200, pattern: "/p/" });
     await expect(discoverUrls(d, { url: "https://a.test/", source: "crawl", max: 501 })).rejects.toThrow(/500/);
     await expect(discoverUrls(d, { url: "https://a.test/", source: "sitemap", pattern: "(" })).rejects.toThrow(/regular expression/);
+  });
+});
+
+describe("robots.txt", () => {
+  it("respect_robots false goes to the job, detect and capture; the default leaves it to the extension (which follows robots.txt)", async () => {
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "details", urls: ["https://a.test/x"] }))).not.toHaveProperty("respectRobots");
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "details", urls: ["https://a.test/x"], respect_robots: false }))).toMatchObject({ respectRobots: false });
+    const asked: unknown[] = [];
+    const d = deps([{ type: "done", status: "completed" }], 0, { request: async (_c: HubConn, m: unknown) => (asked.push(m), []) });
+    await captureApi(d, { url: "https://a.test/spa", respect_robots: false });
+    expect(asked.at(-1)).toMatchObject({ type: "capture", respectRobots: false });
+    const { recipe } = saveRecipe(d, { ...listRecipe, respectRobots: false });
+    await runRecipe(d, { id: recipe.id });
+    expect(jobs.at(-1)).toMatchObject({ mode: "list", respectRobots: false });
+    const { recipe: r2 } = saveRecipe(d, { ...listRecipe });
+    await runRecipe(d, { id: r2.id, respect_robots: false });
+    expect(jobs.at(-1)).toMatchObject({ respectRobots: false });
+  });
+
+  it("a run says what robots.txt did: allowed, how many pages it disallowed, the start page it disallowed, or not checked", async () => {
+    const ok = await scrape(deps([{ type: "rows", startIdx: 0, rows: [{ _url: "u1", _status: "ok", t: "x" }] }, { type: "done", status: "completed" }]), { mode: "text", urls: ["https://a.test/1"] });
+    expect(ok.robots).toBe("allowed");
+    const rows: Row[] = [
+      { _url: "u1", _status: "ok", t: "x" },
+      { _url: "u2", _status: "robots_disallowed", _error: "robots.txt disallows /seo/x (Disallow: /seo/) — pass respect_robots: false to take responsibility" },
+    ];
+    const some = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "text", urls: ["https://a.test/1", "https://a.test/seo/x"] });
+    expect(some.robots).toBe("1 of 2 pages disallowed by robots.txt — their rows have _status robots_disallowed");
+    const start = await scrape(deps([{ type: "done", status: "failed", error: "robots.txt disallows /seo/ (Disallow: /seo/) — pass respect_robots: false to take responsibility" }]), { url: "https://a.test/seo/" });
+    expect(start.robots).toBe("disallowed: /seo/ (Disallow: /seo/)");
+    const off = await scrape(deps([{ type: "done", status: "completed" }]), { url: "https://a.test/seo/", respect_robots: false });
+    expect(off.robots).toBe("not checked (respect_robots: false)");
+  });
+});
+
+describe("typed cells", () => {
+  it("a page of rows says the type of every column that is not text (from the run's rows; empty cells do not count)", async () => {
+    const rows = [
+      { n: 1, s: "a", b: true, x: null, m: 1, e: "" },
+      { n: 2.5, s: "b", b: false, x: null, m: "one", e: 3 },
+    ];
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/x.json" });
+    expect(r.rows[0]).toMatchObject({ n: 1, b: true });
+    expect(r.column_types).toEqual({ n: "number", b: "boolean", m: "mixed", e: "number" }); // x, all null, is an empty column: cleaned away
+    const text = await scrape(deps([{ type: "rows", startIdx: 0, rows: [{ a: "x" }] }, { type: "done", status: "completed" }]), { url: "https://a.test" });
+    expect(text.column_types).toBeUndefined(); // all text: nothing to say
+  });
+});
+
+describe("shape groups", () => {
+  it("a json run of mixed shapes says so: groups, and a filter for the largest in the hint", async () => {
+    const llm = (i: number) => ({ slug: `m${i}`, model_type: "llm", intel: i, _source_url: "u" });
+    const img = (i: number) => ({ slug: `i${i}`, model_type: "image", elo: i, _source_url: "u" });
+    const rows = [...[1, 2, 3, 4, 5, 6].map(llm), ...[1, 2, 3, 4].map(img)];
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/m" });
+    expect(r.shape_groups).toEqual([
+      { key: "model_type=llm", count: 6, columns: ["intel"] },
+      { key: "model_type=image", count: 4, columns: ["elo"] },
+    ]);
+    expect(r.hint).toBe("rows have 2 shapes (model_type=llm 6, model_type=image 4) — json.filter \"$.model_type == 'llm'\" keeps the first");
+    const one = await scrape(deps([{ type: "rows", startIdx: 0, rows: rows.slice(0, 6) }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/m" });
+    expect(one.shape_groups).toBeUndefined();
+    // columns picked by path: the rows differ only in empty cells, not in shape
+    const picked = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/m", json: { fields: [{ name: "slug", path: "$.slug" }] } });
+    expect(picked.shape_groups).toBeUndefined();
+  });
+});
+
+describe("mode json", () => {
+  const models = [{ slug: "a/1", url: "https://a.test/m/1" }, { slug: "b/2", url: "https://a.test/m/2" }];
+  const source = () => deps([{ type: "rows", startIdx: 0, rows: models }, { type: "done", status: "completed" }]);
+
+  it("one URL: a json job, concurrency 4 and delay 250 ms by default; items_path, retries and delay_ms pass through", () => {
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "json", url: "https://a.test/api/v1/models", json: { items_path: "$.data" } }))).toEqual({
+      mode: "json",
+      requests: [{ url: "https://a.test/api/v1/models" }],
+      json: { itemsPath: "$.data", retries: 2 },
+      options: { ...DEFAULT_OPTIONS, concurrency: 4, delayMs: 250 },
+    });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "json", urls: ["https://a.test/x"], json: { retries: 0 }, delay_ms: 0, concurrency: 8 }))).toMatchObject({ json: { retries: 0 }, options: { concurrency: 8, delayMs: 0 } });
+    expect(() => toRemoteJob(scrapeArgs.parse({ mode: "json" }))).toThrow(/url, urls, or urls_from/);
+    expect(() => toRemoteJob(scrapeArgs.parse({ mode: "json", json: { url_template: "https://a.test/s?p={slug}" } }))).toThrow(/needs urls_from/);
+  });
+
+  it("fields and filter pass to api and json jobs; a bad path or filter is a clear error at the boundary", () => {
+    const fields = [{ name: "intel", path: "$.benchmark_data.evaluations.artificial_analysis_intelligence_index" }];
+    const filter = "$.model_type == 'llm'";
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "json", url: "https://a.test/m", json: { items_path: "$.data", fields, filter } }))).toMatchObject({ json: { itemsPath: "$.data", fields, filter } });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "api", url: "https://a.test/spa", api: { url_pattern: "/api", items_path: "$.items", fields, filter } }))).toMatchObject({ api: { urlPattern: "/api", itemsPath: "$.items", fields, filter } });
+    expect(() => scrapeArgs.parse({ mode: "json", url: "https://a.test/m", json: { filter: "model_type = llm" } })).toThrow(/use \$\.path == 'text'/);
+    expect(() => scrapeArgs.parse({ mode: "json", url: "https://a.test/m", json: { fields: [{ name: "x", path: "$..x" }] } })).toThrow(/use \$\.a\.b/);
+    expect(() => scrapeArgs.parse({ mode: "api", url: "https://a.test/spa", api: { url_pattern: "/api", items_path: "$.items[*]" } })).toThrow(/use \$\.a\.b/);
+    const d = deps([]);
+    expect(saveRecipe(d, { name: "m", mode: "json", start: { urls: ["https://a.test/m"] }, json: { itemsPath: "$.data", fields, filter } }).recipe.json).toMatchObject({ fields, filter });
+    expect(() => saveRecipe(d, { name: "m", mode: "json", start: { urls: ["https://a.test/m"] }, json: { filter: "$.a ~ 1" } })).toThrow(/bad filter/);
+  });
+
+  it("a URL template over urls_from: one request per source row, with its values", async () => {
+    const d = source();
+    const src = await scrape(d, { url: "https://a.test/list" });
+    await scrape(d, { mode: "json", json: { url_template: "https://a.test/s?p={slug}" }, urls_from: { run_id: src.run_id } });
+    expect(jobs.at(-1)).toMatchObject({ mode: "json", requests: [{ url: "https://a.test/s?p=a%2F1", vars: { slug: "a/1" } }, { url: "https://a.test/s?p=b%2F2", vars: { slug: "b/2" } }] });
+  });
+
+  it("urls_from feeds details too (column, default url) and must hold http(s) URLs; recipe_id = its last completed run", async () => {
+    const d = source();
+    const src = await scrape(d, { url: "https://a.test/list" });
+    await scrape(d, { mode: "details", urls_from: { run_id: src.run_id } });
+    expect(jobs.at(-1)).toMatchObject({ mode: "details", urls: ["https://a.test/m/1", "https://a.test/m/2"] });
+    await expect(scrape(d, { mode: "details", urls_from: { run_id: src.run_id, column: "slug" } })).rejects.toThrow(/not http\(s\) URLs, e.g. a\/1/);
+    await expect(scrape(d, { mode: "details", urls_from: { run_id: src.run_id, recipe_id: "r1" } })).rejects.toThrow(/run_id or recipe_id/);
+    const { recipe } = saveRecipe(d, { ...listRecipe });
+    await expect(scrape(d, { mode: "json", urls_from: { recipe_id: recipe.id } })).rejects.toThrow(/no completed run/);
+    await runRecipe(d, { id: recipe.id });
+    await scrape(d, { mode: "json", urls_from: { recipe_id: recipe.id } });
+    expect(jobs.at(-1)).toMatchObject({ mode: "json", requests: [{ url: "https://a.test/m/1" }, { url: "https://a.test/m/2" }] });
+  });
+
+  it("a json recipe fed by another recipe's last run, through its URL template", async () => {
+    const d = source();
+    const { recipe: models_ } = saveRecipe(d, { ...listRecipe, name: "models" });
+    await runRecipe(d, { id: models_.id });
+    const { recipe } = saveRecipe(d, { name: "stats", mode: "json", json: { urlTemplate: "https://a.test/s?p={slug}", itemsPath: "$.data" }, urlsFrom: { recipeId: models_.id } });
+    await runRecipe(d, { id: recipe.id });
+    expect(jobs.at(-1)).toMatchObject({ mode: "json", requests: [{ url: "https://a.test/s?p=a%2F1", vars: { slug: "a/1" } }, { url: "https://a.test/s?p=b%2F2" }], json: { itemsPath: "$.data", retries: 2 } });
+    expect(() => saveRecipe(d, { name: "x", mode: "json", json: { urlTemplate: "https://a.test/{slug}" } })).toThrow(/urlTemplate needs urlsFrom/);
+    expect(() => saveRecipe(d, { name: "x", mode: "json" })).toThrow(/json recipes need start.urls or urlsFrom/);
+    expect(saveRecipe(d, { name: "y", mode: "json", json: { urlTemplate: "https://a.test/{slug}" }, urlsFrom: { recipeId: models_.id }, schedule: { cron: "0 8 * * *", enabled: true } }).recipe.id).toBeTruthy();
+  });
+
+  it("a json run whose every URL failed is failed, and its hint counts the URLs", async () => {
+    const bad = (u: string) => ({ slug: u, _source_url: `https://a.test/s?slug=${u}`, _status: "http_error", _error: "HTTP 400: {\"error\":\"permaslug is required\"}", _http_status: "400" });
+    const d = deps([{ type: "rows", startIdx: 0, rows: [bad("a"), bad("b")] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "json", url: "https://a.test/s?slug=a" });
+    expect(r).toMatchObject({ status: "failed", error: expect.stringContaining("permaslug is required"), quality: { http_error: 2 }, hint: expect.stringMatching(/^2 URLs failed/) });
+  });
+
+  it("URLs that answered no items are counted apart from the failed ones; the run is not failed", async () => {
+    const ok = { slug: "a", x: "d1", y: 1, _source_url: "https://a.test/s?slug=a" };
+    const empty = { slug: "b", _source_url: "https://a.test/s?slug=b", _status: "empty", _warning: "0 items at $.data" };
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows: [ok, empty, empty] }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/s?slug=a" });
+    expect(r).toMatchObject({ status: "completed", quality: { empty: 2 }, hint: "2 URLs answered no items — their rows have _status empty and a _warning saying why" });
+  });
+
+  it("max_urls takes the first URLs only; json recipes default to concurrency 4 and delay 250 like scrape", () => {
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "json", urls: ["https://a.test/1", "https://a.test/2", "https://a.test/3"], max_urls: 2 }))).toMatchObject({ requests: [{ url: "https://a.test/1" }, { url: "https://a.test/2" }] });
+    const d = deps([]);
+    expect(saveRecipe(d, { name: "j", mode: "json", start: { urls: ["https://a.test/m"] } }).recipe.options).toEqual({ ...DEFAULT_OPTIONS, concurrency: 4, delayMs: 250 });
+    expect(saveRecipe(d, { name: "j", mode: "json", start: { urls: ["https://a.test/m"] }, options: { delayMs: 1000 } }).recipe.options).toMatchObject({ concurrency: 4, delayMs: 1000 });
+    expect(saveRecipe(d, { ...listRecipe }).recipe.options).toEqual(DEFAULT_OPTIONS);
+  });
+});
+
+describe("discover_urls budget", () => {
+  it("a long URL list: the first that fit ~24k characters, the rest from get_run", async () => {
+    const urls = Array.from({ length: 600 }, (_, i) => ({ url: `https://a.test/product/a-rather-long-product-slug-${i}`, depth: "1" }));
+    const d = deps([{ type: "rows", startIdx: 0, rows: urls }, { type: "done", status: "completed" }]);
+    const r = await discoverUrls(d, { url: "https://a.test/", source: "crawl", max: 500 });
+    expect(r.count).toBe(600);
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+    expect(r.next_offset).toBe(r.urls.length);
+    expect(getRun(d, { run_id: r.run_id!, offset: r.next_offset!, limit: 1 }).rows[0].url).toBe(urls[r.next_offset!].url);
   });
 });
 
@@ -572,11 +898,13 @@ describe("unblocker", () => {
 });
 
 describe("defaultCleaning", () => {
-  it("api runs keep a number column another column repeats (an API's id), unless asked otherwise", () => {
-    expect(defaultCleaning("api")).toEqual({ removeEchoColumns: false });
-    expect(defaultCleaning("api", {})).toEqual({ removeEchoColumns: false });
-    expect(defaultCleaning("api", { removeEchoColumns: true })).toEqual({ removeEchoColumns: true });
-    expect(defaultCleaning("api", false)).toBe(false);
+  it("api and json runs keep an API's fields: a number column another repeats (an id), and sparse ones (one shape's fields), unless asked", () => {
+    for (const mode of ["api", "json"]) {
+      expect(defaultCleaning(mode)).toEqual({ removeEchoColumns: false, removeSparseColumns: false, missingAsNull: true });
+      expect(defaultCleaning(mode, {})).toEqual({ removeEchoColumns: false, removeSparseColumns: false, missingAsNull: true });
+      expect(defaultCleaning(mode, { removeEchoColumns: true })).toEqual({ removeEchoColumns: true, removeSparseColumns: false, missingAsNull: true });
+      expect(defaultCleaning(mode, false)).toBe(false);
+    }
   });
   it("other modes are unchanged", () => {
     expect(defaultCleaning("list")).toBeUndefined();

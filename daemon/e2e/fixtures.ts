@@ -16,7 +16,43 @@ const state = { v: 1 };
 const priced = (i: number) =>
   state.v === 2 && i === 3 ? card(i).replace("$103.00", "$999.00") : card(i);
 
-function route(path: string, query: URLSearchParams): string | null {
+// ---- agent-feedback fixtures (docs/superpowers/plans/2026-10-23-agent-feedback-roadmap.md): an AA / OpenRouter look-alike ----
+const llm = (i: number) => ({
+  slug: `lab${i % 4}/model-${i}`,
+  name: `Model ${i}`,
+  model_type: "llm" as const,
+  open_weights: i % 2 === 0,
+  pricing: { input: +(0.1 * i).toFixed(2), output: +(0.3 * i).toFixed(2) },
+  benchmark_data: {
+    evaluations: { artificial_analysis_intelligence_index: +(20 + i * 1.5).toFixed(1), mmlu_pro: +(0.5 + i / 100).toFixed(2) },
+    categories: range(1, 60).map((c) => ({ id: c, name: `Category ${c}`, score: +(((i * c) % 97) / 100).toFixed(2), description: "x".repeat(40) })),
+  },
+});
+const image = (i: number) => ({ slug: `lab${i % 4}/model-${i}`, name: `Image ${i}`, model_type: "image" as const, elo: 1000 + i * 7, styles: ["photo", "art"] });
+const video = (i: number) => ({ slug: `lab${i % 4}/model-${i}`, name: `Video ${i}`, model_type: "video" as const, elo_video: 900 + i * 5, max_seconds: 10 });
+/** 30 models of three shapes: i % 5 = 1, 2 → llm (12); 3, 4 → image (12); 0 → video (6). */
+export const MODELS = range(1, 30).map((i) => [video, llm, llm, image, image][i % 5](i));
+export const LLMS = range(1, 30)
+  .filter((i) => i % 5 === 1 || i % 5 === 2)
+  .map(llm);
+const slugHash = (s: string) => [...s].reduce((a, c) => a + c.charCodeAt(0), 0);
+/** A model's provider stats; throttled slugs answer 429 once (Retry-After: 1) before 200. */
+export function throughput(slug: string) {
+  const h = slugHash(slug);
+  const providers = range(0, 2).map((p) => ({ provider: `provider-${p}`, throughput_tps: 40 + ((h * (p + 3)) % 160), latency_ms: 200 + ((h * (p + 7)) % 800) }));
+  return { permaslug: slug, providers, throttled: h % 3 === 0 };
+}
+export const DESKS = range(1, 10).map((n) => ({ name: `Desk ${n}`, price: 50 + ((n * 37) % 200) }));
+const TEAMS = ["Lions", "Bears", "Owls", "Foxes", "Hawks", "Wolves", "Otters", "Lynx"];
+export const RANKINGS = range(1, 8)
+  .map((rank) => ({ rank, team: TEAMS[(rank * 3) % 8], points: 100 - rank * 6 }))
+  .reverse();
+export const FEED_SIZE = 2000;
+let feed = "";
+const feedJson = () => (feed ||= JSON.stringify({ posts: range(1, FEED_SIZE).map((id) => ({ id, title: `Post ${id}`, body: "lorem ".repeat(100) })) }));
+const served429 = new Set<string>();
+
+function route(path: string, query: URLSearchParams, host: string): string | null {
   if (path === "/list") {
     const n = Math.min(3, Math.max(1, Number(query.get("page")) || 1));
     const next =
@@ -116,6 +152,40 @@ function route(path: string, query: URLSearchParams): string | null {
       `<h1>One more step</h1><div class="g-recaptcha" data-sitekey="e2e-sitekey" data-callback="onSolved" style="width:300px;height:80px"></div><textarea id="g-recaptcha-response" style="display:none"></textarea><p id="state">waiting</p>`,
       `<script>function onSolved(t){document.getElementById("state").textContent="solved:"+t;document.querySelector(".g-recaptcha").remove()}</script>`,
     );
+  const names = (xs: { name: string }[]) => `<ul class="names">${xs.map((x) => `<li>${x.name}</li>`).join("")}</ul>`;
+  if (path === "/ssr/next")
+    return page("Models", `<h1>Models</h1>${names(LLMS)}<script id="__NEXT_DATA__" type="application/json">${js({ props: { pageProps: { models: LLMS } }, page: "/models", buildId: "e2e" })}</script>`);
+  if (path === "/ssr/app") {
+    // the app router's RSC flight data: lines "<hex id>:<json>", split across pushes mid-line like a streamed page
+    const flight = `0:["$","main",null,{}]\n5:${JSON.stringify({ models: LLMS.map((m) => ({ slug: m.slug, name: m.name, intelligence: m.benchmark_data.evaluations.artificial_analysis_intelligence_index })) })}\n`;
+    const half = Math.floor(flight.length / 2);
+    const push = (s: string) => `<script>self.__next_f.push([1,${js(s)}])</script>`;
+    return page("Models", `<h1>Models</h1>${names(LLMS)}<script>(self.__next_f=self.__next_f||[]).push([0])</script>${push(flight.slice(0, half))}${push(flight.slice(half))}`);
+  }
+  if (path === "/ssr/jsonld") {
+    const ld = {
+      "@context": "https://schema.org",
+      "@type": "ItemList",
+      itemListElement: DESKS.map((d, k) => ({ "@type": "ListItem", position: k + 1, item: { "@type": "Product", name: d.name, offers: { "@type": "Offer", price: d.price, priceCurrency: "EUR" } } })),
+    };
+    return page("Desks", `<h1>Desks</h1>${names(DESKS)}`, `<script type="application/ld+json">${js(ld)}</script>`);
+  }
+  if (path === "/ssr/script-json")
+    return page("Rankings", `<h1>Rankings</h1><ul>${TEAMS.map((t) => `<li>${t}</li>`).join("")}</ul><script type="application/json" id="__NUXT_DATA__">${js({ state: { rankings: RANKINGS } })}</script>`);
+  // a model page: its stats come from /stats/throughput?permaslug=<the slug in the path>; auth, flags and newsletter calls are noise
+  const model = /^\/models\/(lab\d\/model-\d+)$/.exec(path);
+  if (model) {
+    const noise = `http://localhost:${host.split(":")[1]}`;
+    return page(
+      `Model ${model[1]}`,
+      `<h1>${model[1]}</h1><div id="chart">loading chart…</div><script>` +
+        `fetch(${js(noise + "/v1/client")});fetch(${js(noise + "/v1/environment")});fetch(${js(noise + "/initialize")},{method:"POST",body:"{}"});fetch("/newsletter/status");` +
+        `fetch("/stats/throughput?permaslug="+encodeURIComponent(${js(model[1])})).then(r=>r.json()).then(()=>{document.getElementById("chart").textContent="chart drawn"})</script>`,
+    );
+  }
+  if (path === "/feed")
+    return page("Feed", `<h1>Latest posts</h1><div id="feed"></div><script>fetch("/api/feed").then(r=>r.json()).then(d=>{document.getElementById("feed").dataset.n=d.posts.length})</script>`);
+  if (path === "/seo/" || path === "/seo/x") return page("SEO", `<article><h1>SEO landing page</h1><p>${"Search engine landing text. ".repeat(30)}</p></article>`);
   const m = /^\/product\/(\d+)$/.exec(path);
   if (m) {
     const ld = {
@@ -155,7 +225,8 @@ const products = [1, 2, 3].map((p) => ({
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 
 /** Non-HTML routes as [content-type, body]: the SPA's JSON API, robots.txt, sitemaps, the Shopify store and images. */
-function data(path: string, query: URLSearchParams, base: string): [string, string | Buffer] | null {
+type Data = [string, string | Buffer, number?, Record<string, string>?];
+function data(path: string, query: URLSearchParams, base: string): Data | null {
   if (path === "/meta.json") return ["application/json", JSON.stringify({ name: "E2E Shoes", myshopify_domain: "e2e-shoes.myshopify.com", published_products_count: 3, currency: "EUR" })];
   if (path === "/products.json") return ["application/json", JSON.stringify({ products: query.get("page") === "1" ? products : [] })];
   const pj = /^\/products\/shoe-(\d)\.js$/.exec(path);
@@ -166,9 +237,29 @@ function data(path: string, query: URLSearchParams, base: string): [string, stri
     const items = range(4 * n - 3, 4 * n).map((i) => ({ id: i, name: `Item ${i}`, price: 10 + i, meta: { sku: `SKU-${i}` } }));
     return ["application/json", JSON.stringify({ data: { items }, page: n })];
   }
+  const json = (v: unknown, status = 200, headers?: Record<string, string>): Data => ["application/json", JSON.stringify(v), status, headers];
+  if (path === "/api/v1/models") return json({ data: MODELS });
+  if (path === "/api/feed") return ["application/json", feedJson()];
+  if (path === "/stats/throughput") {
+    const slug = query.get("permaslug");
+    if (!slug) return json({ error: "permaslug is required" }, 400);
+    if (!MODELS.some((m) => m.slug === slug)) return json({ error: "unknown model" }, 404);
+    const t = throughput(slug);
+    if (t.throttled && !served429.has(slug)) {
+      served429.add(slug);
+      return json({ error: "rate limited" }, 429, { "retry-after": "1" });
+    }
+    return json({ data: { permaslug: t.permaslug, providers: t.providers } });
+  }
+  // noise a real page calls: auth (Clerk-like), feature flags (Statsig-like), newsletter
+  if (path === "/v1/client")
+    return json({ response: { sessions: [{ id: "sess_1", status: "active", user: { id: "user_1" } }, { id: "sess_2", status: "ended", user: { id: "user_1" } }] }, client: { id: "client_1" } });
+  if (path === "/v1/environment") return json({ auth_config: { single_session_mode: true }, display_config: { theme: "light" } });
+  if (path === "/initialize") return json({ feature_gates: { new_chart: { value: true } }, dynamic_configs: {}, has_updates: true });
+  if (path === "/newsletter/status") return json({ subscribed: false });
   const xml = (s: string): [string, string] => ["application/xml", `<?xml version="1.0" encoding="UTF-8"?>${s}`];
   const urlset = (urls: string[]) => xml(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map((u) => `<url><loc>${u}</loc></url>`).join("")}</urlset>`);
-  if (path === "/robots.txt") return ["text/plain", `User-agent: *\nAllow: /\nSitemap: ${base}/sitemap_index.xml\n`];
+  if (path === "/robots.txt") return ["text/plain", `User-agent: *\nDisallow: /seo/\nAllow: /\nSitemap: ${base}/sitemap_index.xml\n`];
   if (path === "/sitemap_index.xml")
     return xml(
       `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>${base}/sitemap-products.xml</loc></sitemap>` +
@@ -213,8 +304,8 @@ export async function fixtureServer() {
       return;
     }
     const d = data(u.pathname, u.searchParams, `http://${req.headers.host}`);
-    if (d) return void res.writeHead(200, { "content-type": d[0] }).end(d[1]);
-    const html = route(u.pathname, u.searchParams);
+    if (d) return void res.writeHead(d[2] ?? 200, { "content-type": d[0], "access-control-allow-origin": "*", ...d[3] }).end(d[1]);
+    const html = route(u.pathname, u.searchParams, req.headers.host ?? "");
     res.writeHead(html ? 200 : 404, {
       "content-type": "text/html; charset=utf-8",
     });
@@ -228,6 +319,10 @@ export async function fixtureServer() {
     hits,
     solverTasks,
     setVersion: (v: number) => void (state.v = v),
+    reset: () => {
+      state.v = 1;
+      served429.clear();
+    },
     close: () => new Promise<void>((r) => server.close(() => r())),
   };
 }
