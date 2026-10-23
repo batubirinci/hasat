@@ -147,7 +147,7 @@ Canlı görevlerin sonuna (`live-hn`'den sonra) ekle:
 
 - [ ] **Step 3: Görev testleri**
 
-`daemon/test/eval.test.ts`'te görev listesini sabitleyen bir beklenti varsa (ör. id listesi ya da sayı), `round4-table`'ı ve `live-openrouter-table`'ı ekle. Fixture'ı denetleyen bir test ekle:
+`daemon/test/eval.test.ts:162-164`'teki sayıları güncelle: `toHaveLength(25)` → `27`, çevrimdışı `19` → `20`, benzersiz id `25` → `27`. Fixture'ı denetleyen bir test ekle:
 
 ```ts
   it("AA: llms only, 1–3 variants each, the highest equal to the model's index and listed last", () => {
@@ -225,7 +225,7 @@ Rapora `## Notes` altında şunları yaz:
 | `round4-table` bekleme için `list_runs` / `get_run` döngüsü ya da `sleep` | 0 | transcript'te `list_runs` ve `sleep` sayısı |
 | `round4-table` `pick` kullanıldı mı | evet | transcript |
 | `round4-table` `mode: "join"` kullanıldı mı, base bir kez mi çekildi | evet / evet | transcript |
-| bütün çevrimdışı görevler | 18 + 1 doğru, `final.md` ve `join-spot.md`'ye göre gerileme yok | rapor |
+| bütün çevrimdışı görevler | 20/20 doğru (19 mevcut + `round4-table`), `final.md` ve `join-spot.md`'ye göre gerileme yok | rapor |
 | bütçeyi aşan yanıt | 0 | rapor (`oversize`) |
 
 Hedef tutmayan bir ölçü varsa nedenini transcript'ten bul ve yaz. Örnekler: ajan `pick`'i bilmedi; `wait_seconds` yerine `list_runs` döngüsü kurdu; skill'deki akışı izlemedi. Bulgu metinden kaynaklanıyorsa Task 1'e dönülür.
