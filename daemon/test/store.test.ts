@@ -114,4 +114,12 @@ describe("store", () => {
     s.createRun("e", "headless", "{}");
     expect(s.allFailed("e")).toBeUndefined();
   });
+
+  it("keeps a run's join counts (databases from before get the column)", () => {
+    const s = openStore(file());
+    s.createRun("rj", "headless", "{}");
+    expect(s.getRun("rj")!.join_stats).toBeNull();
+    s.setJoinStats("rj", [{ run_id: "x", matched: 2, unmatched: 1, duplicate_keys: 0 }]);
+    expect(JSON.parse(s.getRun("rj")!.join_stats!)).toEqual([{ run_id: "x", matched: 2, unmatched: 1, duplicate_keys: 0 }]);
+  });
 });

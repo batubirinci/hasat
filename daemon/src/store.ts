@@ -17,6 +17,8 @@ export type RunRecord = {
   recipe_id: string | null;
   /** JSON string[] of failed sink deliveries */
   sink_errors: string | null;
+  /** JSON: per join, the other run_id and its matched / unmatched / duplicate_keys counts */
+  join_stats: string | null;
 };
 
 export function openStore(file: string) {
@@ -31,6 +33,7 @@ export function openStore(file: string) {
   const cols = (db.prepare("PRAGMA table_info(runs)").all() as { name: string }[]).map((c) => c.name);
   if (!cols.includes("recipe_id")) db.exec("ALTER TABLE runs ADD COLUMN recipe_id TEXT");
   if (!cols.includes("sink_errors")) db.exec("ALTER TABLE runs ADD COLUMN sink_errors TEXT");
+  if (!cols.includes("join_stats")) db.exec("ALTER TABLE runs ADD COLUMN join_stats TEXT");
   // recipes saved before the rename to Hasat (CASE, not AND: SQLite may evaluate AND terms in any order, and a malformed row throws)
   db.exec(`UPDATE recipes SET data = json_set(data, '$.kind', 'hasat/recipe') WHERE CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END = 'scraper61/recipe'`);
   const insert = db.prepare("INSERT OR REPLACE INTO rows (run_id, idx, data) VALUES (?, ?, ?)");
@@ -118,6 +121,9 @@ export function openStore(file: string) {
     },
     setSinkErrors(id: string, errors: string[]) {
       db.prepare("UPDATE runs SET sink_errors = ? WHERE id = ?").run(errors.length ? JSON.stringify(errors) : null, id);
+    },
+    setJoinStats(id: string, stats: object[]) {
+      db.prepare("UPDATE runs SET join_stats = ? WHERE id = ?").run(JSON.stringify(stats), id);
     },
     getRun(id: string): RunRecord | undefined {
       return db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as unknown as RunRecord | undefined;
