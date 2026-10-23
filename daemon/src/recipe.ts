@@ -87,8 +87,7 @@ export const recipeObject = z.object({
       maxItems: z.number().int().positive(),
     })
     .partial()
-    .default({})
-    .transform((o) => ({ ...DEFAULT_OPTIONS, ...o })),
+    .default({}),
   cleaning: z
     .union([
       z.literal(false),
@@ -144,7 +143,10 @@ export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   if (r.mode !== "list" && r.mode !== "api" && (r.list || r.item !== undefined || r.candidate !== undefined || p)) bad(`${r.mode} recipes take no list, item, candidate or pagination`);
   if (r.mode !== "images" && r.sinks?.some((s) => typeof s === "object" && s.type === "images_dir")) bad("images_dir sinks need an images recipe");
   if (r.schedule?.enabled && !r.start.urls?.length && !r.urlsFrom) bad("a scheduled recipe needs start.urls (urls given to run_recipe apply to that run only)");
-});
+}).transform((r) => ({ ...r, options: { ...DEFAULT_OPTIONS, ...(r.mode === "json" ? JSON_OPTIONS : {}), ...r.options } }));
+
+/** mode json's defaults, scrape and recipes alike: requests, not tabs, so more at once and a shorter pause. */
+export const JSON_OPTIONS = { concurrency: 4, delayMs: 250 };
 
 /** The job for one run of r; urls (run_recipe) replace start.urls; source = urlsFrom's rows (the caller reads them). */
 export function recipeToJob(r: Recipe, urls?: string[], source?: Row[], respectRobots?: boolean): RemoteJob {

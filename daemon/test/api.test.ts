@@ -766,6 +766,21 @@ describe("use_session", () => {
     expect(v).toMatchObject({ status: "completed", sink_errors: undefined });
     expect(readdirSync(join(d.cfg.home, "exports")).filter((f) => /^orders-.*\.json$/.test(f))).toHaveLength(1);
   });
+
+  it("URLs that answered no items are counted apart from the failed ones; the run is not failed", async () => {
+    const ok = { slug: "a", x: "d1", y: 1, _source_url: "https://a.test/s?slug=a" };
+    const empty = { slug: "b", _source_url: "https://a.test/s?slug=b", _status: "empty", _warning: "0 items at $.data" };
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows: [ok, empty, empty] }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/s?slug=a" });
+    expect(r).toMatchObject({ status: "completed", quality: { empty: 2 }, hint: "2 URLs answered no items — their rows have _status empty and a _warning saying why" });
+  });
+
+  it("max_urls takes the first URLs only; json recipes default to concurrency 4 and delay 250 like scrape", () => {
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "json", urls: ["https://a.test/1", "https://a.test/2", "https://a.test/3"], max_urls: 2 }))).toMatchObject({ requests: [{ url: "https://a.test/1" }, { url: "https://a.test/2" }] });
+    const d = deps([]);
+    expect(saveRecipe(d, { name: "j", mode: "json", start: { urls: ["https://a.test/m"] } }).recipe.options).toEqual({ ...DEFAULT_OPTIONS, concurrency: 4, delayMs: 250 });
+    expect(saveRecipe(d, { name: "j", mode: "json", start: { urls: ["https://a.test/m"] }, options: { delayMs: 1000 } }).recipe.options).toMatchObject({ concurrency: 4, delayMs: 1000 });
+    expect(saveRecipe(d, { ...listRecipe }).recipe.options).toEqual(DEFAULT_OPTIONS);
+  });
 });
 
 describe("contacts, images and text", () => {

@@ -9,19 +9,36 @@ const MAX_WAIT = 30_000;
 type Got = { body: unknown; status: number } | { unsupported: string; status: number } | { error: string; status?: number; robots?: boolean };
 
 /**
+ * The path of an empty list in a body of lists and objects only ({"data": []}): a response with no items, not an object
+ * to keep as a row. ponytail: a body with a scalar beside it ({"total": 0, "tags": []}) stays a row.
+ */
+function emptyListPath(body: unknown): string | undefined {
+  if (!isObj(body) || !Object.values(body).every((v) => v !== null && typeof v === "object")) return undefined;
+  const k = Object.keys(body).find((k) => Array.isArray(body[k]) && !(body[k] as unknown[]).length);
+  return k === undefined ? undefined : `$.${k}`;
+}
+
+/**
  * A response as rows: the objects at itemsPath (else the largest array of objects; else the object itself) that pass
- * filter, each as fields (else flattened) after base; or one "empty" row naming the keys when itemsPath finds nothing.
+ * filter, each as fields (else flattened) after base. A response with no item to keep is one "empty" row saying why
+ * (0 items, filter kept none, no list at itemsPath), so a fan-out shows which URLs came back empty.
  */
 export function jsonRows(body: unknown, spec: { itemsPath?: string; fields?: PathField[]; filter?: string }, base: Row): Row[] {
   const { itemsPath, fields } = spec;
   const keep = spec.filter ? parseFilter(spec.filter) : () => true;
   const row = (x: Record<string, unknown>) => ({ ...base, ...itemRow(x, fields) });
-  const path = itemsPath ?? findItemsPath(body);
+  const empty = (why: string): Row[] => [{ ...base, _status: "empty", _warning: why }];
+  const path = itemsPath ?? findItemsPath(body) ?? emptyListPath(body);
   const items = path ? getPath(body, path) : undefined;
-  if (Array.isArray(items)) return items.filter((x): x is Record<string, unknown> => isObj(x) && keep(x)).map(row);
-  if (!itemsPath && isObj(body)) return keep(body) ? [row(body)] : [];
+  if (Array.isArray(items)) {
+    const objs = items.filter(isObj);
+    const kept = objs.filter(keep).map(row);
+    if (kept.length) return kept;
+    return empty(!items.length ? `0 items at ${path}` : objs.length ? `filter ${spec.filter} kept none of the ${objs.length} items at ${path}` : `no objects among the ${items.length} items at ${path}`);
+  }
+  if (!itemsPath && isObj(body)) return keep(body) ? [row(body)] : empty(`filter ${spec.filter} did not keep the response object`);
   const keys = isObj(body) ? Object.keys(body).join(", ") : Array.isArray(body) ? "(an array)" : typeof body;
-  return [{ ...base, _status: "empty", _warning: `no array of objects at ${itemsPath} — top-level keys: ${keys}` }];
+  return empty(`no array of objects at ${itemsPath} — top-level keys: ${keys}`);
 }
 
 /**
@@ -72,7 +89,7 @@ export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: E
   let first = true;
   const flush = async () => {
     while (ready.has(next)) {
-      const rows = ready.get(next) ?? [];
+      const rows = (ready.get(next) ?? []).slice(0, o.maxItems ? Math.max(0, o.maxItems - count) : undefined); // max_items counts rows, not URLs
       ready.delete(next++);
       if (rows.length) await emit.rows(rows, count);
       count += rows.length;

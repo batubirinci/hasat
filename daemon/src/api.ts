@@ -8,7 +8,7 @@ import { diffRows } from "./diff";
 import { writeExport } from "./exportfile";
 import type { Hub, HubConn } from "./hub";
 import { importLegacy } from "./legacy";
-import { recipeSchema, recipeToJob } from "./recipe";
+import { JSON_OPTIONS, recipeSchema, recipeToJob } from "./recipe";
 import { deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
@@ -76,7 +76,7 @@ export function toRemoteJob(a: ScrapeArgs, source?: Row[]): RemoteJob {
 function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
   const options = {
     ...DEFAULT_OPTIONS,
-    ...(a.mode === "json" ? { concurrency: 4, delayMs: 250 } : {}), // requests, not tabs: lighter on both ends
+    ...(a.mode === "json" ? JSON_OPTIONS : {}), // requests, not tabs: lighter on both ends
     ...(a.concurrency ? { concurrency: a.concurrency } : {}),
     ...(a.delay_ms !== undefined ? { delayMs: a.delay_ms } : {}),
     ...(a.max_items ? { maxItems: a.max_items } : {}),
@@ -84,7 +84,7 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
   if (a.mode === "json")
     return {
       mode: "json",
-      requests: jsonRequests({ urls: a.urls ?? (a.url ? [a.url] : undefined), template: a.json?.url_template, source, column: a.urls_from?.column }),
+      requests: jsonRequests({ urls: a.urls ?? (a.url ? [a.url] : undefined), template: a.json?.url_template, source, column: a.urls_from?.column }).slice(0, a.max_urls),
       json: { itemsPath: a.json?.items_path, fields: a.json?.fields, filter: a.json?.filter, retries: a.json?.retries ?? 2 },
       options,
     };
@@ -252,7 +252,16 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const shapeHint = shapes
     ? `rows have ${shapes.groups.length} shapes (${shapes.groups.map((g) => `${g.key} ${g.count}`).join(", ")})${shapes.filter ? ` — ${s.mode}.filter "${shapes.filter}" keeps the first` : " — fields picks the columns of one"}`
     : undefined;
-  const failedUrls = s.mode === "json" && pages ? `${pages} URLs failed — their rows have _status and _error (an HTTP error keeps the start of the response body)` : undefined;
+  const emptyUrls = quality.empty ?? 0;
+  const failedUrls =
+    s.mode === "json" && pages
+      ? [
+          pages > emptyUrls ? `${pages - emptyUrls} URLs failed — their rows have _status and _error (an HTTP error keeps the start of the response body)` : "",
+          emptyUrls ? `${emptyUrls} URLs answered no items — their rows have _status empty and a _warning saying why` : "",
+        ]
+          .filter(Boolean)
+          .join("; ")
+      : undefined;
   const v = {
     ...s,
     browser: r.browser,

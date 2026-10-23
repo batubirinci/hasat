@@ -31,9 +31,16 @@ describe("jsonRows", () => {
   });
 });
 
-describe("jsonRows: id-keyed maps", () => {
+describe("jsonRows: a response with nothing to keep is one empty row", () => {
+  const base = { _source_url: "u" };
+  it("0 items, a filter that kept none, a list of no objects; an object with a scalar and an empty list stays a row", () => {
+    expect(jsonRows({ data: [] }, {}, base)).toEqual([{ _source_url: "u", _status: "empty", _warning: "0 items at $.data" }]);
+    expect(jsonRows({ data: [{ t: "a" }] }, { filter: "$.t == 'b'" }, base)).toEqual([{ _source_url: "u", _status: "empty", _warning: "filter $.t == 'b' kept none of the 1 items at $.data" }]);
+    expect(jsonRows({ data: ["a"] }, { itemsPath: "$.data" }, base)[0]._warning).toBe("no objects among the 1 items at $.data");
+    expect(jsonRows({ total: 0, tags: [] }, {}, base)).toEqual([{ _source_url: "u", total: 0, tags: "[]" }]);
+  });
   it("an id-keyed map stays one JSON cell: a column per provider id would be hundreds of columns", () => {
-    expect(jsonRows({ data: [{ x: "d1", y: { "8f2c1e9a-1b2c-4d3e-9f00-123456789abc": 81.5 }, p: { a: 1 } }] }, {}, { _source_url: "u" })).toEqual([{ _source_url: "u", x: "d1", y: '{"8f2c1e9a-1b2c-4d3e-9f00-123456789abc":81.5}', "p.a": 1 }]);
+    expect(jsonRows({ data: [{ x: "d1", y: { "8f2c1e9a-1b2c-4d3e-9f00-123456789abc": 81.5 }, p: { a: 1 } }] }, {}, base)).toEqual([{ _source_url: "u", x: "d1", y: '{"8f2c1e9a-1b2c-4d3e-9f00-123456789abc":81.5}', "p.a": 1 }]);
   });
 });
 
@@ -100,5 +107,14 @@ describe("runJson", () => {
 
   it("a non-http URL fails the job before any request", async () => {
     await expect(run(job([{ url: "file:///etc/passwd" }]))).rejects.toThrow();
+  });
+
+  it("max_items counts rows: one big response is cut, later URLs are not fetched", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (u: string) => (calls.push(u), json({ data: Array.from({ length: 50 }, (_, i) => ({ i })) })));
+    const j = job([{ url: "https://a.test/1" }, { url: "https://a.test/2" }]);
+    const rows = await run({ ...j, options: { ...j.options, concurrency: 1, maxItems: 3 } });
+    expect(rows.map((r) => r.i)).toEqual([0, 1, 2]);
+    expect(calls).toEqual(["https://a.test/1"]);
   });
 });
