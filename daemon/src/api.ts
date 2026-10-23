@@ -315,7 +315,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const joins = r.join_stats ? (JSON.parse(r.join_stats) as (JoinCounts & { run_id: string })[]) : undefined;
   // the first row of a repeated key is a silent choice (an AA model's High score instead of its Max): say so, and how to choose
   const firstTaken = joins
-    ?.map((j, i) => (j.picked === "first" ? `join[${i}]: ${j.duplicate_keys} repeated keys — the first row of each was taken; pick {max: "<column>"} or {min: "<column>"} chooses one` : ""))
+    ?.map((j, i) => (j.picked === "first" ? `join[${i}]: ${j.duplicate_keys} extra rows of repeated keys — the first row of each key was taken; pick {max: "<column>"} or {min: "<column>"} chooses one` : ""))
     .filter(Boolean)
     .join("; ");
   const v = {

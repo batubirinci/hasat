@@ -958,7 +958,7 @@ describe("aggregate and join", () => {
       { run_id: intel, matched: 1, unmatched: 1, duplicate_keys: 1, picked: "first" },
     ]);
     expect(getRun(d, { run_id: v.run_id }).join).toEqual(v.join);
-    expect(v.hint).toBe('join[1]: 1 repeated keys — the first row of each was taken; pick {max: "<column>"} or {min: "<column>"} chooses one');
+    expect(v.hint).toBe('join[1]: 1 extra rows of repeated keys — the first row of each key was taken; pick {max: "<column>"} or {min: "<column>"} chooses one');
   });
 
   it("join pick: the row with the greatest number of a repeated key, no first-row hint; a recipe passes pick on", async () => {
