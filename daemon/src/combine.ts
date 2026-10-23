@@ -57,7 +57,7 @@ function groupRow(g: Row[], a: Aggregate): Row {
 /**
  * One row per value of a.by, in order of first appearance: the columns that hold one value across the group, the group's
  * greatest a.last, and per column fn over the numbers of `of` — in the rows at that greatest a.last only (the last day of a
- * series), else in every row of the group. A failed or empty URL's row (_status) and a row without a.by pass through as they are.
+ * series), else in every row of the group. A failed or empty URL's row (_status) and a row without a.by pass through, without the of columns.
  */
 export function aggregate(rows: Row[], a: Aggregate): Row[] {
   for (const [what, c] of [["by", a.by], ["last", a.last]] as const)
@@ -70,7 +70,7 @@ export function aggregate(rows: Row[], a: Aggregate): Row[] {
   for (const r of rows) {
     const k = cellText(r[a.by]);
     if (failed(r) || !k) {
-      order.push(r);
+      order.push(Object.fromEntries(Object.entries(r).filter(([key]) => !a.columns.some((c) => reads(key, c.of))))); // the map a failed URL never had
       continue;
     }
     if (!groups.has(k)) {

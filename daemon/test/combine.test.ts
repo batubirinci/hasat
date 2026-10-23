@@ -7,6 +7,13 @@ const U3 = "33333333-3333-3333-3333-333333333333";
 const day = (slug: string, x: string, y: Record<string, number>) => ({ permaslug: slug, _source_url: `https://a.test/s?permaslug=${slug}`, x, y: JSON.stringify(y) });
 
 describe("aggregate", () => {
+  it("a failed or empty URL's row passes through without the of columns (no y: null column left over)", () => {
+    const rows = [day("a", "2026-10-22", { [U1]: 10 }), { permaslug: "b", _source_url: "u", _status: "empty", _warning: "0 items at $.data", y: null }];
+    const out = aggregate(rows, { by: "permaslug", last: "x", columns: [{ name: "best", of: "y", fn: "max" }] });
+    expect(out[1]).toEqual({ permaslug: "b", _source_url: "u", _status: "empty", _warning: "0 items at $.data" });
+    expect(out.some((r) => "y" in r)).toBe(false);
+  });
+
   it("the last day of an id-keyed map series: median, best and count of its values; constant columns kept, the map dropped", () => {
     const rows = [day("a", "2026-10-21", { [U1]: 10, [U2]: 90 }), day("a", "2026-10-22", { [U1]: 30, [U2]: 50, [U3]: 70 }), day("b", "2026-10-22", { [U1]: 5 })];
     const a = { by: "permaslug", last: "x", columns: [{ name: "med", of: "y", fn: "median" as const }, { name: "best", of: "y", fn: "max" as const }, { name: "n", of: "y", fn: "count" as const }] };
