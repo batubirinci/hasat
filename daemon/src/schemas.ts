@@ -93,6 +93,10 @@ export const joinOptions = {
   on: joinOn,
   columns: z.array(column).min(1).max(100).optional().describe("the other run's columns to add (default: all but its key and _ columns)"),
   prefix: z.string().min(1).max(50).optional().describe("put before the added columns' names; a column this run already has is never overwritten (join lists it in skipped_columns)"),
+  pick: z
+    .union([z.object({ max: column }).strict(), z.object({ min: column }).strict()])
+    .optional()
+    .describe('a repeated key in the other run: use the row whose column holds the greatest (max) or least (min) number, e.g. {max: "intelligence_index"} (default: the first row; a tie keeps the first; a row without a number never wins)'),
 };
 export const domain = z.string().regex(/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i, "a domain like example.com");
 // the columns a contacts row always has (extension core/contacts.ts contactsRow): a custom pattern must not overwrite them
@@ -203,7 +207,7 @@ export const scrapeShape = {
     .max(10)
     .optional()
     .describe(
-      "after the run (and aggregate): a left join — each row keeps its place and gets the columns of the first row of another run (run_id, or recipe_id's last completed run) with the same on values, null when none; the answer's join counts matched, unmatched and duplicate_keys. The last fan-out with join is the whole table: export_run writes it",
+      "after the run (and aggregate): a left join — each row keeps its place and gets the columns of the row of another run (run_id, or recipe_id's last completed run) with the same on values, null when none; a repeated key gives its first row, or pick's greatest / least; the answer's join counts matched, unmatched, duplicate_keys and picked. The last fan-out with join is the whole table: export_run writes it",
     ),
   contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),

@@ -993,6 +993,10 @@ describe("aggregate and join", () => {
     expect(() => scrapeArgs.parse({ mode: "json", url, aggregate: { by: "a", columns: [{ name: "n", of: "y", fn: "avg" }] } })).toThrow();
     expect(() => scrapeArgs.parse({ mode: "json", url, join: [{ on: { a: "a" } }] })).toThrow(/run_id or recipe_id/);
     expect(() => scrapeArgs.parse({ mode: "json", url, join: [{ run_id: randomUUID(), on: {} }] })).toThrow(/1–3/);
+    const run_id = randomUUID();
+    expect(scrapeArgs.parse({ mode: "json", url, join: [{ run_id, on: { a: "a" }, pick: { max: "intel" } }] }).join?.[0].pick).toEqual({ max: "intel" });
+    expect(() => scrapeArgs.parse({ mode: "json", url, join: [{ run_id, on: { a: "a" }, pick: { avg: "intel" } }] })).toThrow();
+    expect(() => scrapeArgs.parse({ mode: "json", url, join: [{ run_id, on: { a: "a" }, pick: { max: "a", min: "b" } }] })).toThrow();
   });
 
   it("recipes: aggregate and join by recipeId — the other recipe's last completed run at every run; none yet → not started", async () => {

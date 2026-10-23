@@ -83,8 +83,8 @@ export function aggregate(rows: Row[], a: Aggregate): Row[] {
 }
 
 /**
- * What a join did, on the run for every answer. duplicate_keys counts the extra rows of repeated keys, picked says which of
- * them was used (only when there were any); skipped_columns are the other run's column names.
+ * What a join did, on the run for every answer. duplicate_keys counts the extra rows of repeated keys, picked says how the
+ * kept row was chosen (only when there were any); skipped_columns are the other run's column names.
  */
 export type JoinCounts = { matched: number; unmatched: number; duplicate_keys: number; picked?: string; skipped_columns?: string[] };
 
