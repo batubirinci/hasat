@@ -294,6 +294,8 @@ Bilinen kısıtlar:
   - Live görevler tek sefer çalıştırılır; sonuç raporlanır ama kabul ölçütü değildir (siteler değişir).
 - Sonuç tablosu `daemon/eval/results/` altına commit'lenir. Her sürümde yeniden çalıştırma talimatı README'nin geliştirici bölümüne eklenir.
 
+- **Durum (2026-10-23): tamamlandı.** [results/2026-10-23-final.md](../../../daemon/eval/results/2026-10-23-final.md): 18/18 doğru; Hasat dışı web erişimi 34 → 3 → (skill kuralından sonra yeniden ölçülen 2 görevde) 0; bütçe aşımı 11 → 0; en büyük yanıt 87.779 → 6.446 karakter; token −%28; oturum görevi 4 Hasat çağrısı. Eval sırasında görülen 429 durumu için `endpoint_error` teşhisi eklendi.
+
 ## Faz 11 — Ponytail review, ultra mod (son)
 
 - Önce `/ponytail ultra` ile seviye ultra'ya alınır. Ardından tüm dal diff'i (`main...HEAD`) üzerinde `ponytail:ponytail-review` çalıştırılır. Ultra ölçütü: her yeni parametre, dosya ve sezgisel "bu olmasa eval görevi kırılır mı?" sorusuyla savunulur; savunulamayan silinir. Aranacaklar:
