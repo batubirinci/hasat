@@ -572,7 +572,7 @@ describe("the whole answer fits the budget", () => {
           expect(v.rows.length, `${label} max ${max} limit ${limit}`).toBeGreaterThanOrEqual(1);
         }
     }
-  });
+  }, 30_000); // ~1.8 s alone, slower beside the whole suite
 
   it("at the default budget a wide catalog keeps today's content: column type names and whole shape groups", async () => {
     const d = deps([{ type: "rows", startIdx: 0, rows: catalogRows }, { type: "done", status: "completed" }]);
