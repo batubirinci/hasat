@@ -21,8 +21,11 @@ const maxResponseChars = z
   .number()
   .int()
   .min(0)
+  .refine((n) => n === 0 || n >= 2000, "max_response_chars is 0 (no cap) or at least 2000")
   .default(24_000)
-  .describe("cap of this answer in characters (~8k tokens): rows past it move to next_offset; 0 = no cap but the 1 MB page");
+  .describe(
+    "cap of this answer in characters (~8k tokens; ≥ 2000): past half of it the meta shrinks first (shape_groups to key + count, column_types to a count per type, fewer columns shown), then rows move to next_offset; 0 = no cap but the 1 MB page",
+  );
 const previewRows = z.number().int().min(0).max(100).default(10).describe("rows shown in this answer; the run has all of them (get_run pages them, export_run writes them)");
 const respectRobots = z
   .boolean()

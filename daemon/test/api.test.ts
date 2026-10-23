@@ -510,6 +510,14 @@ describe("the whole answer fits the budget", () => {
     expect(r).toMatchObject({ row_cut: true, cells_cut: 100 });
     expect(r.rows[0].column_number_0).toBe(`0${"w".repeat(49)}…(+950)`);
   });
+
+  it("max_response_chars is 0 (no cap) or at least 2000", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { url: "https://a.test" });
+    await expect(getRun(d, { run_id: r.run_id, max_response_chars: 1999 })).rejects.toThrow(/0 \(no cap\) or at least 2000/);
+    expect(await getRun(d, { run_id: r.run_id, max_response_chars: 2000 })).toMatchObject({ row_count: 1 });
+    expect(await getRun(d, { run_id: r.run_id, max_response_chars: 0 })).toMatchObject({ row_count: 1 });
+  });
 });
 
 describe("capture_api / api mode", () => {
