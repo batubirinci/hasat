@@ -139,6 +139,7 @@ A failed delivery shows up as `sink_errors` on the run. `export_run {run_id, sin
 - `discover_urls {url, source: "sitemap" | "crawl", pattern?}` returns a site's URLs:
   - `sitemap` reads robots.txt and the sitemaps of the start URL's site. Sitemaps on other sites, private addresses (unless the start URL is one) and redirects to other sites are skipped. The daemon fetches these directly, not through `headless.proxy`, so they come from your IP.
   - `crawl` follows same-origin links in the browser (the origin the start page redirects to), up to 2 hops and 500 matching URLs. Logout-, delete- and unsubscribe-like links are listed but never opened.
+- `aggregate {by, last?, columns}` turns a fan-out into one row per `by` value: min, max, median and count over a number column or the values of an id-keyed map, at the greatest `last` only if given (the last day's median and best throughput per model). `join [{run_id | recipe_id, on: {this_col: other_col}, columns?, prefix?}]` adds columns of other runs by key (a left join: the first row of a repeated key, `null` when none matches; the answer counts `matched`, `unmatched` and `duplicate_keys`), so the last fan-out returns the whole table for `export_run`. A recipe takes the same fields, with `recipeId` (the other recipes' last completed runs).
 
 ## Images folder (`images_dir`)
 
