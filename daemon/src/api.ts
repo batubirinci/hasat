@@ -497,11 +497,12 @@ export function importRecipe(d: Deps, raw: unknown) {
  */
 export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean; respectRobots?: boolean } = {}): Promise<Started> {
   const job = recipeToJob(r, o.urls, r.urlsFrom && !o.urls ? sourceRows(d, { recipe_id: r.urlsFrom.recipeId }) : undefined, o.respectRobots);
+  const combine = combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, recipe_id: recipeId })));
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length ? { picked: true } : {}), ...(job.respectRobots === false ? { respect_robots: false } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
-  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
+  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...(job.respectRobots === false ? { respect_robots: false } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
+  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
 /** After a recipe run with a result (completed or partial): every sink gets the rows; failures are recorded on the run. */

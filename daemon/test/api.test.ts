@@ -984,4 +984,24 @@ describe("aggregate and join", () => {
     expect(() => scrapeArgs.parse({ mode: "json", url, join: [{ on: { a: "a" } }] })).toThrow(/run_id or recipe_id/);
     expect(() => scrapeArgs.parse({ mode: "json", url, join: [{ run_id: randomUUID(), on: {} }] })).toThrow(/1–3/);
   });
+
+  it("recipes: aggregate and join by recipeId — the other recipe's last completed run at every run; none yet → not started", async () => {
+    const d = fanOut();
+    const { recipe: m } = saveRecipe(d, { name: "models", mode: "json", start: { urls: ["https://a.test/m"] } });
+    const { recipe: s } = saveRecipe(d, {
+      name: "series",
+      mode: "json",
+      start: { urls: ["https://a.test/s"] },
+      aggregate: agg,
+      join: [{ recipeId: m.id, on: { permaslug: "permaslug" } }],
+      schedule: { cron: "0 8 * * *", enabled: true },
+    });
+    expect(getRecipe(d, { id: s.id }).recipe).toMatchObject({ aggregate: agg, join: [{ recipeId: m.id, on: { permaslug: "permaslug" } }] });
+    await runScheduled(d, s.id);
+    expect(d.store.recipeRuns(s.id, 1)[0]).toMatchObject({ status: "failed", browser: "none", error: expect.stringContaining("no completed run") });
+    const mRun = seeded(d, [{ permaslug: "a", name: "A" }], m.id);
+    const v = await runRecipe(d, { id: s.id });
+    expect(v.rows[0]).toMatchObject({ permaslug: "a", tps_best: 60, name: "A" });
+    expect(v.join).toEqual([{ run_id: mRun, matched: 1, unmatched: 1, duplicate_keys: 0 }]);
+  });
 });

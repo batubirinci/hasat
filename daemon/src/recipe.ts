@@ -1,7 +1,7 @@
 import { Cron } from "croner";
 import { z } from "zod";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@hasat/shared";
-import { contactsOptions, field as cssField, httpUrl, itemFilter, jsonPath, pathFields, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
+import { aggregateSpec, contactsOptions, field as cssField, httpUrl, itemFilter, joinOptions, jsonPath, pathFields, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
 import { capped, jsonRequests, urlValues } from "./urls";
 import type { Row } from "@hasat/shared";
 
@@ -75,6 +75,13 @@ export const recipeObject = z.object({
     .strict()
     .optional()
     .describe("json, details, text, contacts, images: the urls (column, default url) or urlTemplate's values come from this recipe's last completed run at each run"),
+  aggregate: aggregateSpec.optional(),
+  join: z
+    .array(z.object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), ...joinOptions }).strict())
+    .min(1)
+    .max(10)
+    .optional()
+    .describe("like scrape's join, from these recipes' last completed runs at every run (schedule them earlier)"),
   contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
