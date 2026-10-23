@@ -186,16 +186,19 @@ function startRun(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOp
       if (e.type === "rows") d.store.addRows(runId, e.startIdx, e.rows);
       else if (e.type === "progress") progress.set(runId, { done: e.done, total: e.total, message: e.message });
       else {
-        finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o);
-        progress.delete(runId);
-        resolve();
+        try {
+          finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o);
+        } finally {
+          progress.delete(runId);
+          resolve();
+        }
       }
     }),
   );
   const after = o.after;
   const done = after ? ended.then(() => after(runId)).catch((e) => console.error(`hasat: after run ${runId}: ${errorText(e)}`)) : ended;
   ending.set(runId, done);
-  void done.then(() => ending.delete(runId));
+  void done.finally(() => ending.delete(runId));
   return { runId, done };
 }
 
@@ -304,7 +307,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const notOk = pages - (quality.ok ?? 0);
   // ponytail: the first 5000 rows of an api / json run, for agents only (the masa reads with the budget off)
   const spec = JSON.parse(r.spec) as RunSpec;
-  const shapes = (s.mode === "api" || s.mode === "json") && b.responseChars && !picked(spec) ? shapeGroups(d.store.rows(runId, 0, 5000)) : undefined;
+  const shapes = (s.mode === "api" || s.mode === "json") && limit && b.responseChars && !picked(spec) ? shapeGroups(d.store.rows(runId, 0, 5000)) : undefined;
   const shapeHint = shapes
     ? `rows have ${shapes.groups.length} shapes (${shapes.groups.map((g) => `${g.key} ${g.count}`).join(", ")})${shapes.filter ? ` — ${s.mode}.filter "${shapes.filter}" keeps the first` : " — fields picks the columns of one"}`
     : undefined;

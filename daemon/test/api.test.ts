@@ -707,12 +707,14 @@ describe("shape groups", () => {
     const llm = (i: number) => ({ slug: `m${i}`, model_type: "llm", intel: i, _source_url: "u" });
     const img = (i: number) => ({ slug: `i${i}`, model_type: "image", elo: i, _source_url: "u" });
     const rows = [...[1, 2, 3, 4, 5, 6].map(llm), ...[1, 2, 3, 4].map(img)];
-    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/m" });
+    const d = deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "json", url: "https://a.test/m" });
     expect(r.shape_groups).toEqual([
       { key: "model_type=llm", count: 6, columns: ["intel"] },
       { key: "model_type=image", count: 4, columns: ["elo"] },
     ]);
     expect(r.hint).toBe("rows have 2 shapes (model_type=llm 6, model_type=image 4) — json.filter \"$.model_type == 'llm'\" keeps the first");
+    expect((await getRun(d, { run_id: r.run_id, limit: 0 })).shape_groups).toBeUndefined(); // status only: no scan
     const one = await scrape(deps([{ type: "rows", startIdx: 0, rows: rows.slice(0, 6) }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/m" });
     expect(one.shape_groups).toBeUndefined();
     // columns picked by path: the rows differ only in empty cells, not in shape
