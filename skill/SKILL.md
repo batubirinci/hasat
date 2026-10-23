@@ -16,7 +16,7 @@ If the tools are missing, tell the user to set it up (see the repository README)
 | Items of a list page (products, results, rows) | `detect_lists` → pick a candidate → `scrape` with its `item` and `pagination: {method: "auto"}` → `get_run` → `export_run` |
 | Data from a SPA, a server-rendered page (Next.js, Nuxt), or the list DOM is empty / hard to select | `capture_api`, then follow its `verdict` / `suggestion` and run an endpoint's (or `embedded` entry's) `next_call` as given |
 | A URL that returns JSON itself (`/api/v1/models`) | `scrape` `mode: "json"` with `url` and `json: {items_path}` |
-| The same API for every item of a list (stats per model, details per id) | first the list (any mode; `json.fields` can name the column after the query parameter), then `scrape` `mode: "json"` with `json: {url_template: "https://…?permaslug={slug}", items_path}` and `urls_from: {run_id}` — capture_api's `fan_out` gives the template |
+| The same API for every item of a list (stats per model, details per id) | first the list (any mode; `json.fields` can name the column after the query parameter), then `scrape` `mode: "json"` with `json: {url_template: "https://…?permaslug={slug}", items_path}` and `urls_from: {run_id}` — capture_api's `fan_out` gives the template (its `values_from` names the endpoint whose items hold the parameter's values); try it with `max_urls: 3` first |
 | Fields of detail pages | first a list run, then `scrape` with `mode: "details"` and `urls` = the `*_url` column of that run (from `get_run`); default extractor is schema.org/JSON-LD; `actions` replaces that default, so pass `actions: ["json_ld", "page_metadata", "phone"]` to add the others, or CSS `fields` |
 | All URLs of a site | `discover_urls` with `source: "sitemap"`; if it finds nothing, `source: "crawl"`. Both are runs (`run_id`, a `url` column): feed them to the next `scrape` with `urls_from: {run_id}` instead of copying URLs |
 | Emails and social profiles | `scrape` `mode: "contacts"` with `urls` (sub-pages are followed, `contacts.maxDepth` ≤ 3) |
@@ -31,7 +31,7 @@ If the tools are missing, tell the user to set it up (see the repository README)
 Before every run that follows pagination or visits more than a few pages, in this order — even when the site looks small:
 
 1. Hasat follows robots.txt itself: a page it disallows is not opened (row `_status: "robots_disallowed"`, or a single-page job fails naming the rule) and every run says `robots`. Tell the user what it disallowed; pass `respect_robots: false` only when the user explicitly takes responsibility.
-2. Run it small: `max_items: 20`, or `pagination.max_pages: 2`.
+2. Run it small: `max_items: 20` (rows, in every mode), `max_urls: 3` for a json fan-out, or `pagination.max_pages: 2`.
 3. Check the sample rows: a value still ending in `...` or `…` (cut by the site and not kept in a `title` attribute), a column repeating another one in other words (cleaning already drops a number column another column shows as "2 reviews"), or a column empty in most rows → pass CSS `fields` for the columns you want instead.
 4. Show the user the columns, then start the full run.
 
@@ -41,10 +41,11 @@ Price columns (values like `$1,299.99` or `1.299,99 TL`) get a `<column>_amount`
 
 - Get web data only through Hasat: do not fetch a page or an API yourself (curl, fetch, WebFetch) to look at it first or to check Hasat's answer. `capture_api` and `detect_lists` show what a page holds, `get_run` with `max_cell_chars: 0` or `export_run` gives whole values, and a request of your own skips robots.txt and the site's rate limits.
 
-- Answers stay under ~24,000 characters: `scrape` shows 10 rows (`preview_rows`), string cells are cut at 200 characters to `…(+N)` (the hint names the `get_run` call with `max_cell_chars: 0` that returns them whole), rows past the budget move to `next_offset`. The run always has everything: `export_run` writes it whole — prefer that over pulling big data into the conversation.
-- api and json cells keep their JSON type (`0.74`, `true`); nested objects open into `a.b.c` columns; `column_types` lists the columns that are not text. `fields: [{name, path: "$.a.b"}]` picks typed columns, `filter: "$.model_type == 'llm' && $.price < 1"` keeps items (api and json modes).
-- `shape_groups` means the rows mix item shapes (`model_type=llm`, `=image`…): use the filter in the hint, or tell the user the columns differ per group.
-- `capture_api` hides sign-in, analytics, feature-flag and newsletter calls (`hidden_noise`); `query_params` shows an endpoint's query (credentials as `<masked>`), `page_params` the ones that change with the page.
+- Answers stay under ~24,000 characters: `scrape` shows 10 rows (`preview_rows`), string cells are cut at 200 characters to `…(+N)` (the hint names the `get_run` call with `max_cell_chars: 0` that returns them whole), rows past the budget move to `next_offset`; a run of more than 100 columns lists the first 100 (`columns_more` counts the rest; pick yours with `fields`), and a lone row over the budget has its cells cut shorter (`row_cut`). The run always has everything: `export_run` writes it whole — prefer that over pulling big data into the conversation.
+- api and json cells keep their JSON type (`0.74`, `true`); nested objects open into `a.b.c` columns, except maps keyed by ids (`{"<uuid>": 81.5, …}`), which stay one JSON text cell; a missing value is `null`; `column_types` lists the columns that are not text. `fields: [{name, path: "$.a.b"}]` picks typed columns, `filter: "$.model_type == 'llm' && $.price < 1"` keeps items (api and json modes).
+- `shape_groups` means the rows mix item shapes (`model_type=llm`, `=image`…, or named by their own columns, with the rest as `other`): use the filter in the hint, or tell the user the columns differ per group.
+- json runs: a URL that answered no items is a row with `_status: "empty"` and a `_warning` (0 items, or the filter kept none) — `quality.empty` counts them, so a fan-out says which values had no data.
+- `capture_api` hides sign-in, analytics, feature-flag and newsletter calls (`hidden_noise`); `query_params` shows an endpoint's query (credentials as `<masked>`), `page_params` the ones that change with the page. A `response_skipped` verdict means the page's content was in a response over 1 MB: run `skipped.next_call`.
 
 ## Long runs and large results
 
@@ -65,7 +66,7 @@ Price columns (values like `$1,299.99` or `1.299,99 TL`) get a `<column>_amount`
   | `scrape` | recipe (`save_recipe`) |
   |---|---|
   | `url`, `urls` | `start.urls` (a list) |
-  | `max_items`, `concurrency` | `options.maxItems`, `options.concurrency` |
+  | `max_items`, `concurrency`, `delay_ms` | `options.maxItems`, `options.concurrency`, `options.delayMs` (defaults: 3 and 1000 ms; json 4 and 250 ms, as in `scrape`) |
   | `pagination.next_css`, `pagination.max_pages` | `pagination.nextCss`, `pagination.maxPages` |
   | `api.url_pattern`, `api.items_path` | `api.urlPattern`, `api.itemsPath` |
   | `json.items_path`, `json.url_template` | `json.itemsPath`, `json.urlTemplate` |
