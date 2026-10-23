@@ -229,9 +229,12 @@ export const scrapeShape = {
 export const getRunShape = {
   run_id: z.string().uuid(),
   offset: z.number().int().min(0).default(0),
-  limit: z.number().int().min(1).max(500).default(100),
+  limit: z.number().int().min(0).max(500).default(100).describe("rows in this page (0: the status only)"),
   max_cell_chars: maxCellChars,
   max_response_chars: maxResponseChars,
+  wait_seconds: waitSeconds.describe(
+    "first wait up to this many seconds (max 240) for a running run to end — one call instead of polling; it answers as soon as the run ends (default 0: at once)",
+  ),
 };
 export const exportShape = {
   run_id: z.string().uuid(),

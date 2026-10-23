@@ -29,6 +29,10 @@ export type Deps = {
 };
 
 const progress = new Map<string, { done: number; total?: number; message?: string }>();
+/** The runs this daemon is running: each one's done (after its sinks), for get_run wait_seconds. Gone once it ends. */
+const ending = new Map<string, Promise<void>>();
+/** p, or s seconds, whichever comes first. */
+const within = (p: Promise<unknown>, s: number) => Promise.race([p, new Promise((r) => setTimeout(r, s * 1000).unref())]);
 const MAX_RESPONSE_BYTES = 1_000_000; // rows per response; the rest via next_offset
 const MAX_COLUMNS = 100; // per answer: a run of an API's every field (484 columns) shows the first, and rows those only
 const HINTS: Record<string, string> = {
@@ -189,7 +193,10 @@ function startRun(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOp
     }),
   );
   const after = o.after;
-  return { runId, done: after ? ended.then(() => after(runId)).catch((e) => console.error(`hasat: after run ${runId}: ${errorText(e)}`)) : ended };
+  const done = after ? ended.then(() => after(runId)).catch((e) => console.error(`hasat: after run ${runId}: ${errorText(e)}`)) : ended;
+  ending.set(runId, done);
+  void done.then(() => ending.delete(runId));
+  return { runId, done };
 }
 
 /**
@@ -215,7 +222,7 @@ async function startWithSession(d: Deps, conn: HubConn, job: RemoteJob, spec: ob
 
 /** Waits up to wait_seconds for the run, then returns its view (the run continues in the background). */
 async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Budget = BUDGET) {
-  await Promise.race([s.done, new Promise((r) => setTimeout(r, waitSeconds * 1000).unref())]);
+  await within(s.done, waitSeconds);
   return view(d, s.runId, 0, rows, b);
 }
 
@@ -382,8 +389,11 @@ export async function scrape(d: Deps, raw: unknown) {
   return waitView(d, await startWithSession(d, conn, job, a, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
 }
 
-export function getRun(d: Deps, raw: unknown) {
+/** A page of a run; wait_seconds first waits for a run this daemon is running to end (one call instead of polling). */
+export async function getRun(d: Deps, raw: unknown) {
   const a = getRunArgs.parse(raw);
+  const running = ending.get(a.run_id);
+  if (running && a.wait_seconds) await within(running, a.wait_seconds);
   return view(d, a.run_id, a.offset, a.limit, budgetOf(a));
 }
 

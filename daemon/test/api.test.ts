@@ -96,7 +96,7 @@ describe("scrape", () => {
     const r = await scrape(d, { url: "https://a.test", wait_seconds: 0 });
     expect(r.status).toBe("running");
     await new Promise((res) => setTimeout(res, 400));
-    expect(getRun(d, { run_id: r.run_id, offset: 1, limit: 1 })).toMatchObject({ status: "completed", row_count: 3, rows: [{ a: "2" }], next_offset: 2 });
+    expect(await getRun(d, { run_id: r.run_id, offset: 1, limit: 1 })).toMatchObject({ status: "completed", row_count: 3, rows: [{ a: "2" }], next_offset: 2 });
   });
 
   it("a list run that finishes empty hints at detect_lists", async () => {
@@ -145,7 +145,7 @@ describe("scrape", () => {
     const r = await scrape(d, { url: "https://a.test", ...whole });
     expect(r).toMatchObject({ row_count: 4, next_offset: 2, truncated: true });
     expect(r.rows).toHaveLength(2);
-    expect(getRun(d, { run_id: r.run_id, offset: 2, ...whole })).toMatchObject({ next_offset: null, truncated: undefined });
+    expect(await getRun(d, { run_id: r.run_id, offset: 2, ...whole })).toMatchObject({ next_offset: null, truncated: undefined });
     // a single row over the cap is still returned, so paging always advances
     const huge = deps([{ type: "rows", startIdx: 0, rows: [{ a: "y".repeat(1_100_000) }] }, { type: "done", status: "completed" }]);
     expect((await scrape(huge, { url: "https://a.test", ...whole })).rows).toHaveLength(1);
@@ -159,13 +159,51 @@ describe("scrape", () => {
     expect(r.rows[0].text).toBe(`${"t".repeat(200)}…(+4800)`);
     expect(r).toMatchObject({ cells_cut: 10, next_offset: 10, hint: `10 cells cut to 200 characters — get_run {"run_id":"${r.run_id}","max_cell_chars":0} returns them whole` });
     expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
-    const page = getRun(d, { run_id: r.run_id, limit: 500 });
+    const page = await getRun(d, { run_id: r.run_id, limit: 500 });
     expect(JSON.stringify(page).length).toBeLessThanOrEqual(24_000);
     expect(page).toMatchObject({ truncated: true, next_offset: page.rows.length });
     expect(page.rows.length).toBeGreaterThan(10);
-    const whole = getRun(d, { run_id: r.run_id, limit: 2, max_cell_chars: 0 });
+    const whole = await getRun(d, { run_id: r.run_id, limit: 2, max_cell_chars: 0 });
     expect(whole.rows[0].text).toHaveLength(5000);
     expect(whole.cells_cut).toBeUndefined();
+  });
+});
+
+describe("get_run wait_seconds", () => {
+  const events: RunEvent[] = [{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "completed" }];
+
+  it("waits for a running run to end, then answers with its final status; limit 0 is the status only", async () => {
+    const d = deps(events, 300);
+    const r = await scrape(d, { url: "https://a.test", wait_seconds: 0 });
+    expect(r.status).toBe("running");
+    const t = Date.now();
+    const v = await getRun(d, { run_id: r.run_id, wait_seconds: 10, limit: 0 });
+    expect(v).toMatchObject({ status: "completed", row_count: 1, rows: [], next_offset: 0 });
+    expect(Date.now() - t).toBeLessThan(2000);
+  });
+
+  it("answers running once wait_seconds is up; without wait_seconds it answers at once", async () => {
+    const d = deps(events, 3000);
+    const r = await scrape(d, { url: "https://a.test", wait_seconds: 0 });
+    let t = Date.now();
+    expect(await getRun(d, { run_id: r.run_id })).toMatchObject({ status: "running" });
+    expect(Date.now() - t).toBeLessThan(200);
+    t = Date.now();
+    expect(await getRun(d, { run_id: r.run_id, wait_seconds: 1 })).toMatchObject({ status: "running" });
+    expect(Date.now() - t).toBeGreaterThanOrEqual(900);
+  });
+
+  it("a run this daemon is not running answers at once (finished, or orphaned by a restart)", async () => {
+    const d = deps(events);
+    const id = randomUUID();
+    d.store.createRun(id, "headless", "{}");
+    const t = Date.now();
+    expect(await getRun(d, { run_id: id, wait_seconds: 10 })).toMatchObject({ status: "running" });
+    expect(Date.now() - t).toBeLessThan(200);
+  });
+
+  it("wait_seconds is 0–240", async () => {
+    await expect(getRun(deps(events), { run_id: randomUUID(), wait_seconds: 241 })).rejects.toThrow();
   });
 });
 
@@ -203,7 +241,7 @@ describe("list_runs / cancel_run / export_run", () => {
     expect(runs.map((r) => r.source)).toEqual(["schedule", "recipe", "mcp"]);
     expect(runs[1]).toMatchObject({ run_id: asked.run_id, recipe_name: "Laptops", finished_at: expect.stringMatching(/^\d{4}-/) });
     expect(runs[2].recipe_name).toBeUndefined();
-    expect(getRun(d, { run_id: asked.run_id })).toMatchObject({ ...runs[1], browser: "headless", rows: [] }); // get_run: the same summary, plus rows
+    expect(await getRun(d, { run_id: asked.run_id })).toMatchObject({ ...runs[1], browser: "headless", rows: [] }); // get_run: the same summary, plus rows
   });
 
   it("cancel_run asks the browser to stop and returns the run", async () => {
@@ -776,7 +814,7 @@ describe("discover_urls budget", () => {
     expect(r.count).toBe(600);
     expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
     expect(r.next_offset).toBe(r.urls.length);
-    expect(getRun(d, { run_id: r.run_id!, offset: r.next_offset!, limit: 1 }).rows[0].url).toBe(urls[r.next_offset!].url);
+    expect((await getRun(d, { run_id: r.run_id!, offset: r.next_offset!, limit: 1 })).rows[0].url).toBe(urls[r.next_offset!].url);
   });
 });
 
@@ -957,7 +995,7 @@ describe("aggregate and join", () => {
       { run_id: models, matched: 2, unmatched: 0, duplicate_keys: 0 },
       { run_id: intel, matched: 1, unmatched: 1, duplicate_keys: 1, picked: "first" },
     ]);
-    expect(getRun(d, { run_id: v.run_id }).join).toEqual(v.join);
+    expect((await getRun(d, { run_id: v.run_id })).join).toEqual(v.join);
     expect(v.hint).toMatch(/^join\[1\]: 1 extra rows of repeated keys — the first row of each key was taken; pick .* chooses one; .*URLs failed/);
   });
 
