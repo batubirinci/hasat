@@ -1,6 +1,6 @@
 import type { Endpoint } from "./protocol";
 
-export type Verdict = "api_has_content" | "embedded_has_content" | "response_skipped" | "content_in_dom" | "no_content_seen";
+export type Verdict = "api_has_content" | "embedded_has_content" | "response_skipped" | "endpoint_error" | "content_in_dom" | "no_content_seen";
 /** Responses the page got that capture_api did not keep; largest = the URL of the biggest one over 1 MB. */
 export type Skipped = { too_large: number; not_json: number; largest?: string };
 
@@ -12,7 +12,8 @@ const hasContent = (e: Endpoint) => e.item_count >= ITEMS || (e.page_text_match 
 
 /**
  * What capture_api saw, in one word, and what to do next: the page's content came from an endpoint, is embedded in the
- * HTML as data, was in a response too big to keep, is in the HTML as text, or did not show at all. endpoints are the
+ * HTML as data, was in a response too big to keep, an endpoint failed (rate limited, 5xx), is in the HTML as text, or did
+ * not show at all. endpoints are the
  * site's own (plumbing hidden), best first.
  */
 export function captureVerdict(o: { endpoints: Endpoint[]; embedded: Endpoint[]; page_words: number; skipped: Skipped }): { verdict: Verdict; suggestion: string } {
@@ -28,6 +29,12 @@ export function captureVerdict(o: { endpoints: Endpoint[]; embedded: Endpoint[];
     return {
       verdict: "response_skipped",
       suggestion: `a response over 1 MB was not kept (${o.skipped.too_large}); the content may be there — scrape mode json with url "${o.skipped.largest}"`,
+    };
+  const failing = o.endpoints.find((e) => e.status === 429 || e.status >= 500);
+  if (failing)
+    return {
+      verdict: "endpoint_error",
+      suggestion: `${failing.url_pattern} answered HTTP ${failing.status}${failing.status === 429 ? " (rate limited)" : ""} on this load — capture again after a wait, or read it with mode json (it retries 429 / 5xx, honouring Retry-After)`,
     };
   if (o.page_words >= DOM_WORDS) return { verdict: "content_in_dom", suggestion: "the content is in the HTML, not in a JSON response: use detect_lists and scrape mode list, text or details" };
   return { verdict: "no_content_seen", suggestion: "the page showed little: try actions scroll / click / wait, or browser chrome if it needs a login" };

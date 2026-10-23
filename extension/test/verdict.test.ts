@@ -18,6 +18,10 @@ describe("captureVerdict", () => {
       verdict: "response_skipped",
       suggestion: expect.stringContaining('scrape mode json with url "https://s.test/api/feed"'),
     });
+    expect(captureVerdict({ endpoints: [ep({ status: 429, items_path: null })], embedded: [], page_words: 5, skipped: none })).toMatchObject({
+      verdict: "endpoint_error",
+      suggestion: expect.stringContaining("https://s.test/api/x answered HTTP 429 (rate limited) on this load"),
+    });
     expect(captureVerdict({ endpoints: [], embedded: [], page_words: 400, skipped: none })).toMatchObject({ verdict: "content_in_dom", suggestion: expect.stringMatching(/detect_lists|mode list, text or details/) });
     expect(captureVerdict({ endpoints: [], embedded: [], page_words: 20, skipped: none })).toMatchObject({ verdict: "no_content_seen", suggestion: expect.stringMatching(/scroll|click|wait/) });
   });
