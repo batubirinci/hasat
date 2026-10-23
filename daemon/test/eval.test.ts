@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { check, measure } from "../eval/metrics.ts";
+import { AA, LLMS } from "../e2e/fixtures.ts";
 import { TASKS } from "../eval/tasks.ts";
 
 const line = (v: unknown) => JSON.stringify(v);
@@ -158,12 +159,22 @@ describe("eval measure", () => {
 });
 
 describe("eval tasks", () => {
-  it("25 tasks, 19 offline, unique ids, every offline task names the fixture base", () => {
-    expect(TASKS).toHaveLength(25);
-    expect(TASKS.filter((t) => !t.live)).toHaveLength(19);
-    expect(new Set(TASKS.map((t) => t.id)).size).toBe(25);
+  it("27 tasks, 20 offline, unique ids, every offline task names the fixture base", () => {
+    expect(TASKS).toHaveLength(27);
+    expect(TASKS.filter((t) => !t.live)).toHaveLength(20);
+    expect(new Set(TASKS.map((t) => t.id)).size).toBe(27);
     for (const t of TASKS.filter((t) => !t.live))
       expect(t.prompt("http://B")).toContain("http://B/");
+  });
+  it("AA: llms only, 1–3 variants each, the highest equal to the model's index and listed last", () => {
+    expect(new Set(AA.map((a) => a.permaslug)).size).toBe(LLMS.length);
+    for (const m of LLMS) {
+      const vs = AA.filter((a) => a.permaslug === m.slug).map((a) => a.intelligence_index);
+      expect(vs.length).toBeGreaterThanOrEqual(1);
+      expect(vs.at(-1)).toBe(m.benchmark_data.evaluations.artificial_analysis_intelligence_index);
+      expect(Math.max(...vs)).toBe(vs.at(-1));
+    }
+    expect(AA.some((a, i) => i > 0 && AA[i - 1].permaslug === a.permaslug)).toBe(true); // repeated keys exist
   });
   it("expected answers come from the fixture data", () => {
     const by = Object.fromEntries(TASKS.map((t) => [t.id, t.expect]));

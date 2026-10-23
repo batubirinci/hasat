@@ -35,6 +35,17 @@ export const MODELS = range(1, 30).map((i) => [video, llm, llm, image, image][i 
 export const LLMS = range(1, 30)
   .filter((i) => i % 5 === 1 || i % 5 === 2)
   .map(llm);
+/**
+ * Artificial Analysis' benchmark list as openrouter.ai embeds it: llms only (the benchmarked ones), one to three variants
+ * each (Low, High, Max) under the same permaslug — the last variant holds the highest intelligence index.
+ */
+export const AA = LLMS.flatMap((m, k) =>
+  ["Low", "High", "Max"].slice(3 - (1 + (k % 3))).map((variant, j, vs) => ({
+    permaslug: m.slug,
+    variant,
+    intelligence_index: +(m.benchmark_data.evaluations.artificial_analysis_intelligence_index - 2 * (vs.length - 1 - j)).toFixed(1),
+  })),
+);
 const slugHash = (s: string) => [...s].reduce((a, c) => a + c.charCodeAt(0), 0);
 /** A model's provider stats; throttled slugs answer 429 once (Retry-After: 1) before 200. */
 export function throughput(slug: string) {
@@ -269,6 +280,7 @@ function data(path: string, query: URLSearchParams, base: string): Data | null {
     if (!MODELS.some((m) => m.slug === slug)) return json({ error: "unknown model" }, 404);
     return json({ data: series(slug, metric) });
   }
+  if (path === "/api/aa/all") return json({ data: AA });
   // noise a real page calls: auth (Clerk-like), feature flags (Statsig-like), newsletter
   if (path === "/v1/client")
     return json({ response: { sessions: [{ id: "sess_1", status: "active", user: { id: "user_1" } }, { id: "sess_2", status: "ended", user: { id: "user_1" } }] }, client: { id: "client_1" } });

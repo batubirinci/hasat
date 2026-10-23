@@ -1,4 +1,5 @@
 import {
+  AA,
   DESKS,
   FEED_SIZE,
   LLMS,
@@ -152,6 +153,18 @@ export const TASKS: Task[] = [
       (m) => median(Object.values(series(m.slug, "throughput").at(-1)!.y)),
     ).slug,
   },
+  {
+    // the third agent session's OpenRouter task, offline: models once, AA's variants (pick the best), two series
+    // fan-outs cut to the last day, one table — the round's target is ≤ 8 Hasat calls and no local merge or waiting
+    id: "round4-table",
+    kind: "join",
+    prompt: (b) =>
+      `Build one table of the llm models in ${b}/api/v1/models with their output price, their intelligence index from ${b}/api/aa/all (a model can have several variants there — use its highest), and the last day's median provider throughput and best (lowest) provider latency (daily stats keyed by provider id at ${b}/stats/series?permaslug=<slug>&metric=throughput and &metric=latency), and export it as xlsx. Of the models whose highest intelligence index is above 35, which slug has the highest last-day median throughput?`,
+    expect: argmax(
+      LLMS.filter((m) => Math.max(...AA.filter((a) => a.permaslug === m.slug).map((a) => a.intelligence_index)) > 35),
+      (m) => median(Object.values(series(m.slug, "throughput").at(-1)!.y)),
+    ).slug,
+  },
   // mixed shapes
   {
     id: "shapes-counts",
@@ -229,5 +242,14 @@ export const TASKS: Task[] = [
     prompt: () =>
       "What is the title of the top story on https://news.ycombinator.com right now?",
     expect: /\S/,
+  },
+  {
+    // the third round's real task, reported only: coverage of a real site changes daily
+    id: "live-openrouter-table",
+    kind: "join",
+    live: true,
+    prompt: () =>
+      "Build one table of every model on https://openrouter.ai/models with its prompt and completion price per million tokens, its batch price where one exists, its Artificial Analysis intelligence, coding and agentic index (the highest variant), and the last day's best and median provider throughput and best latency, and export it as xlsx. Network requests only through Hasat; follow robots.txt. Answer with: rows, models with a batch price, with an intelligence index, with throughput, with latency — as five numbers separated by slashes.",
+    expect: /^\d+\/\d+\/\d+\/\d+\/\d+$/,
   },
 ];
