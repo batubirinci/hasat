@@ -122,23 +122,23 @@ const PAGE_MODES = new Set(["details", "text", "contacts", "images"]);
 /** json: a failed URL is a row with _status / _error; its other rows are items (no _status). */
 const FAILABLE = new Set([...PAGE_MODES, "json"]);
 
-/** The run urls_from or a join points at: run_id, or a recipe's last completed run. */
-function sourceRun(d: Deps, u: { run_id?: string; recipe_id?: string }): string {
+/** The run urls_from, a join or a base points at: run_id, or a recipe's last completed run. A running one is refused unless waiting (mode join). */
+function sourceRun(d: Deps, u: { run_id?: string; recipe_id?: string }, waiting = false): string {
   const runId = u.run_id ?? d.store.recipeRuns(u.recipe_id ?? "", 1, "completed")[0]?.id;
   if (!runId) throw new Error(`recipe ${u.recipe_id} has no completed run — run it first (run_recipe)`);
   const run = d.store.getRun(runId);
   if (!run) throw new Error(`unknown run_id ${runId}`);
-  if (run.status === "running") throw new Error(`run ${runId} is still running — wait for it (get_run {run_id: "${runId}", wait_seconds: 240, limit: 0}), then call again`);
+  if (run.status === "running" && !waiting) throw new Error(`run ${runId} is still running — wait for it (get_run {run_id: "${runId}", wait_seconds: 240, limit: 0}), then call again`);
   return runId;
 }
 const sourceRows = (d: Deps, u: { run_id?: string; recipe_id?: string }): Row[] => d.store.rows(sourceRun(d, u));
 
 /** What a run does to its rows once they are in. */
 type Combine = { aggregate?: Aggregate; join?: (JoinSpec & { runId: string })[] };
-/** The joins' runs are resolved now: a missing source fails before the run starts. */
-function combineOf(d: Deps, agg?: Aggregate, join?: (JoinSpec & { run_id?: string; recipe_id?: string })[]): Combine | undefined {
+/** The joins' runs are resolved now: a missing source fails before the run starts (a running one too, unless waiting). */
+function combineOf(d: Deps, agg?: Aggregate, join?: (JoinSpec & { run_id?: string; recipe_id?: string })[], waiting = false): Combine | undefined {
   if (!agg && !join?.length) return undefined;
-  return { aggregate: agg, join: join?.map(({ run_id, recipe_id, ...j }) => ({ ...j, runId: sourceRun(d, { run_id, recipe_id }) })) };
+  return { aggregate: agg, join: join?.map(({ run_id, recipe_id, ...j }) => ({ ...j, runId: sourceRun(d, { run_id, recipe_id }, waiting) })) };
 }
 
 // ponytail: on page modes aggregate leaves one row per group, so quality counts groups, not pages
@@ -212,6 +212,42 @@ function startRun(d: Deps, kind: string, exec: Exec, spec: object, o: RunOpts = 
   return { runId, done };
 }
 
+/** cancel_run for the runs that open no page (mode join): ends their wait. */
+const stops = new Map<string, () => void>();
+const JOIN_WAIT_S = 30 * 60; // ponytail: a fixed cap; a fan-out that runs longer is joined by a later call
+
+/**
+ * mode join: a run that opens no page — the base run's rows, then aggregate and join (finish). A source still running is
+ * waited for (≤ 30 min); one that failed or was cancelled, or is still running then, fails this run, naming it.
+ */
+function startJoin(d: Deps, p: { base: string; combine: Combine }, spec: object, o: RunOpts = {}): Started {
+  const ids = [...new Set([p.base, ...(p.combine.join ?? []).map((j) => j.runId)])];
+  return startRun(
+    d,
+    "none",
+    (runId, on) => {
+      const work = async () => {
+        const running = ids.filter((id) => d.store.getRun(id)?.status === "running");
+        if (running.length) on({ type: "progress", done: 0, total: running.length, message: `waiting for ${running.length} run${running.length > 1 ? "s" : ""}: ${running.join(", ")}` });
+        const stopped = new Promise<true>((r) => stops.set(runId, () => r(true)));
+        if ((await Promise.race([within(Promise.all(running.map((id) => ending.get(id))), JOIN_WAIT_S), stopped])) === true) return on({ type: "done", status: "cancelled" });
+        for (const id of ids) {
+          const s = d.store.getRun(id)?.status;
+          if (s === "running") return on({ type: "done", status: "failed", error: `run ${id} did not end within ${JOIN_WAIT_S / 60} minutes — join it with a later call` });
+          if (s === "failed" || s === "cancelled") return on({ type: "done", status: "failed", error: `run ${id} ended ${s} — nothing to join` });
+        }
+        on({ type: "rows", startIdx: 0, rows: d.store.rows(p.base) });
+        on({ type: "done", status: "completed" });
+      };
+      void work()
+        .catch((e) => on({ type: "done", status: "failed", error: errorText(e) }))
+        .finally(() => stops.delete(runId));
+    },
+    spec,
+    { ...o, cleaning: false, combine: p.combine },
+  );
+}
+
 /**
  * startRun for a run holding use_session cookies: they are dropped when the run ends, or at once when it cannot start.
  * A failing cleanup is logged and never skips `after` (the recipe's sinks).
@@ -244,7 +280,8 @@ type RunSpec = { mode?: string; url?: string; urls?: string[]; recipe?: string; 
 const picked = (spec: RunSpec) => !!(spec.picked || spec.aggregate || spec.api?.fields?.length || spec.json?.fields?.length);
 
 /** What robots.txt did to a run: allowed, how many pages it disallowed, the start page it disallowed, or not checked. */
-function robotsOf(spec: RunSpec, error: string | null, quality: Record<string, number>, pages: number): string {
+function robotsOf(spec: RunSpec, error: string | null, quality: Record<string, number>, pages: number): string | undefined {
+  if (spec.mode === "join") return undefined; // no page was opened
   if (spec.respect_robots === false) return "not checked (respect_robots: false)";
   const n = quality.robots_disallowed ?? 0;
   if (n) return `${n} of ${pages} pages disallowed by robots.txt — their rows have _status robots_disallowed`;
@@ -392,8 +429,19 @@ export async function detectLists(d: Deps, raw: unknown) {
   return { url: a.url, browser: conn.kind, candidates: await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined) };
 }
 
+/** mode join's sources, resolved before the run starts (running ones allowed: the run waits for them). */
+function joinPlan(d: Deps, a: ScrapeArgs) {
+  if (!a.base) throw new Error('mode "join" needs base {run_id | recipe_id}: the run whose rows the table starts from');
+  if (!a.join?.length) throw new Error('mode "join" needs join [{run_id | recipe_id, on}]: the runs to add by key');
+  const extra = (["url", "urls", "urls_from", "browser", "use_session"] as const).filter((k) => a[k] !== undefined);
+  if (extra.length) throw new Error(`mode "join" reads runs only — drop ${extra.join(", ")}`);
+  return { base: sourceRun(d, a.base, true), combine: combineOf(d, a.aggregate, a.join, true)! };
+}
+
 export async function scrape(d: Deps, raw: unknown) {
   const a = scrapeArgs.parse(raw);
+  if (a.mode === "join") return waitView(d, startJoin(d, joinPlan(d, a), a), a.wait_seconds, a.preview_rows, budgetOf(a));
+  if (a.base) throw new Error('base is for mode "join" (a table from runs, no pages)');
   const job = toRemoteJob(a, a.urls_from ? sourceRows(d, a.urls_from) : undefined);
   const combine = combineOf(d, a.aggregate, a.join);
   const conn = await d.instance(a.browser ?? "auto");
@@ -438,11 +486,11 @@ export function listRuns(d: Deps, raw: unknown) {
   return { total: d.store.countRuns(a.recipe_id), runs: d.store.listRuns(a.limit, a.offset, a.recipe_id).map((r) => summary(d, r)) };
 }
 
-/** Asks the browser running it to stop; the run ends as cancelled (rows so far are kept). */
+/** Asks the browser running it to stop (a mode join run: ends its wait); the run ends as cancelled (rows so far are kept). */
 export function cancelRun(d: Deps, raw: unknown) {
   const a = runIdArgs.parse(raw);
   const v = view(d, a.run_id, 0, 10);
-  if (v.status === "running") d.hub.cancel(a.run_id);
+  if (v.status === "running") (stops.get(a.run_id) ?? (() => d.hub.cancel(a.run_id)))();
   return v;
 }
 

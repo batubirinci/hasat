@@ -1070,6 +1070,61 @@ describe("aggregate and join", () => {
     expect(() => saveRecipe(d, { name: "t", mode: "json", start: { urls: ["https://a.test"] }, base: { recipeId: "rcp_m" } })).toThrow(/base is for join recipes/);
   });
 
+  const seriesAfter = (ms: number) => deps([{ type: "rows", startIdx: 0, rows: series }, { type: "done", status: "completed" }], ms);
+
+  it("mode join: the base run's rows with the other runs joined, no page opened; robots not said", async () => {
+    const d = fanOut();
+    const models = seeded(d, [{ permaslug: "a", name: "A" }, { permaslug: "b", name: "B" }]);
+    const intel = seeded(d, [{ slug: "a", intel: 50 }, { slug: "a", intel: 51 }, { slug: "b", intel: 7 }]);
+    const n = jobs.length;
+    const v = await scrape(d, { mode: "join", base: { run_id: models }, join: [{ run_id: intel, on: { permaslug: "slug" }, pick: { max: "intel" } }] });
+    expect(v).toMatchObject({ status: "completed", mode: "join", browser: "none", row_count: 2, robots: undefined });
+    expect(v.rows.map((r) => [r.permaslug, r.name, r.intel])).toEqual([["a", "A", 51], ["b", "B", 7]]);
+    expect(v.join).toEqual([{ run_id: intel, matched: 2, unmatched: 0, duplicate_keys: 1, picked: "max:intel" }]);
+    expect(jobs.length).toBe(n);
+  });
+
+  it("mode join waits for a source still running, then joins it; meanwhile it says so in progress", async () => {
+    const d = seriesAfter(300);
+    const models = seeded(d, [{ permaslug: "a", name: "A" }, { permaslug: "b", name: "B" }]);
+    const fan = await scrape(d, { mode: "json", urls: ["https://a.test/s"], aggregate: agg, wait_seconds: 0 });
+    expect(fan.status).toBe("running");
+    const j = await scrape(d, { mode: "join", base: { run_id: models }, join: [{ run_id: fan.run_id, on: { permaslug: "permaslug" }, columns: ["tps_best"] }], wait_seconds: 0 });
+    expect(j).toMatchObject({ status: "running", progress: { message: expect.stringContaining(`waiting for 1 run: ${fan.run_id}`) } });
+    const v = await getRun(d, { run_id: j.run_id, wait_seconds: 10 });
+    expect(v).toMatchObject({ status: "completed", row_count: 2 });
+    expect(v.rows.map((r) => [r.permaslug, r.tps_best])).toEqual([["a", 60], ["b", null]]);
+  });
+
+  it("mode join fails, naming the run, when a source it waited for failed", async () => {
+    const d = deps([{ type: "done", status: "failed", error: "boom" }], 200);
+    const models = seeded(d, [{ permaslug: "a" }]);
+    const fan = await scrape(d, { mode: "json", urls: ["https://a.test/s"], wait_seconds: 0 });
+    const v = await scrape(d, { mode: "join", base: { run_id: models }, join: [{ run_id: fan.run_id, on: { permaslug: "permaslug" } }], wait_seconds: 10 });
+    expect(v).toMatchObject({ status: "failed", row_count: 0, error: `run ${fan.run_id} ended failed — nothing to join` });
+  });
+
+  it("cancel_run stops a join run that is waiting, without asking a browser", async () => {
+    const d = seriesAfter(3000);
+    const models = seeded(d, [{ permaslug: "a" }]);
+    const fan = await scrape(d, { mode: "json", urls: ["https://a.test/s"], wait_seconds: 0 });
+    const j = await scrape(d, { mode: "join", base: { run_id: models }, join: [{ run_id: fan.run_id, on: { permaslug: "permaslug" } }], wait_seconds: 0 });
+    cancelRun(d, { run_id: j.run_id });
+    expect(await getRun(d, { run_id: j.run_id, wait_seconds: 5 })).toMatchObject({ status: "cancelled" });
+    expect(cancelled).not.toContain(j.run_id);
+  });
+
+  it("mode join: base and join are required, page options are refused, base belongs to mode join only", async () => {
+    const d = fanOut();
+    const models = seeded(d, [{ permaslug: "a" }]);
+    const join = [{ run_id: models, on: { permaslug: "permaslug" } }];
+    await expect(scrape(d, { mode: "join", join })).rejects.toThrow(/mode "join" needs base/);
+    await expect(scrape(d, { mode: "join", base: { run_id: models } })).rejects.toThrow(/mode "join" needs join/);
+    await expect(scrape(d, { mode: "join", base: { run_id: models }, join, url: "https://a.test" })).rejects.toThrow(/reads runs only — drop url/);
+    await expect(scrape(d, { mode: "join", base: { run_id: randomUUID() }, join })).rejects.toThrow(/unknown run_id/);
+    await expect(scrape(d, { mode: "json", url: "https://a.test/s", base: { run_id: models } })).rejects.toThrow(/base is for mode "join"/);
+  });
+
   it("recipes: aggregate and join by recipeId — the other recipe's last completed run at every run; none yet → not started", async () => {
     const d = fanOut();
     const { recipe: m } = saveRecipe(d, { name: "models", mode: "json", start: { urls: ["https://a.test/m"] } });
