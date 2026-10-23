@@ -149,7 +149,7 @@ export const unblockerOptions = z
 export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots };
 export const scrapeShape = {
   mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps"]).default("list"),
-  url: httpUrl.optional().describe("list/api: the page; shopify: the store; maps: a Google Maps search URL"),
+  url: httpUrl.optional().describe("list/api: the page; shopify: the store; maps: a Google Maps search of a category word at a map position, e.g. https://www.google.com/maps/search/restaurants/@41.9981,21.4254,13z"),
   urls: z.array(httpUrl).max(5000).optional().describe("details, contacts, images, text: pages to visit; json: URLs to GET (or urls_from)"),
   item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists — pass it: it finds the same list even if the ranking changes"),
   candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best); used when item is absent or to pick among lists with the same item"),

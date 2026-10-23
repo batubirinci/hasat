@@ -24,7 +24,7 @@ If the tools are missing, tell the user to set it up (see the repository README)
 | Article text | `scrape` `mode: "text"` |
 | Images of pages | `scrape` `mode: "images"`, then `export_run` with `format: "images_dir"` to download them |
 | A Shopify store's catalogue | `scrape` `mode: "shopify"` with the store `url` (rows are Shopify product-import CSV rows) |
-| Places from Google Maps | `scrape` `mode: "maps"` with a Google Maps search URL |
+| Places from Google Maps | `scrape` `mode: "maps"` with a search URL of a category word and a map position: `https://www.google.com/maps/search/restaurants/@41.9981,21.4254,13z` (one category per run). A place name alone (`/maps/search/Skopje/`), `?api=1&query=…` or `maps.google.com` gave 0 rows: on 0 rows switch to this shape; never fill the gap with places of your own. A run still finding places is `running` — poll `get_run` |
 | A site that needs the user's login | `browser: "chrome"` (the user's own Chrome with the side panel paired), or `browser: "headless", use_session: true` (`use_session` applies to headless runs only; the call waits up to ~150 s while the user answers the consent prompt in Chrome — tell them to look there) |
 | The same scrape again later / every day | `save_recipe` with a `key` column and `schedule: {cron, enabled: true}`, `run_recipe` to try it, then `diff_runs` to see what changed |
 | A recipe file (Hasat or Ultimate Web Scraper) | `import_recipe` with the file's text |

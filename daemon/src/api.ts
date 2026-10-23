@@ -35,7 +35,7 @@ const HINTS: Record<string, string> = {
   list: "No rows — call detect_lists to see the lists on this page and pass item",
   api: "No rows — call capture_api to see the JSON endpoints this page calls and pass their url_pattern and items_path; a URL that is JSON itself takes mode json",
   json: "No rows — json.filter kept no item, or the responses held no array of objects at json.items_path",
-  maps: "No places — pass a Google Maps search URL (https://www.google.com/maps/search/…)",
+  maps: "No places — pass a Google Maps search of a category word at a map position (https://www.google.com/maps/search/restaurants/@41.9981,21.4254,13z); a place name alone (/maps/search/Skopje/) or ?api=1&query= finds none",
 };
 /** Modes with fixed columns (Shopify's import template, image and contact columns): cleaning would drop or reorder them. */
 const FIXED_COLUMNS = new Set(["contacts", "images", "text", "shopify", "maps"]);

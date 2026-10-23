@@ -74,6 +74,7 @@ Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `e
 npm run build
 npx playwright install chromium        # once, for headless mode
 claude mcp add hasat -- node /absolute/path/to/hasat/daemon/dist/cli.mjs mcp
+codex mcp add hasat -- node /absolute/path/to/hasat/daemon/dist/cli.mjs mcp   # for Codex
 ```
 
 Tools:
@@ -97,7 +98,10 @@ The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
 
 ```bash
 mkdir -p ~/.claude/skills && rm -rf ~/.claude/skills/hasat && cp -R skill ~/.claude/skills/hasat
+mkdir -p ~/.codex/skills && rm -rf ~/.codex/skills/hasat && cp -R skill ~/.codex/skills/hasat   # for Codex
 ```
+
+Copy it again after every `git pull`: an older copy misses what newer tools need.
 
 It ships five example recipes in [`skill/recipes`](skill/recipes) — paginated list, infinite scroll, details chain, Shopify catalogue, contacts crawl. Load one with `import_recipe` (or **Import** in the Hasat masası, Tarifler); the list ones run as is against the webscraper.io test sites, the others need your URLs.
 
