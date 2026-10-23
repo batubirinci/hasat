@@ -132,6 +132,7 @@ scrape { mode: "join", base: {run_id | recipe_id}, join: [...] (en az 1), aggreg
 `shared/src/shapes.ts`:
 
 - Ortak kolonlardan, her kümede baskın tek değeri olan ve en fazla 10 farklı değer taşıyan bir kolon varsa kümeler o değere göre **birleştirilir**. AA'da sonuç: `benchmark_data.model_type=llm 568`, `=text-to-image 27`, …; filter `$.benchmark_data.model_type == 'llm'`.
+  - Uygulamada (Faz 6, gerçek run'lar salt-okunur yeniden oynatıldıktan sonra): gerçek AA'da görsel, video ve ses modelleri aynı kolonları doldurup tek bir karışık kümede toplanıyor. Bu yüzden bir kümenin değerleri karışık olabilir, yeter ki başka bir kümenin kendi değerini taşımasın. Kümeler %5 eşiğiyle sayılır; değerler bütün satırlardan sayılır (2–10 arası); en çok değerli kolon kazanır. Gerçek AA sonucu: llm 568 / text-to-image 27 / text-to-video 8 / image-to-video 8 / text-to-speech 5.
 - Böyle bir kolon yoksa anahtar, yalnızca o grupta olan ilk kolon olur (`with <kolon>`); yine çakışırsa `#2`, `#3` eklenir. Anahtarlar her zaman benzersizdir.
 - Hint anahtarları tekrarlamaz; filter varsa onu, yoksa "fields birinin kolonlarını seçer" der.
 - Toplamın `row_count`'a eşit olması (`other` dahil) korunur.

@@ -16,6 +16,8 @@
 4. **Hint:** Anahtarları tekrarlamaz: `rows have N shapes by model_type (shape_groups) — json.filter "…" keeps the largest (568 rows)`. Filter yoksa `rows have N shapes (shape_groups) — fields picks the columns of one`.
 5. `shapeGroups` sonucuna `by?` eklenir (hint bunu kullanır). `ShapeGroup` tipi değişmez, bu yüzden Faz 4'ün meta küçültmesi aynen çalışır.
 
+**İnceleme sonrası değişiklik:** Task 1'deki tür kolonu kuralı, gerçek AA run'ı salt-okunur yeniden oynatılınca çalışmadı (medya modelleri tek bir karışık kümede). Kural, karışık bir kümeye izin verecek şekilde değişti (commit 0cb6c34); 10 grup sınırı ölü kod olduğu için kaldırıldı (3ab99b2). Ayrıntı spec §4.7'de.
+
 **Spec'ten bilinçli sapma:** Spec "yine çakışırsa `#2`, `#3` eklenir" diyor. Jaccard kümelemesi aynı kolonları dolduran satırları zaten tek kümede topladığı için, yalnızca o gruba ait kolonlarla kurulan anahtarların çakışması pratikte kurulamıyor; test bile yazılamadı. Numaralandırma eklenmedi (YAGNI).
 
 **Tech Stack:** TypeScript, Vitest. Testler repo kökünden `rtk proxy npx vitest run <dosya>` ile koşulur (rtk, vitest çıktısını yutar). Typecheck `npm run typecheck`. e2e sahte HOME ile koşulur (Task 3).
