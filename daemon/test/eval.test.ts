@@ -139,10 +139,10 @@ describe("eval measure", () => {
 });
 
 describe("eval tasks", () => {
-  it("24 tasks, 18 offline, unique ids, every offline task names the fixture base", () => {
-    expect(TASKS).toHaveLength(24);
-    expect(TASKS.filter((t) => !t.live)).toHaveLength(18);
-    expect(new Set(TASKS.map((t) => t.id)).size).toBe(24);
+  it("25 tasks, 19 offline, unique ids, every offline task names the fixture base", () => {
+    expect(TASKS).toHaveLength(25);
+    expect(TASKS.filter((t) => !t.live)).toHaveLength(19);
+    expect(new Set(TASKS.map((t) => t.id)).size).toBe(25);
     for (const t of TASKS.filter((t) => !t.live))
       expect(t.prompt("http://B")).toContain("http://B/");
   });
