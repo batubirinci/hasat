@@ -37,6 +37,26 @@ describe("aggregate", () => {
     expect(aggregate([{ k: "a", t: 9, v: 1 }, { k: "a", t: 10, v: 2 }], { by: "k", last: "t", columns: [{ name: "v", of: "v", fn: "max" }] })).toEqual([{ k: "a", t: 10, v: 2 }]);
   });
 
+  it("a misspelt last or an inherited by name is an error, not a silent count of every row", () => {
+    const rows = [{ k: "a", x: "2026-10-21", y: 100 }, { k: "a", x: "2026-10-22", y: 1 }];
+    expect(() => aggregate(rows, { by: "k", last: "X", columns: [{ name: "m", of: "y", fn: "max" }] })).toThrow(/aggregate.last: no column X; columns: k, x, y/);
+    expect(() => aggregate([{ a: 1 }], { by: "constructor", columns: [{ name: "m", of: "y", fn: "max" }] })).toThrow(/aggregate.by: no column constructor/);
+  });
+
+  it("last compares numbers written as text as numbers", () => {
+    expect(aggregate([{ k: "a", t: "9", y: 1 }, { k: "a", t: "10", y: 2 }], { by: "k", last: "t", columns: [{ name: "m", of: "y", fn: "max" }] })).toEqual([{ k: "a", t: "10", m: 2 }]);
+  });
+
+  it("only plain decimal numbers count: Infinity and 0x10 are text", () => {
+    const a = { by: "k", columns: [{ name: "n", of: "y", fn: "count" as const }] };
+    expect(aggregate([{ k: "a", y: "Infinity" }, { k: "b", y: "0x10" }, { k: "c", y: " 7 " }], a)).toEqual([{ k: "a", n: 0 }, { k: "b", n: 0 }, { k: "c", n: 1 }]);
+  });
+
+  it("cleaned json rows (_status / _error null) are grouped; a JSON array cell is read", () => {
+    const rows = [{ id: "a", _status: null, _error: null, v: "[1,2,3]" }, { id: "a", _status: null, _error: null, v: "[1,2,3]" }];
+    expect(aggregate(rows, { by: "id", columns: [{ name: "med", of: "v", fn: "median" }] })).toEqual([{ id: "a", _status: null, _error: null, med: 2 }]);
+  });
+
   it("a by column no row has is an error naming the columns", () => {
     expect(() => aggregate([{ slug: "a" }], { by: "permaslug", columns: [{ name: "n", of: "y", fn: "count" }] })).toThrow(/aggregate.by: no column permaslug; columns: slug/);
   });
@@ -66,6 +86,13 @@ describe("joinRows", () => {
     expect(joinRows([{ id: 1 }, { id: null }], [{ id: "1", v: "x", _source_url: "u" }, { id: "", v: "y" }], { on: { id: "id" } })).toEqual({
       rows: [{ id: 1, v: "x" }, { id: null, v: null }],
       stat: { matched: 1, unmatched: 1, duplicate_keys: 0 },
+    });
+  });
+
+  it("a failed / empty row of the other run is never indexed", () => {
+    expect(joinRows([{ id: "a" }], [{ id: "a", v: null, _status: "http_error" }, { id: "a", v: 5 }], { on: { id: "id" } })).toEqual({
+      rows: [{ id: "a", v: 5 }],
+      stat: { matched: 1, unmatched: 0, duplicate_keys: 0 },
     });
   });
 

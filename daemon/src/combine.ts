@@ -1,4 +1,4 @@
-import { cellText, type Aggregate, type Cell, type JoinSpec, type Row } from "@hasat/shared";
+import { cellText, NUMERIC, type Aggregate, type Cell, type JoinSpec, type Row } from "@hasat/shared";
 
 const columnsOf = (rows: Row[]) => [...new Set(rows.flatMap((r) => Object.keys(r)))];
 /** A failed or empty URL's row (json), a failed page (page modes): no data to group. */
@@ -15,7 +15,7 @@ function numbers(v: Cell | undefined): number[] {
       return [];
     }
   }
-  return Number.isNaN(Number(v)) ? [] : [Number(v)];
+  return NUMERIC.test(v.trim()) ? [Number(v)] : [];
 }
 /** Whether column k is read by `of`: the cell itself, or a map whose keys are names, opened into of.<key> columns. */
 const reads = (k: string, of: string) => k === of || k.startsWith(`${of}.`);
@@ -33,8 +33,12 @@ const FN: Record<Aggregate["columns"][number]["fn"], (xs: number[]) => Cell> = {
   },
   count: (xs) => xs.length,
 };
-/** a after b: numbers as numbers, anything else as text (ISO dates sort as text). */
-const after = (a: Cell | undefined, b: Cell | undefined) => (typeof a === "number" && typeof b === "number" ? a > b : cellText(a) > cellText(b));
+/** a after b: numbers (and numbers written as text) as numbers, anything else as text (ISO dates sort as text). */
+const after = (a: Cell | undefined, b: Cell | undefined) => {
+  const x = cellText(a);
+  const y = cellText(b);
+  return NUMERIC.test(x) && NUMERIC.test(y) ? Number(x) > Number(y) : x > y;
+};
 
 function groupRow(g: Row[], a: Aggregate): Row {
   const last = a.last;
@@ -54,7 +58,8 @@ function groupRow(g: Row[], a: Aggregate): Row {
  * series), else in every row of the group. A failed or empty URL's row (_status) and a row without a.by pass through as they are.
  */
 export function aggregate(rows: Row[], a: Aggregate): Row[] {
-  if (rows.length && !rows.some((r) => a.by in r)) throw new Error(`aggregate.by: no column ${a.by}; columns: ${columnsOf(rows).join(", ")}`);
+  for (const [what, c] of [["by", a.by], ["last", a.last]] as const)
+    if (c !== undefined && rows.length && !rows.some((r) => Object.hasOwn(r, c))) throw new Error(`aggregate.${what}: no column ${c}; columns: ${columnsOf(rows).join(", ")}`);
   const order: (Row | string)[] = [];
   const groups = new Map<string, Row[]>();
   for (const r of rows) {
@@ -72,7 +77,7 @@ export function aggregate(rows: Row[], a: Aggregate): Row[] {
   return order.map((x) => (typeof x === "string" ? groupRow(groups.get(x)!, a) : x));
 }
 
-/** What a join did, on the run for every answer. */
+/** What a join did, on the run for every answer. duplicate_keys counts the extra rows of repeated keys; skipped_columns are the other run's column names. */
 export type JoinCounts = { matched: number; unmatched: number; duplicate_keys: number; skipped_columns?: string[] };
 
 function need(rows: Row[], cols: string[], which: string) {
@@ -85,7 +90,8 @@ function need(rows: Row[], cols: string[], which: string) {
  * A left join of `other` onto `base` by the on columns (base column → other's column; values compared as text): every base row
  * in order, plus `columns` (default: other's columns but its key and _ columns) of the first other row with the same key — null
  * when none has it or the key is empty. A repeated key in other is counted (duplicate_keys), never multiplies base rows; a column
- * base already has is never overwritten (skipped_columns; prefix renames the added ones).
+ * base already has is never overwritten (skipped_columns lists the other run's column names; prefix renames the added ones). A
+ * failed / empty row of the other run (_status) never matches.
  */
 export function joinRows(base: Row[], other: Row[], j: JoinSpec): { rows: Row[]; stat: JoinCounts } {
   const left = Object.keys(j.on);
@@ -101,7 +107,7 @@ export function joinRows(base: Row[], other: Row[], j: JoinSpec): { rows: Row[];
   let duplicates = 0;
   for (const r of other) {
     const k = keyOf(r, right);
-    if (k === undefined) continue;
+    if (k === undefined || failed(r)) continue;
     if (index.has(k)) duplicates++;
     else index.set(k, r);
   }
