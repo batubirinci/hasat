@@ -550,7 +550,7 @@ Aynı açıklamadaki `— so the last fan-out returns the whole table for export
 `daemon/src/mcp.ts`'teki save_recipe açıklamasında `"shopify" and "maps" take one start url.` cümlesinin hemen arkasına ekle:
 
 ```
- "join" takes base {recipeId} and join, no start urls: at every run the table from the last completed runs of those recipes, no page opened (schedule it after them).
+ "join" takes base {recipeId} and join, no start urls: at every run the table from the last completed runs of those recipes, no page opened (schedule it after them; a source recipe still running then is waited for, up to 30 min, never replaced by its previous run).
 ```
 
 - [ ] **Step 3: SKILL.md**
@@ -572,7 +572,7 @@ run the sources (fan-outs with `wait_seconds: 0`), then **one** `scrape {mode: "
 Aynı satırdaki `A recipe takes the same fields, with `recipeId` (the other recipes' last completed runs).` cümlesinin arkasına ekle:
 
 ```
- A join recipe (`mode: "join"`, `base: {recipeId}`) builds the table on a schedule.
+ A join recipe (`mode: "join"`, `base: {recipeId}`) builds the table on a schedule; a source recipe still running at that time is waited for, not replaced by its previous run.
 ```
 
 - [ ] **Step 5: Testler ve typecheck**
