@@ -522,19 +522,27 @@ function nextCall(e: Endpoint, page: string) {
   return undefined;
 }
 
-/** For an endpoint whose query follows the page (one model's stats per model page): a json URL template over a run's column. */
+/**
+ * For an endpoint whose query follows the page (one model's stats per model page), or whose query value another
+ * endpoint's items hold (values_from: the model list's permaslug): a json URL template over a run's column.
+ */
 function fanOut(e: Endpoint) {
   const q = e.query_params;
-  if (e.method !== "GET" || !e.page_params?.length || !q || !e.example_url) return undefined;
-  const slot = new Set(e.page_params);
+  const from = e.page_params?.length ? undefined : e.values_from;
+  const slots = e.page_params?.length ? e.page_params : from ? [from.param] : [];
+  if (e.method !== "GET" || !slots.length || !q || !e.example_url) return undefined;
+  const slot = new Set(slots);
   const query = Object.entries(q)
     .map(([k, v]) => `${encodeURIComponent(k)}=${slot.has(k) ? `{${k}}` : encodeURIComponent(v)}`)
     .join("&");
-  const col = e.page_params[0];
+  const col = slots[0];
   return {
     url_template: `${e.example_url.split("?")[0]}?${query}`,
     items_path: e.items_path ?? undefined,
-    how: `scrape mode json with this json.url_template and urls_from {run_id} of a run with a column named ${e.page_params.join(", ")} — e.g. fields [{name: "${col}", path: "$.slug"}] on the list run`,
+    values_from: from && `${from.url_pattern} ${from.items_path}[*].${from.path.replace(/^\$\./, "")}`,
+    how: from
+      ? `a run with a ${col} column (values_from's next_call + fields [{name: "${col}", path: "${from.path}"}]), then scrape mode json with this url_template and urls_from {run_id}`
+      : `scrape mode json with this json.url_template and urls_from {run_id} of a run with a column named ${slots.join(", ")} — e.g. fields [{name: "${col}", path: "$.slug"}] on the list run`,
   };
 }
 
@@ -560,6 +568,8 @@ function endpointSummary(e: Endpoint, page: string) {
 }
 
 const isEmbedded = (e: Endpoint) => e.url_pattern.startsWith("embedded:");
+/** The response capture_api could not keep (over 1 MB), read directly and small first. */
+const skippedCall = (url?: string) => (url ? { tool: "scrape", args: { mode: "json", url, max_items: 20 } } : undefined);
 
 /**
  * The JSON endpoints a page calls (fetch/XHR) and the data it embeds, for scrape mode "api": a verdict with what to do,
@@ -587,8 +597,9 @@ export async function captureApi(d: Deps, raw: unknown) {
     embedded: pick(embedded).map(view),
     endpoints_more: undefined as number | undefined,
     hidden_noise: a.endpoint || network.length === site.length ? undefined : network.length - site.length,
-    skipped: got.skipped.too_large || got.skipped.not_json ? got.skipped : undefined,
+    skipped: got.skipped.too_large || got.skipped.not_json ? { ...got.skipped, next_call: skippedCall(got.skipped.largest) } : undefined,
     page_words: got.page_words || undefined,
+    robots: a.respect_robots === false ? "not checked (respect_robots: false)" : "allowed", // a disallowed page is an error
     hint: a.endpoint && !found ? `no endpoint ${a.endpoint} on this load; it called: ${all.map((e) => e.url_pattern).join(", ") || "nothing"}` : undefined,
   };
   const more = Object.values(fit(res, ["endpoints", "embedded"], BUDGET.responseChars)).reduce((x, y) => x + y, 0);

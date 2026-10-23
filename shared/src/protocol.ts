@@ -64,6 +64,8 @@ export type Endpoint = {
   page_params?: string[];
   /** 0–1: the share of the page's distinctive words in the response's text values */
   page_text_match?: number;
+  /** a query param whose value another response's items hold (permaslug from the model list): where its values come from */
+  values_from?: { param: string; url_pattern: string; items_path: string; path: string };
 };
 /** What the extension answers a capture: endpoints (embedded data as "embedded:…" patterns), the page's word count, the responses not kept. */
 export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped };

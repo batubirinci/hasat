@@ -18,6 +18,13 @@ describe("captureVerdict", () => {
       verdict: "response_skipped",
       suggestion: expect.stringContaining('scrape mode json with url "https://s.test/api/feed"'),
     });
+    // a list the page barely shows does not win over the response it could not keep (openrouter.ai/models: providers 0.12)
+    const providers = ep({ url_pattern: "https://s.test/api/providers", item_count: 97, page_text_match: 0.12 });
+    expect(captureVerdict({ endpoints: [providers], embedded: [], page_words: 900, skipped: { too_large: 2, not_json: 0, largest: "https://s.test/api/catalog" } })).toMatchObject({
+      verdict: "response_skipped",
+      suggestion: expect.stringContaining("https://s.test/api/providers (97 items) matches the page's text only 0.12"),
+    });
+    expect(captureVerdict({ endpoints: [{ ...providers, page_text_match: 0.4 }], embedded: [], page_words: 900, skipped: { too_large: 1, not_json: 0, largest: "https://s.test/api/catalog" } }).verdict).toBe("api_has_content");
     expect(captureVerdict({ endpoints: [ep({ status: 429, items_path: null })], embedded: [], page_words: 5, skipped: none })).toMatchObject({
       verdict: "endpoint_error",
       suggestion: expect.stringContaining("https://s.test/api/x answered HTTP 429 (rate limited) on this load"),

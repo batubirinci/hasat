@@ -537,6 +537,7 @@ describe("capture_api / api mode", () => {
       fan_out: { url_template: "https://s.test/stats?permaslug={permaslug}&period=week", items_path: "$.data.providers" },
     });
     expect(r.endpoints[0].fan_out!.how).toMatch(/urls_from/);
+    expect(r.robots).toBe("allowed");
     expect(r.endpoints[1].next_call).toEqual({ tool: "scrape", args: { mode: "json", url: "https://s.test/api/me" } }); // no list: the object as one row
     expect((await captureApi(d, { url: "https://s.test/models/lab1/model-1", include_noise: true })).endpoints).toHaveLength(5);
   });
@@ -555,7 +556,35 @@ describe("capture_api / api mode", () => {
       page_words: 40,
     });
     const big = deps([], 0, { request: async () => ({ endpoints: [], page_words: 3, skipped: { too_large: 1, not_json: 0, largest: "https://s.test/api/feed" } }) });
-    expect(await captureApi(big, { url: "https://s.test/feed" })).toMatchObject({ verdict: "response_skipped", suggestion: expect.stringContaining('url "https://s.test/api/feed"') });
+    expect(await captureApi(big, { url: "https://s.test/feed" })).toMatchObject({
+      verdict: "response_skipped",
+      suggestion: expect.stringContaining('url "https://s.test/api/feed"'),
+      skipped: { largest: "https://s.test/api/feed", next_call: { tool: "scrape", args: { mode: "json", url: "https://s.test/api/feed", max_items: 20 } } },
+    });
+  });
+
+  it("capture_api: a query value another endpoint's items hold gets a fan_out that names where the values come from", async () => {
+    const stats = {
+      url_pattern: "https://s.test/stats",
+      method: "GET",
+      count: 1,
+      status: 200,
+      items_path: "$.data",
+      item_count: 8,
+      item_shape: {},
+      sample: [],
+      query_params: { permaslug: "lab/m1-2026", range: "1w" },
+      example_url: "https://s.test/stats?permaslug=lab%2Fm1-2026&range=1w",
+      values_from: { param: "permaslug", url_pattern: "https://s.test/author-models", items_path: "$.data.models", path: "$.permaslug" },
+    };
+    const r = await captureApi(deps([], 0, { request: async () => [stats] }), { url: "https://s.test/lab/m1" });
+    expect(r.endpoints[0]).toMatchObject({
+      fan_out: {
+        url_template: "https://s.test/stats?permaslug={permaslug}&range=1w",
+        values_from: "https://s.test/author-models $.data.models[*].permaslug",
+        how: expect.stringContaining('fields [{name: "permaslug", path: "$.permaslug"}]'),
+      },
+    });
   });
 
   it("scrape mode api needs an endpoint; an empty api run hints at capture_api", async () => {
@@ -721,6 +750,21 @@ describe("mode json", () => {
     const r = await scrape(d, { mode: "json", url: "https://a.test/s?slug=a" });
     expect(r).toMatchObject({ status: "failed", error: expect.stringContaining("permaslug is required"), quality: { http_error: 2 }, hint: expect.stringMatching(/^2 URLs failed/) });
   });
+
+  it("URLs that answered no items are counted apart from the failed ones; the run is not failed", async () => {
+    const ok = { slug: "a", x: "d1", y: 1, _source_url: "https://a.test/s?slug=a" };
+    const empty = { slug: "b", _source_url: "https://a.test/s?slug=b", _status: "empty", _warning: "0 items at $.data" };
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows: [ok, empty, empty] }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/s?slug=a" });
+    expect(r).toMatchObject({ status: "completed", quality: { empty: 2 }, hint: "2 URLs answered no items — their rows have _status empty and a _warning saying why" });
+  });
+
+  it("max_urls takes the first URLs only; json recipes default to concurrency 4 and delay 250 like scrape", () => {
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "json", urls: ["https://a.test/1", "https://a.test/2", "https://a.test/3"], max_urls: 2 }))).toMatchObject({ requests: [{ url: "https://a.test/1" }, { url: "https://a.test/2" }] });
+    const d = deps([]);
+    expect(saveRecipe(d, { name: "j", mode: "json", start: { urls: ["https://a.test/m"] } }).recipe.options).toEqual({ ...DEFAULT_OPTIONS, concurrency: 4, delayMs: 250 });
+    expect(saveRecipe(d, { name: "j", mode: "json", start: { urls: ["https://a.test/m"] }, options: { delayMs: 1000 } }).recipe.options).toMatchObject({ concurrency: 4, delayMs: 1000 });
+    expect(saveRecipe(d, { ...listRecipe }).recipe.options).toEqual(DEFAULT_OPTIONS);
+  });
 });
 
 describe("discover_urls budget", () => {
@@ -791,21 +835,6 @@ describe("use_session", () => {
     const v = await runRecipe(d, { id: recipe.id, use_session: true });
     expect(v).toMatchObject({ status: "completed", sink_errors: undefined });
     expect(readdirSync(join(d.cfg.home, "exports")).filter((f) => /^orders-.*\.json$/.test(f))).toHaveLength(1);
-  });
-
-  it("URLs that answered no items are counted apart from the failed ones; the run is not failed", async () => {
-    const ok = { slug: "a", x: "d1", y: 1, _source_url: "https://a.test/s?slug=a" };
-    const empty = { slug: "b", _source_url: "https://a.test/s?slug=b", _status: "empty", _warning: "0 items at $.data" };
-    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows: [ok, empty, empty] }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/s?slug=a" });
-    expect(r).toMatchObject({ status: "completed", quality: { empty: 2 }, hint: "2 URLs answered no items — their rows have _status empty and a _warning saying why" });
-  });
-
-  it("max_urls takes the first URLs only; json recipes default to concurrency 4 and delay 250 like scrape", () => {
-    expect(toRemoteJob(scrapeArgs.parse({ mode: "json", urls: ["https://a.test/1", "https://a.test/2", "https://a.test/3"], max_urls: 2 }))).toMatchObject({ requests: [{ url: "https://a.test/1" }, { url: "https://a.test/2" }] });
-    const d = deps([]);
-    expect(saveRecipe(d, { name: "j", mode: "json", start: { urls: ["https://a.test/m"] } }).recipe.options).toEqual({ ...DEFAULT_OPTIONS, concurrency: 4, delayMs: 250 });
-    expect(saveRecipe(d, { name: "j", mode: "json", start: { urls: ["https://a.test/m"] }, options: { delayMs: 1000 } }).recipe.options).toMatchObject({ concurrency: 4, delayMs: 1000 });
-    expect(saveRecipe(d, { ...listRecipe }).recipe.options).toEqual(DEFAULT_OPTIONS);
   });
 });
 

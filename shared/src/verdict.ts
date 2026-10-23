@@ -8,28 +8,33 @@ export type Skipped = { too_large: number; not_json: number; largest?: string };
 const ITEMS = 3;
 const MATCH = 0.5;
 const DOM_WORDS = 150;
+const WEAK = 0.3; // a list the page barely shows (a provider filter) loses to a response too big to keep
 const hasContent = (e: Endpoint) => e.item_count >= ITEMS || (e.page_text_match ?? 0) >= MATCH;
 
 /**
  * What capture_api saw, in one word, and what to do next: the page's content came from an endpoint, is embedded in the
- * HTML as data, was in a response too big to keep, an endpoint failed (rate limited, 5xx), is in the HTML as text, or did
- * not show at all. endpoints are the
- * site's own (plumbing hidden), best first.
+ * HTML as data, was in a response too big to keep (also when the lists kept match the page's text under 0.3), an endpoint
+ * failed (rate limited, 5xx), is in the HTML as text, or did not show at all. endpoints are the site's own (plumbing
+ * hidden), best first.
  */
 export function captureVerdict(o: { endpoints: Endpoint[]; embedded: Endpoint[]; page_words: number; skipped: Skipped }): { verdict: Verdict; suggestion: string } {
-  const api = o.endpoints.find(hasContent);
+  const big = o.skipped.too_large ? o.skipped.largest : undefined;
+  const strong = (e: Endpoint) => hasContent(e) && !(big && (e.page_text_match ?? 0) < WEAK);
+  const api = o.endpoints.find(strong);
   if (api) return { verdict: "api_has_content", suggestion: `${api.url_pattern} carries the content (${api.item_count} items at ${api.items_path}): run its next_call` };
-  const emb = o.embedded.find(hasContent);
+  const emb = o.embedded.find(strong);
   if (emb)
     return {
       verdict: "embedded_has_content",
       suggestion: `the data is embedded in the page: ${emb.url_pattern} holds ${emb.item_count} items at ${emb.items_path} — run its next_call (scrape mode api with that url_pattern)`,
     };
-  if (o.skipped.too_large && o.skipped.largest)
+  if (big) {
+    const weak = [...o.endpoints, ...o.embedded].find(hasContent);
     return {
       verdict: "response_skipped",
-      suggestion: `a response over 1 MB was not kept (${o.skipped.too_large}); the content may be there — scrape mode json with url "${o.skipped.largest}"`,
+      suggestion: `a response over 1 MB was not kept (${o.skipped.too_large}); the page's content is likely there — run skipped.next_call (scrape mode json with url "${big}", max_items 20)${weak ? `; ${weak.url_pattern} (${weak.item_count} items) matches the page's text only ${weak.page_text_match ?? 0}` : ""}`,
     };
+  }
   const failing = o.endpoints.find((e) => e.status === 429 || e.status >= 500);
   if (failing)
     return {

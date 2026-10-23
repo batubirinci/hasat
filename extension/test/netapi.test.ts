@@ -81,6 +81,20 @@ describe("netapi", () => {
     expect(eps[1].query_params).toBeUndefined();
   });
 
+  it("summarize: values_from names the endpoint whose items hold a query value the page URL does not (the most items wins)", () => {
+    const models = (n: number) => Array.from({ length: n }, (_, k) => ({ slug: `lab/m${k}`, permaslug: `lab/m${k}-2026`, name: `M${k}` }));
+    const eps = summarize(
+      [
+        rec("https://s.test/stats?permaslug=lab%2Fm1-2026&range=1w", { data: [{ x: "d1", y: 1 }] }),
+        rec("https://s.test/author-models?author=lab", { data: { models: models(5) } }),
+        rec("https://s.test/featured", { data: models(2) }),
+      ],
+      { url: "https://s.test/lab/m1", text: "M1" },
+    );
+    expect(eps.find((e) => e.url_pattern === "https://s.test/stats")?.values_from).toEqual({ param: "permaslug", url_pattern: "https://s.test/author-models", items_path: "$.data.models", path: "$.permaslug" });
+    expect(eps.find((e) => e.url_pattern === "https://s.test/author-models")?.values_from).toBeUndefined();
+  });
+
   it("apiEmptyReason: no response matched (naming what the page called), the path holds no list (naming candidates), or the filter kept none", () => {
     const recs = [rec("https://s.test/api/items?page=1", { data: { items: items(2) } }), rec("https://s.test/api/me", { name: "x" })];
     expect(apiEmptyReason(recs, { urlPattern: "https://s.test/api/products", itemsPath: "$.data" })).toBe(

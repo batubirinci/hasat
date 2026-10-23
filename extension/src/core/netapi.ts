@@ -1,4 +1,4 @@
-import { flatten, getPath, isObj, itemRow, parseFilter, type Endpoint, type PathField, type Row } from "@hasat/shared";
+import { cellText, flatten, getPath, isObj, itemRow, parseFilter, type Endpoint, type PathField, type Row } from "@hasat/shared";
 import { MAX_BODY } from "./nethook";
 
 /** A JSON response recorded on a page by the MAIN-world hook; skipped = a response it did not keep (no body). */
@@ -129,9 +129,29 @@ const textMatch = (words: string[], body: unknown) => {
 // ponytail: a hand-weighted rank — text the page shows first, then a list of ≥ 3 items, then the item count
 const rank = (e: Endpoint) => (e.page_text_match ?? 0) + (e.item_count >= 3 ? 0.5 : 0) + Math.min(e.item_count, 1000) / 10_000;
 
+type List = { e: Endpoint; rows: Row[] };
+/**
+ * For a query value the page URL does not hold (permaslug=lab/model-20260921 on /lab/model): the field of another
+ * endpoint's items that holds it, in the list with the most items — where a fan-out over that param gets its values.
+ */
+function valuesFrom(e: Endpoint, lists: List[]): Endpoint["values_from"] {
+  for (const [k, v] of Object.entries(e.query_params ?? {})) {
+    if (v.length < 3 || v === MASK || e.page_params?.includes(k)) continue;
+    let best: { l: List; f: string } | undefined;
+    for (const l of lists) {
+      if (l.e === e || !l.e.items_path || (best && best.l.rows.length >= l.rows.length)) continue;
+      const f = l.rows.map((r) => Object.keys(r).find((c) => cellText(r[c]) === v)).find(Boolean);
+      if (f) best = { l, f };
+    }
+    if (best) return { param: k, url_pattern: best.l.e.url_pattern, items_path: best.l.e.items_path!, path: `$.${best.f}` };
+  }
+  return undefined;
+}
+
 /**
  * capture_api: responses grouped by method + url pattern, each described by its response with the most items, best
- * first. page (the URL and visible text after the actions) adds page_params and page_text_match.
+ * first. page (the URL and visible text after the actions) adds page_params and page_text_match; values_from says which
+ * other endpoint's items hold a query value the page URL does not.
  */
 export function summarize(records: NetRecord[], page?: { url: string; text: string }): Endpoint[] {
   const groups = new Map<string, NetRecord[]>();
@@ -140,8 +160,8 @@ export function summarize(records: NetRecord[], page?: { url: string; text: stri
     groups.set(k, [...(groups.get(k) ?? []), r]);
   }
   const words = page ? pageWords(page.text) : [];
-  return [...groups.values()]
-    .map((rs): Endpoint => {
+  const lists = [...groups.values()]
+    .map((rs): List => {
       // the response with the most items: one GraphQL / ?action= endpoint answers many different queries
       const { r, items_path, items } = rs
         .map((r) => {
@@ -150,7 +170,8 @@ export function summarize(records: NetRecord[], page?: { url: string; text: stri
         })
         .reduce((a, b) => (b.items.length > a.items.length ? b : a));
       const item_shape = Object.fromEntries(Object.entries(items[0] ?? {}).map(([k, v]) => [k, Array.isArray(v) ? "array" : v === null ? "null" : typeof v]));
-      return {
+      const rows = items.map(flatten);
+      const e: Endpoint = {
         url_pattern: pathTemplate(r.url),
         method: r.method,
         count: rs.length,
@@ -158,7 +179,7 @@ export function summarize(records: NetRecord[], page?: { url: string; text: stri
         items_path,
         item_count: items.length,
         item_shape,
-        sample: items.slice(0, 2).map(flatten),
+        sample: rows.slice(0, 2),
         ...queryOf(
           r.url,
           rs.map((x) => x.url),
@@ -166,6 +187,12 @@ export function summarize(records: NetRecord[], page?: { url: string; text: stri
         ),
         page_text_match: words.length ? textMatch(words, r.body) : undefined,
       };
+      return { e, rows };
+    });
+  return lists
+    .map(({ e }) => {
+      const from = valuesFrom(e, lists);
+      return from ? { ...e, values_from: from } : e;
     })
     .sort((a, b) => rank(b) - rank(a));
 }
