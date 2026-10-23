@@ -12,6 +12,14 @@ export type FileSinkType = "csv" | "json" | "jsonl" | "xlsx" | "sqlite";
 export type SinkRef = string | { type: FileSinkType } | { type: "images_dir"; template?: string };
 
 /**
+ * One row per value of `by`: per column, fn over the numbers of `of` (a number column, a JSON map / array cell such as an
+ * id-keyed map, or a map opened into of.<key> columns) in the group's rows at its greatest `last` (else all its rows).
+ */
+export type Aggregate = { by: string; last?: string; columns: { name: string; of: string; fn: "min" | "max" | "median" | "count" }[] };
+/** Adds another run's columns to the rows whose `on` columns (this run's column → the other run's) hold the same values. */
+export type JoinSpec = { on: Record<string, string>; columns?: string[]; prefix?: string };
+
+/**
  * Stored in the daemon's SQLite (the scheduler runs there). A list recipe is either panel-picked (list + pagination.next)
  * or agent-style (item/candidate re-detect the list, optional CSS fields, pagination "auto").
  */
@@ -33,6 +41,10 @@ export type Recipe = {
   json?: { itemsPath?: string; urlTemplate?: string; fields?: PathField[]; filter?: string; retries?: number };
   /** the urls (column, default url) or the urlTemplate's values come from this recipe's last completed run */
   urlsFrom?: { recipeId: string; column?: string };
+  /** after the run: one row per value of aggregate.by */
+  aggregate?: Aggregate;
+  /** after the run (and aggregate): the columns of these recipes' last completed runs, by key */
+  join?: (JoinSpec & { recipeId: string })[];
   contacts?: ContactsOptions;
   shopify?: ShopifyOptions;
   text?: TextOptions;
