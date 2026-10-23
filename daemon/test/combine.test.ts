@@ -88,9 +88,46 @@ describe("joinRows", () => {
     const other = [{ permaslug: "a", name: "first", tps: 10 }, { permaslug: "a", name: "second", tps: 20 }];
     expect(joinRows(models.slice(0, 1), other, { on: { permaslug: "permaslug" } })).toEqual({
       rows: [{ ...models[0], tps: 10 }],
-      stat: { matched: 1, unmatched: 0, duplicate_keys: 1, skipped_columns: ["name"] },
+      stat: { matched: 1, unmatched: 0, duplicate_keys: 1, picked: "first", skipped_columns: ["name"] },
     });
     expect(joinRows(models.slice(0, 1), other, { on: { permaslug: "permaslug" }, columns: ["name"], prefix: "t_" }).rows).toEqual([{ ...models[0], t_name: "first" }]);
+  });
+
+  it("pick max / min takes the row with the greatest / least number of a repeated key; none → the first", () => {
+    const aa = [
+      { slug: "a", variant: "High", intel: 53.6 },
+      { slug: "a", variant: "Max", intel: 57.6 },
+      { slug: "a", variant: "Low", intel: null },
+      { slug: "b", variant: "only", intel: "41.5" },
+    ];
+    const base = [{ permaslug: "a" }, { permaslug: "b" }];
+    const on = { permaslug: "slug" };
+    expect(joinRows(base, aa, { on, pick: { max: "intel" } })).toEqual({
+      rows: [{ permaslug: "a", variant: "Max", intel: 57.6 }, { permaslug: "b", variant: "only", intel: "41.5" }],
+      stat: { matched: 2, unmatched: 0, duplicate_keys: 2, picked: "max:intel" },
+    });
+    expect(joinRows(base, aa, { on, pick: { min: "intel" } }).rows[0]).toMatchObject({ variant: "High", intel: 53.6 });
+    expect(joinRows(base, aa, { on }).rows[0]).toMatchObject({ variant: "High" });
+    expect(joinRows(base, aa, { on }).stat.picked).toBe("first");
+  });
+
+  it("pick: a number written as text compares as a number, a tie keeps the first, a row with no number never wins", () => {
+    const other = [
+      { k: "a", n: "9", tag: "nine" },
+      { k: "a", n: "10", tag: "ten" },
+      { k: "a", n: 10, tag: "ten again" },
+      { k: "a", n: "n/a", tag: "text" },
+    ];
+    expect(joinRows([{ k: "a" }], other, { on: { k: "k" }, pick: { max: "n" } }).rows[0]).toMatchObject({ tag: "ten" });
+    expect(joinRows([{ k: "a" }], [{ k: "a", n: null, tag: "x" }, { k: "a", n: 1, tag: "y" }], { on: { k: "k" }, pick: { min: "n" } }).rows[0]).toMatchObject({ tag: "y" });
+  });
+
+  it("pick names a column the other run must have", () => {
+    expect(() => joinRows([{ k: "a" }], [{ k: "a", v: 1 }], { on: { k: "k" }, pick: { max: "intel" } })).toThrow("the other run has no column intel; columns: k, v");
+  });
+
+  it("no repeated key → no picked in the counts", () => {
+    expect(joinRows([{ k: "a" }], [{ k: "a", v: 1 }], { on: { k: "k" }, pick: { max: "v" } }).stat).toEqual({ matched: 1, unmatched: 0, duplicate_keys: 0 });
   });
 
   it("skipped_columns names at most the first 20", () => {

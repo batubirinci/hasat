@@ -16,8 +16,11 @@ export type SinkRef = string | { type: FileSinkType } | { type: "images_dir"; te
  * id-keyed map, or a map opened into of.<key> columns) in the group's rows at its greatest `last` (else all its rows).
  */
 export type Aggregate = { by: string; last?: string; columns: { name: string; of: string; fn: "min" | "max" | "median" | "count" }[] };
-/** Adds another run's columns to the rows whose `on` columns (this run's column → the other run's) hold the same values. */
-export type JoinSpec = { on: Record<string, string>; columns?: string[]; prefix?: string };
+/**
+ * Adds another run's columns to the rows whose `on` columns (this run's column → the other run's) hold the same values. A
+ * repeated key gives the first row, or with pick the row whose pick column has the greatest (max) / least (min) number.
+ */
+export type JoinSpec = { on: Record<string, string>; columns?: string[]; prefix?: string; pick?: { max: string } | { min: string } };
 
 /**
  * Stored in the daemon's SQLite (the scheduler runs there). A list recipe is either panel-picked (list + pagination.next)
