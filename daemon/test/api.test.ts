@@ -1125,6 +1125,24 @@ describe("aggregate and join", () => {
     await expect(scrape(d, { mode: "json", url: "https://a.test/s", base: { run_id: models } })).rejects.toThrow(/base is for mode "join"/);
   });
 
+  it("a join recipe: the base recipe's last completed run with the others joined, no page; sinks get the table; the scheduler runs it", async () => {
+    const d = fanOut();
+    const { recipe: m } = saveRecipe(d, { name: "models", mode: "json", start: { urls: ["https://a.test/m"] } });
+    seeded(d, [{ permaslug: "a", name: "A" }, { permaslug: "b", name: "B" }], m.id);
+    const { recipe: s } = saveRecipe(d, { name: "series", mode: "json", start: { urls: ["https://a.test/s"] }, aggregate: agg });
+    expect(await runRecipe(d, { id: s.id })).toMatchObject({ status: "completed" });
+    const { recipe: t } = saveRecipe(d, { name: "table", mode: "join", base: { recipeId: m.id }, join: [{ recipeId: s.id, on: { permaslug: "permaslug" }, columns: ["tps_best"] }], sinks: [{ type: "json" }] });
+    const n = jobs.length;
+    const v = await runRecipe(d, { id: t.id });
+    expect(v).toMatchObject({ status: "completed", mode: "join", browser: "none", row_count: 2, recipe_name: "table" });
+    expect(v.rows.map((r) => [r.permaslug, r.name, r.tps_best])).toEqual([["a", "A", 60], ["b", "B", null]]);
+    expect(jobs.length).toBe(n);
+    expect(readdirSync(join(d.cfg.home, "exports")).some((f) => /^table-.*\.json$/.test(f))).toBe(true);
+    await runScheduled(d, t.id);
+    expect(d.store.recipeRuns(t.id, 1)[0]).toMatchObject({ status: "completed", browser: "none" });
+    await expect(runRecipe(d, { id: t.id, urls: ["https://a.test"] })).rejects.toThrow(/takes no urls/);
+  });
+
   it("recipes: aggregate and join by recipeId — the other recipe's last completed run at every run; none yet → not started", async () => {
     const d = fanOut();
     const { recipe: m } = saveRecipe(d, { name: "models", mode: "json", start: { urls: ["https://a.test/m"] } });

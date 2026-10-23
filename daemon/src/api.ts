@@ -575,6 +575,11 @@ export function importRecipe(d: Deps, raw: unknown) {
  * headless, with the user's cookies for the site (use_session: the user is asked).
  */
 export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean; respectRobots?: boolean } = {}): Promise<Started> {
+  if (r.mode === "join") {
+    if (o.urls) throw new Error("a join recipe opens no page — run_recipe takes no urls for it");
+    const plan = { base: sourceRun(d, { recipe_id: r.base!.recipeId }), combine: combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, recipe_id: recipeId })))! };
+    return startJoin(d, plan, { mode: "join", recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}) }, { recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) });
+  }
   const job = recipeToJob(r, o.urls, r.urlsFrom && !o.urls ? sourceRows(d, { recipe_id: r.urlsFrom.recipeId }) : undefined, o.respectRobots);
   const combine = combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, recipe_id: recipeId })));
   const browser = o.browser ?? r.browser ?? "auto";
