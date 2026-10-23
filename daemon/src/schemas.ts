@@ -278,7 +278,7 @@ export const diffShape = {
   key: z.string().min(1).optional().describe("the column that identifies an item (default: the recipe's key)"),
   limit: z.number().int().min(1).max(500).default(100).describe("max rows per list (counts are complete)"),
   max_cell_chars: maxCellChars,
-  max_response_chars: maxResponseChars,
+  max_response_chars: maxResponseChars.describe("cap of this answer in characters (≥ 2000): the added / removed / changed lists are cut to fit (truncated: true); 0 = no cap"),
 };
 export const diffArgs = z.object(diffShape);
 export const captureShape = {
