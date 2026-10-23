@@ -42,6 +42,17 @@ export function throughput(slug: string) {
   const providers = range(0, 2).map((p) => ({ provider: `provider-${p}`, throughput_tps: 40 + ((h * (p + 3)) % 160), latency_ms: 200 + ((h * (p + 7)) % 800) }));
   return { permaslug: slug, providers, throttled: h % 3 === 0 };
 }
+const PROVIDER_IDS = ["0b6d3a4e-1c2f-4a5b-8c7d-9e0f1a2b3c4d", "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9", "c0d1e2f3-a4b5-4c6d-8e7f-0a1b2c3d4e5f"];
+/** A model's daily stats keyed by provider UUID, as openrouter.ai answers them ({x: day, y: {<uuid>: value}}); some last days have 2 providers. */
+export function series(slug: string, metric: "throughput" | "latency") {
+  const h = slugHash(slug) + (metric === "latency" ? 101 : 0);
+  return ["2026-10-20", "2026-10-21", "2026-10-22"].map((x, d) => ({
+    x,
+    y: Object.fromEntries(
+      PROVIDER_IDS.slice(0, d === 2 && h % 2 ? 2 : 3).map((id, p) => [id, metric === "latency" ? 200 + ((h * (p + d + 7)) % 800) : 40 + ((h * (p + d + 3)) % 160)]),
+    ),
+  }));
+}
 export const DESKS = range(1, 10).map((n) => ({ name: `Desk ${n}`, price: 50 + ((n * 37) % 200) }));
 const TEAMS = ["Lions", "Bears", "Owls", "Foxes", "Hawks", "Wolves", "Otters", "Lynx"];
 export const RANKINGS = range(1, 8)
@@ -250,6 +261,13 @@ function data(path: string, query: URLSearchParams, base: string): Data | null {
       return json({ error: "rate limited" }, 429, { "retry-after": "1" });
     }
     return json({ data: { permaslug: t.permaslug, providers: t.providers } });
+  }
+  if (path === "/stats/series") {
+    const slug = query.get("permaslug");
+    const metric = query.get("metric");
+    if (!slug || (metric !== "throughput" && metric !== "latency")) return json({ error: "permaslug and metric (throughput | latency) are required" }, 400);
+    if (!MODELS.some((m) => m.slug === slug)) return json({ error: "unknown model" }, 404);
+    return json({ data: series(slug, metric) });
   }
   // noise a real page calls: auth (Clerk-like), feature flags (Statsig-like), newsletter
   if (path === "/v1/client")

@@ -14,7 +14,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EXTENSION_ID } from "@hasat/shared";
-import { fixtureServer, LLMS, throughput } from "./fixtures";
+import { fixtureServer, LLMS, series, throughput } from "./fixtures";
 
 const CLI = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "s61-e2e-"));
@@ -453,6 +453,70 @@ describe("mode json over MCP (headless)", () => {
     const r = await call("scrape", { mode: "text", urls: [`${base}/api/v1/models`], browser: "headless" });
     expect(r).toMatchObject({ status: "failed", error: expect.stringContaining("use scrape mode json") });
     expect(r.rows[0]._status).toBe("unsupported_format");
+  });
+
+  it("one table in five calls: models, two series fan-outs cut to their last day, joined, exported", async () => {
+    const models = await call("scrape", {
+      mode: "json",
+      url: `${base}/api/v1/models`,
+      json: { items_path: "$.data", filter: "$.model_type == 'llm'", fields: [{ name: "permaslug", path: "$.slug" }, { name: "price_out", path: "$.pricing.output" }, { name: "intel", path: "$.benchmark_data.evaluations.artificial_analysis_intelligence_index" }] },
+      browser: "headless",
+    });
+    const last = (metric: string) => ({
+      by: "permaslug",
+      last: "x",
+      columns: [{ name: `${metric}_median`, of: "y", fn: "median" }, { name: `${metric}_best`, of: "y", fn: metric === "latency" ? "min" : "max" }],
+    });
+    const fan = (metric: string) => ({
+      mode: "json",
+      json: { url_template: `${base}/stats/series?permaslug={permaslug}&metric=${metric}`, items_path: "$.data" },
+      urls_from: { run_id: models.run_id },
+      aggregate: last(metric),
+      browser: "headless",
+      wait_seconds: 120,
+    });
+    const tps = await call("scrape", fan("throughput"));
+    expect(tps).toMatchObject({ status: "completed", row_count: 12 });
+    const table = await call("scrape", {
+      ...fan("latency"),
+      join: [{ run_id: models.run_id, on: { permaslug: "permaslug" }, columns: ["price_out", "intel"] }, { run_id: tps.run_id, on: { permaslug: "permaslug" }, columns: ["throughput_median", "throughput_best"] }],
+    });
+    expect(table).toMatchObject({ status: "completed", row_count: 12, join: [{ matched: 12, unmatched: 0, duplicate_keys: 0 }, { matched: 12, unmatched: 0, duplicate_keys: 0 }] });
+    expect(JSON.stringify(table).length).toBeLessThanOrEqual(24_000);
+    const m = LLMS[0];
+    const lastTps = Object.values(series(m.slug, "throughput").at(-1)!.y);
+    const lastLat = Object.values(series(m.slug, "latency").at(-1)!.y);
+    expect(table.rows.find((r: { permaslug: string }) => r.permaslug === m.slug)).toMatchObject({
+      x: "2026-10-22",
+      price_out: m.pricing.output,
+      intel: 21.5,
+      throughput_best: Math.max(...lastTps),
+      latency_best: Math.min(...lastLat),
+    });
+    const e = await call("export_run", { run_id: table.run_id, format: "csv" });
+    expect(readFileSync(e.path, "utf8").split("\n")[0]).toContain("throughput_median");
+  });
+
+  it("recipes chain the table: models → series (urlsFrom) with aggregate and join (recipeId)", async () => {
+    const { recipe: m } = await call("save_recipe", {
+      name: "llms",
+      mode: "json",
+      start: { urls: [`${base}/api/v1/models`] },
+      json: { itemsPath: "$.data", filter: "$.model_type == 'llm'", fields: [{ name: "permaslug", path: "$.slug" }, { name: "price_out", path: "$.pricing.output" }] },
+    });
+    await call("run_recipe", { id: m.id, browser: "headless" });
+    const { recipe: t } = await call("save_recipe", {
+      name: "throughput table",
+      mode: "json",
+      json: { urlTemplate: `${base}/stats/series?permaslug={permaslug}&metric=throughput`, itemsPath: "$.data" },
+      urlsFrom: { recipeId: m.id },
+      aggregate: { by: "permaslug", last: "x", columns: [{ name: "best", of: "y", fn: "max" }] },
+      join: [{ recipeId: m.id, on: { permaslug: "permaslug" } }],
+      key: "permaslug",
+    });
+    const r = await call("run_recipe", { id: t.id, browser: "headless", wait_seconds: 120 });
+    expect(r).toMatchObject({ status: "completed", row_count: 12, join: [{ matched: 12, unmatched: 0 }] });
+    expect(r.columns).toEqual(expect.arrayContaining(["permaslug", "best", "price_out"]));
   });
 });
 
