@@ -307,6 +307,15 @@ Bilinen kısıtlar:
 - Bulgular uygulanır. Ardından `npm run typecheck`, `npm test` ve `npm run test:e2e` çalıştırılır ve Faz 10'un eval'i tekrarlanır; metrikler gerilememelidir.
 - Silinen ya da sadeleşen her şey ve kabul edilen her `ponytail:` sınırı review raporunda listelenir.
 
+- **Durum (2026-10-23): tamamlandı** (ultra). Bulgular:
+  - `daemon/eval/run.ts` (claude -p runner + API anahtarı yolu): silindi; eval alt ajanlarla çalışıyor.
+  - `metrics.ts`'in stream-json/maliyet/auth dalı: silindi; boyutlar `call.ts` günlüğünden geliyor.
+  - Rapordaki `$` sütunu: silindi.
+  - `isolatedHasat` (tek çağıran): `serve.ts`'e taşındı.
+  - netapi'deki tek testlik re-export: silindi.
+  - Net −244 satır (68 eklendi, 312 silindi). Yalın bulunanlar: bütçe `fit`, JSONPath alt kümesi, robots eşleyicisi (bağımlılık yerine), gürültü listesi, teşhis, `shapes`, `urls`.
+  - Son durumda tip kontrolü, 603 birim testi ve 47 e2e testi yeşil.
+
 ---
 
 ## Kapsam dışı (bilerek)
