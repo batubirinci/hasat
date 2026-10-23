@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aggregate } from "../src/combine";
+import { aggregate, joinRows } from "../src/combine";
 
 const U1 = "11111111-1111-1111-1111-111111111111";
 const U2 = "22222222-2222-2222-2222-222222222222";
@@ -39,5 +39,43 @@ describe("aggregate", () => {
 
   it("a by column no row has is an error naming the columns", () => {
     expect(() => aggregate([{ slug: "a" }], { by: "permaslug", columns: [{ name: "n", of: "y", fn: "count" }] })).toThrow(/aggregate.by: no column permaslug; columns: slug/);
+  });
+});
+
+describe("joinRows", () => {
+  const models = [{ permaslug: "a", name: "A", price: 1 }, { permaslug: "b", name: "B", price: 2 }, { permaslug: "c", name: "C", price: 3 }];
+
+  it("a left join: every base row in order with the other run's columns, null where no row matches", () => {
+    const intel = [{ slug: "b", intel: 60 }, { slug: "a", intel: 50 }];
+    expect(joinRows(models, intel, { on: { permaslug: "slug" } })).toEqual({
+      rows: [{ ...models[0], intel: 50 }, { ...models[1], intel: 60 }, { ...models[2], intel: null }],
+      stat: { matched: 2, unmatched: 1, duplicate_keys: 0 },
+    });
+  });
+
+  it("a repeated key takes the first row and is counted; a column the base has is skipped, unless prefix renames it", () => {
+    const other = [{ permaslug: "a", name: "first", tps: 10 }, { permaslug: "a", name: "second", tps: 20 }];
+    expect(joinRows(models.slice(0, 1), other, { on: { permaslug: "permaslug" } })).toEqual({
+      rows: [{ ...models[0], tps: 10 }],
+      stat: { matched: 1, unmatched: 0, duplicate_keys: 1, skipped_columns: ["name"] },
+    });
+    expect(joinRows(models.slice(0, 1), other, { on: { permaslug: "permaslug" }, columns: ["name"], prefix: "t_" }).rows).toEqual([{ ...models[0], t_name: "first" }]);
+  });
+
+  it("keys compare as text, an empty key matches nothing, _ columns are not added by default", () => {
+    expect(joinRows([{ id: 1 }, { id: null }], [{ id: "1", v: "x", _source_url: "u" }, { id: "", v: "y" }], { on: { id: "id" } })).toEqual({
+      rows: [{ id: 1, v: "x" }, { id: null, v: null }],
+      stat: { matched: 1, unmatched: 1, duplicate_keys: 0 },
+    });
+  });
+
+  it("two key columns", () => {
+    expect(joinRows([{ m: "a", d: "1" }], [{ m: "a", d: "2", v: 1 }, { m: "a", d: "1", v: 2 }], { on: { m: "m", d: "d" } }).rows).toEqual([{ m: "a", d: "1", v: 2 }]);
+  });
+
+  it("a key or column the runs lack is an error naming their columns", () => {
+    expect(() => joinRows(models, [{ slug: "a" }], { on: { permaslug: "permaslug" } })).toThrow(/the other run has no column permaslug; columns: slug/);
+    expect(() => joinRows(models, [{ slug: "a" }], { on: { id: "slug" } })).toThrow(/this run has no column id/);
+    expect(() => joinRows(models, [{ slug: "a", v: 1 }], { on: { permaslug: "slug" }, columns: ["w"] })).toThrow(/the other run has no column w; columns: slug, v/);
   });
 });

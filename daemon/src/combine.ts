@@ -1,4 +1,4 @@
-import { cellText, type Aggregate, type Cell, type Row } from "@hasat/shared";
+import { cellText, type Aggregate, type Cell, type JoinSpec, type Row } from "@hasat/shared";
 
 const columnsOf = (rows: Row[]) => [...new Set(rows.flatMap((r) => Object.keys(r)))];
 /** A failed or empty URL's row (json), a failed page (page modes): no data to group. */
@@ -70,4 +70,51 @@ export function aggregate(rows: Row[], a: Aggregate): Row[] {
     groups.get(k)!.push(r);
   }
   return order.map((x) => (typeof x === "string" ? groupRow(groups.get(x)!, a) : x));
+}
+
+/** What a join did, on the run for every answer. */
+export type JoinCounts = { matched: number; unmatched: number; duplicate_keys: number; skipped_columns?: string[] };
+
+function need(rows: Row[], cols: string[], which: string) {
+  const have = columnsOf(rows);
+  const missing = rows.length ? cols.filter((c) => !have.includes(c)) : [];
+  if (missing.length) throw new Error(`${which} has no column ${missing.join(", ")}; columns: ${have.join(", ")}`);
+}
+
+/**
+ * A left join of `other` onto `base` by the on columns (base column → other's column; values compared as text): every base row
+ * in order, plus `columns` (default: other's columns but its key and _ columns) of the first other row with the same key — null
+ * when none has it or the key is empty. A repeated key in other is counted (duplicate_keys), never multiplies base rows; a column
+ * base already has is never overwritten (skipped_columns; prefix renames the added ones).
+ */
+export function joinRows(base: Row[], other: Row[], j: JoinSpec): { rows: Row[]; stat: JoinCounts } {
+  const left = Object.keys(j.on);
+  const right = Object.values(j.on);
+  need(base, left, "this run");
+  need(other, right, "the other run");
+  if (j.columns) need(other, j.columns, "the other run");
+  const keyOf = (r: Row, cols: string[]) => {
+    const v = cols.map((c) => cellText(r[c]));
+    return v.some((x) => !x) ? undefined : JSON.stringify(v);
+  };
+  const index = new Map<string, Row>();
+  let duplicates = 0;
+  for (const r of other) {
+    const k = keyOf(r, right);
+    if (k === undefined) continue;
+    if (index.has(k)) duplicates++;
+    else index.set(k, r);
+  }
+  const have = new Set(columnsOf(base));
+  const named = (j.columns ?? columnsOf(other).filter((c) => !c.startsWith("_") && !right.includes(c))).map((c) => [c, `${j.prefix ?? ""}${c}`] as const);
+  const add = named.filter(([, n]) => !have.has(n));
+  const skipped = named.filter(([, n]) => have.has(n)).map(([c]) => c);
+  let matched = 0;
+  const rows = base.map((r) => {
+    const k = keyOf(r, left);
+    const m = k === undefined ? undefined : index.get(k);
+    if (m) matched++;
+    return { ...r, ...Object.fromEntries(add.map(([c, n]) => [n, m?.[c] ?? null])) };
+  });
+  return { rows, stat: { matched, unmatched: base.length - matched, duplicate_keys: duplicates, ...(skipped.length ? { skipped_columns: skipped } : {}) } };
 }
