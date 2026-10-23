@@ -1157,6 +1157,17 @@ describe("aggregate and join", () => {
     expect(v.rows[0]).toMatchObject({ permaslug: "a", tps_best: 60 });
   });
 
+  it("mode join: a recipe_id source with a run still running is waited for, not replaced by its previous run", async () => {
+    const d = seriesAfter(300);
+    const models = seeded(d, [{ permaslug: "a", name: "A" }]);
+    const { recipe: s } = saveRecipe(d, { name: "series", mode: "json", start: { urls: ["https://a.test/s"] }, aggregate: agg });
+    seeded(d, [{ permaslug: "a", tps_best: 1 }], s.id); // yesterday's run
+    expect(await runRecipe(d, { id: s.id, wait_seconds: 0 })).toMatchObject({ status: "running" });
+    const v = await scrape(d, { mode: "join", base: { run_id: models }, join: [{ recipe_id: s.id, on: { permaslug: "permaslug" }, columns: ["tps_best"] }], wait_seconds: 10 });
+    expect(v).toMatchObject({ status: "completed" });
+    expect(v.rows[0]).toMatchObject({ permaslug: "a", tps_best: 60 });
+  });
+
   it("recipes: aggregate and join by recipeId — the other recipe's last completed run at every run; none yet → not started", async () => {
     const d = fanOut();
     const { recipe: m } = saveRecipe(d, { name: "models", mode: "json", start: { urls: ["https://a.test/m"] } });

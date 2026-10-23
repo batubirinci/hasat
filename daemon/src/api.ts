@@ -122,9 +122,9 @@ const PAGE_MODES = new Set(["details", "text", "contacts", "images"]);
 /** json: a failed URL is a row with _status / _error; its other rows are items (no _status). */
 const FAILABLE = new Set([...PAGE_MODES, "json"]);
 
-/** The run urls_from, a join or a base points at: run_id, or a recipe's last completed run. A running one is refused unless waiting (mode join). */
+/** The run urls_from, a join or a base points at: run_id, or a recipe's last completed run — in mode join (waiting) its running run first, waited for. A running one is refused unless waiting. */
 function sourceRun(d: Deps, u: { run_id?: string; recipe_id?: string }, waiting = false): string {
-  const runId = u.run_id ?? d.store.recipeRuns(u.recipe_id ?? "", 1, "completed")[0]?.id;
+  const runId = u.run_id ?? (waiting ? d.store.recipeRuns(u.recipe_id ?? "", 1, "running")[0]?.id : undefined) ?? d.store.recipeRuns(u.recipe_id ?? "", 1, "completed")[0]?.id;
   if (!runId) throw new Error(`recipe ${u.recipe_id} has no completed run — run it first (run_recipe)`);
   const run = d.store.getRun(runId);
   if (!run) throw new Error(`unknown run_id ${runId}`);
@@ -586,8 +586,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   if (r.mode === "join") {
     if (o.urls) throw new Error("a join recipe opens no page — run_recipe takes no urls for it");
     // a source recipe still running (a fan-out late for its 06:30 join) is waited for, never replaced by its previous run
-    const src = (id: string) => d.store.recipeRuns(id, 1, "running")[0]?.id ?? sourceRun(d, { recipe_id: id });
-    const plan = { base: src(r.base!.recipeId), combine: combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, run_id: src(recipeId) })), true)! };
+    const plan = { base: sourceRun(d, { recipe_id: r.base!.recipeId }, true), combine: combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, recipe_id: recipeId })), true)! };
     return startJoin(d, plan, { mode: "join", base: { run_id: plan.base }, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}) }, { recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) });
   }
   const job = recipeToJob(r, o.urls, r.urlsFrom && !o.urls ? sourceRows(d, { recipe_id: r.urlsFrom.recipeId }) : undefined, o.respectRobots);
