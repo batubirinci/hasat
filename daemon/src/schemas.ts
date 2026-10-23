@@ -10,7 +10,7 @@ export const httpUrl = z
   .url()
   .refine((u) => /^https?:$/.test(new URL(u).protocol), "must be an http(s) URL");
 
-const waitSeconds = z.number().int().min(0).max(240).optional().describe("how long to wait before returning (default 25, max 240); the run continues — poll get_run with the run_id");
+const waitSeconds = z.number().int().min(0).max(240).optional().describe("how long to wait before returning (default 25, max 240); the run continues — get_run with its run_id and wait_seconds waits for the end");
 const maxCellChars = z
   .number()
   .int()

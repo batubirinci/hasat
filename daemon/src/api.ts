@@ -128,7 +128,7 @@ function sourceRun(d: Deps, u: { run_id?: string; recipe_id?: string }): string 
   if (!runId) throw new Error(`recipe ${u.recipe_id} has no completed run — run it first (run_recipe)`);
   const run = d.store.getRun(runId);
   if (!run) throw new Error(`unknown run_id ${runId}`);
-  if (run.status === "running") throw new Error(`run ${runId} is still running — wait for it (poll get_run until status is not running), then call again`);
+  if (run.status === "running") throw new Error(`run ${runId} is still running — wait for it (get_run {run_id: "${runId}", wait_seconds: 240, limit: 0}), then call again`);
   return runId;
 }
 const sourceRows = (d: Deps, u: { run_id?: string; recipe_id?: string }): Row[] => d.store.rows(sourceRun(d, u));

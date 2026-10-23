@@ -51,7 +51,7 @@ Price columns (values like `$1,299.99` or `1.299,99 TL`) get a `<column>_amount`
 
 ## Long runs and large results
 
-- `scrape`, `run_recipe` and `discover_urls` (crawl) return a `run_id` after at most `wait_seconds` (default 25, max 240). The run keeps going: poll `get_run` every few seconds until `status` is not `running`.
+- `scrape`, `run_recipe` and `discover_urls` (crawl) return a `run_id` after at most `wait_seconds` (default 25, max 240). The run keeps going: `get_run {run_id, wait_seconds: 240, limit: 0}` waits for it to end in one call and answers as soon as it does (still `running` after 240 s: call it again). Several runs at once (two fan-outs): wait on each in turn — no `list_runs` polling, no local `sleep`.
 - Lost the id? `list_runs`. Wrong run? `cancel_run` keeps the rows so far.
 - `get_run` pages rows: `limit` ≤ 500, continue with `next_offset` until it is null. Do not pull thousands of rows into the conversation: summarise a page, and give the user a file with `export_run` (`csv`, `json`, `jsonl`, `xlsx`; written to `~/.hasat/exports/`, never overwriting).
 - `urls` takes at most 5000 per run (`scrape`, `run_recipe`). To feed a column of an earlier run into the next one, pass `urls_from: {run_id, column}` (or `recipe_id` for a recipe's last completed run) — never copy URLs through the conversation.
