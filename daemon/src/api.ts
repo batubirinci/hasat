@@ -226,21 +226,26 @@ function startJoin(d: Deps, p: { base: string; combine: Combine }, spec: object,
     d,
     "none",
     (runId, on) => {
-      const work = async () => {
+      const work = async (): Promise<RunEvent> => {
         const running = ids.filter((id) => d.store.getRun(id)?.status === "running");
-        if (running.length) on({ type: "progress", done: 0, total: running.length, message: `waiting for ${running.length} run${running.length > 1 ? "s" : ""}: ${running.join(", ")}` });
-        const stopped = new Promise<true>((r) => stops.set(runId, () => r(true)));
-        if ((await Promise.race([within(Promise.all(running.map((id) => ending.get(id))), JOIN_WAIT_S), stopped])) === true) return on({ type: "done", status: "cancelled" });
+        if (running.length) {
+          on({ type: "progress", done: 0, total: running.length, message: `waiting for ${running.length} run${running.length > 1 ? "s" : ""}: ${running.join(", ")}` });
+          const stopped = new Promise<true>((r) => stops.set(runId, () => r(true)));
+          if ((await Promise.race([within(Promise.all(running.map((id) => ending.get(id))), JOIN_WAIT_S), stopped])) === true) return { type: "done", status: "cancelled" };
+        }
         for (const id of ids) {
           const s = d.store.getRun(id)?.status;
-          if (s === "running") return on({ type: "done", status: "failed", error: `run ${id} did not end within ${JOIN_WAIT_S / 60} minutes — join it with a later call` });
-          if (s === "failed" || s === "cancelled") return on({ type: "done", status: "failed", error: `run ${id} ended ${s} — nothing to join` });
+          if (s === "running") return { type: "done", status: "failed", error: `run ${id} did not end within ${JOIN_WAIT_S / 60} minutes — join it with a later call` };
+          if (s === "failed" || s === "cancelled") return { type: "done", status: "failed", error: `run ${id} ended ${s} — nothing to join` };
         }
         on({ type: "rows", startIdx: 0, rows: d.store.rows(p.base) });
-        on({ type: "done", status: "completed" });
+        return { type: "done", status: "completed" };
       };
+      // done goes out once, outside the catch: a throwing finish must not run again (a second combine) or escape
       void work()
-        .catch((e) => on({ type: "done", status: "failed", error: errorText(e) }))
+        .catch((e): RunEvent => ({ type: "done", status: "failed", error: errorText(e) }))
+        .then(on)
+        .catch((e) => console.error(`hasat: join run ${runId}: ${errorText(e)}`))
         .finally(() => stops.delete(runId));
     },
     spec,
@@ -440,7 +445,10 @@ function joinPlan(d: Deps, a: ScrapeArgs) {
 
 export async function scrape(d: Deps, raw: unknown) {
   const a = scrapeArgs.parse(raw);
-  if (a.mode === "join") return waitView(d, startJoin(d, joinPlan(d, a), a), a.wait_seconds, a.preview_rows, budgetOf(a));
+  if (a.mode === "join") {
+    const p = joinPlan(d, a);
+    return waitView(d, startJoin(d, p, { ...a, base: { run_id: p.base } }), a.wait_seconds, a.preview_rows, budgetOf(a));
+  }
   if (a.base) throw new Error('base is for mode "join" (a table from runs, no pages)');
   const job = toRemoteJob(a, a.urls_from ? sourceRows(d, a.urls_from) : undefined);
   const combine = combineOf(d, a.aggregate, a.join);
@@ -578,7 +586,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   if (r.mode === "join") {
     if (o.urls) throw new Error("a join recipe opens no page — run_recipe takes no urls for it");
     const plan = { base: sourceRun(d, { recipe_id: r.base!.recipeId }), combine: combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, recipe_id: recipeId })))! };
-    return startJoin(d, plan, { mode: "join", recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}) }, { recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) });
+    return startJoin(d, plan, { mode: "join", base: { run_id: plan.base }, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}) }, { recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) });
   }
   const job = recipeToJob(r, o.urls, r.urlsFrom && !o.urls ? sourceRows(d, { recipe_id: r.urlsFrom.recipeId }) : undefined, o.respectRobots);
   const combine = combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, recipe_id: recipeId })));
