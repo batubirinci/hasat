@@ -23,50 +23,6 @@ const result = (id: string, text: string) =>
   });
 
 describe("eval measure", () => {
-  it("counts Hasat, off-Hasat (ToolSearch excluded), oversize and the answer", () => {
-    const m = measure([
-      line({ type: "system", subtype: "init", model: "claude-sonnet-5-5" }),
-      use("a", "ToolSearch"),
-      use("b", "mcp__hasat__capture_api"),
-      result("b", "x".repeat(900)),
-      use("c", "WebFetch"),
-      result(
-        "c",
-        "Claude requested permissions to use WebFetch, but you haven't granted it yet.",
-      ),
-      use("d", "mcp__hasat__scrape"),
-      result(
-        "d",
-        'Error: MCP tool "scrape" response (61000 tokens) exceeds maximum allowed tokens (25000).',
-      ),
-      line({
-        type: "result",
-        subtype: "success",
-        num_turns: 5,
-        total_cost_usd: 0.42,
-        usage: {
-          input_tokens: 10,
-          cache_read_input_tokens: 1000,
-          cache_creation_input_tokens: 200,
-          output_tokens: 50,
-        },
-        result: "Here.\nANSWER: lab3/model-27",
-      }),
-    ]);
-    expect(m).toMatchObject({
-      tool_calls: 4,
-      hasat_calls: 2,
-      off_hasat: 1,
-      off_tools: ["WebFetch"],
-      oversize: 1,
-      max_tool_response_chars: 900,
-      turns: 5,
-      tokens: 1260,
-      cost_usd: 0.42,
-      answer: "lab3/model-27",
-      model: "claude-sonnet-5-5",
-    });
-  });
   it("a subagent transcript: call.ts through Bash is Hasat, curl is off-Hasat, parsing is local, the prompt Read is neither", () => {
     const msg = (id: string, content: unknown[], output: number, ts: string) =>
       line({
@@ -163,30 +119,16 @@ describe("eval measure", () => {
       ),
     ]);
     expect(m).toMatchObject({
-      tool_calls: 4,
+      tool_calls: 3, // the prompt Read is the harness's
       hasat_calls: 1,
       off_hasat: 1,
       off_tools: ["Bash"],
       local_calls: 1,
-      oversize: 1,
       turns: 5,
       answer: "12",
       seconds: 60,
     });
-    expect(m.max_tool_response_chars).toBe(300); // the prompt's 44k is not a tool response
     expect(m.tokens).toBe(5 * 112 + 3 + 20 + 7 + 4 + 9);
-  });
-  it("reports an auth failure and a missing answer", () => {
-    const m = measure([
-      line({
-        type: "result",
-        subtype: "success",
-        result: "Failed to authenticate: OAuth session expired",
-        usage: {},
-      }),
-    ]);
-    expect(m.answer).toBeNull();
-    expect(m.error).toMatch(/authenticate/);
   });
   it("check: case/space-insensitive strings, regexes", () => {
     expect(check(" Lab3/Model-27 ", "lab3/model-27")).toBe(true);

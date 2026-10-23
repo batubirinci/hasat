@@ -20,9 +20,6 @@ export function pathTemplate(url: string): string {
 /** A capture_api url_pattern, or any substring of the URL. */
 export const urlMatches = (url: string, pattern: string) => pathTemplate(url) === pattern || url.includes(pattern);
 
-// the JSONPath subset and the item → row rules live in @hasat/shared (the daemon validates paths and filters with them)
-export { flatten, getPath };
-
 /** The path of the largest array of objects in body (≤ 5 levels deep, through objects only), or null. */
 export function findItemsPath(body: unknown): string | null {
   const best = { path: null as string | null, n: 0 };

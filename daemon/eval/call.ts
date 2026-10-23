@@ -31,7 +31,9 @@ let input: Record<string, unknown>;
 try {
   input = JSON.parse(json) as Record<string, unknown>;
 } catch (e) {
-  console.log(`the tool input is not JSON: ${e instanceof Error ? e.message : String(e)}`);
+  console.log(
+    `the tool input is not JSON: ${e instanceof Error ? e.message : String(e)}`,
+  );
   process.exit(1);
 }
 /** the agent asked for whole data (max_cell_chars or max_response_chars 0): over the budget on purpose */

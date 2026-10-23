@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { apiEmptyReason, apiRows, findItemsPath, flatten, getPath, netRecord, pathTemplate, summarize, type NetRecord } from "../src/core/netapi";
+import { flatten, getPath } from "@hasat/shared";
+import { apiEmptyReason, apiRows, findItemsPath, netRecord, pathTemplate, summarize, type NetRecord } from "../src/core/netapi";
 
 const rec = (url: string, body: unknown, method = "GET"): NetRecord => ({ url, method, status: 200, body });
 const items = (n: number, from = 1) => Array.from({ length: n }, (_, k) => ({ id: from + k, name: `Item ${from + k}`, meta: { sku: `S${from + k}`, tags: ["a"] }, price: null }));

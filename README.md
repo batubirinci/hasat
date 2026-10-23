@@ -199,11 +199,10 @@ The **captcha solver** is off by default. Turn it on in ⚙ Settings with your o
 npm test                                # unit tests (Vitest + jsdom)
 npm run test:e2e                        # headless end-to-end over MCP (offline fixture site)
 npm run test:parity                     # webscraper.io parity (network)
-npm run eval -- --label <name>          # agent eval (needs a logged-in claude CLI; costs API usage)
 npm run typecheck
 npm run dev -w @hasat/extension     # rebuild on change
 ```
 
-The agent eval (`daemon/eval/`) runs each task as a fresh `claude -p` session that may use only the Hasat tools, against the offline fixture site and an isolated daemon (its own `HASAT_HOME` and port). It counts Hasat calls, calls to other tools (the agent working around Hasat), oversize tool results, tokens and cost, and checks the answer; results go to `daemon/eval/results/`. Auth: the CLI's login (`claude auth login`), or an API key in `ANTHROPIC_API_KEY` or `~/.config/hasat-eval/anthropic_api_key` (API usage is billed to that key). Options: `--model` (default `sonnet`), `--budget` (USD per task, default 3), `--only id,id`, `--live` (adds real sites, reported only). Without a CLI login or API key, a Claude Code session can run the same tasks as its own subagents: `daemon/eval/serve.ts` starts the fixture site and an isolated Hasat, `subagents.ts prompts` writes one prompt per task (the subagent, named `eval-<task id>`, calls Hasat through `call.ts`), and `subagents.ts report` measures their transcripts.
+The agent eval (`daemon/eval/`) measures how an agent uses Hasat: 18 offline tasks on the e2e fixture site (6 live ones reported only), each run by a subagent of a Claude Code session that calls an isolated Hasat (its own `HASAT_HOME` and port) through `call.ts`. `serve.ts <dir>` starts the fixture site and that Hasat, `subagents.ts prompts <dir>` writes one prompt per task (the subagent is named `eval-<task id>` and Reads its prompt file), and `subagents.ts report <dir> <label>` measures their transcripts: Hasat calls, calls that fetched the web around Hasat, local parsing, answers over the 24k budget (from `call.ts`'s log of real sizes), tokens, and the answer. Results go to `daemon/eval/results/`.
 
 Reverse-engineering notes on the original extension are in [docs/research](docs/research/2026-10-19-ultimate-web-scraper-re.md). The implementation plan is in [docs/superpowers/plans](docs/superpowers/plans/2026-10-19-scraper61-phase1.md).

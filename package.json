@@ -13,8 +13,7 @@
     "test:e2e": "npm run build && vitest run -c vitest.e2e.config.ts",
     "test:parity": "npm run build && vitest run -c vitest.parity.config.ts",
     "typecheck": "tsc -p extension/tsconfig.json && tsc -p daemon/tsconfig.json",
-    "build": "npm run build -w @hasat/extension && npm run build -w @hasat/daemon",
-    "eval": "npm run build && node --experimental-strip-types daemon/eval/run.ts"
+    "build": "npm run build -w @hasat/extension && npm run build -w @hasat/daemon"
   },
   "devDependencies": {
     "@fontsource/fraunces": "^5.3.0",

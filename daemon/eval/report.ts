@@ -29,20 +29,18 @@ export function writeReport(
   const cell = (s: string) =>
     s.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 60);
   const day = new Date().toLocaleDateString("sv"); // local YYYY-MM-DD
-  const cost = sum((m) => m.cost_usd);
-  const usd = (n: number) => (cost ? n.toFixed(2) : "—"); // subagents report no cost
   const md = [
     `# Hasat eval — ${o.label}`,
     "",
     `${day} · commit ${sha} · model ${results.find((r) => r.m.model)?.m.model ?? o.model} · ${results.length} tasks · ${o.how}`,
     "",
-    `**Offline:** ${offline.filter((r) => r.ok).length}/${offline.length} correct · Hasat calls ${sum((m) => m.hasat_calls)} · off-Hasat ${sum((m) => m.off_hasat)} · local ${sum((m) => m.local_calls)} · oversize ${sum((m) => m.oversize)} · max response ${Math.max(0, ...offline.map((r) => r.m.max_tool_response_chars))} chars · ${sum((m) => m.tokens)} tokens · $${usd(cost)}`,
+    `**Offline:** ${offline.filter((r) => r.ok).length}/${offline.length} correct · Hasat calls ${sum((m) => m.hasat_calls)} · off-Hasat ${sum((m) => m.off_hasat)} · local ${sum((m) => m.local_calls)} · oversize ${sum((m) => m.oversize)} · max response ${Math.max(0, ...offline.map((r) => r.m.max_tool_response_chars))} chars · ${sum((m) => m.tokens)} tokens`,
     "",
-    "| task | kind | ok | Hasat | off | off tools | local | oversize | max resp | tokens | $ | s | answer |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    "| task | kind | ok | Hasat | off | off tools | local | oversize | max resp | tokens | s | answer |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ...results.map(
       ({ task: t, m, ok, ms, note }) =>
-        `| ${t.id}${t.live ? " (live)" : ""}${note ? ` ⚠ ${note}` : ""} | ${t.kind} | ${ok ? "✓" : "✗"} | ${m.hasat_calls} | ${m.off_hasat} | ${cell([...new Set(m.off_tools)].join(", "))} | ${m.local_calls} | ${m.oversize} | ${m.max_tool_response_chars} | ${m.tokens} | ${usd(m.cost_usd)} | ${Math.round(ms / 1000)} | ${cell(m.answer ?? "—")} |`,
+        `| ${t.id}${t.live ? " (live)" : ""}${note ? ` ⚠ ${note}` : ""} | ${t.kind} | ${ok ? "✓" : "✗"} | ${m.hasat_calls} | ${m.off_hasat} | ${cell([...new Set(m.off_tools)].join(", "))} | ${m.local_calls} | ${m.oversize} | ${m.max_tool_response_chars} | ${m.tokens} | ${Math.round(ms / 1000)} | ${cell(m.answer ?? "—")} |`,
     ),
     "",
   ].join("\n");
