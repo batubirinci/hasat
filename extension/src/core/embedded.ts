@@ -35,7 +35,7 @@ function nextFlight(doc: Document): NetRecord[] {
 /**
  * The data a server-rendered page carries for its scripts: __NEXT_DATA__, the RSC flight data, other
  * <script type="application/json"> blocks (Nuxt's __NUXT_DATA__…) and JSON-LD — each one that holds a list of objects, as
- * a record capture_api and mode api read like a fetched response (url_pattern "embedded:…").
+ * a record capture_api and mode api read like a fetched response (url_pattern "embedded:…"); a block seen before is left out.
  */
 export function embeddedRecords(doc: Document): NetRecord[] {
   const out: NetRecord[] = [];
@@ -48,7 +48,13 @@ export function embeddedRecords(doc: Document): NetRecord[] {
     const body = parse(s.textContent);
     if (body !== undefined) out.push(record(`embedded:ld_json/${i}`, body));
   });
-  return out.filter((r) => findItemsPath(r.body) !== null);
+  const seen = new Set<string>(); // a page may carry the same JSON-LD block twice
+  return out.filter((r) => {
+    const k = JSON.stringify(r.body);
+    if (findItemsPath(r.body) === null || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }
 
 /** The embedded list with the most items, for a hint on an empty page row; undefined when the page embeds none. */

@@ -31,6 +31,11 @@ describe("embedded data", () => {
     expect(embeddedHint(doc("<p>hi</p>"))).toBeUndefined();
   });
 
+  it("the same block twice is one record", () => {
+    const ld = `<script type="application/ld+json">${js({ "@type": "ItemList", itemListElement: models })}</script>`;
+    expect(embeddedRecords(doc(ld + ld)).map((r) => r.url)).toEqual(["embedded:ld_json/0"]);
+  });
+
   it("broken JSON and over-large blocks are skipped, never thrown", () => {
     const d = doc(`<script type="application/json">{not json</script><script type="application/ld+json">${"[".repeat(10)}</script>`);
     expect(embeddedRecords(d)).toEqual([]);
