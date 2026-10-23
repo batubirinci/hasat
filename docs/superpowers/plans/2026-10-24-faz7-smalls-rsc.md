@@ -20,6 +20,8 @@
 4. **`public_api_hints`:** capture_api, sayfanın DOM'undaki aynı site bağlantılarından adresinde `docs`, `api`, `developer(s)`, `reference` ya da `llms.txt` geçenleri en fazla 5 tane listeler. Yalnızca bağlantıdır, istek atılmaz.
 5. **RSC:** `nextFlight` satırları bayt uzunluğuyla ayrıştırır (metin satırları atlanır). `findItemsPath` nesnelerin yanında, çoğu nesne olmayan dizilerin (React eleman dizileri) içine de iner. Bir nesne listesinin içindeki başka listelere inmez, bu yüzden bugünkü `items_path`'ler değişmez. `next_f` kayıtları en az 3 öğe ister.
 
+**İnceleme sonrası (Task 3+4):** `findItemsPath` her "çoğu nesne olmayan" dizinin içine inince sayfa dizisi `[[…],[…]]` ya da bir detay nesnesinin `attrs` dizisi gibi sıradan API yanıtlarında seçim değişiyordu (json modu da etkileniyordu). Bu yüzden iniş yalnızca React elemanlarına (`v[0] === "$"`) ve onların listelerine daraltıldı; diğer yanıtlar fazdan önceki gibi kalıyor. Flight ayrıştırıcısında negatif ya da hex olmayan `T` uzunluğu sonsuz döngüye sokuyordu, kolon araması da karesel büyüyebiliyordu; ikisi de düzeltildi. `apiHints`'e şu değişiklikler geldi: ülke alan adları (co.uk, com.tr) için site tahmini, `api` yalnızca alt alan adı ya da son yol parçası olarak, `-` sınır sayılmıyor, sorgu dizesi atılıyor. `pageOf` bağlantıları sayfada süzüp öyle sınırlıyor.
+
 **Tech Stack:** TypeScript, Vitest (+ jsdom extension testlerinde). Testler repo kökünden `rtk proxy npx vitest run <dosya>` ile koşulur (rtk, vitest çıktısını yutar). Typecheck `npm run typecheck`. e2e sahte HOME ile koşulur (Task 6).
 
 ---
