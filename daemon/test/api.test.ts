@@ -450,6 +450,29 @@ describe("scheduled runs", () => {
   });
 });
 
+describe("the whole answer fits the budget", () => {
+  it("a run of 300 columns: the first 100 with their types, rows of those only, columns_more; columns even with preview_rows 0", async () => {
+    const row = (i: number) => Object.fromEntries(Array.from({ length: 300 }, (_, c) => [`c${c}`, c % 2 ? i * 1000 + c : `${c}`.padEnd(150, "v")]));
+    const d = deps([{ type: "rows", startIdx: 0, rows: [row(1), row(2)] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "json", url: "https://a.test/catalog", preview_rows: 2 });
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+    expect(r).toMatchObject({ columns_more: 200, hint: expect.stringMatching(/^200 more columns not shown .* json\.fields picks/) });
+    expect(r.columns).toHaveLength(100);
+    expect(Object.keys(r.column_types!)).toHaveLength(50); // the odd columns of the first 100 are numbers
+    expect(Object.keys(r.rows[0]).every((k) => r.columns.includes(k))).toBe(true);
+    const none = await getRun(d, { run_id: r.run_id, limit: 1, offset: 2 });
+    expect(none.columns).toHaveLength(100);
+  });
+
+  it("a lone row over the budget has its cells cut shorter (row_cut), never the answer over the budget", async () => {
+    const wide = Object.fromEntries(Array.from({ length: 100 }, (_, c) => [`column_number_${c}`, `${c}`.padEnd(1000, "w")]));
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows: [wide] }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/one" });
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+    expect(r).toMatchObject({ row_cut: true, cells_cut: 100 });
+    expect(r.rows[0].column_number_0).toBe(`0${"w".repeat(49)}…(+950)`);
+  });
+});
+
 describe("capture_api / api mode", () => {
   it("capture_api: a summary per endpoint by default; detail or one endpoint brings item_shape and cut samples", async () => {
     const ep = (u: string, n: number) => ({
@@ -624,6 +647,9 @@ describe("shape groups", () => {
     expect(r.hint).toBe("rows have 2 shapes (model_type=llm 6, model_type=image 4) — json.filter \"$.model_type == 'llm'\" keeps the first");
     const one = await scrape(deps([{ type: "rows", startIdx: 0, rows: rows.slice(0, 6) }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/m" });
     expect(one.shape_groups).toBeUndefined();
+    // columns picked by path: the rows differ only in empty cells, not in shape
+    const picked = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "json", url: "https://a.test/m", json: { fields: [{ name: "slug", path: "$.slug" }] } });
+    expect(picked.shape_groups).toBeUndefined();
   });
 });
 

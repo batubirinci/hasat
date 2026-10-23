@@ -24,9 +24,16 @@ describe("shapeGroups", () => {
     expect(shapeGroups([])).toBeUndefined();
   });
 
-  it("shapes without a telling column are numbered", () => {
-    const a = range(5).map((i): Row => ({ a: i, b: i }));
-    const b = range(5).map((i): Row => ({ c: i, d: i }));
-    expect(shapeGroups([...a, ...b])).toEqual({ groups: [{ key: "shape 1", count: 5, columns: ["a", "b"] }, { key: "shape 2", count: 5, columns: ["c", "d"] }] });
+  it("shapes without a telling column are named by their own columns; small shapes add up as other", () => {
+    const a = range(10).map((i): Row => ({ a: i, b: i }));
+    const b = range(10).map((i): Row => ({ a: i, b: i, c: i, d: i }));
+    const odd: Row = { z: 1 };
+    expect(shapeGroups([...a, ...b, odd])).toEqual({
+      groups: [
+        { key: "common columns only", count: 10, columns: [] },
+        { key: "with c, d", count: 10, columns: ["c", "d"] },
+        { key: "other", count: 1, columns: [] },
+      ],
+    });
   });
 });

@@ -29,6 +29,7 @@ export type Deps = {
 
 const progress = new Map<string, { done: number; total?: number; message?: string }>();
 const MAX_RESPONSE_BYTES = 1_000_000; // rows per response; the rest via next_offset
+const MAX_COLUMNS = 100; // per answer: a run of an API's every field (484 columns) shows the first, and rows those only
 const HINTS: Record<string, string> = {
   list: "No rows — call detect_lists to see the lists on this page and pass item",
   api: "No rows — call capture_api to see the JSON endpoints this page calls and pass their url_pattern and items_path; a URL that is JSON itself takes mode json",
@@ -181,7 +182,9 @@ async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Bud
   return view(d, s.runId, 0, rows, b);
 }
 
-type RunSpec = { mode?: string; url?: string; urls?: string[]; recipe?: string; scheduled?: boolean; respect_robots?: boolean };
+type RunSpec = { mode?: string; url?: string; urls?: string[]; recipe?: string; scheduled?: boolean; respect_robots?: boolean; picked?: boolean; api?: { fields?: unknown[] }; json?: { fields?: unknown[] } };
+/** The run's columns were picked by path (api / json fields): its rows have no item shapes of their own, only empty cells. */
+const picked = (spec: RunSpec) => !!(spec.picked || spec.api?.fields?.length || spec.json?.fields?.length);
 
 /** What robots.txt did to a run: allowed, how many pages it disallowed, the start page it disallowed, or not checked. */
 function robotsOf(spec: RunSpec, error: string | null, quality: Record<string, number>, pages: number): string {
@@ -215,32 +218,39 @@ function summary(d: Deps, r: RunRecord) {
   };
 }
 
-/** The columns that are not text (number, boolean, null, mixed); undefined when every column is text, as in DOM modes. */
-function columnTypes(d: Deps, runId: string) {
-  const t = d.store.columnTypes(runId);
-  return Object.keys(t).length ? t : undefined;
+/** The columns of `shown` that are not text (number, boolean, null, mixed); undefined when every one is text, as in DOM modes. */
+function columnTypes(d: Deps, runId: string, shown: Set<string>) {
+  const t = Object.entries(d.store.columnTypes(runId)).filter(([k]) => shown.has(k));
+  return t.length ? Object.fromEntries(t) : undefined;
 }
 
 /**
- * A run and a page of its rows. b: cells cut and rows dropped from the end to fit the answer budget (next_offset then
- * points at the first row left out); with b off only the 1 MB page cap applies.
+ * A run and a page of its rows. b: the first 100 columns, cells cut and rows dropped from the end to fit the answer
+ * budget (next_offset then points at the first row left out), a lone row over it cut harder (row_cut); with b off only
+ * the 1 MB page cap applies.
  */
 function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET) {
   const r = d.store.getRun(runId);
   if (!r) throw new Error(`unknown run_id ${runId}`);
   const s = summary(d, r);
+  const all = d.store.columns(runId);
+  const columns = b.responseChars ? all.slice(0, MAX_COLUMNS) : all;
+  const shown = new Set(columns);
+  const only = (row: Row): Row => (columns.length < all.length ? Object.fromEntries(Object.entries(row).filter(([k]) => shown.has(k))) : row);
+  const raws: Row[] = [];
   const rows: Row[] = [];
   const cuts: number[] = []; // cells cut per row
   let bytes = 0;
   let truncated: true | undefined;
   for (const raw of d.store.rows(runId, offset, limit)) {
     const cut = { n: 0 };
-    const row = cutRow(raw, b.cellChars, cut);
+    const row = cutRow(only(raw), b.cellChars, cut);
     bytes += Buffer.byteLength(JSON.stringify(row));
     if (rows.length && bytes > MAX_RESPONSE_BYTES) {
       truncated = true;
       break;
     }
+    raws.push(raw);
     rows.push(row);
     cuts.push(cut.n);
   }
@@ -249,7 +259,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const pages = Object.values(quality).reduce((a, b) => a + b, 0);
   const notOk = pages - (quality.ok ?? 0);
   // ponytail: the first 5000 rows of an api / json run, for agents only (the masa reads with the budget off)
-  const shapes = (s.mode === "api" || s.mode === "json") && b.responseChars ? shapeGroups(d.store.rows(runId, 0, 5000)) : undefined;
+  const spec = JSON.parse(r.spec) as RunSpec;
+  const shapes = (s.mode === "api" || s.mode === "json") && b.responseChars && !picked(spec) ? shapeGroups(d.store.rows(runId, 0, 5000)) : undefined;
   const shapeHint = shapes
     ? `rows have ${shapes.groups.length} shapes (${shapes.groups.map((g) => `${g.key} ${g.count}`).join(", ")})${shapes.filter ? ` — ${s.mode}.filter "${shapes.filter}" keeps the first` : " — fields picks the columns of one"}`
     : undefined;
@@ -263,20 +274,22 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
           .filter(Boolean)
           .join("; ")
       : undefined;
+  const columnsMore = all.length - columns.length || undefined;
   const v = {
     ...s,
     browser: r.browser,
     error: r.error ?? undefined,
     sink_errors: r.sink_errors ? (JSON.parse(r.sink_errors) as string[]) : undefined,
-    progress: progress.get(runId),
-    columns: [...new Set(rows.flatMap((x) => Object.keys(x)))],
-    column_types: columnTypes(d, runId),
+    columns,
+    columns_more: columnsMore,
+    column_types: columnTypes(d, runId, shown),
     rows,
     next_offset: offset + rows.length < s.row_count ? offset + rows.length : null,
     truncated,
+    row_cut: undefined as true | undefined,
     cells_cut: undefined as number | undefined,
     quality: pages ? quality : undefined,
-    robots: robotsOf(JSON.parse(r.spec) as RunSpec, r.error, quality, pages),
+    robots: robotsOf(spec, r.error, quality, pages),
     shape_groups: shapes?.groups,
     hint: empty
       ? HINTS[s.mode]
@@ -284,7 +297,9 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
         ? failedUrls
         : notOk
         ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns`
-        : shapeHint,
+        : columnsMore
+          ? `${columnsMore} more columns not shown (rows show the first ${MAX_COLUMNS}) — ${s.mode === "api" || s.mode === "json" ? `${s.mode}.fields picks the ones you need; ` : ""}export_run writes all`
+          : shapeHint,
   };
   // the next call, ready: an agent that sees …(+N) and no way on fetches the data around Hasat. Set before fit so the
   // budget counts it; fewer rows only shorten it.
@@ -292,10 +307,18 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const noteCuts = () => {
     const n = cuts.slice(0, rows.length).reduce((a, x) => a + x, 0);
     v.cells_cut = n || undefined;
-    v.hint = hint ?? (n ? `${n} cells cut to ${b.cellChars} characters — get_run ${JSON.stringify({ run_id: runId, max_cell_chars: 0 })} returns them whole` : undefined);
+    v.hint = hint ?? (n ? `${n} cells cut${v.row_cut ? "" : ` to ${b.cellChars} characters`} — get_run ${JSON.stringify({ run_id: runId, max_cell_chars: 0 })} returns them whole` : undefined);
   };
   noteCuts();
-  if (fit(v, ["rows"], b.responseChars, 1).rows) Object.assign(v, { truncated: true, next_offset: offset + rows.length, columns: [...new Set(rows.flatMap((x) => Object.keys(x)))] });
+  if (fit(v, ["rows"], b.responseChars, 1).rows) Object.assign(v, { truncated: true, next_offset: offset + rows.length });
+  // a row that alone is over the budget: its cells cut shorter, not the answer
+  for (const n of [50, 10])
+    if (b.responseChars && rows.length === 1 && JSON.stringify(v).length > b.responseChars) {
+      const cut = { n: 0 };
+      rows[0] = cutRow(only(raws[0]), n, cut);
+      cuts[0] = cut.n;
+      v.row_cut = true;
+    }
   noteCuts();
   return v;
 }
@@ -441,7 +464,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(job.respectRobots === false ? { respect_robots: false } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
+  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length ? { picked: true } : {}), ...(job.respectRobots === false ? { respect_robots: false } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
   return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 

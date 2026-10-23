@@ -1,12 +1,13 @@
 import { cellText } from "./cell";
 import type { Row } from "./index";
 
-export type ShapeGroup = { key: string; count: number; columns: string[] };
+export type ShapeGroup = { key: string; count: number; columns: string[]; columns_more?: number };
 
 // ponytail: hand-set thresholds — a field a third of the items lack keeps them one shape; a shape under 5% is noise
 const SAME = 0.7;
 const MIN_SHARE = 0.05;
 const DOMINANT = 0.9;
+const MAX_COLUMNS = 10; // per group in an answer
 
 const filled = (r: Row) => Object.keys(r).filter((k) => !k.startsWith("_") && cellText(r[k]) !== "");
 const jaccard = (a: Set<string>, b: Set<string>) => {
@@ -17,8 +18,9 @@ const jaccard = (a: Set<string>, b: Set<string>) => {
 
 /**
  * Rows of different shapes (an API's LLM, image and video models in one list): a group per shape — its count and the
- * columns only it fills — named by the column that tells the groups apart ("model_type=llm"), with a filter that keeps the
- * largest. Undefined when the rows are one shape. Callers pass a sample (the first 5000 rows).
+ * columns only it fills (the first 10) — named by the column that tells the groups apart ("model_type=llm", else by its own
+ * columns), with a filter that keeps the largest; rows of shapes too small to name are counted as "other". Undefined when
+ * the rows are one shape. Callers pass a sample (the first 5000 rows).
  */
 export function shapeGroups(rows: Row[]): { groups: ShapeGroup[]; filter?: string } | undefined {
   const clusters: { rep: Set<string>; rows: Row[] }[] = [];
@@ -49,6 +51,13 @@ export function shapeGroups(rows: Row[]): { groups: ShapeGroup[]; filter?: strin
     const vs = big.map((c) => dominant(c, k));
     return vs.every((v) => v !== undefined) && new Set(vs).size === vs.length;
   });
-  const groups = big.map((c, i) => ({ key: tell ? `${tell}=${dominant(c, tell)}` : `shape ${i + 1}`, count: c.rows.length, columns: cols[i].filter((k) => !common.includes(k)) }));
+  const groups: ShapeGroup[] = big.map((c, i) => {
+    const own = cols[i].filter((k) => !common.includes(k));
+    const key = tell ? `${tell}=${dominant(c, tell)}` : own.length ? `with ${own.slice(0, 3).join(", ")}${own.length > 3 ? ", …" : ""}` : "common columns only";
+    return { key, count: c.rows.length, columns: own.slice(0, MAX_COLUMNS), ...(own.length > MAX_COLUMNS ? { columns_more: own.length - MAX_COLUMNS } : {}) };
+  });
+  // the rows of shapes under 5%: the counts add up to the rows
+  const rest = rows.length - big.reduce((n, c) => n + c.rows.length, 0);
+  if (rest) groups.push({ key: "other", count: rest, columns: [] });
   return tell ? { groups, filter: `$.${tell} == '${dominant(big[0], tell)!.replace(/'/g, "\\'")}'` } : { groups };
 }
