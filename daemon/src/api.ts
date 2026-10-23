@@ -142,7 +142,7 @@ function startRun(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOp
   const ended = new Promise<void>((resolve) =>
     d.hub.run(conn, runId, job, (e) => {
       if (e.type === "rows") d.store.addRows(runId, e.startIdx, e.rows);
-      else if (e.type === "progress") progress.set(runId, e);
+      else if (e.type === "progress") progress.set(runId, { done: e.done, total: e.total, message: e.message });
       else {
         finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o.cleaning);
         progress.delete(runId);
@@ -204,6 +204,7 @@ function summary(d: Deps, r: RunRecord) {
     status: r.status,
     source: runSource(r),
     row_count: r.status === "running" ? d.store.countRows(r.id) : r.row_count,
+    progress: r.status === "running" ? progress.get(r.id) : undefined,
     started_at: new Date(r.started_at).toISOString(),
     finished_at: r.finished_at ? new Date(r.finished_at).toISOString() : undefined,
     mode: spec.mode ?? "list",
