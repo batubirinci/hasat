@@ -31,6 +31,12 @@ describe("jsonRows", () => {
   });
 });
 
+describe("jsonRows: id-keyed maps", () => {
+  it("an id-keyed map stays one JSON cell: a column per provider id would be hundreds of columns", () => {
+    expect(jsonRows({ data: [{ x: "d1", y: { "8f2c1e9a-1b2c-4d3e-9f00-123456789abc": 81.5 }, p: { a: 1 } }] }, {}, { _source_url: "u" })).toEqual([{ _source_url: "u", x: "d1", y: '{"8f2c1e9a-1b2c-4d3e-9f00-123456789abc":81.5}', "p.a": 1 }]);
+  });
+});
+
 describe("jsonRows fields and filter", () => {
   it("filter keeps the items that pass; fields pick typed columns by path", () => {
     const body = { data: [{ slug: "a", model_type: "llm", ev: { i: 60.5 } }, { slug: "b", model_type: "image", ev: { i: 1 } }] };

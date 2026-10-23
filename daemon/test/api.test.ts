@@ -830,9 +830,9 @@ describe("unblocker", () => {
 describe("defaultCleaning", () => {
   it("api and json runs keep an API's fields: a number column another repeats (an id), and sparse ones (one shape's fields), unless asked", () => {
     for (const mode of ["api", "json"]) {
-      expect(defaultCleaning(mode)).toEqual({ removeEchoColumns: false, removeSparseColumns: false });
-      expect(defaultCleaning(mode, {})).toEqual({ removeEchoColumns: false, removeSparseColumns: false });
-      expect(defaultCleaning(mode, { removeEchoColumns: true })).toEqual({ removeEchoColumns: true, removeSparseColumns: false });
+      expect(defaultCleaning(mode)).toEqual({ removeEchoColumns: false, removeSparseColumns: false, missingAsNull: true });
+      expect(defaultCleaning(mode, {})).toEqual({ removeEchoColumns: false, removeSparseColumns: false, missingAsNull: true });
+      expect(defaultCleaning(mode, { removeEchoColumns: true })).toEqual({ removeEchoColumns: true, removeSparseColumns: false, missingAsNull: true });
       expect(defaultCleaning(mode, false)).toBe(false);
     }
   });

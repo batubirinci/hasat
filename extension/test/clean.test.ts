@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseAmount } from "@hasat/shared";
+import { parseAmount, type Row } from "@hasat/shared";
 import { clean } from "../src/core/clean";
 
 describe("clean", () => {
@@ -84,4 +84,12 @@ describe("parseAmount", () => {
     ["$.99", "0.99"],
     ["n/a", ""],
   ])("%s → %s", (v, n) => expect(parseAmount(v)).toBe(n));
+});
+
+describe("clean: missing cells", () => {
+  it("null stays null; a cell a row lacks is null for typed runs (missingAsNull), else empty text", () => {
+    const rows: Row[] = [{ a: 1, b: 5 }, { a: 2, b: null }, { a: 3 }];
+    expect(clean(rows, { ...clean.defaults, missingAsNull: true }).rows).toEqual([{ a: 1, b: 5 }, { a: 2, b: null }, { a: 3, b: null }]);
+    expect(clean([{ a: "x", b: "y" }, { a: "z" }]).rows).toEqual([{ a: "x", b: "y" }, { a: "z", b: "" }]);
+  });
 });

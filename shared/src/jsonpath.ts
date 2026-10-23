@@ -33,16 +33,23 @@ const cellOf = (v: unknown): Cell => (v === undefined ? null : v === null || typ
 
 // ponytail: four levels keep a typical API flat without a column per leaf of a deep tree; a deeper field comes as JSON text
 const MAX_DEPTH = 4;
+// ponytail: keys that are ids (numbers, UUIDs, long hex) make a map, not a record; a map keyed by names still opens
+const ID_KEY = /^(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})$/i;
+/** An object keyed by ids ({"<provider uuid>": 81.5, …}): one column per key would be a column per id. */
+const isMap = (o: Record<string, unknown>) => {
+  const keys = Object.keys(o);
+  return keys.length > 0 && keys.every((k) => ID_KEY.test(k));
+};
 
 /**
- * An item as a row: nested objects open into "a.b.c" columns (four levels), arrays and deeper objects become JSON text;
- * strings, numbers, booleans and null keep their type. One argument: it is used as .map(flatten).
+ * An item as a row: nested objects open into "a.b.c" columns (four levels), arrays, id-keyed maps and deeper objects
+ * become JSON text; strings, numbers, booleans and null keep their type. One argument: it is used as .map(flatten).
  */
 export function flatten(item: Record<string, unknown>): Row {
   const row: Row = {};
   const walk = (o: Record<string, unknown>, prefix: string, depth: number) => {
     for (const [k, v] of Object.entries(o)) {
-      if (isObj(v) && depth < MAX_DEPTH) walk(v, `${prefix}${k}.`, depth + 1);
+      if (isObj(v) && depth < MAX_DEPTH && !isMap(v)) walk(v, `${prefix}${k}.`, depth + 1);
       else row[prefix + k] = cellOf(v);
     }
   };

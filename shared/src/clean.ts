@@ -17,6 +17,8 @@ export type CleanOptions = {
   sparseThreshold: number;
   /** drop a column when this share of rows holds the same value */
   repeatingThreshold: number;
+  /** a cell a row lacks is null (api, json: typed cells), else "" */
+  missingAsNull?: boolean;
 };
 
 const defaults: CleanOptions = {
@@ -39,7 +41,8 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
   const rows = o.removeEmptyRows ? input.filter((r) => columns.some((c) => (r[c] ?? "") !== "")) : input;
   const n = rows.length;
   const derived = new Map<string, (r: Row) => Cell>();
-  const val = (r: Row, c: string): Cell => derived.get(c)?.(r) ?? r[c] ?? "";
+  const missing = o.missingAsNull ? null : "";
+  const val = (r: Row, c: string): Cell => derived.get(c)?.(r) ?? (r[c] === undefined ? missing : r[c]);
   const filled = (c: string) => rows.filter((r) => cellText(val(r, c)) !== "").length;
   const keep = (pred: (c: string) => boolean) => (columns = columns.filter((c) => c.startsWith("_") || pred(c)));
 

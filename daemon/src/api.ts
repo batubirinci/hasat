@@ -44,7 +44,7 @@ const FIXED_COLUMNS = new Set(["contacts", "images", "text", "shopify", "maps"])
  */
 export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | false) => {
   if (given === false) return false;
-  if (mode === "api" || mode === "json") return { removeEchoColumns: false, removeSparseColumns: false, ...given };
+  if (mode === "api" || mode === "json") return { removeEchoColumns: false, removeSparseColumns: false, missingAsNull: true, ...given };
   return given ?? (FIXED_COLUMNS.has(mode) ? false : undefined);
 };
 /** The answer budget an agent asked for (zod fills the defaults: ~24k characters, cells cut at 200). */
