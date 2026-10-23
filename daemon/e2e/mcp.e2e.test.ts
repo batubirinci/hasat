@@ -497,6 +497,42 @@ describe("mode json over MCP (headless)", () => {
     expect(readFileSync(e.path, "utf8").split("\n")[0]).toContain("throughput_median");
   });
 
+  it("one table with mode join: models once, two fan-outs started without waiting, one join call that waits for them", async () => {
+    const models = await call("scrape", {
+      mode: "json",
+      url: `${base}/api/v1/models`,
+      json: { items_path: "$.data", filter: "$.model_type == 'llm'", fields: [{ name: "permaslug", path: "$.slug" }, { name: "price_out", path: "$.pricing.output" }] },
+      browser: "headless",
+    });
+    const fan = (metric: string) =>
+      call("scrape", {
+        mode: "json",
+        json: { url_template: `${base}/stats/series?permaslug={permaslug}&metric=${metric}`, items_path: "$.data" },
+        urls_from: { run_id: models.run_id },
+        aggregate: { by: "permaslug", last: "x", columns: [{ name: `${metric}_best`, of: "y", fn: metric === "latency" ? "min" : "max" }] },
+        browser: "headless",
+        wait_seconds: 0,
+      });
+    const tps = await fan("throughput");
+    const lat = await fan("latency");
+    const table = await call("scrape", {
+      mode: "join",
+      base: { run_id: models.run_id },
+      join: [
+        { run_id: tps.run_id, on: { permaslug: "permaslug" }, columns: ["throughput_best"] },
+        { run_id: lat.run_id, on: { permaslug: "permaslug" }, columns: ["latency_best"] },
+      ],
+      wait_seconds: 120,
+    });
+    expect(table).toMatchObject({ status: "completed", mode: "join", browser: "none", row_count: models.row_count, join: [{ matched: 12, unmatched: 0 }, { matched: 12, unmatched: 0 }] });
+    const m = LLMS[0];
+    expect(table.rows.find((r: { permaslug: string }) => r.permaslug === m.slug)).toMatchObject({
+      price_out: m.pricing.output,
+      throughput_best: Math.max(...Object.values(series(m.slug, "throughput").at(-1)!.y)),
+      latency_best: Math.min(...Object.values(series(m.slug, "latency").at(-1)!.y)),
+    });
+  });
+
   it("recipes chain the table: models → series (urlsFrom) with aggregate and join (recipeId)", async () => {
     const { recipe: m } = await call("save_recipe", {
       name: "llms",
