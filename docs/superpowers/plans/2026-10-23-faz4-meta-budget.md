@@ -8,7 +8,7 @@
 
 **Architecture:**
 - `view()` bugün önce kolonları (ilk 100) ve satırları kuruyor, `fit` ise yalnızca satırları kısıyor; meta alanlar sabit kalıyor. Bu faz `view()`'i yeniden sıralar: satırlardan önce **satırsız yanıt** bir `meta(n, slim)` fonksiyonuyla kurulur.
-- `b.responseChars` açıkken satırsız yanıt bütçenin yarısını aşıyorsa önce `slim` açılır: `shape_groups` yalnızca `{key, count}` olur, `column_types` tip başına sayıya iner (`{number: 5, boolean: 31}`) ve `column_types_cut: true` yazılır.
+- `b.responseChars` açıkken satırsız yanıt bütçenin yarısını aşıyorsa önce `slim` açılır (inceleme sonrası: "yarısı" yerine "meta + en sert kesilmiş tek satır + 300 bütçeye sığmıyorsa"): `shape_groups` yalnızca `{key, count}` olur, `column_types` tip başına sayıya iner (`{number: 5, boolean: 31}`) ve `column_types_cut: true` yazılır.
 - Hâlâ aşıyorsa gösterilen kolon sayısı `n` 100'den yarıya inerek en az 10'a kadar azalır. Satırlar ancak bundan sonra, yalnızca gösterilen kolonlarla kurulur; ardından bugünkü satır kesimi ve `row_cut` aynen çalışır.
 - `max_response_chars` 0 (sınırsız) ya da ≥ 2000 olur; 1–1999 şemada reddedilir.
 - Bütçe kapalıyken (masa: `max_response_chars: 0`) hiçbir şey değişmez.

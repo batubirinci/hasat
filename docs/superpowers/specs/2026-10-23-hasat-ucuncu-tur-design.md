@@ -97,7 +97,7 @@ scrape { mode: "join", base: {run_id | recipe_id}, join: [...] (en az 1), aggreg
 
 `view()` bugün yalnızca `rows`'u kısıyor; `columns` (100 ad), `column_types` ve `shape_groups` tam kalıyor. Yeni sıra, `b.responseChars` açıkken:
 
-1. Satırsız yanıt bütçenin yarısını aşıyorsa sırayla:
+1. Satırsız yanıt, en sert kesilmiş (10 karakterlik hücreli) tek bir satırla birlikte bütçeye sığmıyorsa sırayla (ilk sürümdeki "bütçenin yarısı" kuralı uzun kolon adlarında bütçeyi aşıyor ve varsayılan 24K'da gereksiz küçültüyordu; kalite incelemesinden sonra değişti):
    1. `shape_groups` yalnızca `{key, count}` olur (grup kolonları düşer).
    2. `column_types` tip başına sayıya iner: `{number: 5, boolean: 31}` ve `column_types_cut: true`.
    3. `columns` gösterilen kolon sayısını yarıya indire indire en az 10'a kadar azaltır; `columns_more` kalanı sayar ve satırlar yalnızca gösterilen kolonları taşır.
