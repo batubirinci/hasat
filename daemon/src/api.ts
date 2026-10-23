@@ -715,11 +715,11 @@ function fanOutGuide(eps: Endpoint[], skipped: CaptureResult["skipped"], page: s
   ];
   const note = skipped.too_large && skipped.largest
     ? froms
-        .map((f) => `${f.param} values come from ${sourceOf(f)}${f.distinct ? ` (${f.distinct} distinct)` : ""}; a larger response was not kept (${skipped.largest}) — scrape skipped.next_call without max_items and with json.fields [{name: "${f.param}", path: ${f.path}}] may hold more`)
+        .map((f) => `${f.param} values come from ${sourceOf(f)}${f.distinct ? ` (${f.distinct} distinct)` : ""}; a larger response was not kept (${skipped.largest}) — scrape skipped.next_call without max_items and with json.fields [{name: "${f.param}", path: "<its field, like ${f.path}>"}] may hold more`)
         .join("; ")
     : "";
   return {
-    shared: froms.length === 1,
+    shared: froms.length === 1 && !fans.some((e) => e.page_params?.length),
     fan_out_how: how.length ? how : undefined,
     values_from: froms.length
       ? froms.map((f) => ({

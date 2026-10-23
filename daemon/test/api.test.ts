@@ -750,6 +750,14 @@ describe("capture_api / api mode", () => {
     expect(r.endpoints_more).toBeUndefined();
   });
 
+  it("capture_api: a values_from fan-out beside a page-param one: each says which it is, and fan_out_how has both texts", async () => {
+    const pageEp: Endpoint = { ...statsEp("by-page", undefined), query_params: { slug: "lab/m1", timeRange: "1w" }, example_url: "https://s.test/api/stats/by-page?slug=lab%2Fm1&timeRange=1w", page_params: ["slug"] };
+    const r = await captureApi(deps([], 0, { request: async () => [statsEp("throughput", aaFrom), pageEp] }), { url: "https://s.test/lab/m1" });
+    expect(r.endpoints.map((e) => e.fan_out?.values_from)).toEqual(["https://s.test/api/aa/all $.data[*].permaslug", undefined]);
+    expect(r.endpoints[1].fan_out?.url_template).toContain("{slug}");
+    expect(r.fan_out_how).toHaveLength(2);
+  });
+
   it("capture_api: fan-outs from two sources each name their own; no skipped response, no values_note", async () => {
     const other = { param: "permaslug", url_pattern: "https://s.test/api/models", items_path: "$.data", path: "$.slug", distinct: 382 };
     const r = await captureApi(deps([], 0, { request: async () => [statsEp("throughput", aaFrom), statsEp("latency", other)] }), { url: "https://s.test/lab/m1" });
