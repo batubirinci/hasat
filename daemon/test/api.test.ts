@@ -518,6 +518,46 @@ describe("the whole answer fits the budget", () => {
     expect(await getRun(d, { run_id: r.run_id, max_response_chars: 2000 })).toMatchObject({ row_count: 1 });
     expect(await getRun(d, { run_id: r.run_id, max_response_chars: 0 })).toMatchObject({ row_count: 1 });
   });
+
+  it("a small max_response_chars holds: past half of it the meta shrinks first — shape groups to key + count, column types to counts, fewer columns", async () => {
+    // 485 columns in 7 shapes, like OpenRouter's catalog: each shape fills 60 columns of its own beside 64 shared ones
+    const row = (i: number) => {
+      const g = i % 7;
+      const shared = Object.fromEntries(Array.from({ length: 64 }, (_, c) => [`shared_field_${c}`, c % 3 ? i * 100 + c : `v${c}`]));
+      const own = Object.fromEntries(Array.from({ length: 60 }, (_, c) => [`group_${g}_field_${c}`, c % 2 ? true : `${g}-${c}`]));
+      return { model_type: `type_${g}`, ...shared, ...own };
+    };
+    const d = deps([{ type: "rows", startIdx: 0, rows: Array.from({ length: 70 }, (_, i) => row(i)) }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "json", url: "https://a.test/catalog", preview_rows: 0, clean: false });
+    for (const max of [2000, 4000, 24_000]) {
+      const v = await getRun(d, { run_id: r.run_id, limit: 3, max_response_chars: max });
+      expect(JSON.stringify(v).length, `max ${max}`).toBeLessThanOrEqual(max);
+      expect(v.rows.length, `max ${max}`).toBeGreaterThanOrEqual(1);
+    }
+    const small = await getRun(d, { run_id: r.run_id, limit: 1, max_response_chars: 4000 });
+    expect(small).toMatchObject({ column_types_cut: true, column_types: { number: expect.any(Number) } });
+    expect(small.shape_groups?.every((g) => Object.keys(g).join() === "key,count")).toBe(true);
+    expect(small.columns.length).toBeLessThan(100);
+    expect(small.columns.length).toBeGreaterThanOrEqual(10);
+    expect(small.columns_more).toBe(485 - small.columns.length);
+    expect(small.hint).toMatch(new RegExp(`more columns not shown \\(rows show the first ${small.columns.length}\\)`));
+    expect(Object.keys(small.rows[0]).every((k) => small.columns.includes(k))).toBe(true);
+    const full = await getRun(d, { run_id: r.run_id, limit: 1 });
+    expect(full).toMatchObject({ columns_more: 385, column_types_cut: undefined });
+    expect(full.columns).toHaveLength(100);
+    expect((full.shape_groups?.[0] as { columns?: string[] }).columns?.length).toBeGreaterThan(0);
+  });
+
+  it("with the budget off nothing shrinks: every column, every type name, whole shape groups", async () => {
+    const row = (i: number) => ({ kind: i % 2 ? "a" : "b", ...Object.fromEntries(Array.from({ length: 150 }, (_, c) => [`f${c}`, c % 2 ? c : `${c}`])) });
+    const d = deps([{ type: "rows", startIdx: 0, rows: [row(1), row(2)] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "json", url: "https://a.test/all", preview_rows: 0 });
+    const v = await getRun(d, { run_id: r.run_id, limit: 2, max_response_chars: 0, max_cell_chars: 0 });
+    expect(v.columns).toHaveLength(151);
+    expect(v.columns_more).toBeUndefined();
+    expect(v.column_types_cut).toBeUndefined();
+    expect(Object.keys(v.column_types!)).toHaveLength(75);
+  });
 });
 
 describe("capture_api / api mode", () => {

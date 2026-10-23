@@ -35,6 +35,7 @@ const ending = new Map<string, Promise<void>>();
 const within = (p: Promise<unknown>, s: number) => Promise.race([p, new Promise((r) => setTimeout(r, s * 1000).unref())]);
 const MAX_RESPONSE_BYTES = 1_000_000; // rows per response; the rest via next_offset
 const MAX_COLUMNS = 100; // per answer: a run of an API's every field (484 columns) shows the first, and rows those only
+const MIN_COLUMNS = 10; // a small max_response_chars still shows this many
 const HINTS: Record<string, string> = {
   list: "No rows — call detect_lists to see the lists on this page and pass item",
   api: "No rows — call capture_api to see the JSON endpoints this page calls and pass their url_pattern and items_path; a URL that is JSON itself takes mode json",
@@ -318,41 +319,26 @@ function summary(d: Deps, r: RunRecord) {
 }
 
 /** The columns of `shown` that are not text (number, boolean, null, mixed); undefined when every one is text, as in DOM modes. */
-function columnTypes(d: Deps, runId: string, shown: Set<string>) {
-  const t = Object.entries(d.store.columnTypes(runId)).filter(([k]) => shown.has(k));
+function columnTypes(types: Record<string, string>, shown: Set<string>) {
+  const t = Object.entries(types).filter(([k]) => shown.has(k));
   return t.length ? Object.fromEntries(t) : undefined;
 }
+/** Column types as a count per type ({number: 5, boolean: 31}), when the budget has no room for their names. */
+const typeCounts = (t: Record<string, string>) => Object.values(t).reduce<Record<string, number>>((m, x) => ({ ...m, [x]: (m[x] ?? 0) + 1 }), {});
 
 /**
- * A run and a page of its rows. b: the first 100 columns, cells cut and rows dropped from the end to fit the answer
- * budget (next_offset then points at the first row left out), a lone row over it cut harder (row_cut); with b off only
- * the 1 MB page cap applies.
+ * A run and a page of its rows. b: the budget goes to the meta first — past half of it shape groups shrink to key + count,
+ * column types to a count per type (column_types_cut) and the columns shown halve down to 10 — then rows are dropped from the
+ * end to fit (next_offset then points at the first row left out) and a lone row over it is cut harder (row_cut); with b off
+ * only the 1 MB page cap applies.
  */
 function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET) {
+  // ponytail: error, url and sink_errors are never cut — a run whose error alone is over the budget answers over it
   const r = d.store.getRun(runId);
   if (!r) throw new Error(`unknown run_id ${runId}`);
   const s = summary(d, r);
   const all = d.store.columns(runId);
-  const columns = b.responseChars ? all.slice(0, MAX_COLUMNS) : all;
-  const shown = new Set(columns);
-  const only = (row: Row): Row => (columns.length < all.length ? Object.fromEntries(Object.entries(row).filter(([k]) => shown.has(k))) : row);
-  const raws: Row[] = [];
-  const rows: Row[] = [];
-  const cuts: number[] = []; // cells cut per row
-  let bytes = 0;
-  let truncated: true | undefined;
-  for (const raw of d.store.rows(runId, offset, limit)) {
-    const cut = { n: 0 };
-    const row = cutRow(only(raw), b.cellChars, cut);
-    bytes += Buffer.byteLength(JSON.stringify(row));
-    if (rows.length && bytes > MAX_RESPONSE_BYTES) {
-      truncated = true;
-      break;
-    }
-    raws.push(raw);
-    rows.push(row);
-    cuts.push(cut.n);
-  }
+  const types = d.store.columnTypes(runId);
   const empty = s.row_count === 0 && r.status !== "running" && r.status !== "cancelled";
   const quality = FAILABLE.has(s.mode) ? d.store.quality(runId) : {};
   const pages = Object.values(quality).reduce((a, b) => a + b, 0);
@@ -373,39 +359,70 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
           .filter(Boolean)
           .join("; ")
       : undefined;
-  const columnsMore = all.length - columns.length || undefined;
   const joins = r.join_stats ? (JSON.parse(r.join_stats) as (JoinCounts & { run_id: string })[]) : undefined;
   // the first row of a repeated key is a silent choice (an AA model's High score instead of its Max): say so, and how to choose
   const firstTaken = joins
     ?.map((j, i) => (j.picked === "first" ? `join[${i}]: ${j.duplicate_keys} extra rows of repeated keys — the first row of each key was taken; pick {max: "<column>"} or {min: "<column>"} chooses one` : ""))
     .filter(Boolean)
     .join("; ");
-  const rest = failedUrls
-    ? failedUrls
-    : notOk
-      ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns`
-      : columnsMore
-        ? `${columnsMore} more columns not shown (rows show the first ${MAX_COLUMNS}) — ${s.mode === "api" || s.mode === "json" ? `${s.mode}.fields picks the ones you need; ` : ""}export_run writes all`
-        : shapeHint;
-  const v = {
-    ...s,
-    browser: r.browser,
-    error: r.error ?? undefined,
-    sink_errors: r.sink_errors ? (JSON.parse(r.sink_errors) as string[]) : undefined,
-    columns,
-    columns_more: columnsMore,
-    column_types: columnTypes(d, runId, shown),
-    rows,
-    next_offset: offset + rows.length < s.row_count ? offset + rows.length : null,
-    truncated,
-    row_cut: undefined as true | undefined,
-    cells_cut: undefined as number | undefined,
-    quality: pages ? quality : undefined,
-    robots: robotsOf(spec, r.error, quality, pages),
-    join: joins,
-    shape_groups: shapes?.groups,
-    hint: empty ? HINTS[s.mode] : [firstTaken, rest].filter(Boolean).join("; ") || undefined,
+  /** The answer without its rows, showing the first n columns; slim: shape groups as key + count, column types as counts. */
+  const meta = (n: number, slim: boolean) => {
+    const columns = b.responseChars ? all.slice(0, n) : all;
+    const columnsMore = all.length - columns.length || undefined;
+    const ct = columnTypes(types, new Set(columns));
+    const rest = failedUrls
+      ? failedUrls
+      : notOk
+        ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns`
+        : columnsMore
+          ? `${columnsMore} more columns not shown (rows show the first ${columns.length}) — ${s.mode === "api" || s.mode === "json" ? `${s.mode}.fields picks the ones you need; ` : ""}export_run writes all`
+          : shapeHint;
+    return {
+      ...s,
+      browser: r.browser,
+      error: r.error ?? undefined,
+      sink_errors: r.sink_errors ? (JSON.parse(r.sink_errors) as string[]) : undefined,
+      columns,
+      columns_more: columnsMore,
+      column_types: slim && ct ? typeCounts(ct) : ct,
+      column_types_cut: slim && ct ? (true as const) : undefined,
+      rows: [] as Row[],
+      next_offset: null as number | null,
+      truncated: undefined as true | undefined,
+      row_cut: undefined as true | undefined,
+      cells_cut: undefined as number | undefined,
+      quality: pages ? quality : undefined,
+      robots: robotsOf(spec, r.error, quality, pages),
+      join: joins,
+      shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
+      hint: empty ? HINTS[s.mode] : [firstTaken, rest].filter(Boolean).join("; ") || undefined,
+    };
   };
+  let n = MAX_COLUMNS;
+  let slim = false;
+  const over = () => !!b.responseChars && JSON.stringify(meta(n, slim)).length > b.responseChars / 2;
+  if (over()) slim = true;
+  while (n > MIN_COLUMNS && over()) n = Math.max(MIN_COLUMNS, n >> 1);
+  const v = meta(n, slim);
+  const shown = new Set(v.columns);
+  const only = (row: Row): Row => (v.columns.length < all.length ? Object.fromEntries(Object.entries(row).filter(([k]) => shown.has(k))) : row);
+  const rows = v.rows;
+  const raws: Row[] = [];
+  const cuts: number[] = []; // cells cut per row
+  let bytes = 0;
+  for (const raw of d.store.rows(runId, offset, limit)) {
+    const cut = { n: 0 };
+    const row = cutRow(only(raw), b.cellChars, cut);
+    bytes += Buffer.byteLength(JSON.stringify(row));
+    if (rows.length && bytes > MAX_RESPONSE_BYTES) {
+      v.truncated = true;
+      break;
+    }
+    raws.push(raw);
+    rows.push(row);
+    cuts.push(cut.n);
+  }
+  v.next_offset = offset + rows.length < s.row_count ? offset + rows.length : null;
   // the next call, ready: an agent that sees …(+N) and no way on fetches the data around Hasat. Set before fit so the
   // budget counts it; fewer rows only shorten it.
   const hint = v.hint;
