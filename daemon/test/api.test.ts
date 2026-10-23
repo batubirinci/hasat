@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type RemoteJob, type Row } from "@hasat/shared";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type Endpoint, type RemoteJob, type Row } from "@hasat/shared";
 import {
   cancelRun,
   captureApi,
@@ -658,7 +658,7 @@ describe("capture_api / api mode", () => {
       next_call: { tool: "scrape", args: { mode: "api", url: "https://s.test/models/lab1/model-1", api: { url_pattern: "https://s.test/stats", items_path: "$.data.providers" } } },
       fan_out: { url_template: "https://s.test/stats?permaslug={permaslug}&period=week", items_path: "$.data.providers" },
     });
-    expect(r.endpoints[0].fan_out!.how).toMatch(/urls_from/);
+    expect(r.fan_out_how).toEqual([expect.stringMatching(/urls_from/)]); // said once at the top, not per endpoint
     expect(r.robots).toBe("allowed");
     expect(r.endpoints[1].next_call).toEqual({ tool: "scrape", args: { mode: "json", url: "https://s.test/api/me" } }); // no list: the object as one row
     expect((await captureApi(d, { url: "https://s.test/models/lab1/model-1", include_noise: true })).endpoints).toHaveLength(5);
@@ -700,13 +700,59 @@ describe("capture_api / api mode", () => {
       values_from: { param: "permaslug", url_pattern: "https://s.test/author-models", items_path: "$.data.models", path: "$.permaslug" },
     };
     const r = await captureApi(deps([], 0, { request: async () => [stats] }), { url: "https://s.test/lab/m1" });
-    expect(r.endpoints[0]).toMatchObject({
-      fan_out: {
-        url_template: "https://s.test/stats?permaslug={permaslug}&range=1w",
-        values_from: "https://s.test/author-models $.data.models[*].permaslug",
-        how: expect.stringContaining('fields [{name: "permaslug", path: "$.permaslug"}]'),
-      },
+    expect(r.endpoints[0].fan_out).toEqual({ url_template: "https://s.test/stats?permaslug={permaslug}&range=1w", items_path: "$.data", values_from: undefined });
+    expect(r).toMatchObject({
+      values_from: [{ param: "permaslug", source: "https://s.test/author-models $.data.models[*].permaslug" }],
+      fan_out_how: [expect.stringContaining('fields [{name: "permaslug", path: "$.permaslug"}]')],
+      values_note: undefined,
     });
+  });
+
+  const statsEp = (name: string, from: Endpoint["values_from"]): Endpoint => ({
+    url_pattern: `https://s.test/api/stats/${name}`,
+    method: "GET",
+    count: 1,
+    status: 200,
+    items_path: "$.data",
+    item_count: 8,
+    item_shape: {},
+    sample: [],
+    query_params: { permaslug: "lab/m1-2026", timeRange: "1w" },
+    example_url: `https://s.test/api/stats/${name}?permaslug=lab%2Fm1-2026&timeRange=1w`,
+    values_from: from,
+  });
+  const aaFrom = {
+    param: "permaslug",
+    url_pattern: "https://s.test/api/aa/all",
+    items_path: "$.data",
+    path: "$.permaslug",
+    distinct: 355,
+    alternatives: [{ url_pattern: "https://s.test/api/author-models", items_path: "$.data.models", path: "$.permaslug", distinct: 4 }],
+  };
+
+  it("capture_api: 18 fan-outs from one source say how once, name the source once with its distinct count, and a skipped response gets a values_note", async () => {
+    const endpoints = Array.from({ length: 18 }, (_, i) => statsEp(`metric-${i}`, aaFrom));
+    const reply = { endpoints, page_words: 50, skipped: { too_large: 2, not_json: 0, largest: "https://s.test/api/catalog/models" } };
+    const r = await captureApi(deps([], 0, { request: async () => reply }), { url: "https://s.test/lab/m1" });
+    const text = JSON.stringify(r);
+    expect(text.split("then scrape mode json").length - 1).toBe(1);
+    expect(text.split("https://s.test/api/aa/all $.data[*].permaslug").length - 1).toBe(3); // values_from, fan_out_how and values_note — not once per endpoint
+    expect(r.endpoints.every((e) => e.fan_out && e.fan_out.values_from === undefined && e.fan_out.url_template.includes("{permaslug}"))).toBe(true);
+    expect(r.values_from).toEqual([
+      { param: "permaslug", source: "https://s.test/api/aa/all $.data[*].permaslug", distinct: 355, alternatives: [{ source: "https://s.test/api/author-models $.data.models[*].permaslug", distinct: 4 }] },
+    ]);
+    expect(r.values_note).toContain("(355 distinct)");
+    expect(r.values_note).toContain("https://s.test/api/catalog/models");
+    expect(r.endpoints_more).toBeUndefined();
+  });
+
+  it("capture_api: fan-outs from two sources each name their own; no skipped response, no values_note", async () => {
+    const other = { param: "permaslug", url_pattern: "https://s.test/api/models", items_path: "$.data", path: "$.slug", distinct: 382 };
+    const r = await captureApi(deps([], 0, { request: async () => [statsEp("throughput", aaFrom), statsEp("latency", other)] }), { url: "https://s.test/lab/m1" });
+    expect(r.endpoints.map((e) => e.fan_out?.values_from)).toEqual(["https://s.test/api/aa/all $.data[*].permaslug", "https://s.test/api/models $.data[*].slug"]);
+    expect(r.values_from).toHaveLength(2);
+    expect(r.fan_out_how).toHaveLength(2);
+    expect(r.values_note).toBeUndefined();
   });
 
   it("scrape mode api needs an endpoint; an empty api run hints at capture_api", async () => {

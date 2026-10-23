@@ -677,11 +677,15 @@ function nextCall(e: Endpoint, page: string) {
   return undefined;
 }
 
+/** Where a fan-out's values come from: "<url_pattern> <items_path>[*].<field>". */
+const sourceOf = (f: { url_pattern: string; items_path: string; path: string }) => `${f.url_pattern} ${f.items_path}[*].${f.path.replace(/^\$\./, "")}`;
+
 /**
  * For an endpoint whose query follows the page (one model's stats per model page), or whose query value another
- * endpoint's items hold (values_from: the model list's permaslug): a json URL template over a run's column.
+ * endpoint's items hold (values_from: the model list's permaslug): a json URL template over a run's column. How to run it
+ * is said once for all endpoints (fanOutGuide); shared: every fan-out takes its values from one source, said there too.
  */
-function fanOut(e: Endpoint) {
+function fanOut(e: Endpoint, shared = false) {
   const q = e.query_params;
   const from = e.page_params?.length ? undefined : e.values_from;
   const slots = e.page_params?.length ? e.page_params : from ? [from.param] : [];
@@ -690,19 +694,40 @@ function fanOut(e: Endpoint) {
   const query = Object.entries(q)
     .map(([k, v]) => `${encodeURIComponent(k)}=${slot.has(k) ? `{${k}}` : encodeURIComponent(v)}`)
     .join("&");
-  const col = slots[0];
   return {
     url_template: `${e.example_url.split("?")[0]}?${query}`,
     items_path: e.items_path ?? undefined,
-    values_from: from && `${from.url_pattern} ${from.items_path}[*].${from.path.replace(/^\$\./, "")}`,
-    how: from
-      ? `a run with a ${col} column (values_from's next_call + fields [{name: "${col}", path: "${from.path}"}]), then scrape mode json with this url_template and urls_from {run_id}`
-      : `scrape mode json with this json.url_template and urls_from {run_id} of a run with a column named ${slots.join(", ")} — e.g. fields [{name: "${col}", path: "$.slug"}] on the list run`,
+    values_from: from && !shared ? sourceOf(from) : undefined,
+  };
+}
+
+/**
+ * What capture_api says once for all its fan-outs: how to run one (fan_out_how), where the values come from and how many
+ * distinct values that list holds (values_from — compare it with the list you will fan out over) and, when a response over
+ * 1 MB was not kept, that it may hold more (values_note). shared: one source, so the endpoints need not name it.
+ */
+function fanOutGuide(eps: Endpoint[], skipped: CaptureResult["skipped"]) {
+  const fans = eps.filter((e) => fanOut(e));
+  const froms = [...new Map(fans.flatMap((e) => (e.values_from && !e.page_params?.length ? [[`${e.values_from.param} ${sourceOf(e.values_from)}`, e.values_from] as const] : []))).values()];
+  const how = [
+    ...froms.map((f) => `fan_out with values_from ${sourceOf(f)}: first a run with a ${f.param} column — that endpoint's next_call with fields [{name: "${f.param}", path: "${f.path}"}] — then scrape mode json with the fan_out's url_template and urls_from {run_id}`),
+    ...(fans.some((e) => e.page_params?.length) ? ['fan_out without values_from: scrape mode json with its url_template and urls_from {run_id} of a run with a column named after each {slot} — e.g. fields [{name: "<slot>", path: "$.slug"}] on the list run'] : []),
+  ];
+  const note = skipped.too_large && skipped.largest
+    ? froms
+        .map((f) => `${f.param} values come from ${sourceOf(f)}${f.distinct ? ` (${f.distinct} distinct)` : ""}; a larger response was not kept (${skipped.largest}) — scrape skipped.next_call with fields [{name: "${f.param}", path: …}] may hold more`)
+        .join("; ")
+    : "";
+  return {
+    shared: froms.length === 1,
+    fan_out_how: how.length ? how : undefined,
+    values_from: froms.length ? froms.map((f) => ({ param: f.param, source: sourceOf(f), distinct: f.distinct, alternatives: f.alternatives?.map((x) => ({ source: sourceOf(x), distinct: x.distinct })) })) : undefined,
+    values_note: note || undefined,
   };
 }
 
 /** capture_api's default view of an endpoint: what to call next, its query, and its field names. */
-function endpointSummary(e: Endpoint, page: string) {
+function endpointSummary(e: Endpoint, page: string, shared = false) {
   const fields = Object.keys(e.item_shape);
   return {
     url_pattern: e.url_pattern,
@@ -718,7 +743,7 @@ function endpointSummary(e: Endpoint, page: string) {
     page_params: e.page_params,
     page_text_match: e.page_text_match,
     next_call: nextCall(e, page),
-    fan_out: fanOut(e),
+    fan_out: fanOut(e, shared),
   };
 }
 
@@ -742,17 +767,23 @@ export async function captureApi(d: Deps, raw: unknown) {
   const embedded = all.filter(isEmbedded);
   const pick = (list: Endpoint[]) => (a.endpoint ? list.filter((e) => e.url_pattern === a.endpoint) : list);
   const detail = a.detail || !!a.endpoint;
-  const view = (e: Endpoint) => (detail ? { ...e, sample: e.sample.map((r) => cutRow(r, BUDGET.cellChars)), next_call: nextCall(e, a.url), fan_out: fanOut(e) } : endpointSummary(e, a.url));
+  const shown = pick(a.include_noise || a.endpoint ? network : site);
+  const guide = fanOutGuide([...shown, ...pick(embedded)], got.skipped);
+  const view = (e: Endpoint) =>
+    detail ? { ...e, sample: e.sample.map((r) => cutRow(r, BUDGET.cellChars)), next_call: nextCall(e, a.url), fan_out: fanOut(e, guide.shared) } : endpointSummary(e, a.url, guide.shared);
   const found = pick(all).length;
   const res = {
     url: a.url,
     browser: conn.kind,
     ...(a.endpoint ? {} : captureVerdict({ endpoints: site, embedded, page_words: got.page_words, skipped: got.skipped })),
-    endpoints: pick(a.include_noise || a.endpoint ? network : site).map(view),
+    endpoints: shown.map(view),
     embedded: pick(embedded).map(view),
     endpoints_more: undefined as number | undefined,
     hidden_noise: a.endpoint || network.length === site.length ? undefined : network.length - site.length,
     skipped: got.skipped.too_large || got.skipped.not_json ? { ...got.skipped, next_call: skippedCall(got.skipped.largest) } : undefined,
+    fan_out_how: guide.fan_out_how,
+    values_from: guide.values_from,
+    values_note: guide.values_note,
     page_words: got.page_words || undefined,
     robots: a.respect_robots === false ? "not checked (respect_robots: false)" : "allowed", // a disallowed page is an error
     hint: a.endpoint && !found ? `no endpoint ${a.endpoint} on this load; it called: ${all.map((e) => e.url_pattern).join(", ") || "nothing"}` : undefined,
