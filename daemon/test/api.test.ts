@@ -562,7 +562,7 @@ describe("the whole answer fits the budget", () => {
       { label: "json catalog", d: deps([{ type: "rows", startIdx: 0, rows: catalogRows }, { type: "done", status: "completed" }]), args: { mode: "json" as const, url: "https://a.test/catalog", clean: false } },
       { label: "list row", d: deps([{ type: "rows", startIdx: 0, rows: [listRow(1), listRow(2), listRow(3)] }, { type: "done", status: "completed" }]), args: { url: "https://a.test/list", clean: false } },
     ];
-        for (const { label, d, args } of runs) {
+    for (const { label, d, args } of runs) {
       const r = await scrape(d, { ...args, preview_rows: 0 });
       for (let max = 2000; max <= 30_000; max += 250)
         for (const limit of [1, 3]) {
