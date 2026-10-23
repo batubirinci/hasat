@@ -33,7 +33,7 @@ export const recipeObject = z.object({
   schemaVersion: z.literal(1).default(1),
   id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, _ and - only").optional().describe("omit to create; pass an existing id to replace that recipe"),
   name: z.string().min(1).max(200),
-  mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps"]),
+  mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]),
   start: z
     .object({ urls: z.array(httpUrl).min(1).max(5000).optional() })
     .default({})
@@ -75,6 +75,11 @@ export const recipeObject = z.object({
     .strict()
     .optional()
     .describe("json, details, text, contacts, images: the urls (column, default url) or urlTemplate's values come from this recipe's last completed run at each run"),
+  base: z
+    .object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/) })
+    .strict()
+    .optional()
+    .describe("join mode: the recipe whose last completed run the table starts from (join adds the others); no pages are opened"),
   aggregate: aggregateSpec.optional(),
   join: z
     .array(z.object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), ...joinOptions }).strict())
@@ -144,12 +149,16 @@ export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   if (r.json?.urlTemplate && !r.urlsFrom) bad("json.urlTemplate needs urlsFrom (the recipe whose last run fills its {column} slots)");
   if (r.mode === "json" && !r.start.urls?.length && !r.urlsFrom) bad("json recipes need start.urls or urlsFrom");
   if (r.urlsFrom && single) bad("urlsFrom feeds json, details, text, contacts and images recipes");
+  if (r.mode === "join" && !r.base) bad("join recipes need base {recipeId}: the recipe whose last completed run the table starts from");
+  if (r.mode === "join" && !r.join?.length) bad("join recipes need join [{recipeId, on}]: the recipes to add by key");
+  if (r.mode === "join" && (r.start.urls?.length || r.urlsFrom)) bad("join recipes take no start.urls or urlsFrom — they read runs only");
+  if (r.base && r.mode !== "join") bad('base is for join recipes (mode "join")');
   const p = r.pagination;
   if (p && (p.method === "navigate" || p.method === "click_button") && !p.next && !p.nextCss) bad(`pagination ${p.method} needs next (picked) or nextCss`);
   if (r.list && (r.item !== undefined || r.candidate !== undefined)) bad("give either list (picked) or item/candidate (detect_lists), not both");
   if (r.mode !== "list" && r.mode !== "api" && (r.list || r.item !== undefined || r.candidate !== undefined || p)) bad(`${r.mode} recipes take no list, item, candidate or pagination`);
   if (r.mode !== "images" && r.sinks?.some((s) => typeof s === "object" && s.type === "images_dir")) bad("images_dir sinks need an images recipe");
-  if (r.schedule?.enabled && !r.start.urls?.length && !r.urlsFrom) bad("a scheduled recipe needs start.urls (urls given to run_recipe apply to that run only)");
+  if (r.schedule?.enabled && r.mode !== "join" && !r.start.urls?.length && !r.urlsFrom) bad("a scheduled recipe needs start.urls (urls given to run_recipe apply to that run only)");
 }).transform((r) => ({ ...r, options: { ...DEFAULT_OPTIONS, ...(r.mode === "json" ? JSON_OPTIONS : {}), ...r.options } }));
 
 /** mode json's defaults, scrape and recipes alike: requests, not tabs, so more at once and a shorter pause. */

@@ -152,7 +152,7 @@ export const unblockerOptions = z
 
 export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots };
 export const scrapeShape = {
-  mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps"]).default("list"),
+  mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]).default("list"),
   url: httpUrl.optional().describe("list/api: the page; shopify: the store; maps: a Google Maps search URL"),
   urls: z.array(httpUrl).max(5000).optional().describe("details, contacts, images, text: pages to visit; json: URLs to GET (or urls_from)"),
   item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists — pass it: it finds the same list even if the ranking changes"),
@@ -195,6 +195,12 @@ export const scrapeShape = {
     .refine((u) => !!u.run_id !== !!u.recipe_id, "give run_id or recipe_id")
     .optional()
     .describe("take the urls (or the url_template's values) from an earlier run's rows: run_id, or recipe_id for that recipe's last completed run"),
+  base: z
+    .object({ run_id: z.string().uuid().optional(), recipe_id: recipeId.optional() })
+    .strict()
+    .refine((u) => !!u.run_id !== !!u.recipe_id, "give run_id or recipe_id")
+    .optional()
+    .describe("mode join: the run whose rows the table starts from (run_id, or recipe_id for that recipe's last completed run); join adds the other runs by key"),
   aggregate: aggregateSpec.optional(),
   join: z
     .array(

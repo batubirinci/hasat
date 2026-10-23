@@ -1056,6 +1056,19 @@ describe("aggregate and join", () => {
     expect(() => scrapeArgs.parse({ mode: "json", url, join: [{ run_id, on: { a: "a" }, pick: { max: "a", min: "b" } }] })).toThrow();
   });
 
+  it("schemas: mode join takes base (run_id or recipe_id); a join recipe takes base.recipeId and join, no start urls", () => {
+    const run_id = randomUUID();
+    expect(scrapeArgs.parse({ mode: "join", base: { run_id }, join: [{ run_id, on: { a: "a" } }] }).base).toEqual({ run_id });
+    expect(() => scrapeArgs.parse({ mode: "join", base: {}, join: [{ run_id, on: { a: "a" } }] })).toThrow(/run_id or recipe_id/);
+    const d = fanOut();
+    const join = [{ recipeId: "rcp_s", on: { permaslug: "permaslug" } }];
+    expect(saveRecipe(d, { name: "t", mode: "join", base: { recipeId: "rcp_m" }, join, schedule: { cron: "0 9 * * *", enabled: true } }).recipe).toMatchObject({ mode: "join", base: { recipeId: "rcp_m" } });
+    expect(() => saveRecipe(d, { name: "t", mode: "join", join })).toThrow(/join recipes need base/);
+    expect(() => saveRecipe(d, { name: "t", mode: "join", base: { recipeId: "rcp_m" } })).toThrow(/join recipes need join/);
+    expect(() => saveRecipe(d, { name: "t", mode: "join", base: { recipeId: "rcp_m" }, join, start: { urls: ["https://a.test"] } })).toThrow(/take no start.urls or urlsFrom/);
+    expect(() => saveRecipe(d, { name: "t", mode: "json", start: { urls: ["https://a.test"] }, base: { recipeId: "rcp_m" } })).toThrow(/base is for join recipes/);
+  });
+
   it("recipes: aggregate and join by recipeId — the other recipe's last completed run at every run; none yet → not started", async () => {
     const d = fanOut();
     const { recipe: m } = saveRecipe(d, { name: "models", mode: "json", start: { urls: ["https://a.test/m"] } });
