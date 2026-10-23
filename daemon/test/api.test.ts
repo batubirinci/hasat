@@ -1144,6 +1144,19 @@ describe("aggregate and join", () => {
     await expect(runRecipe(d, { id: t.id, urls: ["https://a.test"] })).rejects.toThrow(/takes no urls/);
   });
 
+  it("a join recipe waits for a source recipe still running instead of joining its previous run", async () => {
+    const d = seriesAfter(300);
+    const { recipe: m } = saveRecipe(d, { name: "models", mode: "json", start: { urls: ["https://a.test/m"] } });
+    seeded(d, [{ permaslug: "a", name: "A" }], m.id);
+    const { recipe: s } = saveRecipe(d, { name: "series", mode: "json", start: { urls: ["https://a.test/s"] }, aggregate: agg });
+    seeded(d, [{ permaslug: "a", tps_best: 1 }], s.id); // yesterday's run
+    expect(await runRecipe(d, { id: s.id, wait_seconds: 0 })).toMatchObject({ status: "running" });
+    const { recipe: t } = saveRecipe(d, { name: "table-late", mode: "join", base: { recipeId: m.id }, join: [{ recipeId: s.id, on: { permaslug: "permaslug" }, columns: ["tps_best"] }] });
+    const v = await runRecipe(d, { id: t.id, wait_seconds: 10 });
+    expect(v).toMatchObject({ status: "completed" });
+    expect(v.rows[0]).toMatchObject({ permaslug: "a", tps_best: 60 });
+  });
+
   it("recipes: aggregate and join by recipeId — the other recipe's last completed run at every run; none yet → not started", async () => {
     const d = fanOut();
     const { recipe: m } = saveRecipe(d, { name: "models", mode: "json", start: { urls: ["https://a.test/m"] } });

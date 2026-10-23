@@ -585,7 +585,9 @@ export function importRecipe(d: Deps, raw: unknown) {
 export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean; respectRobots?: boolean } = {}): Promise<Started> {
   if (r.mode === "join") {
     if (o.urls) throw new Error("a join recipe opens no page — run_recipe takes no urls for it");
-    const plan = { base: sourceRun(d, { recipe_id: r.base!.recipeId }), combine: combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, recipe_id: recipeId })))! };
+    // a source recipe still running (a fan-out late for its 06:30 join) is waited for, never replaced by its previous run
+    const src = (id: string) => d.store.recipeRuns(id, 1, "running")[0]?.id ?? sourceRun(d, { recipe_id: id });
+    const plan = { base: src(r.base!.recipeId), combine: combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, run_id: src(recipeId) })), true)! };
     return startJoin(d, plan, { mode: "join", base: { run_id: plan.base }, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}) }, { recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) });
   }
   const job = recipeToJob(r, o.urls, r.urlsFrom && !o.urls ? sourceRows(d, { recipe_id: r.urlsFrom.recipeId }) : undefined, o.respectRobots);
