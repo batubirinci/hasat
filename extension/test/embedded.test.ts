@@ -25,6 +25,19 @@ describe("embedded data", () => {
     expect(embeddedRecords(d)).toEqual([{ url: "embedded:next_f/5", method: "EMBED", status: 200, body: { models } }]);
   });
 
+  it("RSC: a text row (id:T<hex length>,…) holds newlines and ends without one — the JSON row after it is still read", () => {
+    const text = "A model.\nIt is suited for coding, terminal work\nand more. Ünïcödé.";
+    const bytes = new TextEncoder().encode(text).length.toString(16);
+    const flight = `0:["$","main",null,{}]\n1a:T${bytes},${text}e4:["$","$L1b",null,{"initialListing":{"models":${JSON.stringify(models)}}}]\n`;
+    const d = doc(`<script>self.__next_f.push([1,${js(flight)}])</script>`);
+    expect(embeddedRecords(d)).toEqual([{ url: "embedded:next_f/e4", method: "EMBED", status: 200, body: ["$", "$L1b", null, { initialListing: { models } }] }]);
+  });
+
+  it("RSC: a row whose list has under 3 items is no record (rows of a page are many and small)", () => {
+    const flight = `7:${JSON.stringify({ links: [{ href: "/a" }, { href: "/b" }] })}\n`;
+    expect(embeddedRecords(doc(`<script>self.__next_f.push([1,${js(flight)}])</script>`))).toEqual([]);
+  });
+
   it("embeddedHint: the record with the most items, its items_path and count; none when the page embeds no list", () => {
     const d = doc(`<script type="application/ld+json">${js({ "@type": "ItemList", itemListElement: models })}</script>`);
     expect(embeddedHint(d)).toEqual({ url_pattern: "embedded:ld_json/0", items_path: "$.itemListElement", count: 3 });

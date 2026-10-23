@@ -20,13 +20,17 @@ export function pathTemplate(url: string): string {
 /** A capture_api url_pattern, or any substring of the URL. */
 export const urlMatches = (url: string, pattern: string) => pathTemplate(url) === pattern || url.includes(pattern);
 
-/** The path of the largest array of objects in body (≤ 5 levels deep, through objects only), or null. */
+/**
+ * The path of the largest array of objects in body (≤ 5 levels deep, or null): through objects, and through arrays that
+ * are mostly not objects (RSC's React elements: ["$", "$L1b", null, {props}]) — never into the items of a list.
+ */
 export function findItemsPath(body: unknown): string | null {
   const best = { path: null as string | null, n: 0 };
   const walk = (v: unknown, path: string, depth: number) => {
     if (Array.isArray(v)) {
       const n = v.filter(isObj).length;
       if (n > best.n && n >= v.length / 2) Object.assign(best, { path, n });
+      else if (n < v.length / 2 && depth < 5) v.forEach((x, i) => walk(x, `${path}[${i}]`, depth + 1));
     } else if (isObj(v) && depth < 5) for (const [k, x] of Object.entries(v)) if (!k.includes(".")) walk(x, `${path}.${k}`, depth + 1);
   };
   walk(body, "$", 0);

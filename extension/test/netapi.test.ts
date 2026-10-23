@@ -18,6 +18,12 @@ describe("netapi", () => {
     expect(getPath({ data: { items: [1] } }, "$.data.items")).toEqual([1]);
   });
 
+  it("findItemsPath goes into React element arrays, never into a list of objects", () => {
+    expect(findItemsPath(["$", "$L1b", null, { initialListing: { models: [{ a: 1 }, { a: 2 }, { a: 3 }] } }])).toBe("$[3].initialListing.models");
+    // a list of 2 products whose first has 5 variants stays the products
+    expect(findItemsPath({ items: [{ id: 1, variants: [{ v: 1 }, { v: 2 }, { v: 3 }, { v: 4 }, { v: 5 }] }, { id: 2 }] })).toBe("$.items");
+  });
+
   it("flatten keeps JSON types and opens nested objects as a.b.c, four levels deep; arrays and deeper objects are JSON text", () => {
     expect(flatten({ id: 1, meta: { sku: "S1", tags: ["a"] }, price: null, ok: true })).toEqual({ id: 1, "meta.sku": "S1", "meta.tags": '["a"]', price: null, ok: true });
     expect(flatten({ benchmark_data: { evaluations: { artificial_analysis_intelligence_index: 60.5 } }, a: { b: { c: { d: { e: 1 } } } } })).toEqual({
