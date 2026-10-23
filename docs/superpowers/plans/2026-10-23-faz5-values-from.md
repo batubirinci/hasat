@@ -374,7 +374,7 @@ Düzenlemeleri python ile, tam alt-dize değiştirme ve bir kez geçtiğini kont
 şununla değiştir:
 
 ```
-— fan_out: a json.url_template for every value of a run\'s column. Said once for all endpoints: fan_out_how (how to run one), values_from (the list whose items hold the values, its distinct count and alternatives — fan out over the widest, or a list you know covers every item) and values_note (a response over 1 MB was not kept and may hold more values: read it with skipped.next_call).
+— fan_out: a json.url_template for every value of a run\'s column. Said once for all endpoints: fan_out_how (how to run one), values_from (the list whose items hold the values, its distinct count, alternatives and a next_call that makes the run of values — fan out over the widest, or a list you know covers every item) and values_note (a response over 1 MB was not kept and may hold more values: read it with skipped.next_call).
 ```
 
 - [ ] **Step 2: SKILL.md**
@@ -382,7 +382,7 @@ Düzenlemeleri python ile, tam alt-dize değiştirme ve bir kez geçtiğini kont
 `skill/SKILL.md:19`'daki `(its `values_from` names the endpoint whose items hold the parameter's values)` parçasını şununla değiştir:
 
 ```
-(capture_api's top-level `values_from` names the endpoint whose items hold the values, with `distinct` and `alternatives` — compare `distinct` with the list you fan out over, and a `values_note` means a bigger response was skipped and may cover more; `fan_out_how` says how)
+(capture_api's top-level `values_from` names the endpoint whose items hold the values, with `distinct`, `alternatives` and a ready `next_call` for the run of values — compare `distinct` with the list you fan out over, and a `values_note` means a bigger response was skipped and may cover more; `fan_out_how` says how)
 ```
 
 - [ ] **Step 3: README**
