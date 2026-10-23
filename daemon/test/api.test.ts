@@ -664,6 +664,13 @@ describe("capture_api / api mode", () => {
     expect((await captureApi(d, { url: "https://s.test/models/lab1/model-1", include_noise: true })).endpoints).toHaveLength(5);
   });
 
+  it("capture_api passes the page's API documentation links on as public_api_hints", async () => {
+    const reply = { endpoints: [], page_words: 20, skipped: { too_large: 0, not_json: 0 }, public_api_hints: ["https://s.test/docs/api"] };
+    expect(await captureApi(deps([], 0, { request: async () => reply }), { url: "https://s.test/models" })).toMatchObject({ public_api_hints: ["https://s.test/docs/api"] });
+    const none = await captureApi(deps([], 0, { request: async () => ({ ...reply, public_api_hints: [] }) }), { url: "https://s.test/models" });
+    expect(none.public_api_hints).toBeUndefined();
+  });
+
   it("capture_api: a verdict and what to do; embedded data in its own list with a next_call; skipped responses counted", async () => {
     const emb = { url_pattern: "embedded:next_data", method: "EMBED", count: 1, status: 200, items_path: "$.props.pageProps.models", item_count: 12, item_shape: { slug: "string" }, sample: [], page_text_match: 0.4 };
     const reply = { endpoints: [emb], page_words: 40, skipped: { too_large: 0, not_json: 3 } };

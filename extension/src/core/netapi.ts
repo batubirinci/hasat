@@ -37,6 +37,27 @@ export function findItemsPath(body: unknown): string | null {
   return best.path;
 }
 
+const DOC_LINK = /(^|[./-])(docs?|api|developers?|reference)([./-]|$)|\/llms(-full)?\.txt$/i;
+/**
+ * The page's links that point at the site's API documentation (docs, api, developers, reference, llms.txt) — on its own
+ * host or a subdomain of the same site — at most 5, each once (no #hash): where a public API may be described. Links only;
+ * nothing is fetched.
+ */
+export function apiHints(links: string[], page: string): string[] {
+  const site = new URL(page).hostname.split(".").slice(-2).join(".");
+  const out = new Set<string>();
+  for (const l of links) {
+    if (!URL.canParse(l)) continue;
+    const u = new URL(l);
+    if (!/^https?:$/.test(u.protocol) || !(u.hostname === site || u.hostname.endsWith(`.${site}`))) continue;
+    if (!DOC_LINK.test(u.hostname.replace(site, "")) && !DOC_LINK.test(u.pathname)) continue;
+    u.hash = "";
+    out.add(u.href);
+    if (out.size === 5) break;
+  }
+  return [...out];
+}
+
 /** mode "api": the items at itemsPath of the responses matching urlPattern that pass filter, as rows (fields, else flattened). */
 export function apiRows(records: NetRecord[], api: { urlPattern: string; itemsPath: string; fields?: PathField[]; filter?: string }): Row[] {
   const keep = api.filter ? parseFilter(api.filter) : () => true;

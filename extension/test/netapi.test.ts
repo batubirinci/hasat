@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { flatten, getPath } from "@hasat/shared";
-import { apiEmptyReason, apiRows, findItemsPath, netRecord, pathTemplate, summarize, type NetRecord } from "../src/core/netapi";
+import { apiEmptyReason, apiHints, apiRows, findItemsPath, netRecord, pathTemplate, summarize, type NetRecord } from "../src/core/netapi";
 
 const rec = (url: string, body: unknown, method = "GET"): NetRecord => ({ url, method, status: 200, body });
 const items = (n: number, from = 1) => Array.from({ length: n }, (_, k) => ({ id: from + k, name: `Item ${from + k}`, meta: { sku: `S${from + k}`, tags: ["a"] }, price: null }));
@@ -22,6 +22,33 @@ describe("netapi", () => {
     expect(findItemsPath(["$", "$L1b", null, { initialListing: { models: [{ a: 1 }, { a: 2 }, { a: 3 }] } }])).toBe("$[3].initialListing.models");
     // a list of 2 products whose first has 5 variants stays the products
     expect(findItemsPath({ items: [{ id: 1, variants: [{ v: 1 }, { v: 2 }, { v: 3 }, { v: 4 }, { v: 5 }] }, { id: 2 }] })).toBe("$.items");
+  });
+
+  it("apiHints: same-site links to docs, an API reference, developers or llms.txt — at most 5, each once, no other site", () => {
+    const page = "https://openrouter.ai/models";
+    expect(
+      apiHints(
+        [
+          "https://openrouter.ai/docs/quickstart",
+          "https://openrouter.ai/docs/quickstart#top",
+          "https://openrouter.ai/docs/api-reference/list-available-models",
+          "https://openrouter.ai/llms.txt",
+          "https://openrouter.ai/models/anthropic/claude",
+          "https://docs.openrouter.ai/",
+          "https://github.com/OpenRouterTeam/docs",
+          "https://openrouter.ai/developers",
+          "https://openrouter.ai/api/v1/models",
+          "mailto:hi@openrouter.ai",
+        ],
+        page,
+      ),
+    ).toEqual([
+      "https://openrouter.ai/docs/quickstart",
+      "https://openrouter.ai/docs/api-reference/list-available-models",
+      "https://openrouter.ai/llms.txt",
+      "https://docs.openrouter.ai/",
+      "https://openrouter.ai/developers",
+    ]);
   });
 
   it("flatten keeps JSON types and opens nested objects as a.b.c, four levels deep; arrays and deeper objects are JSON text", () => {

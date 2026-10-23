@@ -71,8 +71,8 @@ export type Endpoint = {
    */
   values_from?: { param: string; url_pattern: string; items_path: string; path: string; distinct?: number; alternatives?: { url_pattern: string; items_path: string; path: string; distinct: number }[] };
 };
-/** What the extension answers a capture: endpoints (embedded data as "embedded:…" patterns), the page's word count, the responses not kept. */
-export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped };
+/** What the extension answers a capture: endpoints (embedded data as "embedded:…" patterns), the page's word count, the responses not kept, links to the site's API docs. */
+export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped; public_api_hints?: string[] };
 /** A cookie of the user's Chrome handed to one headless run (use_session); the daemon keeps it in memory only. */
 export type SessionCookie = { name: string; value: string; domain: string; path: string; secure: boolean; httpOnly: boolean; sameSite: "no_restriction" | "lax" | "strict" | "unspecified" };
 

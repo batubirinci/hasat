@@ -1,5 +1,5 @@
 import { DEFAULT_DELAYS, type CaptureAction, type CaptureResult, type RemoteJob } from "@hasat/shared";
-import { apiEmptyReason, apiRows, summarize, type NetRecord } from "../core/netapi";
+import { apiEmptyReason, apiHints, apiRows, summarize, type NetRecord } from "../core/netapi";
 import { sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { paginate } from "./list";
@@ -88,6 +88,7 @@ export async function captureRemote(url: string, actions: CaptureAction[], budge
       endpoints: summarize([...recs, ...(await embeddedOf(tabId))], page),
       page_words: page?.text.match(/\p{L}+/gu)?.length ?? 0,
       skipped: { too_large: big.length, not_json: recs.filter((r) => r.skipped === "not_json").length, largest: big[0]?.url },
+      public_api_hints: page ? apiHints(page.links, page.url || url) : [],
     };
   });
 }
@@ -103,11 +104,15 @@ async function embeddedOf(tabId: number): Promise<NetRecord[]> {
   }
 }
 
-/** The page as the user would see it after the actions: its URL (page_params) and visible text (page_text_match). */
-async function pageOf(tabId: number): Promise<{ url: string; text: string } | undefined> {
+/** The page as the user would see it after the actions: its URL (page_params), visible text (page_text_match) and links (public_api_hints). */
+async function pageOf(tabId: number): Promise<{ url: string; text: string; links: string[] } | undefined> {
   try {
-    const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: () => document.body?.innerText ?? "" });
-    return { url: (await chrome.tabs.get(tabId)).url ?? "", text: String(r?.result ?? "") };
+    const [r] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => ({ text: document.body?.innerText ?? "", links: [...document.querySelectorAll("a[href]")].map((a) => (a as HTMLAnchorElement).href).slice(0, 2000) }),
+    });
+    const res = (r?.result ?? {}) as { text?: string; links?: string[] };
+    return { url: (await chrome.tabs.get(tabId)).url ?? "", text: String(res.text ?? ""), links: Array.isArray(res.links) ? res.links : [] };
   } catch {
     return undefined; // a page that navigated away or closed: the endpoints without page matching
   }

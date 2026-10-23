@@ -793,6 +793,7 @@ export async function captureApi(d: Deps, raw: unknown) {
     values_from: guide.values_from,
     values_note: guide.values_note,
     page_words: got.page_words || undefined,
+    public_api_hints: got.public_api_hints?.length ? got.public_api_hints : undefined, // links to the site's API docs on the page: nothing was fetched
     robots: a.respect_robots === false ? "not checked (respect_robots: false)" : "allowed", // a disallowed page is an error
     hint: a.endpoint && !found ? `no endpoint ${a.endpoint} on this load; it called: ${all.map((e) => e.url_pattern).join(", ") || "nothing"}` : undefined,
   };
