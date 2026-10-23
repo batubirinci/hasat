@@ -453,10 +453,24 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   return v;
 }
 
+/**
+ * The lists on a page, best first. Within the answer budget like every tool: each candidate's first 30 fields (fields_more
+ * counts the rest) in sample rows of cells cut at 200 characters, and candidates past the budget counted (candidates_more)
+ * — a page of long items (arXiv's list) once answered 584K.
+ */
 export async function detectLists(d: Deps, raw: unknown) {
   const a = detectArgs.parse(raw);
   const conn = await d.instance(a.browser ?? "auto");
-  return { url: a.url, browser: conn.kind, candidates: await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined) };
+  const candidates = (await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined)).map((c) => {
+    const fields = c.fields.slice(0, MAX_FIELDS);
+    const shown = new Set(fields);
+    const more = c.fields.length - fields.length;
+    const sample = c.sample.map((r) => cutRow(more ? Object.fromEntries(Object.entries(r).filter(([k]) => shown.has(k))) : r, BUDGET.cellChars));
+    return { ...c, fields, ...(more ? { fields_more: more } : {}), sample };
+  });
+  const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined };
+  res.candidates_more = fit(res, ["candidates"], BUDGET.responseChars, 1).candidates || undefined;
+  return res;
 }
 
 /** mode join's sources, resolved before the run starts (running ones allowed: the run waits for them). */

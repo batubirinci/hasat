@@ -8,6 +8,7 @@ import {
   cancelRun,
   captureApi,
   daemonInfo,
+  detectLists,
   deleteRecipe,
   diffRuns,
   discoverUrls,
@@ -48,6 +49,32 @@ function deps(events: RunEvent[], delayMs = 0, hubExtra: object = {}): Deps {
   return { cfg: { home, port: 0, token: "t", extensionDir: "" }, store, hub, instance: async () => conn };
 }
 const listRecipe = { name: "Laptops", mode: "list", start: { urls: ["https://a.test/list"] }, item: "div.card", key: "title_url" };
+
+describe("detect_lists answers within the budget", () => {
+  const candidate = (i: number, fields: number, cell: number) => {
+    const names = Array.from({ length: fields }, (_, f) => `field_${f}`);
+    const row = () => Object.fromEntries(names.map((n) => [n, "x".repeat(cell)]));
+    return { index: i, item: `li.item${i}`, container: "ul", count: 183, fields: names, sample: [row(), row(), row()] };
+  };
+  const detect = (candidates: unknown[]) => deps([], 0, { detect: async () => candidates });
+
+  it("a page of long items (arXiv's list: 584K) answers under 24,000: cells cut, the first 30 fields, candidates past the budget counted", async () => {
+    const r = await detectLists(detect([0, 1, 2, 3, 4].map((i) => candidate(i, 80, 5000))), { url: "https://a.test/list" });
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+    const c = r.candidates[0];
+    expect(c).toMatchObject({ index: 0, item: "li.item0", count: 183, fields_more: 50 });
+    expect(c.fields).toHaveLength(30);
+    expect(Object.keys(c.sample[0])).toEqual(c.fields);
+    expect(c.sample[0].field_0).toBe(`${"x".repeat(200)}…(+4800)`);
+    expect(r.candidates_more).toBe(5 - r.candidates.length);
+    expect(r.candidates.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("a small page answers as before: no _more counts, cells whole", async () => {
+    const r = await detectLists(detect([candidate(0, 3, 20)]), { url: "https://a.test/list" });
+    expect(r).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [candidate(0, 3, 20)] });
+  });
+});
 
 describe("toRemoteJob", () => {
   it("list defaults: candidate 0, no pagination", () => {

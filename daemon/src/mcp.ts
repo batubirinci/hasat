@@ -50,7 +50,7 @@ export async function runMcp(cfg: Config) {
 
   server.tool(
     "detect_lists",
-    "Open a page in the browser and find the repeating lists on it (products, search results, table rows…). Returns up to 5 candidates ranked best-first, each with its item signature, container selector, item count, auto-detected field names and 3 sample rows. Pass the chosen candidate's item (and index) to scrape.",
+    "Open a page in the browser and find the repeating lists on it (products, search results, table rows…). Returns up to 5 candidates ranked best-first, each with its item signature, container selector, item count, auto-detected field names and 3 sample rows. Pass the chosen candidate's item (and index) to scrape. Answers stay under ~24,000 characters like every tool: sample cells cut at 200 characters, the first 30 fields (fields_more counts the rest), candidates past the budget counted in candidates_more.",
     detectShape,
     (a) => call("detect_lists", a),
   );
