@@ -79,9 +79,9 @@ scrape { mode: "join", base: {run_id | recipe_id}, join: [...] (en az 1), aggreg
 - Yeni bir run üretir (`mode: "join"`, spec'te `base` ve `join`). Satırları tabanın satırlarıdır; sonra `aggregate` (verilmişse) ve `join` uygulanır (mevcut `combineRows`). `get_run`, `export_run`, `diff_runs` ve sink'ler değişmeden çalışır.
 - **Çalışan kaynağı bekler.** `run_id` ile verilen bir kaynak (taban ya da join) hâlâ `running` ise join run'ı da `running` kalır; `progress.message` "N run bekleniyor" der. Kaynaklar bitince birleştirir. Bekleme en fazla 30 dakika sürer, sonra run `failed` olur ("run X 30 dakikada bitmedi").
 - Kaynak `failed` ya da `cancelled` biterse join run'ı `failed` olur ve hata hangi kaynak olduğunu yazar. `partial` biten kaynak kabul edilir, çünkü satırları vardır.
-- `recipe_id` bugünkü gibi o recipe'in son **tamamlanmış** run'ına çözülür; bekleme yalnızca `run_id` kaynaklarında var.
+- `recipe_id`: o recipe'in **çalışan** bir run'ı varsa join onu bekler (aynı 30 dakika kuralı), yoksa son tamamlanmış run'ı kullanılır. Böylece bir join recipe'i, kaynağı geç kalan bir fan-out'un önceki günkü verisini sessizce sink'lere göndermez (kalite incelemesinde bulundu, kullanıcı kararı 2026-10-23).
 - Diğer modlardaki `join` bugünkü kurala uyar ve çalışan kaynağı reddeder (17f76c7 değişmez).
-- **Recipe:** `mode: "join"`, `base: {recipeId}`, `join[].recipeId`. `save_recipe`, `run_recipe`, zamanlama ve sink'ler aynı hattan geçer; tarayıcı açılmaz. Recipe zincirinde sırayı zamanlama sağlar (ör. 06:15 fan-out'lar, 06:30 join).
+- **Recipe:** `mode: "join"`, `base: {recipeId}`, `join[].recipeId`. `save_recipe`, `run_recipe`, zamanlama ve sink'ler aynı hattan geçer; tarayıcı açılmaz. Recipe zincirinde sırayı zamanlama sağlar (ör. 06:15 fan-out'lar, 06:30 join); geç kalan bir kaynak recipe beklenir (yukarıda).
 - Bekleme için 4.3'teki `ending` haritası kullanılır. Daemon açılışta öksüz `running` run'ları zaten kapatıyor (`store.ts` recoverOrphans), bu yüzden `running` görünen her run'ın haritada bir promise'i vardır.
 
 **Test:** Tamamlanmış kaynaklarla birleştirme. Çalışan bir fan-out'u bekleyip sonra birleştirme. Kaynak `failed` → join `failed` + kaynak adı. Recipe `mode: "join"` zamanlanmış çalıştırma. Başka modda çalışan kaynağın hâlâ reddedilmesi.

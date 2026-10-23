@@ -10,7 +10,7 @@
 - `startRun` bugün işi her zaman `d.hub.run(conn, …)` ile tarayıcıya gönderiyor. Bu faz ona bir **çalıştırıcı** (`exec: (runId, on) => void`) ve run'ın `browser` değeri (`kind`) parametresi verir. Tarayıcı işleri `viaHub(d, conn, job)` ile aynen devam eder.
 - `startJoin`, aynı `startRun`'a yerel bir çalıştırıcı verir. Bu çalıştırıcı önce çalışan kaynakları Faz 2'deki `ending` haritası üzerinden bekler (en fazla 30 dakika). Sonra tabanın satırlarını `rows` olayıyla yazar ve `done` gönderir. `finish` her zamanki gibi `combine`'ı (`aggregate` → `join`) uygular. Böylece run kaydı, `get_run`, `export_run`, sink'ler, `diff_runs` ve `get_run wait_seconds` değişmeden çalışır.
 - Kaynaklar run başlamadan çözülür (`sourceRun`). Yalnızca join modunda `running` bir kaynak reddedilmez, beklenir; diğer modlarda 17f76c7 kuralı aynen kalır.
-- Recipe tarafında `mode: "join"` + `base.recipeId`. `launchRecipe` bu modda `startJoin`'e gider; `recipe_id` kaynakları son **tamamlanmış** run'a çözüldüğü için recipe zinciri hiç beklemez, sırayı zamanlama sağlar.
+- Recipe tarafında `mode: "join"` + `base.recipeId`. `launchRecipe` bu modda `startJoin`'e gider. Bir kaynak recipe'in çalışan run'ı varsa o beklenir, yoksa son tamamlanmış run kullanılır (kalite incelemesinden sonra kullanıcı kararı; ilk sürümde recipe kaynakları hiç beklemiyordu).
 - Yerel bir join run'ı tarayıcıda olmadığı için `cancel_run` onu `stops` haritasından durdurur. Spec bunu yazmıyor, ama 30 dakika bekleyebilen bir run'ın iptal edilebilmesi gerekiyor.
 
 **Tech Stack:** TypeScript, zod, Vitest. Testler repo kökünden `rtk proxy npx vitest run <dosya>` ile koşulur (rtk, vitest çıktısını yutar). Typecheck `npm run typecheck`. e2e sahte HOME ile koşulur (Task 6).
@@ -496,7 +496,7 @@ Expected: FAIL. `launchRecipe`, `recipeToJob`'u çağırıyor ve join modu için
   }
 ```
 
-`recipeSchema` `base` ve `join` olmadan bir join recipe'ine izin vermediği için `r.base!` ve `combineOf(…)!` güvenli. `recipe_id` son tamamlanmış run'a çözülür, bu yüzden recipe zinciri beklemez.
+`recipeSchema` `base` ve `join` olmadan bir join recipe'ine izin vermediği için `r.base!` ve `combineOf(…)!` güvenli. İnceleme sonrası: kaynak recipe'in çalışan run'ı varsa o beklenir (geç kalan bir fan-out'un önceki run'ı sessizce birleştirilmez).
 
 - [ ] **Step 4: Testin geçtiğini gör**
 
