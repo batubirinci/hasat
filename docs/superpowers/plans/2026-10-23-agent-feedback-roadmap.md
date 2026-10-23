@@ -282,6 +282,8 @@ Bilinen kısıtlar:
   
   Ardından bir canlı headless `scrape` ile yeni davranış doğrulanır. 616bf0b main'e girmediyse önce o dal birleştirilir ya da `Default/Service Worker` elle kenara alınır.
 
+- **Durum (2026-10-23): kod ve belgeler tamamlandı; canlıya alma kullanıcı onayını bekliyor.** SKILL.md yeni akışa göre yazıldı (robots satırları kaldırıldı; json, `urls_from`, gömülü veri, teşhis, `fields`/`filter`, tipler, `shape_groups`, bütçe). `scrape` (4.054 → 1.768 karakter) ve `capture_api` (1.614 → 957) açıklamaları kısaldı; araç tanımları toplamı 39.459 karakter. Sürüm 1.1.0. Trust spec'e M2/M4 bağlantıları ve geri alınan non-goal notu eklendi. Canlıya alma (main'e birleştirme, main'de build, canlı daemon'u durdurma, eklentiyi yeniden yükleme, skill kopyası) bu dal birleştirilince yapılacak.
+
 ## Faz 10 — Eval tekrarı ve kabul
 
 - `npm run eval`, Faz 0'daki tabana karşı çalıştırılır. Kabul ölçütleri:

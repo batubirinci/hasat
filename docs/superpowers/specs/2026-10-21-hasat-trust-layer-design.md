@@ -20,7 +20,7 @@ Hasat stays an extraction engine for agents and people. Open-web search, source-
 - Source-family dedup ("the same company's blog, model card and docs"), claim/evidence extraction, contradiction reports.
 - OCR (Hasat says a PDF needs OCR; it does not run it).
 - Near-duplicate detection (simhash).
-- Truncating long cells in inline previews (`get_run`'s 1 MB pages and `export_run` cover large results).
+- ~~Truncating long cells in inline previews~~ — reversed on 2026-10-23 by the [agent-feedback roadmap](../plans/2026-10-23-agent-feedback-roadmap.md) (Faz 1): answers to agents are budgeted, cells cut to `…(+N)`.
 
 ## 2. Architecture
 
@@ -193,8 +193,8 @@ Each ships on its own:
 
 - **M0** PDF spikes (§5).
 - **M1** row status, `_http_status`, `_final_url`, `_fetched_at`, `quality`, daemon `failed`, diff ignores.
-- **M2** robots.
+- **M2** robots. Done 2026-10-23 as Faz 7 of the [agent-feedback roadmap](../plans/2026-10-23-agent-feedback-roadmap.md): own RFC 9309 matcher instead of `robots-parser`, the run's `robots` field is a string, warnings for a robots.txt served as HTML are not reported (it counts as no rules).
 - **M3** PDF.
-- **M4** `capture_api` diagnostics.
+- **M4** `capture_api` diagnostics. Done 2026-10-23 as Faz 5–6 of the agent-feedback roadmap, with an `embedded_has_content` verdict for data embedded in the page.
 - **M5** dedup.
 - **M6** remaining skill / README / UI strings.
