@@ -64,7 +64,7 @@ join: [{ run_id | recipe_id, on, columns?, prefix?, pick?: {max: "<kolon>"} | {m
 - `pick.max` / `pick.min`: aynı anahtarlı satırlardan o kolonu en büyük / en küçük olan alınır. Sayılar ve sayı yazılmış metin sayı olarak karşılaştırılır (mevcut `NUMERIC`). `null` ya da sayı olmayan değer her sayıya kaybeder; eşitlikte ilk satır kalır.
 - `pick` kolonu diğer run'da yoksa hata verir (mevcut `need()`, kolon listesi 100 ile sınırlı).
 - Join sayılarına `picked: "first" | "max:<kolon>" | "min:<kolon>"` eklenir.
-- `duplicate_keys > 0` ve `pick` yoksa hint: `join[i]: N tekrar eden anahtar — her birinin ilk satırı alındı; pick {max: "<kolon>"} birini seçer`.
+- `duplicate_keys > 0` ve `pick` yoksa hint: `join[i]: N extra rows of repeated keys — the first row of each key was taken; pick … chooses one`. `duplicate_keys` farklı anahtarları değil, tekrar eden anahtarların fazladan satırlarını sayar (bir modelin 3 kaydı → 2).
 - `joinOptions` şeması scrape ile recipe (`join[].recipeId`) arasında ortak, iki taraf da `pick`'i aynı yerden alır.
 
 **Test:** Aynı anahtarlı 3 satır (53,6 / 57,6 / null) → `max` 57,6, `min` 53,6, `pick` yokken 53,6 + hint. Sayı yazılmış metin. Olmayan `pick` kolonu → hata.
