@@ -14,6 +14,11 @@ describe("aggregate", () => {
     expect(out.some((r) => "y" in r)).toBe(false);
   });
 
+  it("a row without the by value passes through as it is, its of columns kept", () => {
+    const rows = [day("a", "2026-10-22", { [U1]: 10 }), { y: 5, note: "no key" }];
+    expect(aggregate(rows, { by: "permaslug", columns: [{ name: "best", of: "y", fn: "max" }] })[1]).toEqual({ y: 5, note: "no key" });
+  });
+
   it("the last day of an id-keyed map series: median, best and count of its values; constant columns kept, the map dropped", () => {
     const rows = [day("a", "2026-10-21", { [U1]: 10, [U2]: 90 }), day("a", "2026-10-22", { [U1]: 30, [U2]: 50, [U3]: 70 }), day("b", "2026-10-22", { [U1]: 5 })];
     const a = { by: "permaslug", last: "x", columns: [{ name: "med", of: "y", fn: "median" as const }, { name: "best", of: "y", fn: "max" as const }, { name: "n", of: "y", fn: "count" as const }] };
