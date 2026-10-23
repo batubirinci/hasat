@@ -36,4 +36,47 @@ describe("shapeGroups", () => {
       ],
     });
   });
+
+  it("shapes that share a value of one column are one group by that value: AA's LLM shapes are all model_type=llm", () => {
+    // five LLM shapes (each with its own evaluations), then image, video and speech models, and one lone music model
+    const llmShape = (s: number) => (i: number): Row => ({ slug: `l${s}-${i}`, model_type: "llm", intel: i, [`e${s}_1`]: 1, [`e${s}_2`]: 2, [`e${s}_3`]: 3, [`e${s}_4`]: 4 });
+    const t2i = (i: number): Row => ({ slug: `i${i}`, model_type: "text-to-image", elo: 1000 + i, style: "photo" });
+    const t2v = (i: number): Row => ({ slug: `v${i}`, model_type: "text-to-video", elo_video: 900 + i, max_seconds: 10 });
+    const tts = (i: number): Row => ({ slug: `s${i}`, model_type: "text-to-speech", voices: i });
+    const rows = [...[1, 2, 3, 4, 5].flatMap((s) => range(20).map(llmShape(s))), ...range(6).map(t2i), ...range(3).map(t2v), ...range(2).map(tts), { slug: "m1", model_type: "music", bpm: 120 }];
+    const g = shapeGroups(rows)!;
+    expect(g.by).toBe("model_type");
+    expect(g.filter).toBe("$.model_type == 'llm'");
+    expect(g.groups.map((x) => `${x.key} ${x.count}`)).toEqual([
+      "model_type=llm 100",
+      "model_type=text-to-image 6",
+      "model_type=text-to-video 3",
+      "model_type=text-to-speech 2",
+      "other 1",
+    ]);
+    expect(g.groups[0].columns).toEqual(["intel"]); // each evaluation set is under half of the LLMs
+  });
+
+  it("a column of many values (an id, a name) is no kind; among kinds, the one with more values wins", () => {
+    const a = range(10).map((i): Row => ({ id: `a${i}`, free: true, kind: "chat", x: i, y: i }));
+    const b = range(10).map((i): Row => ({ id: `b${i}`, free: false, kind: "image", p: i, q: i, r: i }));
+    const c = range(10).map((i): Row => ({ id: `c${i}`, free: true, kind: "audio", s: i, t: i, u: i, v: i }));
+    const g = shapeGroups([...a, ...b, ...c])!;
+    expect(g.by).toBe("kind"); // free also tells the shapes apart, but with 2 values against 3
+    expect(g.groups.map((x) => x.key)).toEqual(["kind=chat", "kind=image", "kind=audio"]);
+  });
+
+  it("without a telling column each key names the columns only that group has, so two groups never read alike", () => {
+    // catalog-like: both endpoint shapes start with the same three columns
+    const base = (i: number) => ({ "endpoint.id": i, "endpoint.name": `e${i}`, "endpoint.context_length": 1000 });
+    const a = range(10).map((i): Row => ({ ...base(i), "pricing.prompt": i, "pricing.completion": i, "pricing.image": i }));
+    const b = range(10).map((i): Row => ({ ...base(i), "stats.p50": i, "stats.p90": i, "stats.uptime": i }));
+    const common = range(10).map((i): Row => ({ "endpoint.id": i, x: i }));
+    const g = shapeGroups([...a, ...b, ...common])!;
+    expect(g.by).toBeUndefined();
+    const keys = g.groups.map((x) => x.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys).toContain("with pricing.prompt, pricing.completion, pricing.image");
+    expect(keys).toContain("with stats.p50, stats.p90, stats.uptime");
+  });
 });
