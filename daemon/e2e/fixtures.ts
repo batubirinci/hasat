@@ -36,11 +36,11 @@ export const LLMS = range(1, 30)
   .filter((i) => i % 5 === 1 || i % 5 === 2)
   .map(llm);
 /**
- * Artificial Analysis' benchmark list as openrouter.ai embeds it: llms only (the benchmarked ones), one to three variants
+ * Artificial Analysis' benchmark list as openrouter.ai embeds it: llms only (the benchmarked ones), two or three variants
  * each (Low, High, Max) under the same permaslug — the last variant holds the highest intelligence index.
  */
 export const AA = LLMS.flatMap((m, k) =>
-  ["Low", "High", "Max"].slice(3 - (1 + (k % 3))).map((variant, j, vs) => ({
+  ["Low", "High", "Max"].slice(3 - (2 + (k % 2))).map((variant, j, vs) => ({
     permaslug: m.slug,
     variant,
     intelligence_index: +(m.benchmark_data.evaluations.artificial_analysis_intelligence_index - 2 * (vs.length - 1 - j)).toFixed(1),

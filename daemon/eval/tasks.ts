@@ -159,11 +159,15 @@ export const TASKS: Task[] = [
     id: "round4-table",
     kind: "join",
     prompt: (b) =>
-      `Build one table of the llm models in ${b}/api/v1/models with their output price, their intelligence index from ${b}/api/aa/all (a model can have several variants there — use its highest), and the last day's median provider throughput and best (lowest) provider latency (daily stats keyed by provider id at ${b}/stats/series?permaslug=<slug>&metric=throughput and &metric=latency), and export it as xlsx. Of the models whose highest intelligence index is above 35, which slug has the highest last-day median throughput?`,
-    expect: argmax(
-      LLMS.filter((m) => Math.max(...AA.filter((a) => a.permaslug === m.slug).map((a) => a.intelligence_index)) > 35),
-      (m) => median(Object.values(series(m.slug, "throughput").at(-1)!.y)),
-    ).slug,
+      `Build one table of the llm models in ${b}/api/v1/models with their output price, their intelligence index from ${b}/api/aa/all (a model can have several variants there — use its highest), and the last day's median provider throughput and best (lowest) provider latency (daily stats keyed by provider id at ${b}/stats/series?permaslug=<slug>&metric=throughput and &metric=latency), and export it as xlsx. Of the models whose highest intelligence index is above 35, which has the highest last-day median throughput? Answer as <slug>:<its highest intelligence index>, e.g. lab0/model-1:21.5.`,
+    expect: (() => {
+      const best = (m: (typeof LLMS)[number]) => Math.max(...AA.filter((a) => a.permaslug === m.slug).map((a) => a.intelligence_index));
+      const top = argmax(
+        LLMS.filter((m) => best(m) > 35),
+        (m) => median(Object.values(series(m.slug, "throughput").at(-1)!.y)),
+      );
+      return `${top.slug}:${best(top)}`;
+    })(),
   },
   // mixed shapes
   {
