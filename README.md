@@ -139,6 +139,7 @@ A failed delivery shows up as `sink_errors` on the run. `export_run {run_id, sin
 - `discover_urls {url, source: "sitemap" | "crawl", pattern?}` returns a site's URLs:
   - `sitemap` reads robots.txt and the sitemaps of the start URL's site. Sitemaps on other sites, private addresses (unless the start URL is one) and redirects to other sites are skipped. The daemon fetches these directly, not through `headless.proxy`, so they come from your IP.
   - `crawl` follows same-origin links in the browser (the origin the start page redirects to), up to 2 hops and 500 matching URLs. Logout-, delete- and unsubscribe-like links are listed but never opened.
+- `aggregate {by, last?, columns}` turns a fan-out into one row per `by` value: min, max, median and count over a number column or the values of an id-keyed map, at the greatest `last` only if given (the last day's median and best throughput per model). `join [{run_id | recipe_id, on: {this_col: other_col}, columns?, prefix?}]` adds columns of other runs by key (a left join: the first row of a repeated key, `null` when none matches; the answer counts `matched`, `unmatched` and `duplicate_keys`), so the last fan-out returns the whole table for `export_run`. A recipe takes the same fields, with `recipeId` (the other recipes' last completed runs).
 
 ## Images folder (`images_dir`)
 
@@ -205,6 +206,6 @@ npm run typecheck
 npm run dev -w @hasat/extension     # rebuild on change
 ```
 
-The agent eval (`daemon/eval/`) measures how an agent uses Hasat: 18 offline tasks on the e2e fixture site (6 live ones reported only), each run by a subagent of a Claude Code session that calls an isolated Hasat (its own `HASAT_HOME` and port) through `call.ts`. `serve.ts <dir>` starts the fixture site and that Hasat, `subagents.ts prompts <dir>` writes one prompt per task (the subagent is named `eval-<task id>` and Reads its prompt file), and `subagents.ts report <dir> <label>` measures their transcripts: Hasat calls, calls that fetched the web around Hasat, local parsing, answers over the 24k budget (from `call.ts`'s log of real sizes), tokens, and the answer. Results go to `daemon/eval/results/`.
+The agent eval (`daemon/eval/`) measures how an agent uses Hasat: 19 offline tasks on the e2e fixture site (6 live ones reported only), each run by a subagent of a Claude Code session that calls an isolated Hasat (its own `HASAT_HOME` and port) through `call.ts`. `serve.ts <dir>` starts the fixture site and that Hasat, `subagents.ts prompts <dir>` writes one prompt per task (the subagent is named `eval-<task id>` and Reads its prompt file), and `subagents.ts report <dir> <label>` measures their transcripts: Hasat calls, calls that fetched the web around Hasat, local parsing, answers over the 24k budget (from `call.ts`'s log of real sizes), tokens, and the answer. Results go to `daemon/eval/results/`.
 
 Reverse-engineering notes on the original extension are in [docs/research](docs/research/2026-10-19-ultimate-web-scraper-re.md). The implementation plan is in [docs/superpowers/plans](docs/superpowers/plans/2026-10-19-scraper61-phase1.md).

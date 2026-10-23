@@ -23,6 +23,25 @@ const result = (id: string, text: string) =>
   });
 
 describe("eval measure", () => {
+  it("a final report handed back through SubagentHandback is the answer, not a local call", () => {
+    const m = measure([
+      line({
+        type: "assistant",
+        message: {
+          content: [
+            {
+              type: "tool_use",
+              id: "h",
+              name: "SubagentHandback",
+              input: { message: "table built\n\nANSWER: lab2/model-22" },
+            },
+          ],
+        },
+      }),
+    ]);
+    expect(m).toMatchObject({ answer: "lab2/model-22", tool_calls: 0, local_calls: 0 });
+  });
+
   it("a subagent transcript: call.ts through Bash is Hasat, curl is off-Hasat, parsing is local, the prompt Read is neither", () => {
     const msg = (id: string, content: unknown[], output: number, ts: string) =>
       line({
@@ -139,10 +158,10 @@ describe("eval measure", () => {
 });
 
 describe("eval tasks", () => {
-  it("24 tasks, 18 offline, unique ids, every offline task names the fixture base", () => {
-    expect(TASKS).toHaveLength(24);
-    expect(TASKS.filter((t) => !t.live)).toHaveLength(18);
-    expect(new Set(TASKS.map((t) => t.id)).size).toBe(24);
+  it("25 tasks, 19 offline, unique ids, every offline task names the fixture base", () => {
+    expect(TASKS).toHaveLength(25);
+    expect(TASKS.filter((t) => !t.live)).toHaveLength(19);
+    expect(new Set(TASKS.map((t) => t.id)).size).toBe(25);
     for (const t of TASKS.filter((t) => !t.live))
       expect(t.prompt("http://B")).toContain("http://B/");
   });

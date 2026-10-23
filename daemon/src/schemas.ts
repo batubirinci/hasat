@@ -62,6 +62,38 @@ export const itemFilter = z
   .max(1000)
   .superRefine(parses(parseFilter))
   .describe("keep only the items that pass, e.g. \"$.model_type == 'llm' && $.price.output < 1\" (== != > >= < <=; text in quotes, numbers, true, false, null; joined with &&)");
+const column = z.string().min(1).max(200);
+export const aggregateSpec = z
+  .object({
+    by: column.describe("the column whose value makes a group, e.g. a fan-out's template column (permaslug)"),
+    last: column.optional().describe("count only the group's rows with the greatest value here: the last day of a series (x, date; ISO dates and numbers)"),
+    columns: z
+      .array(
+        z
+          .object({
+            name: column,
+            of: column.describe('a number column, or a JSON map / array cell ({"<id>": 81.5, …}: its number values); a map opened into of.<key> columns counts too'),
+            fn: z.enum(["min", "max", "median", "count"]),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(20),
+  })
+  .strict()
+  .describe(
+    "after the run: one row per value of by — the columns with one value across the group, the greatest last, and each fn over the numbers of of (e.g. the last day's median and best throughput per model); a failed URL's row stays as it is",
+  );
+const joinOn = z
+  .record(column, column)
+  .refine((o) => Object.keys(o).length >= 1 && Object.keys(o).length <= 3, 'on maps 1–3 columns of this run to the other run\'s, e.g. {permaslug: "permaslug"}')
+  .describe("this run's column → the other run's column; values compared as text");
+/** The join options of scrape and recipes alike (they name the other run differently). */
+export const joinOptions = {
+  on: joinOn,
+  columns: z.array(column).min(1).max(100).optional().describe("the other run's columns to add (default: all but its key and _ columns)"),
+  prefix: z.string().min(1).max(50).optional().describe("put before the added columns' names; a column this run already has is never overwritten (join lists it in skipped_columns)"),
+};
 export const domain = z.string().regex(/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i, "a domain like example.com");
 // the columns a contacts row always has (extension core/contacts.ts contactsRow): a custom pattern must not overwrite them
 const CONTACTS_COLUMNS = new Set<string>(["emails", "pages_scanned", ...SOCIAL_PLATFORMS]);
@@ -159,6 +191,20 @@ export const scrapeShape = {
     .refine((u) => !!u.run_id !== !!u.recipe_id, "give run_id or recipe_id")
     .optional()
     .describe("take the urls (or the url_template's values) from an earlier run's rows: run_id, or recipe_id for that recipe's last completed run"),
+  aggregate: aggregateSpec.optional(),
+  join: z
+    .array(
+      z
+        .object({ run_id: z.string().uuid().optional(), recipe_id: recipeId.optional(), ...joinOptions })
+        .strict()
+        .refine((j) => !!j.run_id !== !!j.recipe_id, "give run_id or recipe_id"),
+    )
+    .min(1)
+    .max(10)
+    .optional()
+    .describe(
+      "after the run (and aggregate): a left join — each row keeps its place and gets the columns of the first row of another run (run_id, or recipe_id's last completed run) with the same on values, null when none; the answer's join counts matched, unmatched and duplicate_keys. The last fan-out with join is the whole table: export_run writes it",
+    ),
   contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),

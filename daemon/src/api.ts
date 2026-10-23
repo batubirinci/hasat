@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { captureVerdict, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell } from "@hasat/shared";
+import { captureVerdict, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type JoinSpec } from "@hasat/shared";
+import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
@@ -117,24 +118,60 @@ const PAGE_MODES = new Set(["details", "text", "contacts", "images"]);
 /** json: a failed URL is a row with _status / _error; its other rows are items (no _status). */
 const FAILABLE = new Set([...PAGE_MODES, "json"]);
 
-/** The rows urls_from points at: a run, or a recipe's last completed run. */
-function sourceRows(d: Deps, u: { run_id?: string; recipe_id?: string }): Row[] {
+/** The run urls_from or a join points at: run_id, or a recipe's last completed run. */
+function sourceRun(d: Deps, u: { run_id?: string; recipe_id?: string }): string {
   const runId = u.run_id ?? d.store.recipeRuns(u.recipe_id ?? "", 1, "completed")[0]?.id;
-  if (!runId) throw new Error(`recipe ${u.recipe_id} has no completed run to take urls from — run it first (run_recipe)`);
-  if (!d.store.getRun(runId)) throw new Error(`unknown run_id ${runId}`);
-  return d.store.rows(runId);
+  if (!runId) throw new Error(`recipe ${u.recipe_id} has no completed run — run it first (run_recipe)`);
+  const run = d.store.getRun(runId);
+  if (!run) throw new Error(`unknown run_id ${runId}`);
+  if (run.status === "running") throw new Error(`run ${runId} is still running — wait for it (poll get_run until status is not running), then call again`);
+  return runId;
+}
+const sourceRows = (d: Deps, u: { run_id?: string; recipe_id?: string }): Row[] => d.store.rows(sourceRun(d, u));
+
+/** What a run does to its rows once they are in. */
+type Combine = { aggregate?: Aggregate; join?: (JoinSpec & { runId: string })[] };
+/** The joins' runs are resolved now: a missing source fails before the run starts. */
+function combineOf(d: Deps, agg?: Aggregate, join?: (JoinSpec & { run_id?: string; recipe_id?: string })[]): Combine | undefined {
+  if (!agg && !join?.length) return undefined;
+  return { aggregate: agg, join: join?.map(({ run_id, recipe_id, ...j }) => ({ ...j, runId: sourceRun(d, { run_id, recipe_id }) })) };
 }
 
-function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, error: string | undefined, cleaning: Partial<CleanOptions> | false | undefined) {
+// ponytail: on page modes aggregate leaves one row per group, so quality counts groups, not pages
+/** aggregate, then each join, over the run's cleaned rows; the join counts go on the run. An error leaves the rows as they were and is returned. */
+function combineRows(d: Deps, runId: string, c: Combine): string | undefined {
+  try {
+    let rows = d.store.rows(runId);
+    if (c.aggregate) rows = aggregate(rows, c.aggregate);
+    const stats = (c.join ?? []).map((j, i) => {
+      try {
+        const r = joinRows(rows, d.store.rows(j.runId), j);
+        rows = r.rows;
+        return { run_id: j.runId, ...r.stat };
+      } catch (e) {
+        throw new Error(`join[${i}] (run ${j.runId}): ${errorText(e)}`);
+      }
+    });
+    d.store.replaceRows(runId, rows);
+    if (stats.length) d.store.setJoinStats(runId, stats);
+    return undefined;
+  } catch (e) {
+    return errorText(e);
+  }
+}
+
+type RunOpts = { cleaning?: Partial<CleanOptions> | false; combine?: Combine; recipeId?: string; after?: (runId: string) => Promise<void> };
+
+function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, error: string | undefined, o: RunOpts) {
   const n = d.store.countRows(runId);
   const allFailed = status !== "cancelled" && FAILABLE.has(mode) ? d.store.allFailed(runId) : undefined; // every page has _error: nothing was extracted
-  if (cleaning !== false && n) d.store.replaceRows(runId, clean(d.store.rows(runId), { ...clean.defaults, ...cleaning }).rows);
+  if (o.cleaning !== false && n) d.store.replaceRows(runId, clean(d.store.rows(runId), { ...clean.defaults, ...o.cleaning }).rows);
+  const combineError = n > 0 && allFailed === undefined && o.combine ? combineRows(d, runId, o.combine) : undefined;
   if (allFailed !== undefined) d.store.finishRun(runId, "failed", allFailed);
-  else d.store.finishRun(runId, status === "failed" && n > 0 ? "partial" : status, error ?? null);
+  else d.store.finishRun(runId, (status === "failed" && n > 0) || (combineError && status !== "cancelled") ? "partial" : status, [error, combineError].filter(Boolean).join("; ") || null);
 }
 
 type Started = { runId: string; done: Promise<void> };
-type RunOpts = { cleaning?: Partial<CleanOptions> | false; recipeId?: string; after?: (runId: string) => Promise<void> };
 
 /** Creates the run and streams its rows into SQLite. done resolves once the run has ended and `after` (sinks, cleanup) has run. */
 function startRun(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOpts = {}): Started {
@@ -145,7 +182,7 @@ function startRun(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOp
       if (e.type === "rows") d.store.addRows(runId, e.startIdx, e.rows);
       else if (e.type === "progress") progress.set(runId, { done: e.done, total: e.total, message: e.message });
       else {
-        finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o.cleaning);
+        finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o);
         progress.delete(runId);
         resolve();
       }
@@ -182,9 +219,9 @@ async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Bud
   return view(d, s.runId, 0, rows, b);
 }
 
-type RunSpec = { mode?: string; url?: string; urls?: string[]; recipe?: string; scheduled?: boolean; respect_robots?: boolean; picked?: boolean; api?: { fields?: unknown[] }; json?: { fields?: unknown[] } };
+type RunSpec = { mode?: string; url?: string; urls?: string[]; recipe?: string; scheduled?: boolean; respect_robots?: boolean; picked?: boolean; aggregate?: unknown; api?: { fields?: unknown[] }; json?: { fields?: unknown[] } };
 /** The run's columns were picked by path (api / json fields): its rows have no item shapes of their own, only empty cells. */
-const picked = (spec: RunSpec) => !!(spec.picked || spec.api?.fields?.length || spec.json?.fields?.length);
+const picked = (spec: RunSpec) => !!(spec.picked || spec.aggregate || spec.api?.fields?.length || spec.json?.fields?.length);
 
 /** What robots.txt did to a run: allowed, how many pages it disallowed, the start page it disallowed, or not checked. */
 function robotsOf(spec: RunSpec, error: string | null, quality: Record<string, number>, pages: number): string {
@@ -290,6 +327,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     cells_cut: undefined as number | undefined,
     quality: pages ? quality : undefined,
     robots: robotsOf(spec, r.error, quality, pages),
+    join: r.join_stats ? (JSON.parse(r.join_stats) as (JoinCounts & { run_id: string })[]) : undefined,
     shape_groups: shapes?.groups,
     hint: empty
       ? HINTS[s.mode]
@@ -332,10 +370,11 @@ export async function detectLists(d: Deps, raw: unknown) {
 export async function scrape(d: Deps, raw: unknown) {
   const a = scrapeArgs.parse(raw);
   const job = toRemoteJob(a, a.urls_from ? sourceRows(d, a.urls_from) : undefined);
+  const combine = combineOf(d, a.aggregate, a.join);
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
-  return waitView(d, await startWithSession(d, conn, job, a, { cleaning }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
+  return waitView(d, await startWithSession(d, conn, job, a, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
 }
 
 export function getRun(d: Deps, raw: unknown) {
@@ -461,11 +500,12 @@ export function importRecipe(d: Deps, raw: unknown) {
  */
 export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean; respectRobots?: boolean } = {}): Promise<Started> {
   const job = recipeToJob(r, o.urls, r.urlsFrom && !o.urls ? sourceRows(d, { recipe_id: r.urlsFrom.recipeId }) : undefined, o.respectRobots);
+  const combine = combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, recipe_id: recipeId })));
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length ? { picked: true } : {}), ...(job.respectRobots === false ? { respect_robots: false } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
-  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
+  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...(job.respectRobots === false ? { respect_robots: false } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
+  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
 /** After a recipe run with a result (completed or partial): every sink gets the rows; failures are recorded on the run. */

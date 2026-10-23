@@ -1,4 +1,5 @@
-import { mkdtempSync, readdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -910,5 +911,133 @@ describe("defaultCleaning", () => {
     expect(defaultCleaning("list")).toBeUndefined();
     expect(defaultCleaning("text")).toBe(false);
     expect(defaultCleaning("text", {})).toEqual({});
+  });
+});
+
+/** A finished run with these rows, as if scraped earlier (recipeId: a recipe's run). */
+function seeded(d: Deps, rows: Row[], recipeId: string | null = null) {
+  const id = randomUUID();
+  d.store.createRun(id, "headless", JSON.stringify({ mode: "json" }), recipeId);
+  d.store.addRows(id, 0, rows);
+  d.store.finishRun(id, "completed", null);
+  return id;
+}
+
+describe("aggregate and join", () => {
+  const U1 = "11111111-1111-1111-1111-111111111111";
+  const U2 = "22222222-2222-2222-2222-222222222222";
+  const series: Row[] = [
+    { permaslug: "a", x: "2026-10-21", y: JSON.stringify({ [U1]: 10, [U2]: 30 }) },
+    { permaslug: "a", x: "2026-10-22", y: JSON.stringify({ [U1]: 20, [U2]: 60 }) },
+    { permaslug: "b", _status: "http_error", _error: "HTTP 404" },
+  ];
+  const fanOut = () => deps([{ type: "rows", startIdx: 0, rows: series }, { type: "done", status: "completed" }]);
+  const agg = { by: "permaslug", last: "x", columns: [{ name: "tps_median", of: "y", fn: "median" }, { name: "tps_best", of: "y", fn: "max" }] };
+
+  it("aggregate: one row per model, of its last day; a failed URL's row stays; no shape_groups", async () => {
+    const v = await scrape(fanOut(), { mode: "json", urls: ["https://a.test/s"], aggregate: agg });
+    expect(v).toMatchObject({ status: "completed", row_count: 2, shape_groups: undefined, join: undefined });
+    expect(v.rows[0]).toMatchObject({ permaslug: "a", x: "2026-10-22", tps_median: 40, tps_best: 60 });
+    expect(v.rows[0]).not.toHaveProperty("y");
+    expect(v.rows[1]).toMatchObject({ permaslug: "b", _status: "http_error" });
+  });
+
+  it("join: the other runs' columns by key after aggregate; the answer counts matches and repeated keys", async () => {
+    const d = fanOut();
+    const models = seeded(d, [{ permaslug: "a", name: "A" }, { permaslug: "b", name: "B" }]);
+    const intel = seeded(d, [{ slug: "a", intel: 50 }, { slug: "a", intel: 51 }]);
+    const v = await scrape(d, {
+      mode: "json",
+      urls: ["https://a.test/s"],
+      aggregate: agg,
+      join: [{ run_id: models, on: { permaslug: "permaslug" }, columns: ["name"] }, { run_id: intel, on: { permaslug: "slug" } }],
+    });
+    expect(v.rows.map((r) => [r.permaslug, r.name, r.intel])).toEqual([["a", "A", 50], ["b", "B", null]]);
+    expect(v.join).toEqual([
+      { run_id: models, matched: 2, unmatched: 0, duplicate_keys: 0 },
+      { run_id: intel, matched: 1, unmatched: 1, duplicate_keys: 1 },
+    ]);
+    expect(getRun(d, { run_id: v.run_id }).join).toEqual(v.join);
+  });
+
+  it("a join or urls_from source that is still running is refused, and no job goes out", async () => {
+    const d = fanOut();
+    const running = randomUUID();
+    d.store.createRun(running, "headless", "{}");
+    const n = jobs.length;
+    await expect(scrape(d, { mode: "json", urls: ["https://a.test/s"], join: [{ run_id: running, on: { a: "a" } }] })).rejects.toThrow(/still running/);
+    await expect(scrape(d, { mode: "json", urls_from: { run_id: running } })).rejects.toThrow(/still running/);
+    expect(jobs.length).toBe(n);
+  });
+
+  it("a wrong join column leaves the rows unjoined and the run partial, naming the columns", async () => {
+    const d = fanOut();
+    const other = seeded(d, [{ slug: "a" }]);
+    expect(await scrape(d, { mode: "json", urls: ["https://a.test/s"], join: [{ run_id: other, on: { permaslug: "permaslug" } }] })).toMatchObject({
+      status: "partial",
+      row_count: 3,
+      error: expect.stringContaining("the other run has no column permaslug; columns: slug"),
+    });
+  });
+
+  it("join sources are checked before the run starts", async () => {
+    const d = fanOut();
+    const n = jobs.length;
+    await expect(scrape(d, { mode: "json", urls: ["https://a.test/s"], join: [{ recipe_id: "rcp_none", on: { a: "a" } }] })).rejects.toThrow(/recipe rcp_none has no completed run/);
+    await expect(scrape(d, { mode: "json", urls: ["https://a.test/s"], join: [{ run_id: randomUUID(), on: { a: "a" } }] })).rejects.toThrow(/unknown run_id/);
+    expect(jobs.length).toBe(n);
+  });
+
+  it("schemas: fn is min | max | median | count; a join takes run_id or recipe_id and 1–3 key columns", () => {
+    const url = "https://a.test/s";
+    expect(() => scrapeArgs.parse({ mode: "json", url, aggregate: { by: "a", columns: [{ name: "n", of: "y", fn: "avg" }] } })).toThrow();
+    expect(() => scrapeArgs.parse({ mode: "json", url, join: [{ on: { a: "a" } }] })).toThrow(/run_id or recipe_id/);
+    expect(() => scrapeArgs.parse({ mode: "json", url, join: [{ run_id: randomUUID(), on: {} }] })).toThrow(/1–3/);
+  });
+
+  it("recipes: aggregate and join by recipeId — the other recipe's last completed run at every run; none yet → not started", async () => {
+    const d = fanOut();
+    const { recipe: m } = saveRecipe(d, { name: "models", mode: "json", start: { urls: ["https://a.test/m"] } });
+    const { recipe: s } = saveRecipe(d, {
+      name: "series",
+      mode: "json",
+      start: { urls: ["https://a.test/s"] },
+      aggregate: agg,
+      join: [{ recipeId: m.id, on: { permaslug: "permaslug" } }],
+      schedule: { cron: "0 8 * * *", enabled: true },
+    });
+    expect(getRecipe(d, { id: s.id }).recipe).toMatchObject({ aggregate: agg, join: [{ recipeId: m.id, on: { permaslug: "permaslug" } }] });
+    await runScheduled(d, s.id);
+    expect(d.store.recipeRuns(s.id, 1)[0]).toMatchObject({ status: "failed", browser: "none", error: expect.stringContaining("no completed run") });
+    const mRun = seeded(d, [{ permaslug: "a", name: "A" }], m.id);
+    const v = await runRecipe(d, { id: s.id });
+    expect(v.rows[0]).toMatchObject({ permaslug: "a", tps_best: 60, name: "A" });
+    expect(v.join).toEqual([{ run_id: mRun, matched: 1, unmatched: 1, duplicate_keys: 0 }]);
+  });
+
+  it("a cancelled run stays cancelled when its join fails, and no sink gets it; a completed one's sinks get the merged table", async () => {
+    const exported = (d: Deps) => {
+      try {
+        return readdirSync(join(d.cfg.home, "exports"));
+      } catch {
+        return [];
+      }
+    };
+    const chain = (d: Deps, name: string, on: Record<string, string>) => {
+      const { recipe: m } = saveRecipe(d, { name: `${name}-models`, mode: "json", start: { urls: ["https://a.test/m"] } });
+      seeded(d, [{ permaslug: "a", name: "A" }], m.id);
+      return saveRecipe(d, { name, mode: "json", start: { urls: ["https://a.test/s"] }, sinks: [{ type: "json" }], join: [{ recipeId: m.id, on }] }).recipe;
+    };
+    const rows = [{ type: "rows" as const, startIdx: 0, rows: series }];
+    const c = deps([...rows, { type: "done", status: "cancelled" }]);
+    const v = await runRecipe(c, { id: chain(c, "stopped", { nope: "permaslug" }).id });
+    expect(v).toMatchObject({ status: "cancelled", error: expect.stringContaining("join[0]") });
+    expect(exported(c).filter((f) => f.startsWith("stopped-"))).toEqual([]);
+    const ok = deps([...rows, { type: "done", status: "completed" }]);
+    const w = await runRecipe(ok, { id: chain(ok, "merged", { permaslug: "permaslug" }).id });
+    expect(w).toMatchObject({ status: "completed", sink_errors: undefined });
+    const file = exported(ok).filter((f) => /^merged-.*\.json$/.test(f));
+    expect(file).toHaveLength(1);
+    expect(readFileSync(join(ok.cfg.home, "exports", file[0]), "utf8")).toContain('"name": "A"');
   });
 });

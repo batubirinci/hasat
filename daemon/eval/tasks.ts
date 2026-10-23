@@ -4,6 +4,7 @@ import {
   LLMS,
   MODELS,
   RANKINGS,
+  series,
   throughput,
 } from "../e2e/fixtures.ts";
 
@@ -26,6 +27,11 @@ const maxTps = (slug: string) =>
   Math.max(...throughput(slug).providers.map((p) => p.throughput_tps));
 const minLatency = (slug: string) =>
   Math.min(...throughput(slug).providers.map((p) => p.latency_ms));
+const median = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
 const argmax = <T>(xs: T[], f: (x: T) => number) =>
   xs.reduce((a, b) => (f(b) > f(a) ? b : a));
 const counts = [...new Set(MODELS.map((m) => m.model_type))]
@@ -135,6 +141,16 @@ export const TASKS: Task[] = [
     prompt: (b) =>
       `Of the models listed on ${b}/ssr/next, which (slug) has the lowest provider latency_ms on its model page ${b}/models/<slug>?`,
     expect: argmax(LLMS, (m) => -minLatency(m.slug)).slug,
+  },
+  {
+    id: "join-table",
+    kind: "join",
+    prompt: (b) =>
+      `Build one table of the llm models in ${b}/api/v1/models with their output price, intelligence index, and the last day's median provider throughput and latency (daily stats keyed by provider id at ${b}/stats/series?permaslug=<slug>&metric=throughput and &metric=latency), and export it as CSV. Of the models with an intelligence index above 35, which slug has the highest last-day median throughput?`,
+    expect: argmax(
+      LLMS.filter((m) => intel(m) > 35),
+      (m) => median(Object.values(series(m.slug, "throughput").at(-1)!.y)),
+    ).slug,
   },
   // mixed shapes
   {

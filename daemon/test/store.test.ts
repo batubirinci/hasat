@@ -96,7 +96,7 @@ describe("store", () => {
     old.close();
     const s = openStore(f);
     s.createRun("r", "chrome", "{}", "rcp");
-    expect(s.getRun("r")).toMatchObject({ recipe_id: "rcp", sink_errors: null });
+    expect(s.getRun("r")).toMatchObject({ recipe_id: "rcp", sink_errors: null, join_stats: null });
   });
 
   it("quality counts rows per _status; allFailed returns the first error only when every row failed", () => {
@@ -113,5 +113,13 @@ describe("store", () => {
     expect(s.quality("l")).toEqual({});
     s.createRun("e", "headless", "{}");
     expect(s.allFailed("e")).toBeUndefined();
+  });
+
+  it("keeps a run's join counts", () => {
+    const s = openStore(file());
+    s.createRun("rj", "headless", "{}");
+    expect(s.getRun("rj")!.join_stats).toBeNull();
+    s.setJoinStats("rj", [{ run_id: "x", matched: 2, unmatched: 1, duplicate_keys: 0 }]);
+    expect(JSON.parse(s.getRun("rj")!.join_stats!)).toEqual([{ run_id: "x", matched: 2, unmatched: 1, duplicate_keys: 0 }]);
   });
 });
