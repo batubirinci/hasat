@@ -96,7 +96,7 @@ describe("store", () => {
     old.close();
     const s = openStore(f);
     s.createRun("r", "chrome", "{}", "rcp");
-    expect(s.getRun("r")).toMatchObject({ recipe_id: "rcp", sink_errors: null });
+    expect(s.getRun("r")).toMatchObject({ recipe_id: "rcp", sink_errors: null, join_stats: null });
   });
 
   it("quality counts rows per _status; allFailed returns the first error only when every row failed", () => {
@@ -115,7 +115,7 @@ describe("store", () => {
     expect(s.allFailed("e")).toBeUndefined();
   });
 
-  it("keeps a run's join counts (databases from before get the column)", () => {
+  it("keeps a run's join counts", () => {
     const s = openStore(file());
     s.createRun("rj", "headless", "{}");
     expect(s.getRun("rj")!.join_stats).toBeNull();

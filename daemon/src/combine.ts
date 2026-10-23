@@ -114,7 +114,7 @@ export function joinRows(base: Row[], other: Row[], j: JoinSpec): { rows: Row[];
   const have = new Set(columnsOf(base));
   const named = (j.columns ?? columnsOf(other).filter((c) => !c.startsWith("_") && !right.includes(c))).map((c) => [c, `${j.prefix ?? ""}${c}`] as const);
   const add = named.filter(([, n]) => !have.has(n));
-  const skipped = named.filter(([, n]) => have.has(n)).map(([c]) => c);
+  const skipped = named.filter(([, n]) => have.has(n)).map(([c]) => c).slice(0, 20); // ponytail: the first 20 names keep the answer in budget; the count of the rest is not kept
   let matched = 0;
   const rows = base.map((r) => {
     const k = keyOf(r, left);

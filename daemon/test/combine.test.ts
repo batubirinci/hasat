@@ -82,6 +82,12 @@ describe("joinRows", () => {
     expect(joinRows(models.slice(0, 1), other, { on: { permaslug: "permaslug" }, columns: ["name"], prefix: "t_" }).rows).toEqual([{ ...models[0], t_name: "first" }]);
   });
 
+  it("skipped_columns names at most the first 20", () => {
+    const cols = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`c${i}`, i]));
+    const stat = joinRows([{ k: "a", ...cols }], [{ k: "a", ...cols }], { on: { k: "k" } }).stat;
+    expect(stat.skipped_columns).toEqual(Array.from({ length: 20 }, (_, i) => `c${i}`));
+  });
+
   it("keys compare as text, an empty key matches nothing, _ columns are not added by default", () => {
     expect(joinRows([{ id: 1 }, { id: null }], [{ id: "1", v: "x", _source_url: "u" }, { id: "", v: "y" }], { on: { id: "id" } })).toEqual({
       rows: [{ id: 1, v: "x" }, { id: null, v: null }],

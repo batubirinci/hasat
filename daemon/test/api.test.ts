@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -1003,5 +1003,31 @@ describe("aggregate and join", () => {
     const v = await runRecipe(d, { id: s.id });
     expect(v.rows[0]).toMatchObject({ permaslug: "a", tps_best: 60, name: "A" });
     expect(v.join).toEqual([{ run_id: mRun, matched: 1, unmatched: 1, duplicate_keys: 0 }]);
+  });
+
+  it("a cancelled run stays cancelled when its join fails, and no sink gets it; a completed one's sinks get the merged table", async () => {
+    const exported = (d: Deps) => {
+      try {
+        return readdirSync(join(d.cfg.home, "exports"));
+      } catch {
+        return [];
+      }
+    };
+    const chain = (d: Deps, name: string, on: Record<string, string>) => {
+      const { recipe: m } = saveRecipe(d, { name: `${name}-models`, mode: "json", start: { urls: ["https://a.test/m"] } });
+      seeded(d, [{ permaslug: "a", name: "A" }], m.id);
+      return saveRecipe(d, { name, mode: "json", start: { urls: ["https://a.test/s"] }, sinks: [{ type: "json" }], join: [{ recipeId: m.id, on }] }).recipe;
+    };
+    const rows = [{ type: "rows" as const, startIdx: 0, rows: series }];
+    const c = deps([...rows, { type: "done", status: "cancelled" }]);
+    const v = await runRecipe(c, { id: chain(c, "stopped", { nope: "permaslug" }).id });
+    expect(v).toMatchObject({ status: "cancelled", error: expect.stringContaining("join[0]") });
+    expect(exported(c).filter((f) => f.startsWith("stopped-"))).toEqual([]);
+    const ok = deps([...rows, { type: "done", status: "completed" }]);
+    const w = await runRecipe(ok, { id: chain(ok, "merged", { permaslug: "permaslug" }).id });
+    expect(w).toMatchObject({ status: "completed", sink_errors: undefined });
+    const file = exported(ok).filter((f) => /^merged-.*\.json$/.test(f));
+    expect(file).toHaveLength(1);
+    expect(readFileSync(join(ok.cfg.home, "exports", file[0]), "utf8")).toContain('"name": "A"');
   });
 });

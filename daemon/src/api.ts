@@ -135,6 +135,7 @@ function combineOf(d: Deps, agg?: Aggregate, join?: (JoinSpec & { run_id?: strin
   return { aggregate: agg, join: join?.map(({ run_id, recipe_id, ...j }) => ({ ...j, runId: sourceRun(d, { run_id, recipe_id }) })) };
 }
 
+// ponytail: on page modes aggregate leaves one row per group, so quality counts groups, not pages
 /** aggregate, then each join, over the run's cleaned rows; the join counts go on the run. An error leaves the rows as they were and is returned. */
 function combineRows(d: Deps, runId: string, c: Combine): string | undefined {
   try {
@@ -165,7 +166,7 @@ function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, erro
   if (o.cleaning !== false && n) d.store.replaceRows(runId, clean(d.store.rows(runId), { ...clean.defaults, ...o.cleaning }).rows);
   const combineError = n > 0 && allFailed === undefined && o.combine ? combineRows(d, runId, o.combine) : undefined;
   if (allFailed !== undefined) d.store.finishRun(runId, "failed", allFailed);
-  else d.store.finishRun(runId, (status === "failed" && n > 0) || combineError ? "partial" : status, [error, combineError].filter(Boolean).join("; ") || null);
+  else d.store.finishRun(runId, (status === "failed" && n > 0) || (combineError && status !== "cancelled") ? "partial" : status, [error, combineError].filter(Boolean).join("; ") || null);
 }
 
 type Started = { runId: string; done: Promise<void> };
