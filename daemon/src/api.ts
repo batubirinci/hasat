@@ -312,6 +312,12 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
           .join("; ")
       : undefined;
   const columnsMore = all.length - columns.length || undefined;
+  const joins = r.join_stats ? (JSON.parse(r.join_stats) as (JoinCounts & { run_id: string })[]) : undefined;
+  // the first row of a repeated key is a silent choice (an AA model's High score instead of its Max): say so, and how to choose
+  const firstTaken = joins
+    ?.map((j, i) => (j.picked === "first" ? `join[${i}]: ${j.duplicate_keys} repeated keys — the first row of each was taken; pick {max: "<column>"} or {min: "<column>"} chooses one` : ""))
+    .filter(Boolean)
+    .join("; ");
   const v = {
     ...s,
     browser: r.browser,
@@ -327,17 +333,19 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     cells_cut: undefined as number | undefined,
     quality: pages ? quality : undefined,
     robots: robotsOf(spec, r.error, quality, pages),
-    join: r.join_stats ? (JSON.parse(r.join_stats) as (JoinCounts & { run_id: string })[]) : undefined,
+    join: joins,
     shape_groups: shapes?.groups,
     hint: empty
       ? HINTS[s.mode]
-      : failedUrls
-        ? failedUrls
-        : notOk
-        ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns`
-        : columnsMore
-          ? `${columnsMore} more columns not shown (rows show the first ${MAX_COLUMNS}) — ${s.mode === "api" || s.mode === "json" ? `${s.mode}.fields picks the ones you need; ` : ""}export_run writes all`
-          : shapeHint,
+      : firstTaken
+        ? firstTaken
+        : failedUrls
+          ? failedUrls
+          : notOk
+            ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns`
+            : columnsMore
+              ? `${columnsMore} more columns not shown (rows show the first ${MAX_COLUMNS}) — ${s.mode === "api" || s.mode === "json" ? `${s.mode}.fields picks the ones you need; ` : ""}export_run writes all`
+              : shapeHint,
   };
   // the next call, ready: an agent that sees …(+N) and no way on fetches the data around Hasat. Set before fit so the
   // budget counts it; fewer rows only shorten it.

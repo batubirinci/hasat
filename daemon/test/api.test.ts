@@ -955,9 +955,26 @@ describe("aggregate and join", () => {
     expect(v.rows.map((r) => [r.permaslug, r.name, r.intel])).toEqual([["a", "A", 50], ["b", "B", null]]);
     expect(v.join).toEqual([
       { run_id: models, matched: 2, unmatched: 0, duplicate_keys: 0 },
-      { run_id: intel, matched: 1, unmatched: 1, duplicate_keys: 1 },
+      { run_id: intel, matched: 1, unmatched: 1, duplicate_keys: 1, picked: "first" },
     ]);
     expect(getRun(d, { run_id: v.run_id }).join).toEqual(v.join);
+    expect(v.hint).toBe('join[1]: 1 repeated keys — the first row of each was taken; pick {max: "<column>"} or {min: "<column>"} chooses one');
+  });
+
+  it("join pick: the row with the greatest number of a repeated key, no first-row hint; a recipe passes pick on", async () => {
+    const d = fanOut();
+    const intel = seeded(d, [{ slug: "a", intel: 50 }, { slug: "a", intel: 51 }, { slug: "b", intel: 7 }]);
+    const v = await scrape(d, { mode: "json", urls: ["https://a.test/s"], aggregate: agg, join: [{ run_id: intel, on: { permaslug: "slug" }, pick: { max: "intel" } }] });
+    expect(v.rows.map((r) => [r.permaslug, r.intel])).toEqual([["a", 51], ["b", 7]]);
+    expect(v.join).toEqual([{ run_id: intel, matched: 2, unmatched: 0, duplicate_keys: 1, picked: "max:intel" }]);
+    expect(v.hint ?? "").not.toMatch(/first row of each/);
+
+    const { recipe: m } = saveRecipe(d, { name: "intel", mode: "json", start: { urls: ["https://a.test/m"] } });
+    seeded(d, [{ slug: "a", intel: 50 }, { slug: "a", intel: 51 }], m.id);
+    const { recipe: s } = saveRecipe(d, { name: "series-picked", mode: "json", start: { urls: ["https://a.test/s"] }, aggregate: agg, join: [{ recipeId: m.id, on: { permaslug: "slug" }, pick: { min: "intel" } }] });
+    const w = await runRecipe(d, { id: s.id });
+    expect(w.rows[0]).toMatchObject({ permaslug: "a", intel: 50 });
+    expect(w.join?.[0]).toMatchObject({ duplicate_keys: 1, picked: "min:intel" });
   });
 
   it("a join or urls_from source that is still running is refused, and no job goes out", async () => {
