@@ -79,14 +79,14 @@ export const recipeObject = z.object({
     .object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/) })
     .strict()
     .optional()
-    .describe("join mode: the recipe whose last completed run the table starts from (join adds the others); no pages are opened"),
+    .describe("join mode: the recipe whose last completed run the table starts from (one still running is waited for; join adds the others); no pages are opened"),
   aggregate: aggregateSpec.optional(),
   join: z
     .array(z.object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), ...joinOptions }).strict())
     .min(1)
     .max(10)
     .optional()
-    .describe("like scrape's join, from these recipes' last completed runs at every run (schedule them earlier)"),
+    .describe("like scrape's join, from these recipes' last completed runs at every run (schedule them earlier; a join recipe waits for one still running)"),
   contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
@@ -149,7 +149,7 @@ export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   if (r.json?.urlTemplate && !r.urlsFrom) bad("json.urlTemplate needs urlsFrom (the recipe whose last run fills its {column} slots)");
   if (r.mode === "json" && !r.start.urls?.length && !r.urlsFrom) bad("json recipes need start.urls or urlsFrom");
   if (r.urlsFrom && single) bad("urlsFrom feeds json, details, text, contacts and images recipes");
-  if (r.mode === "join" && !r.base) bad("join recipes need base {recipeId}: the recipe whose last completed run the table starts from");
+  if (r.mode === "join" && !r.base) bad("join recipes need base {recipeId}: the recipe whose last completed run (or running one, waited for) the table starts from");
   if (r.mode === "join" && !r.join?.length) bad("join recipes need join [{recipeId, on}]: the recipes to add by key");
   if (r.mode === "join" && (r.start.urls?.length || r.urlsFrom)) bad("join recipes take no start.urls or urlsFrom — they read runs only");
   if (r.mode === "join" && (r.browser || r.requiresSession)) bad("join recipes open no page — drop browser and requiresSession");

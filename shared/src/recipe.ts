@@ -44,11 +44,11 @@ export type Recipe = {
   json?: { itemsPath?: string; urlTemplate?: string; fields?: PathField[]; filter?: string; retries?: number };
   /** the urls (column, default url) or the urlTemplate's values come from this recipe's last completed run */
   urlsFrom?: { recipeId: string; column?: string };
-  /** join mode: the table starts from this recipe's last completed run (no pages) */
+  /** join mode: the table starts from this recipe's last completed run, or its running one, waited for (no pages) */
   base?: { recipeId: string };
   /** after the run: one row per value of aggregate.by */
   aggregate?: Aggregate;
-  /** after the run (and aggregate): the columns of these recipes' last completed runs, by key */
+  /** after the run (and aggregate): the columns of these recipes' last completed runs (a join recipe waits for one still running), by key */
   join?: (JoinSpec & { recipeId: string })[];
   contacts?: ContactsOptions;
   shopify?: ShopifyOptions;

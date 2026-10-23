@@ -200,7 +200,7 @@ export const scrapeShape = {
     .strict()
     .refine((u) => !!u.run_id !== !!u.recipe_id, "give run_id or recipe_id")
     .optional()
-    .describe("mode join: the run whose rows the table starts from (run_id, or recipe_id for that recipe's last completed run); join adds the other runs by key"),
+    .describe("mode join: the run whose rows the table starts from (run_id, or recipe_id for that recipe's last completed run, or its running run, waited for); join adds the other runs by key"),
   aggregate: aggregateSpec.optional(),
   join: z
     .array(
@@ -213,7 +213,7 @@ export const scrapeShape = {
     .max(10)
     .optional()
     .describe(
-      "after the run (and aggregate): a left join — each row keeps its place and gets the columns of the row of another run (run_id, or recipe_id's last completed run) with the same on values, null when none; a repeated key gives its first row, or pick's greatest / least; the answer's join counts matched, unmatched, duplicate_keys and picked. The last fan-out with join is the whole table: export_run writes it",
+      "after the run (and aggregate): a left join — each row keeps its place and gets the columns of the row of another run (run_id, or recipe_id's last completed run) with the same on values, null when none; a repeated key gives its first row, or pick's greatest / least; the answer's join counts matched, unmatched, duplicate_keys and picked. The last fan-out with join, or mode join from the runs alone, is the whole table: export_run writes it",
     ),
   contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
