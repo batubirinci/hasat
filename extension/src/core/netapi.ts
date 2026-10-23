@@ -20,9 +20,10 @@ export function pathTemplate(url: string): string {
 /** A capture_api url_pattern, or any substring of the URL. */
 export const urlMatches = (url: string, pattern: string) => pathTemplate(url) === pattern || url.includes(pattern);
 
+const isElement = (v: unknown): boolean => Array.isArray(v) && v[0] === "$";
 /**
- * The path of the largest array of objects in body (≤ 5 levels deep, or null): through objects, and through arrays that
- * are mostly not objects (RSC's React elements: ["$", "$L1b", null, {props}]) — never into the items of a list.
+ * The path of the largest array of objects in body (≤ 5 levels deep, or null): through objects, and through RSC's React
+ * elements (["$", "$L1b", null, {props}]) and lists of them (children) — never into any other array, nor the items of a list.
  */
 export function findItemsPath(body: unknown): string | null {
   const best = { path: null as string | null, n: 0 };
@@ -30,28 +31,32 @@ export function findItemsPath(body: unknown): string | null {
     if (Array.isArray(v)) {
       const n = v.filter(isObj).length;
       if (n > best.n && n >= v.length / 2) Object.assign(best, { path, n });
-      else if (n < v.length / 2 && depth < 5) v.forEach((x, i) => walk(x, `${path}[${i}]`, depth + 1));
+      else if (n < v.length / 2 && depth < 5 && (isElement(v) || v.every(isElement))) v.forEach((x, i) => (isObj(x) || Array.isArray(x)) && walk(x, `${path}[${i}]`, depth + 1));
     } else if (isObj(v) && depth < 5) for (const [k, x] of Object.entries(v)) if (!k.includes(".")) walk(x, `${path}.${k}`, depth + 1);
   };
   walk(body, "$", 0);
   return best.path;
 }
 
-const DOC_LINK = /(^|[./-])(docs?|api|developers?|reference)([./-]|$)|\/llms(-full)?\.txt$/i;
+const DOC_PATH = /(^|[/.])(docs?|developers?|reference)([/.]|$)|\/api\/?$|\/llms(-full)?\.txt$/i; // "api" only as the last segment: /api/auth/signin is the site's own
+const DOC_HOST = /(^|\.)(docs?|developers?|reference|api)\./i;
 /**
- * The page's links that point at the site's API documentation (docs, api, developers, reference, llms.txt) — on its own
- * host or a subdomain of the same site — at most 5, each once (no #hash): where a public API may be described. Links only;
- * nothing is fetched.
+ * The page's links that point at the site's API documentation (docs, developers, reference, an api page or subdomain,
+ * llms.txt) — on its own host or a subdomain of the same site — at most 5, each once (no #hash or ?query): where a public
+ * API may be described. Links only; nothing is fetched.
  */
 export function apiHints(links: string[], page: string): string[] {
-  const site = new URL(page).hostname.split(".").slice(-2).join(".");
+  const labels = new URL(page).hostname.split(".");
+  // ponytail: a guess at the public suffix list — a generic second level (co.uk, com.tr) makes the site three labels; add the list when a real site needs it
+  const site = labels.slice(labels.length > 2 && /^(com?|org?|net|gov|edu|ac)$/.test(labels[labels.length - 2]) ? -3 : -2).join(".");
   const out = new Set<string>();
   for (const l of links) {
     if (!URL.canParse(l)) continue;
     const u = new URL(l);
     if (!/^https?:$/.test(u.protocol) || !(u.hostname === site || u.hostname.endsWith(`.${site}`))) continue;
-    if (!DOC_LINK.test(u.hostname.replace(site, "")) && !DOC_LINK.test(u.pathname)) continue;
+    if (!DOC_HOST.test(u.hostname.slice(0, -site.length)) && !DOC_PATH.test(u.pathname)) continue;
     u.hash = "";
+    u.search = "";
     out.add(u.href);
     if (out.size === 5) break;
   }

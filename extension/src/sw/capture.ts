@@ -109,7 +109,7 @@ async function pageOf(tabId: number): Promise<{ url: string; text: string; links
   try {
     const [r] = await chrome.scripting.executeScript({
       target: { tabId },
-      func: () => ({ text: document.body?.innerText ?? "", links: [...document.querySelectorAll("a[href]")].map((a) => (a as HTMLAnchorElement).href).slice(0, 2000) }),
+      func: () => ({ text: document.body?.innerText ?? "", links: [...document.querySelectorAll("a[href]")].map((a) => (a as HTMLAnchorElement).href).filter((h) => /doc|api|developer|reference|llms/i.test(h)).slice(0, 200) }), // footers hold the docs links: filter before capping
     });
     const res = (r?.result ?? {}) as { text?: string; links?: string[] };
     return { url: (await chrome.tabs.get(tabId)).url ?? "", text: String(res.text ?? ""), links: Array.isArray(res.links) ? res.links : [] };

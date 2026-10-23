@@ -29,21 +29,26 @@ function nextFlight(doc: Document): NetRecord[] {
   const b = new TextEncoder().encode(flight);
   const text = new TextDecoder();
   const out: NetRecord[] = [];
+  const nextLine = (from: number) => {
+    const nl = b.indexOf(0x0a, from);
+    return nl < 0 ? b.length : nl + 1;
+  };
   for (let p = 0; p < b.length; ) {
-    const colon = b.indexOf(0x3a, p);
-    const nl = b.indexOf(0x0a, p);
+    const w = b.subarray(p, p + 9).indexOf(0x3a); // a row id is short hex: look for its colon nowhere else
+    const colon = w < 0 ? -1 : p + w;
     const id = colon < 0 ? "" : text.decode(b.subarray(p, colon));
-    if (!/^[0-9a-f]+$/.test(id) || (nl >= 0 && nl < colon)) {
-      p = nl < 0 ? b.length : nl + 1; // not a row start: on to the next line
+    if (!/^[0-9a-f]+$/.test(id)) {
+      p = nextLine(p); // not a row start
       continue;
     }
     if (b[colon + 1] === 0x54) {
       // T: text of a given byte length, no newline after it
-      const comma = b.indexOf(0x2c, colon);
-      const n = parseInt(text.decode(b.subarray(colon + 2, comma)), 16);
-      p = comma < 0 || Number.isNaN(n) ? b.length : comma + 1 + n;
+      const c = b.subarray(colon + 2, colon + 11).indexOf(0x2c);
+      const n = c < 0 ? NaN : parseInt(text.decode(b.subarray(colon + 2, colon + 2 + c)), 16);
+      p = n >= 0 ? colon + 3 + c + n : nextLine(colon); // a broken length: the row is lost, the next line is not
       continue;
     }
+    const nl = b.indexOf(0x0a, colon);
     const end = nl < 0 ? b.length : nl;
     const row = text.decode(b.subarray(colon + 1, end));
     p = end + 1;

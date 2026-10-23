@@ -24,6 +24,27 @@ describe("netapi", () => {
     expect(findItemsPath({ items: [{ id: 1, variants: [{ v: 1 }, { v: 2 }, { v: 3 }, { v: 4 }, { v: 5 }] }, { id: 2 }] })).toBe("$.items");
   });
 
+  it("findItemsPath descends only into React elements (and lists of them), nothing else changes", () => {
+    expect(findItemsPath([["$", "$L1", null, { m: [{ a: 1 }, { a: 2 }, { a: 3 }] }]])).toBe("$[0][3].m"); // a children list
+    expect(findItemsPath([[{ a: 1 }, { a: 2 }], [{ a: 3 }]])).toBeNull(); // pages of a list
+    expect(findItemsPath({ results: [[{ a: 1 }], [{ a: 2 }]], related: [{ b: 1 }] })).toBe("$.related");
+    expect(findItemsPath({ id: 1, attrs: ["red", "blue", { stock: [{ s: 1 }, { s: 2 }, { s: 3 }] }] })).toBeNull();
+  });
+
+  it("apiHints: the site is the registrable domain (co.uk, com.tr), and only real doc paths count", () => {
+    expect(apiHints(["https://docs.other.co.uk/", "https://www.bbc.co.uk/developer/", "https://developer.bbc.co.uk/"], "https://www.bbc.co.uk/news")).toEqual([
+      "https://www.bbc.co.uk/developer/",
+      "https://developer.bbc.co.uk/",
+    ]);
+    expect(apiHints(["https://docs.abc.com/"], "https://www.abc.com/")).toEqual(["https://docs.abc.com/"]); // a 3-letter name is not a suffix
+    expect(
+      apiHints(
+        ["https://shop.test/api/auth/signin", "https://shop.test/api/og", "https://shop.test/api-keys", "https://shop.test/docs", "https://shop.test/docs?ref=nav", "https://shop.test/p/doc-martens-1460", "https://shop.test/settings/api"],
+        "https://shop.test/",
+      ),
+    ).toEqual(["https://shop.test/docs", "https://shop.test/settings/api"]);
+  });
+
   it("apiHints: same-site links to docs, an API reference, developers or llms.txt — at most 5, each once, no other site", () => {
     const page = "https://openrouter.ai/models";
     expect(
