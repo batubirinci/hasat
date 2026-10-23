@@ -27,7 +27,7 @@ type Block = {
   type: string;
   name?: string;
   text?: string;
-  input?: { command?: string; file_path?: string };
+  input?: { command?: string; file_path?: string; message?: string };
 };
 type Usage = Record<string, number>;
 type Event = {
@@ -41,9 +41,10 @@ type Event = {
   };
 };
 
-/** Not the agent's own move: the subagent Reads its task prompt. */
+/** Not the agent's own move: the subagent Reads its task prompt, or hands its final report back (SubagentHandback). */
 const isHarness = (b: Block) =>
-  b.name === "Read" && !!b.input?.file_path?.endsWith(".prompt.md");
+  (b.name === "Read" && !!b.input?.file_path?.endsWith(".prompt.md")) ||
+  b.name === "SubagentHandback";
 /** ponytail: a keyword heuristic for "this shell command fetches from the web"; refine if local scripts trip it. */
 const NET = /\bcurl\b|\bwget\b|urllib|requests\.|fetch\(|https?:\/\//;
 const isOff = (b: Block) =>
@@ -91,6 +92,8 @@ export function measure(lines: string[]): Metrics {
       ? e.message.content
       : []) {
       if (b.type === "text" && b.text) lastText = b.text;
+      if (b.name === "SubagentHandback" && b.input?.message)
+        lastText = b.input.message; // the final report comes as this tool's input
       if (b.type !== "tool_use" || isHarness(b)) continue;
       m.tool_calls++;
       if (isHasat(b)) m.hasat_calls++;

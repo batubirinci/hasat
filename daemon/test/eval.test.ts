@@ -23,6 +23,25 @@ const result = (id: string, text: string) =>
   });
 
 describe("eval measure", () => {
+  it("a final report handed back through SubagentHandback is the answer, not a local call", () => {
+    const m = measure([
+      line({
+        type: "assistant",
+        message: {
+          content: [
+            {
+              type: "tool_use",
+              id: "h",
+              name: "SubagentHandback",
+              input: { message: "table built\n\nANSWER: lab2/model-22" },
+            },
+          ],
+        },
+      }),
+    ]);
+    expect(m).toMatchObject({ answer: "lab2/model-22", tool_calls: 0, local_calls: 0 });
+  });
+
   it("a subagent transcript: call.ts through Bash is Hasat, curl is off-Hasat, parsing is local, the prompt Read is neither", () => {
     const msg = (id: string, content: unknown[], output: number, ts: string) =>
       line({
