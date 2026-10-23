@@ -86,7 +86,7 @@ export const recipeObject = z.object({
     .min(1)
     .max(10)
     .optional()
-    .describe("like scrape's join, from these recipes' last completed runs at every run (schedule them earlier; a join recipe waits for one still running)"),
+    .describe("like scrape's join, from these recipes' last completed runs at every run (schedule them earlier; only a mode join recipe waits for one still running, in other recipes the run fails)"),
   contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),

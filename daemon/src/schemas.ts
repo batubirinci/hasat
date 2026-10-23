@@ -24,7 +24,7 @@ const maxResponseChars = z
   .refine((n) => n === 0 || n >= 2000, "max_response_chars is 0 (no cap) or at least 2000")
   .default(24_000)
   .describe(
-    "cap of this answer in characters (~8k tokens; ≥ 2000): when the meta and one row cut hardest would not fit, the meta shrinks first (shape_groups to key + count, column_types to a count per type, fewer columns shown), then rows move to next_offset; 0 = no cap but the 1 MB page",
+    "cap of this answer in characters — 0 (no cap but the 1 MB page) or ≥ 2000 (default 24000, ~8k tokens): when the meta and one row cut hardest would not fit, the meta shrinks first (shape_groups to key + count, column_types to a count per type, fewer columns shown), then rows move to next_offset",
   );
 const previewRows = z.number().int().min(0).max(100).default(10).describe("rows shown in this answer; the run has all of them (get_run pages them, export_run writes them)");
 const respectRobots = z
@@ -156,7 +156,7 @@ export const unblockerOptions = z
 export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots };
 export const scrapeShape = {
   mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]).default("list"),
-  url: httpUrl.optional().describe("list/api: the page; shopify: the store; maps: a Google Maps search URL"),
+  url: httpUrl.optional().describe("list/api: the page; json: the JSON URL; shopify: the store; maps: a Google Maps search URL"),
   urls: z.array(httpUrl).max(5000).optional().describe("details, contacts, images, text: pages to visit; json: URLs to GET (or urls_from)"),
   item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists — pass it: it finds the same list even if the ranking changes"),
   candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best); used when item is absent or to pick among lists with the same item"),
@@ -216,7 +216,7 @@ export const scrapeShape = {
     .max(10)
     .optional()
     .describe(
-      "after the run (and aggregate): a left join — each row keeps its place and gets the columns of the row of another run (run_id, or recipe_id's last completed run) with the same on values, null when none; a repeated key gives its first row, or pick's greatest / least; the answer's join counts matched, unmatched, duplicate_keys and picked. The last fan-out with join, or mode join from the runs alone, is the whole table: export_run writes it",
+      "after the run (and aggregate): a left join — each row keeps its place and gets the columns of the row of another run (run_id, or recipe_id's last completed run) with the same on values, null when none; a repeated key gives its first row, or pick's greatest / least; the answer's join counts matched, unmatched, duplicate_keys and picked. The last fan-out with join, or mode join from the runs alone, is the whole table: export_run writes it; outside mode join a source still running is refused",
     ),
   contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
