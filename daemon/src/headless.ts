@@ -106,10 +106,11 @@ export function chromeUserAgent(launch: () => Promise<UaBrowser> = launchThrowAw
 }
 
 /**
- * The language of the headless browser: en-US, not the OS locale, so a page comes back in the same language on every machine.
- * HASAT_HEADLESS_LANG names another BCP-47 tag; an invalid one is ignored with a line to the daemon log. launchOptions passes it as
- * --lang (the UI language) and --accept-lang (the Accept-Language header of every request, service worker fetches included, and
- * navigator.language / navigator.languages): on macOS --lang alone leaves those on the OS locale. The user's own Chrome is never touched.
+ * The language of the headless browser: en-US, not the OS locale. HASAT_HEADLESS_LANG names another BCP-47 tag; an invalid one is
+ * ignored with a line to the daemon log. launchOptions passes it as --lang (the UI language) and --accept-lang (see acceptLanguages:
+ * the Accept-Language header of every request, service worker fetches included, and navigator.language / navigator.languages): on
+ * macOS --lang alone leaves those on the OS locale. This sets what the browser asks for, not what a site answers (geo-IP, cookies
+ * and a profile that remembers a choice can still win). The user's own Chrome is never touched.
  */
 export function headlessLang(raw: string | undefined = env("HEADLESS_LANG"), warn: (msg: string) => void = console.error): string {
   if (raw === undefined) return "en-US";
@@ -123,6 +124,16 @@ export function headlessLang(raw: string | undefined = env("HEADLESS_LANG"), war
   return "en-US";
 }
 
+/** What --accept-lang carries: the tag, then its language subtag, as Chrome lists a user's languages (en-US → en-US,en; fr stays fr). */
+export function acceptLanguages(tag: string): string {
+  const language = tag.split("-")[0];
+  return language === tag ? tag : `${tag},${language}`;
+}
+
+let configured: string | undefined;
+/** The configured language, read once per process: the environment does not change under a daemon, and a bad value is warned about once. */
+const configuredLang = () => (configured ??= headlessLang());
+
 /**
  * Playwright options for the headless profile. The proxy (config.json headless.proxy) is read when the daemon starts, so
  * changing it needs `hasat stop`. Chromium sends loopback (the daemon's WebSocket) around the proxy. `userAgent` (see
@@ -130,12 +141,12 @@ export function headlessLang(raw: string | undefined = env("HEADLESS_LANG"), war
  * The price: Chromium then sends the detailed client hints (architecture, platform version, bitness, full version list) empty and
  * getHighEntropyValues answers empty strings; the brands and the user agent itself are intact.
  */
-export function launchOptions(cfg: Config, userAgent?: string, lang = headlessLang()) {
+export function launchOptions(cfg: Config, userAgent?: string, lang = configuredLang()) {
   return {
     channel: "chromium", // full Chromium in new headless mode: the headless shell cannot load extensions
     headless: true,
     chromiumSandbox: true,
-    args: [`--disable-extensions-except=${cfg.extensionDir}`, `--load-extension=${cfg.extensionDir}`, `--lang=${lang}`, `--accept-lang=${lang}`, ...(userAgent ? [`--user-agent=${userAgent}`] : [])],
+    args: [`--disable-extensions-except=${cfg.extensionDir}`, `--load-extension=${cfg.extensionDir}`, `--lang=${lang}`, `--accept-lang=${acceptLanguages(lang)}`, ...(userAgent ? [`--user-agent=${userAgent}`] : [])],
     ...(cfg.proxy ? { proxy: cfg.proxy } : {}),
   };
 }

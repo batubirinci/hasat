@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { headlessLang, launchOptions, sessionCookies, toPlaywrightCookie, withoutHeadless, type UaBrowser } from "../src/headless";
+import { acceptLanguages, headlessLang, launchOptions, sessionCookies, toPlaywrightCookie, withoutHeadless, type UaBrowser } from "../src/headless";
 
 describe("headless", () => {
   it("session cookies have no expiry (memory only) and Playwright's sameSite", () => {
@@ -42,11 +42,37 @@ describe("headless", () => {
     for (const bad of ["english", "de_DE", "de DE", "--lang=x", "12", "de-"]) expect(headlessLang(bad, warn), bad).toBe("en-US");
     expect(warn).toHaveBeenCalledTimes(6);
     expect(warn.mock.calls[0][0]).toMatch(/HASAT_HEADLESS_LANG.*"english".*en-US/);
-    // --lang is the UI language, --accept-lang what the pages and requests carry (macOS ignores --lang for those)
-    expect(launchOptions(cfg).args).toEqual(expect.arrayContaining(["--lang=en-US", "--accept-lang=en-US"]));
+    // --lang is the UI language, --accept-lang what the pages and requests carry (macOS ignores --lang for those): the tag, then its
+    // language subtag, as a real Chrome sends and navigator.languages lists them
+    expect(launchOptions(cfg).args).toEqual(expect.arrayContaining(["--lang=en-US", "--accept-lang=en-US,en"]));
     const de = launchOptions(cfg, undefined, "de-DE").args;
-    expect(de).toEqual(expect.arrayContaining(["--lang=de-DE", "--accept-lang=de-DE"]));
+    expect(de).toEqual(expect.arrayContaining(["--lang=de-DE", "--accept-lang=de-DE,de"]));
     expect(de.filter((a) => /^--(accept-)?lang/.test(a))).toHaveLength(2);
+    expect(acceptLanguages("zh-Hant-TW")).toBe("zh-Hant-TW,zh");
+    expect(acceptLanguages("fr")).toBe("fr"); // no subtag to add
+  });
+
+  it("HASAT_HEADLESS_LANG is read once per process and a bad one warned about once, not at every launch", async () => {
+    const cfg = { home: "/h", port: 1, token: "t", extensionDir: "/ext" };
+    const before = process.env.HASAT_HEADLESS_LANG;
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      vi.resetModules();
+      process.env.HASAT_HEADLESS_LANG = "english";
+      const m = await import("../src/headless");
+      expect(m.launchOptions(cfg).args).toContain("--lang=en-US");
+      m.launchOptions(cfg);
+      m.launchOptions(cfg);
+      expect(err).toHaveBeenCalledTimes(1);
+      process.env.HASAT_HEADLESS_LANG = "de-DE"; // changed after the first read: the process keeps what it read
+      expect(m.launchOptions(cfg).args).toContain("--lang=en-US");
+      vi.resetModules();
+      expect((await import("../src/headless")).launchOptions(cfg).args).toContain("--lang=de-DE"); // a new process reads it again
+    } finally {
+      err.mockRestore();
+      if (before === undefined) delete process.env.HASAT_HEADLESS_LANG;
+      else process.env.HASAT_HEADLESS_LANG = before;
+    }
   });
 
   it("use_session: a run removes only the cookies it added; one a concurrent run also added stays until that run ends", async () => {

@@ -665,7 +665,7 @@ describe("the headless browser's identity over MCP", () => {
     expect(lines.navigation["accept-language"]).toMatch(/^en-US\b/);
     expect(lines.request["accept-language"]).toMatch(/^en-US\b/);
     expect(lines.script.language).toBe("en-US");
-    expect(lines.script.languages[0]).toBe("en-US");
+    expect(lines.script.languages).toEqual(["en-US", "en"]); // as a real Chrome lists them
   });
 });
 
@@ -694,6 +694,7 @@ describe("HASAT_HEADLESS_LANG over MCP (a second daemon)", () => {
     expect(lines.navigation["accept-language"]).toMatch(/^de-DE\b/);
     expect(lines.request["accept-language"]).toMatch(/^de-DE\b/);
     expect(lines.script.language).toBe("de-DE");
+    expect(lines.script.languages).toEqual(["de-DE", "de"]);
   });
 });
 
