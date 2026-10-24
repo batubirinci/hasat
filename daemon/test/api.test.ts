@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { zodToJsonSchema } from "zod-to-json-schema";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type Endpoint, type RemoteJob, type Row } from "@hasat/shared";
 import {
   cancelRun,
@@ -139,6 +140,50 @@ describe("detect_lists answers within the budget", () => {
       expect(shown.length + (r.candidates[0].fields_rare_more ?? 0)).toBe(10);
       expect(r.candidates[0].fields_rare_more).toBeGreaterThan(0);
     });
+
+    it("sweep around the budget edge: every candidate with rare leaves says how many (entries plus the count), and the answer fits unless it is one candidate", async () => {
+      let seed = 20260101;
+      const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+      const int = (a: number, b: number) => a + Math.floor(rnd() * (b - a + 1));
+      const url = "https://a.test/list";
+      const budget = 24_000;
+      let edge = 0;
+      for (let n = 0; n < 200; n++) {
+        const ncand = int(1, 4);
+        const nfields = int(8, 25);
+        const names = Array.from({ length: nfields }, (_, f) => `field_${f}`);
+        const make = (cell: number, pad: number) =>
+          Array.from({ length: ncand }, (_, i) => ({ index: i, item: `li.item${i}`, container: i === 0 ? `ul${"x".repeat(pad)}` : "ul", count: 50, fields: names, sample: [0, 1, 2].map(() => Object.fromEntries(names.map((k) => [k, "x".repeat(cell)]))) }));
+        const size = async (cs: unknown[]) => JSON.stringify(await detectLists(detect(cs), { url })).length;
+        // the longest cells at which every candidate still fits with no rare leaves, then padding to within 0-60 characters of the budget
+        let [lo, hi] = [10, 200];
+        while (hi - lo > 1) {
+          const mid = (lo + hi) >> 1;
+          if ((await size(make(mid, 0))) <= budget) lo = mid;
+          else hi = mid;
+        }
+        const gap = budget - (await size(make(lo, 0)));
+        const pad = Math.max(0, gap - int(0, 60));
+        const totals: number[] = [];
+        const cands = make(lo, pad).map((c) => {
+          const entries = Array.from({ length: int(0, 12) }, (_, k) => ({ name: `r${k}`, css: `:scope > ${"s > ".repeat(int(1, 30))}a`.slice(0, int(0, 9) ? 150 : 260), items: int(1, 9) }));
+          const more = int(0, 6);
+          totals.push(entries.length + more);
+          return { ...c, ...(entries.length ? { fields_rare: entries } : {}), ...(more ? { fields_rare_more: more } : {}) };
+        });
+        const r = await detectLists(detect(cands), { url });
+        if (r.candidates.length === ncand && JSON.stringify(r).length > budget - 80) edge++;
+        expect(JSON.stringify(r).length <= budget || r.candidates.length === 1, `case ${n}: size ${JSON.stringify(r).length} cands ${r.candidates.length}/${ncand} pad ${pad} gap ${gap}`).toBe(true);
+        expect(r.candidates.length + (r.candidates_more ?? 0), `case ${n}: candidates`).toBe(ncand);
+        for (const c of r.candidates) {
+          const shown = c.fields_rare?.length ?? 0;
+          expect(shown + (c.fields_rare_more ?? 0), `case ${n} candidate ${c.index}: ${shown} shown`).toBe(totals[c.index]);
+          if ("fields_rare_more" in c) expect(c.fields_rare_more).toBeGreaterThan(0);
+          if ("fields_rare" in c) expect(shown).toBeGreaterThan(0);
+        }
+      }
+      expect(edge).toBeGreaterThan(20); // the sweep really sits on the edge
+    });
   });
 
   it("a small page answers as before: no _more counts, cells whole", async () => {
@@ -157,6 +202,22 @@ describe("toRemoteJob", () => {
     expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test", fields: [{ name: "t", css: "h3" }], fields_add: add }))).toMatchObject({ fields: [{ name: "t", css: "h3" }], fieldsAdd: add });
     expect("fieldsAdd" in toRemoteJob(scrapeArgs.parse({ url: "https://a.test" }))).toBe(false);
     expect(() => scrapeArgs.parse({ url: "https://a.test", fields_add: [{ name: "x" }] })).toThrow();
+  });
+  it("a fields_rare entry goes in fields_add as it is: its items count is accepted (it is in the advertised schema) and ignored", () => {
+    const entry = { name: "badge", css: "span.badge", attr: "title", items: 3 };
+    const a = scrapeArgs.parse({ url: "https://a.test", fields_add: [entry] });
+    expect(a.fields_add).toEqual([entry]);
+    expect(toRemoteJob(a)).toMatchObject({ fieldsAdd: [{ name: "badge", css: "span.badge", attr: "title" }] });
+    expect("items" in (toRemoteJob(a) as { fieldsAdd: object[] }).fieldsAdd[0]).toBe(false);
+    expect(() => scrapeArgs.parse({ url: "https://a.test", fields_add: [{ ...entry, items: "3" }] })).toThrow();
+    expect(() => scrapeArgs.parse({ url: "https://a.test", fields_add: [{ ...entry, extra: 1 }] }, {})).not.toThrow(); // unknown keys are stripped, as in every field
+  });
+  it("the JSON schema an MCP client validates fields_add against has items (still not required) beside name, css, attr", () => {
+    const schema = zodToJsonSchema(scrapeArgs, { $refStrategy: "none" }) as { properties: { fields_add: { items: { properties: Record<string, unknown>; required: string[]; additionalProperties: boolean } } } };
+    const item = schema.properties.fields_add.items;
+    expect(Object.keys(item.properties).sort()).toEqual(["attr", "css", "items", "name"]);
+    expect(item.required.sort()).toEqual(["css", "name"]);
+    expect(item.additionalProperties).toBe(false); // so a rare entry without items room would have been refused
   });
   it("fields_add adds columns to a list run: any other mode refuses it", () => {
     const add = [{ name: "price", css: ":scope", attr: "data-price" }];
@@ -208,6 +269,17 @@ describe("scrape", () => {
     expect(r.rows![0].tag_6 ?? "").toBe("");
     const out = (await exportRun(d, { run_id: r.run_id, format: "csv", path: "tags.csv" })) as { path: string };
     expect(readFileSync(out.path, "utf8").replace(/^\uFEFF/, "").split("\r\n")[0]).toBe("a,tag,tag_6");
+  });
+
+  it("a column that only a row past 5000 has is a column of the run (grown columns of a long run): columns, column_types and the csv header", async () => {
+    const rows = Array.from({ length: 6000 }, (_, i): Row => (i === 5999 ? { a: String(i), late: 7 } : { a: String(i) }));
+    const d = deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { url: "https://a.test", clean: false });
+    expect(r).toMatchObject({ status: "completed", row_count: 6000, columns: ["a", "late"], column_types: { late: "number" } });
+    const out = (await exportRun(d, { run_id: r.run_id, format: "csv", path: "late.csv" })) as { path: string };
+    const lines = readFileSync(out.path, "utf8").replace(/^\uFEFF/, "").split("\r\n");
+    expect(lines[0]).toBe("a,late");
+    expect(lines[6000]).toBe("5999,7");
   });
 
   it("a failure after some rows is partial and keeps the error", async () => {

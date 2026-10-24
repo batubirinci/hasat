@@ -3,6 +3,8 @@ import { BLOCKER_CATEGORIES, parseFilter, parsePath, SOCIAL_PLATFORMS, type Bloc
 
 const browser = z.enum(["auto", "chrome", "headless"]).optional().describe('"chrome" = the user\'s Chrome (logged-in sessions), "headless" = background Chromium, "auto" (default) prefers chrome');
 export const field = z.object({ name: z.string().min(1), css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
+/** A fields_rare entry as detect_lists reports it ({name, css, attr?, items}): items is accepted so the entry goes in whole, and ignored. */
+export const fieldAdd = field.extend({ items: z.number().int().optional().describe("as reported by fields_rare; ignored") });
 
 // the extension opens these in the user's browser: never file:, chrome:, javascript:, extension pages…
 export const httpUrl = z
@@ -187,9 +189,9 @@ export const scrapeShape = {
   candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best); used when item is absent or to pick among lists with the same item"),
   fields: z.array(field).optional().describe("REPLACES every auto column: CSS relative to each list item (list) or to the page (details)"),
   fields_add: z
-    .array(field)
+    .array(fieldAdd)
     .optional()
-    .describe('list mode: columns ADDED to the auto ones (fields replaces them), CSS relative to each list item — the entries of fields_rare from detect_lists ({name, css, attr?}) as they are; ":scope" is the item itself'),
+    .describe('list mode: columns ADDED to the auto ones (fields replaces them), CSS relative to each list item — the entries of fields_rare from detect_lists ({name, css, attr?, items}) as they are (items is ignored); ":scope" is the item itself'),
   pagination: z
     .object({
       method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]).describe('auto: follows a rel=next link, an aria-label next or a control whose text is Next / Next page / Load more / Show more (arrows and punctuation around it are ignored), else scrolls; navigate and click_button need next_css'),

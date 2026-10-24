@@ -119,7 +119,7 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
     if (!a.api) throw new Error("api mode needs api {url_pattern, items_path} — call capture_api first");
     return { mode: "api", url: a.url, api: { urlPattern: a.api.url_pattern, itemsPath: a.api.items_path, fields: a.api.fields, filter: a.api.filter }, pagination, options };
   }
-  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add } : {}), pagination, options };
+  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add.map(({ items: _, ...f }) => f) } : {}), pagination, options };
 }
 
 /** Modes that visit pages: only their rows carry _status / _error of ours (images: page failures are _error rows). */
@@ -484,24 +484,34 @@ export async function detectLists(d: Deps, raw: unknown) {
     rares.push({ rare, more: fields_rare_more + fields_rare.length - rare.length });
     return { ...c, fields, ...(more ? { fields_more: more } : {}), sample } as Omit<Candidate, "fields_rare" | "fields_rare_more"> & { fields_more?: number; fields_rare?: RareField[]; fields_rare_more?: number };
   });
+  // every candidate carries how many rare leaves it has before the candidates are fitted, so a cut is always counted
+  const total = rares.map((r) => r.more + r.rare.length);
+  candidates.forEach((c, i) => {
+    if (total[i]) c.fields_rare_more = total[i];
+  });
   const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined, hint: blocked && !candidates.length ? `no list: ${pageBlocked(blocked) ? blockedAdvice(blocked, conn.kind) : structuredNote(blocked.contentType)}` : undefined };
-  res.candidates_more = fit(res, ["candidates"], BUDGET.responseChars, 1).candidates || undefined;
+  let dropped = fit(res, ["candidates"], BUDGET.responseChars, 1).candidates;
+  if (dropped) {
+    res.candidates_more = dropped; // the count is part of the answer: fit again with it in
+    dropped += fit(res, ["candidates"], BUDGET.responseChars, 1).candidates;
+  }
+  res.candidates_more = dropped || undefined;
+  // then the entries, candidate by candidate, as many as the budget leaves; the count becomes what is not shown
   res.candidates.forEach((c, i) => {
-    const { rare, more } = rares[i];
+    const { rare } = rares[i];
     const show = (k: number) => {
       if (k) c.fields_rare = rare.slice(0, k);
       else delete c.fields_rare;
-      if (more + rare.length - k) c.fields_rare_more = more + rare.length - k;
+      if (total[i] - k) c.fields_rare_more = total[i] - k;
       else delete c.fields_rare_more;
     };
-    let fits = -1; // the most entries that fit with the candidates; -1: not even the count of them
-    for (let j = 0; j <= rare.length; j++) {
-      show(j);
+    let k = 0;
+    while (k < rare.length) {
+      show(k + 1);
       if (JSON.stringify(res).length > BUDGET.responseChars) break;
-      fits = j;
+      k++;
     }
-    show(Math.max(fits, 0));
-    if (fits < 0) delete c.fields_rare_more;
+    show(k);
   });
   return res;
 }
