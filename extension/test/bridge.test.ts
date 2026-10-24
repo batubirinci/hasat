@@ -107,6 +107,24 @@ describe("bridge handshake", () => {
     ]);
   });
 
+  it("a run that is cancelled ends cancelled with no error text, whatever it threw on the way out (an aborted robots.txt check)", async () => {
+    const { ws } = await fresh();
+    await ws.recv({ type: "challenge", nonce: "n4" });
+    await ws.recv({ type: "welcome", instanceId: "i", mac: mac("daemon|n4") });
+    runRemote.mockImplementationOnce((...a: unknown[]) => new Promise<void>((_, no) => (a[3] as AbortSignal).addEventListener("abort", () => no(new DOMException("This operation was aborted", "AbortError")))));
+    await ws.recv({ type: "run", runId: "x", job: {} });
+    await ws.recv({ type: "cancel", runId: "x" });
+    const done = ws.sent.filter((m) => m.type === "done" && m.runId === "x");
+    expect(done).toEqual([{ type: "done", runId: "x", status: "cancelled" }]);
+    expect("error" in done[0]).toBe(false);
+    // a failure of a run that was not cancelled keeps its error
+    runRemote.mockImplementationOnce(async () => {
+      throw new Error("boom");
+    });
+    await ws.recv({ type: "run", runId: "y", job: {} });
+    expect(ws.sent.filter((m) => m.type === "done" && m.runId === "y")).toEqual([{ type: "done", runId: "y", status: "failed", error: "boom" }]);
+  });
+
   it("answers capture requests with a reply", async () => {
     const { ws } = await fresh();
     await ws.recv({ type: "challenge", nonce: "n3" });

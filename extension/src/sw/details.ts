@@ -35,6 +35,7 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
           row = { _url: url, ...r.row };
           pageWords = r.pageWords;
         } catch (e) {
+          if (signal.aborted) return; // a stopped run: the aborted check is not a failed page, and this URL gets no row
           await tabs.reset(w); // whatever the error was, a closed tab must be recreated for the next URL in this lane
           row = { _url: url, _error: e instanceof Error ? e.message : String(e) };
         }

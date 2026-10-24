@@ -136,8 +136,7 @@ describe("a page load that timed out is tried once more, after the delay (detail
     stuck = { "https://s.test/a": 1 };
     const ac = new AbortController();
     onWait = () => ac.abort();
-    const [row] = await details(["https://s.test/a"], ac.signal);
-    expect(row).toMatchObject({ _status: "error", _error: "page load timeout after 0.05 s — pass timeout_seconds (up to 120) to wait longer" });
+    expect(await details(["https://s.test/a"], ac.signal)).toEqual([]); // a stopped run: no row for the page it did not get to
     expect(started).toHaveLength(1);
   });
 });

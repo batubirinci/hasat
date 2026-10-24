@@ -61,6 +61,7 @@ export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>,
           }
           row = contactsRow(start, pages, c);
         } catch (e) {
+          if (signal.aborted) return; // a stopped run: no row for the start page it did not get to
           await tabs.reset(w);
           row = { _url: start, _error: e instanceof Error ? e.message : String(e) };
         }

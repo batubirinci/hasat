@@ -137,7 +137,7 @@ describe("a URL Chrome downloads (a CSV) says what it is, not 'No tab with id'",
     await vi.waitFor(() => expect(probes).toHaveLength(1));
     ac.abort();
     await p;
-    expect(rows[0]).toMatchObject({ _error: "No tab with id: 4." });
+    expect(rows).toEqual([]); // a stopped run: no row for the page it did not get to
     expect((probes[0].init.signal as AbortSignal).aborted).toBe(true);
     const stopped = new AbortController();
     stopped.abort();

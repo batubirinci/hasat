@@ -173,7 +173,7 @@ async function handle(m: ToExtension, out: (m: ToDaemon) => void): Promise<void>
       await runRemote(m.runId, m.job, out, ac.signal);
       out({ type: "done", runId: m.runId, status: ac.signal.aborted ? "cancelled" : "completed" });
     } catch (e) {
-      out({ type: "done", runId: m.runId, status: ac.signal.aborted ? "cancelled" : "failed", error: errorText(e) });
+      out({ type: "done", runId: m.runId, status: ac.signal.aborted ? "cancelled" : "failed", ...(ac.signal.aborted ? {} : { error: errorText(e) }) }); // a cancelled run says nothing of how it was cut off
     } finally {
       runs.delete(m.runId);
     }

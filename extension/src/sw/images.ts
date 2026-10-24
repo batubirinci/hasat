@@ -35,6 +35,7 @@ export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emi
           const { images } = await send<{ images: FoundImage[] }>(tabId, { cmd: "images" });
           rows = images.filter((i) => !seen.has(i.url) && seen.add(i.url)).map((i) => imageRow(i, url, reps));
         } catch (e) {
+          if (signal.aborted) return; // a stopped run: no row for the page it did not get to
           await tabs.reset(w);
           rows = [{ _url: url, _error: e instanceof Error ? e.message : String(e) }];
         }
