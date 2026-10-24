@@ -71,6 +71,42 @@ describe("detect_lists answers within the budget", () => {
     expect(r.candidates.length).toBeGreaterThanOrEqual(1);
   });
 
+  describe("fields_rare: the leaves the auto fields left out", () => {
+    const rare = (n: number, css = "span.badge") => Array.from({ length: n }, (_, i) => ({ name: `r${i}`, css, ...(i % 2 ? { attr: "href" } : {}), items: n - i }));
+    const answer = (fields_rare?: unknown) => detectLists(detect([{ ...candidate(0, 3, 20), ...(fields_rare ? { fields_rare } : {}) }]), { url: "https://a.test/list" });
+
+    it("passes a few through as they are", async () => {
+      const r = await answer(rare(3));
+      expect(r.candidates[0].fields_rare).toEqual(rare(3));
+      expect("fields_rare_more" in r.candidates[0]).toBe(false);
+    });
+
+    it("shows the first 10 and counts the rest in fields_rare_more", async () => {
+      const r = await answer(rare(25));
+      expect(r.candidates[0].fields_rare).toEqual(rare(25).slice(0, 10));
+      expect(r.candidates[0]).toMatchObject({ fields_rare_more: 15 });
+      expect((await answer(rare(10))).candidates[0]).not.toHaveProperty("fields_rare_more");
+    });
+
+    it("cuts a css at 200 characters", async () => {
+      const r = await answer(rare(1, `:scope > ${"div > ".repeat(60)}span`));
+      expect(r.candidates[0].fields_rare?.[0].css).toHaveLength(200);
+    });
+
+    it("is absent when there is none, also when the extension sent an empty list", async () => {
+      expect(await answer()).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [candidate(0, 3, 20)] });
+      expect(await detectLists(detect([{ ...candidate(0, 3, 20), fields_rare: [] }]), { url: "https://a.test/list" })).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [candidate(0, 3, 20)] });
+    });
+
+    it("still fits the answer budget with rare leaves on every candidate", async () => {
+      const r = await detectLists(detect([0, 1, 2, 3, 4].map((i) => ({ ...candidate(i, 80, 5000), fields_rare: rare(40, "x".repeat(400)) }))), { url: "https://a.test/list" });
+      expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+      expect(r.candidates.length).toBeGreaterThanOrEqual(1);
+      expect(r.candidates[0].fields_rare).toHaveLength(10);
+      expect(r.candidates[0].fields_rare?.[0].css).toHaveLength(200);
+    });
+  });
+
   it("a small page answers as before: no _more counts, cells whole", async () => {
     const r = await detectLists(detect([candidate(0, 3, 20)]), { url: "https://a.test/list" });
     expect(r).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [candidate(0, 3, 20)] });

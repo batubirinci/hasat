@@ -16,8 +16,8 @@ vi.mock("../src/sw/robots", () => ({
 }));
 
 const lists = [
-  { list: { container: { candidates: [{ type: "css", value: "#a" }] }, item: "div.a", fields: [] }, count: 3, sample: [] },
-  { list: { container: { candidates: [{ type: "xpath", value: "/x" }, { type: "css", value: "#b" }] }, item: "li.b", fields: [] }, count: 4, sample: [] },
+  { list: { container: { candidates: [{ type: "css", value: "#a" }] }, item: "div.a", fields: [] }, count: 3, sample: [], rare: [] },
+  { list: { container: { candidates: [{ type: "xpath", value: "/x" }, { type: "css", value: "#b" }] }, item: "li.b", fields: [] }, count: 4, sample: [], rare: [{ name: "span_2", css: "span.badge", items: 1 }] },
 ];
 const session: Record<string, unknown> = {};
 const sent: { cmd: string; container?: string }[] = [];
@@ -43,6 +43,12 @@ describe("runRemote / detectRemote", () => {
 
   it("candidates carry the item signature and the container css", async () => {
     expect((await detectRemote("https://a.test"))[1]).toMatchObject({ index: 1, item: "li.b", container: "#b", count: 4 });
+  });
+
+  it("candidates carry the leaves the fields left out as fields_rare, and only when there are some", async () => {
+    const [a, b] = await detectRemote("https://a.test");
+    expect(b.fields_rare).toEqual([{ name: "span_2", css: "span.badge", items: 1 }]);
+    expect("fields_rare" in a).toBe(false);
   });
 
   it("picks the list by item, falls back to the index without one, and errors when the item is gone", async () => {

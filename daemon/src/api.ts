@@ -456,18 +456,26 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
 
 /**
  * The lists on a page, best first. Within the answer budget like every tool: each candidate's first 30 fields (fields_more
- * counts the rest) in sample rows of cells cut at 200 characters, and candidates past the budget counted (candidates_more)
+ * counts the rest) in sample rows of cells cut at 200 characters, the first 10 rare leaves (fields_rare, fields_rare_more counts the
+ * rest), and candidates past the budget counted (candidates_more)
  * — a page of long items (arXiv's list) once answered 584K.
  */
 export async function detectLists(d: Deps, raw: unknown) {
   const a = detectArgs.parse(raw);
   const conn = await d.instance(a.browser ?? "auto");
-  const candidates = (await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined)).map((c) => {
+  const candidates = (await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined)).map(({ fields_rare = [], ...c }) => {
     const fields = c.fields.slice(0, MAX_FIELDS);
     const shown = new Set(fields);
     const more = c.fields.length - fields.length;
     const sample = c.sample.map((r) => cutRow(more ? Object.fromEntries(Object.entries(r).filter(([k]) => shown.has(k))) : r, BUDGET.cellChars));
-    return { ...c, fields, ...(more ? { fields_more: more } : {}), sample };
+    const rare = fields_rare.slice(0, MAX_RARE).map((r) => ({ ...r, css: r.css.slice(0, 200) }));
+    return {
+      ...c,
+      fields,
+      ...(more ? { fields_more: more } : {}),
+      ...(rare.length ? { fields_rare: rare, ...(fields_rare.length > rare.length ? { fields_rare_more: fields_rare.length - rare.length } : {}) } : {}),
+      sample,
+    };
   });
   const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined };
   res.candidates_more = fit(res, ["candidates"], BUDGET.responseChars, 1).candidates || undefined;
@@ -696,6 +704,7 @@ export async function runRecipe(d: Deps, raw: unknown) {
 }
 
 const MAX_FIELDS = 30;
+const MAX_RARE = 10;
 
 /** The call that scrapes an endpoint as it is: api mode on the page (its list), else its URL as JSON (the object as one row). */
 function nextCall(e: Endpoint, page: string) {
