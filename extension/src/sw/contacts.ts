@@ -20,7 +20,7 @@ const MAX_PAGES = 100;
 export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   job.urls.forEach(assertHttp);
   const respect = await respectsRobots(job.respectRobots);
-  const o = await politeOptions(job.options, job.urls[0], respect);
+  const o = await politeOptions(job.options, job.urls[0], respect, signal);
   const c = job.contacts;
   const tabs = laneTabs(o, respect, signal); // a disallowed sub-page is skipped like an unreachable one
   const policy = await unblockerPolicy(job.unblocker);

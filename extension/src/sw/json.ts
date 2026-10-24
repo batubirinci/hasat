@@ -157,7 +157,7 @@ const withWarning = (rows: Row[], warn?: string): Row[] => (warn && rows.length 
 export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   job.requests.forEach((q) => assertHttp(q.url));
   const respect = await respectsRobots(job.respectRobots);
-  const o = await politeOptions(job.options, job.requests[0]?.url, respect);
+  const o = await politeOptions(job.options, job.requests[0]?.url, respect, signal);
   const ready = new Map<number, Row[]>(); // answered out of order, emitted in order
   let next = 0;
   let count = 0;
@@ -180,7 +180,7 @@ export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: E
       let rows: Row[] = [];
       if (!signal.aborted && !(o.maxItems && count >= o.maxItems)) {
         const base: Row = { ...q.vars, _source_url: q.url };
-        const robots = respect ? await robotsCheck(q.url) : { allowed: true };
+        const robots = respect ? await robotsCheck(q.url, signal) : { allowed: true };
         const r: Got = robots.allowed ? await getJson(q.url, job.json.retries, o, signal) : { error: `${robots.reason} — pass respect_robots: false to take responsibility`, robots: true };
         rows =
           "body" in r

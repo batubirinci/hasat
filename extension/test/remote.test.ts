@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPTIONS, type Candidate, type DetailsStep, type RemoteJob } from "@hasat/shared";
 
 const runList = vi.fn(async (..._a: unknown[]) => {});
@@ -25,7 +25,8 @@ let resolved: unknown = null; // the content script's answer to resolveList
 let shown: { lists: unknown[] } = { lists }; // what detectLists finds
 let facts: { httpStatus?: number; title?: string; contentType?: string } = { httpStatus: 200, title: "Shop" }; // what the page was
 const answer = (cmd: string) => (cmd === "detectLists" ? shown : cmd === "resolveList" ? { list: resolved } : cmd === "pageInfo" ? facts : { next: null });
-const tabs = { create: vi.fn(async () => ({ id: 7 })), get: async () => ({ status: "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), answer(m.cmd)) };
+let hung = ""; // a content-script command that never answers
+const tabs = { create: vi.fn(async () => ({ id: 7 })), get: async () => ({ status: "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), m.cmd === hung ? new Promise(() => {}) : answer(m.cmd)) };
 vi.stubGlobal("chrome", {
   tabs,
   scripting: { executeScript: async () => [] },
@@ -43,6 +44,7 @@ describe("runRemote / detectRemote", () => {
     sent.length = 0;
     shown = { lists };
     facts = { httpStatus: 200, title: "Shop" };
+    hung = "";
   });
 
   it("candidates carry the item signature and the container css", async () => {
@@ -55,6 +57,33 @@ describe("runRemote / detectRemote", () => {
     expect(b.fields_rare_more).toBe(7); // the leaves the extension found beyond the ones it names
     expect("fields_rare" in a).toBe(false);
     expect("fields_rare_more" in a).toBe(false);
+  });
+
+  describe("detect answers within what the daemon waits for it: its own steps are bounded", () => {
+    afterEach(() => vi.useRealTimers());
+    const settle = (p: Promise<unknown>) => p.then((v) => ({ v }), (e: Error) => ({ e: e.message }));
+
+    it("finding the lists gives up after 30 s", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      hung = "detectLists";
+      const r = settle(detectRemote("https://a.test"));
+      await vi.advanceTimersByTimeAsync(29_000);
+      let done = false;
+      void r.then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await r).toEqual({ e: 'page did not answer "detectLists" in 30 s' });
+    });
+
+    it("reading the page's status waits at most 5 s, then answers the candidates as they are", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      hung = "pageInfo";
+      const r = settle(detectRemote("https://a.test"));
+      await vi.advanceTimersByTimeAsync(6000);
+      const got = (await r) as { v: Candidate[] };
+      expect(got.v).toHaveLength(2);
+    });
   });
 
   it("no list on a page that answered an error: the answer carries the page's status and title; on a healthy page it stays an empty array", async () => {

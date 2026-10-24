@@ -13,7 +13,7 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
 export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   job.urls.forEach(assertHttp);
   const respect = await respectsRobots(job.respectRobots);
-  const o = await politeOptions(job.options, job.urls[0], respect);
+  const o = await politeOptions(job.options, job.urls[0], respect, signal);
   const tabs = laneTabs(o, respect, signal);
   const policy = await unblockerPolicy(job.unblocker);
   const reps: [number, number][] = [];

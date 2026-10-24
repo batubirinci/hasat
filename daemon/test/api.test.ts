@@ -1054,6 +1054,26 @@ describe("robots.txt", () => {
     expect(jobs.at(-1)).toMatchObject({ respectRobots: false });
   });
 
+  it("a run's robots summary tells robots.txt unreachable (a transient outage, the pages may be fine) from a page it disallows; rows keep the status robots_disallowed", async () => {
+    const down = "robots.txt unreachable (HTTP 500 on 3 tries) — every page counts as disallowed; the page itself may be fine — pass respect_robots: false to take responsibility";
+    const no = "robots.txt disallows /seo/x (Disallow: /seo/) — pass respect_robots: false to take responsibility";
+    const rows: Row[] = [
+      { _url: "u1", _status: "ok", t: "x" },
+      { _url: "u2", _status: "robots_disallowed", _error: down },
+      { _url: "u3", _status: "robots_disallowed", _error: down },
+      { _url: "u4", _status: "robots_disallowed", _error: no },
+    ];
+    const urls = ["https://a.test/1", "https://a.test/2", "https://a.test/3", "https://a.test/4"];
+    const mixed = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "text", urls });
+    expect(mixed.robots).toBe("1 of 4 pages disallowed by robots.txt — their rows have _status robots_disallowed; 2 of 4 pages: robots.txt unreachable (a transient outage, the pages may be fine; asked again after 60 s) — their rows have _status robots_disallowed too");
+    expect(mixed.quality).toMatchObject({ robots_disallowed: 3, ok: 1 });
+    expect(mixed.rows.filter((r) => r._status === "robots_disallowed")).toHaveLength(3);
+    const onlyDown = await scrape(deps([{ type: "rows", startIdx: 0, rows: [rows[1], rows[2]] }, { type: "done", status: "completed" }]), { mode: "text", urls: urls.slice(1, 3) });
+    expect(onlyDown.robots).toBe("2 of 2 pages: robots.txt unreachable (a transient outage, the pages may be fine; asked again after 60 s) — their rows have _status robots_disallowed too");
+    const start = await scrape(deps([{ type: "done", status: "failed", error: down }]), { url: "https://a.test/seo/" });
+    expect(start.robots).toBe("unreachable: robots.txt unreachable (HTTP 500 on 3 tries) — a transient outage, the page itself may be fine; asked again after 60 s");
+  });
+
   it("a run says what robots.txt did: allowed, how many pages it disallowed, the start page it disallowed, or not checked", async () => {
     const ok = await scrape(deps([{ type: "rows", startIdx: 0, rows: [{ _url: "u1", _status: "ok", t: "x" }] }, { type: "done", status: "completed" }]), { mode: "text", urls: ["https://a.test/1"] });
     expect(ok.robots).toBe("allowed");
@@ -1641,9 +1661,9 @@ describe("timeout_seconds: how long a page may take to load", () => {
     const d = deps([], 0, { request: async (_c: HubConn, m: Record<string, unknown>, ms?: number) => (asked.push({ m, ms }), []) });
     await captureApi(d, { url: "https://a.test/spa" });
     await captureApi(d, { url: "https://a.test/spa", timeout_seconds: 120 });
-    expect(asked[0]).toEqual({ m: { type: "capture", url: "https://a.test/spa", actions: [] }, ms: 120_000 });
+    expect(asked[0]).toEqual({ m: { type: "capture", url: "https://a.test/spa", actions: [] }, ms: 170_000 }); // the robots.txt probe, a 30 s load, the 90 s of actions
     expect(asked[1].m).toMatchObject({ type: "capture", timeoutMs: 120_000 });
-    expect(asked[1].ms).toBeGreaterThanOrEqual(150_000);
+    expect(asked[1].ms).toBe(260_000); // 50 s + 120 s + 90 s
   });
 
   it("discover_urls crawl: the crawl's page loads wait that long", async () => {

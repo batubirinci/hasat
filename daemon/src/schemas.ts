@@ -323,7 +323,7 @@ export const captureShape = {
   detail: z.boolean().default(false).describe("also each endpoint's item_shape and 2 sample items (cells cut at 200 characters)"),
   endpoint: z.string().min(1).optional().describe("only this url_pattern, in detail"),
   respect_robots: respectRobots,
-  timeout_seconds: timeoutSeconds.describe("how long the page may take to load, in seconds (5–120, default 30); the actions still stop 90 s after the call started"),
+  timeout_seconds: timeoutSeconds.describe("how long the page may take to load, in seconds (5–120, default 30); the actions stop 90 s after the call started, the robots.txt check and the page load included, so a long load leaves them less time"),
   include_noise: z.boolean().default(false).describe("also list sign-in, analytics, feature-flag, newsletter and cookie-consent calls (hidden by default; hidden_noise counts them)"),
   browser,
 };

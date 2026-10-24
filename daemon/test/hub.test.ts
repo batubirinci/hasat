@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
+import { captureTimeoutMs, detectTimeoutMs, ROBOTS_WORST_MS } from "@hasat/shared";
 import { createHub, type RunEvent } from "../src/hub";
 
 class FakeSock extends EventEmitter {
@@ -39,6 +40,40 @@ describe("hub", () => {
     const p2 = hub.detect(c, "https://b.test");
     s.close();
     await expect(p2).rejects.toThrow(/disconnected/);
+  });
+
+  describe("detect waits for the extension's answer as long as it can take: the robots.txt probe, the page load (timeout_seconds), the work", () => {
+    /** How long detect is pending: the fake ms at which it rejects as timed out (a reply never comes). */
+    async function timeoutOf(...args: [false?, number?]): Promise<number> {
+      vi.useFakeTimers();
+      try {
+        const hub = createHub();
+        const c = hub.attach(new FakeSock(), "chrome", "m");
+        const t0 = Date.now();
+        const settled = hub.detect(c, "https://a.test", ...args).then(() => -1, (e: Error) => (/timed out/.test(e.message) ? Date.now() - t0 : -2));
+        await vi.advanceTimersByTimeAsync(400_000);
+        return await settled;
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    it("by default 120 s (never the 60 s a slow robots.txt would outlast); 5 s of page load still leaves room for the probe", async () => {
+      expect(await timeoutOf()).toBe(120_000);
+      expect(await timeoutOf(undefined, 5000)).toBe(95_000);
+    });
+
+    it("timeout_seconds 120: 50 s + 120 s + 40 s, so the robots.txt worst case and a full load do not fail it first", async () => {
+      expect(await timeoutOf(undefined, 120_000)).toBe(210_000);
+    });
+
+    it("the daemon's figures: capture adds its 90 s action window to the probe and the load, never under today's 120 s", () => {
+      expect(captureTimeoutMs()).toBe(170_000);
+      expect(captureTimeoutMs(120_000)).toBe(260_000);
+      expect(captureTimeoutMs(0)).toBeGreaterThanOrEqual(140_000);
+      expect(detectTimeoutMs(0)).toBeGreaterThanOrEqual(90_000);
+      expect(ROBOTS_WORST_MS).toBe(50_000);
+    });
   });
 
   it("takes a reply only from the connection the request went to", async () => {

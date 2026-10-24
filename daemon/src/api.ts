@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { blockedAdvice, captureVerdict, pageBlocked, structuredNote, type Instance, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
+import { blockedAdvice, captureTimeoutMs, captureVerdict, pageBlocked, structuredNote, type Instance, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
@@ -291,12 +291,17 @@ type RunSpec = { mode?: string; url?: string; urls?: string[]; recipe?: string; 
 /** The run's columns were picked by path (api / json fields): its rows have no item shapes of their own, only empty cells. */
 const picked = (spec: RunSpec) => !!(spec.picked || spec.aggregate || spec.api?.fields?.length || spec.json?.fields?.length);
 
-/** What robots.txt did to a run: allowed, how many pages it disallowed, the start page it disallowed, or not checked. */
-function robotsOf(spec: RunSpec, error: string | null, quality: Record<string, number>, pages: number): string | undefined {
+/**
+ * What robots.txt did to a run: allowed, how many pages it disallowed, how many it could not read (robots.txt unreachable: a transient outage,
+ * the pages may be fine — their rows too are _status robots_disallowed), the start page it disallowed or could not read, or not checked.
+ */
+function robotsOf(spec: RunSpec, error: string | null, quality: Record<string, number>, pages: number, unreachable = 0): string | undefined {
   if (spec.mode === "join") return undefined; // no page was opened
   if (spec.respect_robots === false) return "not checked (respect_robots: false)";
-  const n = quality.robots_disallowed ?? 0;
-  if (n) return `${n} of ${pages} pages disallowed by robots.txt — their rows have _status robots_disallowed`;
+  const n = (quality.robots_disallowed ?? 0) - unreachable;
+  const down = `${unreachable} of ${pages} pages: robots.txt unreachable (a transient outage, the pages may be fine; asked again after 60 s) — their rows have _status robots_disallowed too`;
+  if (n > 0 || unreachable) return [n > 0 ? `${n} of ${pages} pages disallowed by robots.txt — their rows have _status robots_disallowed` : "", unreachable ? down : ""].filter(Boolean).join("; ");
+  if (error?.startsWith("robots.txt unreachable")) return `unreachable: ${error.replace(/ — .*$/, "")} — a transient outage, the page itself may be fine; asked again after 60 s`;
   if (error?.startsWith("robots.txt")) return `disallowed: ${error.replace(/^robots\.txt disallows /, "").replace(/ — .*$/, "")}`;
   return "allowed";
 }
@@ -402,7 +407,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       row_cut: undefined as true | undefined,
       cells_cut: undefined as number | undefined,
       quality: pages ? quality : undefined,
-      robots: robotsOf(spec, r.error, quality, pages),
+      robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed ? d.store.robotsUnreachable(runId) : 0),
       join: joins,
       shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
       hint: empty ? HINTS[s.mode] : [firstTaken, rest].filter(Boolean).join("; ") || undefined,
@@ -847,7 +852,7 @@ export async function captureApi(d: Deps, raw: unknown) {
   const a = captureArgs.parse(raw);
   const conn = await d.instance(a.browser ?? "auto");
   const load = loadMs(a);
-  const reply = await d.hub.request<CaptureResult | Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions, ...(a.respect_robots === false ? { respectRobots: false } : {}), ...(load ? { timeoutMs: load } : {}) }, Math.max(120_000, (load ?? 0) + 30_000));
+  const reply = await d.hub.request<CaptureResult | Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions, ...(a.respect_robots === false ? { respectRobots: false } : {}), ...(load ? { timeoutMs: load } : {}) }, captureTimeoutMs(load));
   // an extension from before the verdict answers the endpoints alone
   const got: CaptureResult = Array.isArray(reply) ? { endpoints: reply, page_words: 0, skipped: { too_large: 0, not_json: 0 } } : reply;
   const all = got.endpoints;

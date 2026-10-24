@@ -9,6 +9,16 @@ export const EXTENSION_ID = "mmighnkhdbjchimcjjmadacfbkdkehlo";
 export const DEFAULT_PORT = 7878;
 /** Runs one browser connection takes at once: the daemon's hub queues the rest, the extension answers one past it "busy". */
 export const MAX_CONCURRENT_RUNS = 3;
+/** The longest robots.txt probe set of one origin (3 tries of 15 s, waiting 1 s and 3 s; extension/src/sw/robots.ts): a request that probes first needs this much more time. */
+export const ROBOTS_WORST_MS = 50_000;
+/** capture_api's actions stop this long after the call started (the extension's budget). */
+export const CAPTURE_WINDOW_MS = 90_000;
+/** What detect_lists still does once the page is loaded: finding the lists (at most 30 s) and reading the page's status (5 s), with slack. */
+export const DETECT_WORK_MS = 40_000;
+/** How long the daemon waits for the extension's answer to detect: the probe, the page load (loadMs, default 30 s), the work; never under 60 s. */
+export const detectTimeoutMs = (loadMs = 30_000) => Math.max(60_000, ROBOTS_WORST_MS + loadMs + DETECT_WORK_MS);
+/** …to capture: the probe, the page load, the action window; never under 120 s. */
+export const captureTimeoutMs = (loadMs = 30_000) => Math.max(120_000, ROBOTS_WORST_MS + loadMs + CAPTURE_WINDOW_MS);
 /** Chrome native messaging host (`hasat install-native`): hands the extension the daemon token and port. */
 export const NATIVE_HOST = "io.hasat.daemon";
 

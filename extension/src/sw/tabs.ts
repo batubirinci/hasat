@@ -107,7 +107,7 @@ export function laneTabs(o: Pick<RunOptions, "timeoutMs" | "delayMs" | "jitterPc
     return id;
   };
   const load = async (w: number, url: string, retry: boolean): Promise<number> => {
-    await assertRobots(url, respectRobots); // before the page is fetched: a disallowed URL becomes its row's error
+    await assertRobots(url, respectRobots, signal); // before the page is fetched: a disallowed URL becomes its row's error
     try {
       return await open(w, url);
     } catch (e) {

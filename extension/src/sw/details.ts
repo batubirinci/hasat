@@ -11,7 +11,7 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
  */
 export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSignal): Promise<void> {
   const respect = await respectsRobots(job.respectRobots);
-  const o = await politeOptions(job.options, job.urls[0], respect);
+  const o = await politeOptions(job.options, job.urls[0], respect, signal);
   const kind = pageKind(job.steps);
   const tabs = laneTabs(o, respect, signal);
   const policy = await unblockerPolicy(job.unblocker);

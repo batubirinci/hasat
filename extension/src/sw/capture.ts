@@ -1,4 +1,4 @@
-import { couldBeJson, DEFAULT_DELAYS, type CaptureAction, type CaptureResult, type PageInfo, type RemoteJob } from "@hasat/shared";
+import { CAPTURE_WINDOW_MS, couldBeJson, DEFAULT_DELAYS, type CaptureAction, type CaptureResult, type PageInfo, type RemoteJob } from "@hasat/shared";
 import { apiEmptyReason, apiHints, apiRows, summarize, type NetRecord } from "../core/netapi";
 import { sleep } from "../core/pool";
 import type { Emit } from "../jobs";
@@ -10,7 +10,7 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
 
 const MAX_RECORDS = 200;
 const PREFIX = "s61net-";
-const CAPTURE_MS = 90_000; // under the daemon's 120 s request timeout
+const CAPTURE_MS = CAPTURE_WINDOW_MS; // the actions stop this long after the call started: the daemon's request timeout adds the robots.txt probe and the page load (captureTimeoutMs)
 const buffers = new Map<number, NetRecord[]>();
 
 /** {type: "net"} from the relay: kept only for tabs under capture (other tabs on the same host are ignored). */
@@ -70,13 +70,13 @@ export async function withCapture<T>(url: string, timeoutMs: number, fn: (tabId:
 }
 
 /**
- * capture_api: load the page, replay the actions, summarise the JSON endpoints it called. The whole capture is capped at
- * budgetMs: past it the remaining actions are dropped and what was recorded so far is summarised.
+ * capture_api: load the page, replay the actions, summarise the JSON endpoints it called. The actions are capped at budgetMs from the start of
+ * the call (the robots.txt check and the page load count in it): past it the remaining actions are dropped and what was recorded so far is summarised.
  */
 export async function captureRemote(url: string, actions: CaptureAction[], budgetMs = CAPTURE_MS, respectRobots = true, timeoutMs?: number): Promise<CaptureResult> {
   assertHttp(url);
+  const end = Date.now() + budgetMs; // from the start of the call: the robots.txt check and the page load use the budget up, they are not given on top
   await assertRobots(url, respectRobots);
-  const end = Date.now() + budgetMs;
   return withCapture(url, timeoutMs ?? Math.min(30000, budgetMs), async (tabId, take) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeUp = new Promise<void>((r) => (timer = setTimeout(r, Math.max(0, end - Date.now()))));
@@ -141,7 +141,7 @@ export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emi
   const policy = await unblockerPolicy(job.unblocker);
   assertHttp(job.url);
   const respect = await respectsRobots(job.respectRobots);
-  await assertRobots(job.url, respect);
+  await assertRobots(job.url, respect, signal);
   await withCapture(job.url, job.options.timeoutMs, async (tabId, take) => {
     await sleep(job.pagination.delays?.pageLoadMs ?? DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
     const pagination = await pagingFor(tabId, job.pagination);

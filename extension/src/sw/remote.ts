@@ -39,11 +39,11 @@ export async function detectRemote(url: string, respectRobots = true, timeoutMs 
   assertHttp(url);
   await assertRobots(url, respectRobots);
   return withTab(url, timeoutMs, async (tabId) => {
-    const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" });
+    const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" }, 30_000); // bounded: the daemon waits for the whole answer (DETECT_WORK_MS)
     const candidates = lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample, ...(l.rare.length ? { fields_rare: l.rare } : {}), ...(l.rareMore ? { fields_rare_more: l.rareMore } : {}) }));
     // a document that answered an error comes with its status and title even when lists were found (a nav menu is not the content); with none,
     // also a block page and a JSON / CSV / XML document: the daemon says so instead of leaving the agent with an empty answer
-    const page = await pageInfo(tabId).catch(() => ({}) as PageInfo);
+    const page = await send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch(() => ({}) as PageInfo);
     const facts = { status: page.httpStatus, title: page.title, contentType: page.contentType };
     const note = (page.httpStatus ?? 0) >= 400 || (!candidates.length && (pageBlocked(facts) || structuredKind(page.contentType)));
     return note ? { candidates, page: facts } : candidates;
@@ -97,9 +97,9 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
   if ("url" in job) assertHttp(job.url); // first: a file:, chrome: or javascript: URL never reaches a robots.txt fetch
   const respect = await respectsRobots(job.respectRobots);
   // the one page a single-URL mode starts from (list, shopify's products.json, maps' place pages); the multi-URL modes check each URL
-  if (job.mode === "list" && tabId === undefined) await assertRobots(job.url, respect);
-  if (job.mode === "shopify") await assertRobots(`${new URL(job.url).origin}/products.json`, respect);
-  if (job.mode === "maps" && respect && !(await robotsCheck(`${new URL(job.url).origin}/maps/place/x`)).allowed)
+  if (job.mode === "list" && tabId === undefined) await assertRobots(job.url, respect, signal);
+  if (job.mode === "shopify") await assertRobots(`${new URL(job.url).origin}/products.json`, respect, signal);
+  if (job.mode === "maps" && respect && !(await robotsCheck(`${new URL(job.url).origin}/maps/place/x`, signal)).allowed)
     throw new Error(`${new URL(job.url).hostname}'s robots.txt disallows Maps place pages — run with respect_robots: false to take responsibility`);
   if (job.mode === "contacts") return runContacts(job, emit, signal);
   if (job.mode === "images") return runImages(job, emit, signal);

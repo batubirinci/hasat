@@ -133,6 +133,10 @@ export function openStore(file: string) {
     columns(runId: string): string[] {
       return [...placesOf(runId)].sort((a, b) => a[1] - b[1]).map(([k]) => k);
     },
+    /** How many of the run's rows are robots.txt that did not answer (not a page it disallows): the pages may be fine. */
+    robotsUnreachable(runId: string): number {
+      return Number((db.prepare("SELECT count(*) AS n FROM rows WHERE run_id = ? AND json_extract(data, '$._status') = 'robots_disallowed' AND json_extract(data, '$._error') LIKE 'robots.txt unreachable%'").get(runId) as { n: number }).n);
+    },
     /** The first row's _error when the run has rows and every one of them failed, else undefined. */
     allFailed(runId: string): string | undefined {
       const ok = Number((db.prepare("SELECT count(*) AS n FROM rows WHERE run_id = ? AND json_extract(data, '$._error') IS NULL").get(runId) as { n: number }).n);

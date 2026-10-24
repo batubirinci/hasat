@@ -4,8 +4,11 @@ import { captureRemote, recordNet, runApi } from "../src/sw/capture";
 import type { NetRecord } from "../src/core/netapi";
 
 // robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch
+let robotsMs = 0; // how long the robots.txt check takes
 vi.mock("../src/sw/robots", () => ({
-  assertRobots: async () => {},
+  assertRobots: async () => {
+    if (robotsMs) await new Promise((r) => setTimeout(r, robotsMs));
+  },
   robotsCheck: async () => ({ allowed: true }),
   respectsRobots: async (j?: boolean) => j ?? true,
   politeOptions: async (o: unknown) => o,
@@ -72,6 +75,7 @@ describe("capture", () => {
     removedTabs.length = 0;
     facts = {};
     extra = [];
+    robotsMs = 0;
   });
 
   it("runApi: rows from the matching responses, paged by scrolling; the hook is registered for the host only while it runs", async () => {
@@ -159,6 +163,16 @@ describe("capture", () => {
     expect(eps).toEqual([expect.objectContaining({ count: 1 })]);
     expect(removedTabs).toEqual([TAB]);
     expect(unregistered).toEqual([registered.map((s) => s.id)]);
+  });
+
+  it("the action budget runs from the start of the call: a slow robots.txt check uses it up, it is not given on top", async () => {
+    robotsMs = 700; // longer than the budget
+    const t = Date.now();
+    const { endpoints: eps } = await captureRemote("https://shop.test/spa", [{ type: "wait", ms: 10000 }], 500);
+    const ms = Date.now() - t;
+    expect(ms).toBeGreaterThanOrEqual(700);
+    expect(ms).toBeLessThan(1100); // not 700 + 500 (nor the 1.5 s the first replay step sleeps)
+    expect(eps).toEqual([expect.objectContaining({ count: 1 })]);
   });
 
   it("refuses non-http(s) pages before registering anything", async () => {
