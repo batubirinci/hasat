@@ -32,16 +32,46 @@ describe("isNoise", () => {
       expect(isNoise(u), u).toBe(false);
   });
 
-  it("a response whose items are purposes / vendors / consent records is consent data wherever it is served (keys, when the URL says nothing)", () => {
+  it("consent data by its items' keys: the IAB / TCF vocabulary exactly (purposes with vendors, a vendor's purposes with its legitimate-interest purposes, vendorId with purposeIds)", () => {
     const shape = (...keys: string[]) => Object.fromEntries(keys.map((k) => [k, "string"]));
     expect(isNoise("https://s.test/api/config", shape("id", "name", "purposes", "vendors"))).toBe(true);
-    expect(isNoise("https://s.test/api/config", shape("id", "consentRequired", "purposeIds", "legIntPurposes"))).toBe(true);
-    expect(isNoise("https://s.test/api/config", shape("vendor_id", "purposes", "policyUrl"))).toBe(true);
-    // one word of the family alone is content: a vendor list of a procurement site, a recipe's cookies
-    expect(isNoise("https://s.test/api/suppliers", shape("vendor_id", "vendor_name", "vendor_city"))).toBe(false);
-    expect(isNoise("https://s.test/api/recipes", shape("cookie_name", "cookie_recipe", "flour"))).toBe(false);
-    expect(isNoise("https://s.test/api/models", shape("id", "name", "price"))).toBe(false);
+    // a Global Vendor List entry
+    expect(isNoise("https://s.test/api/gvl", shape("id", "name", "purposes", "legIntPurposes", "flexiblePurposes", "features", "policyUrl"))).toBe(true);
+    expect(isNoise("https://s.test/api/gvl", shape("id", "specialPurposes", "specialFeatures"))).toBe(true);
+    expect(isNoise("https://s.test/api/v2", shape("vendorId", "purposeIds", "name"))).toBe(true);
+    expect(isNoise("https://s.test/api/v2", shape("VendorID", "consentPurposes"))).toBe(true);
+  });
+
+  it("…and nothing else: a ministry's expenses, a purchasing system, one word of the family, a recipe's cookies are content", () => {
+    const shape = (...keys: string[]) => Object.fromEntries(keys.map((k) => [k, "string"]));
+    for (const keys of [
+      ["id", "vendor", "purpose", "amount"], // gov.test/api/expenses
+      ["vendor_name", "purchase_purpose"],
+      ["vendor", "consent_given"],
+      ["vendor_id", "vendor_name", "vendor_city"],
+      ["vendor_id", "purposes", "policyUrl"], // not the TCF's own keys
+      ["id", "purposes"], // one of the pair
+      ["id", "vendors"],
+      ["consentRequired", "purposeIds"], // purposeIds without a vendorId
+      ["vendorId", "name", "amount"],
+      ["cookie_name", "cookie_recipe", "flour"],
+      ["id", "name", "price"],
+    ])
+      expect(isNoise("https://s.test/api/items", shape(...keys)), keys.join()).toBe(false);
     expect(isNoise("https://s.test/api/models")).toBe(false);
+  });
+
+  it("a path, host or keys match never hides an endpoint that carries the page's own text (page_text_match 0.5 and up); a named vendor's host always hides", () => {
+    const shape = { id: "number", purposes: "array", vendors: "array" };
+    for (const u of ["https://gov.test/api/consents", "https://gov.test/api/gdpr", "https://gov.test/api/v1/cmp/products", "https://consent.acme.test/api/list", "https://cmp.acme.test/api/list", "https://gov.test/api/subscribe"]) {
+      expect(isNoise(u, undefined, 0.49), u).toBe(true);
+      expect(isNoise(u, undefined, 0.5), u).toBe(false);
+      expect(isNoise(u), u).toBe(true); // no match figure: as before
+      expect(isNoise(u, undefined, undefined), u).toBe(true);
+    }
+    expect(isNoise("https://gov.test/api/config", shape, 0.2)).toBe(true);
+    expect(isNoise("https://gov.test/api/config", shape, 0.95)).toBe(false);
+    for (const u of ["https://cdn.cookielaw.org/consent/1/1.json", "https://api.segment.io/v1/t", "https://www.google-analytics.com/collect"]) expect(isNoise(u, undefined, 0.95), u).toBe(true);
   });
 });
 

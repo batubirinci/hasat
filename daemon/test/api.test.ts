@@ -1724,11 +1724,38 @@ describe("capture_api: a cookie-consent response is plumbing, not content", () =
     expect((await captureApi(deps([], 0, { request: async () => reply([consent]) }), { url: "https://a.test/survey", include_noise: true })).endpoints).toHaveLength(1);
   });
 
-  it("hidden by its items' keys when the site serves it from its own path", async () => {
-    const own = { ...consent, url_pattern: "https://a.test/api/config", item_shape: { id: "number", purposes: "array", vendors: "array" } };
+  it("hidden by its items' keys (the TCF's purposes and vendors) when the site serves it from its own path", async () => {
+    const own = { ...consent, url_pattern: "https://a.test/api/config", item_shape: { id: "number", purposes: "array", vendors: "array" }, page_text_match: 0.1 };
     expect(await captureApi(deps([], 0, { request: async () => reply([own]) }), { url: "https://a.test/survey" })).toMatchObject({ verdict: "content_in_dom", hidden_noise: 1 });
     const content = { ...consent, url_pattern: "https://a.test/api/answers", item_shape: { id: "number", question: "string" } };
     expect(await captureApi(deps([], 0, { request: async () => reply([own, content]) }), { url: "https://a.test/survey" })).toMatchObject({ verdict: "api_has_content", hidden_noise: 1 });
+  });
+
+  it("an endpoint with the page's own content is not hidden because of its words: a ministry's expenses (vendor, purpose), /api/consents, /api/gdpr, cmp / consent hosts", async () => {
+    const own = (url_pattern: string, item_shape: object) => ({ ...consent, url_pattern, items_path: "$.data", item_count: 200, item_shape, page_text_match: 0.95 });
+    for (const e of [
+      own("https://gov.test/api/expenses", { id: "number", vendor: "string", purpose: "string", amount: "number" }),
+      own("https://gov.test/api/consents", { id: "number", name: "string" }),
+      own("https://gov.test/api/gdpr", { id: "number", name: "string" }),
+      own("https://gov.test/api/v1/cmp/products", { id: "number", name: "string" }),
+      own("https://consent.acme.test/api/list", { id: "number", name: "string" }),
+      own("https://cmp.acme.test/api/list", { id: "number", name: "string" }),
+      own("https://gov.test/api/suppliers", { vendor_name: "string", purchase_purpose: "string" }),
+      own("https://gov.test/api/grants", { vendor: "string", consent_given: "boolean" }),
+    ]) {
+      const r = await captureApi(deps([], 0, { request: async () => reply([e]) }), { url: "https://gov.test/" });
+      expect(r, e.url_pattern).toMatchObject({ verdict: "api_has_content", hidden_noise: undefined });
+      expect(r.endpoints.map((x) => x.url_pattern)).toEqual([e.url_pattern]);
+    }
+  });
+
+  it("names what it hid: the first 5 url_patterns next to the hidden_noise count", async () => {
+    const hide = (n: number) => ({ ...consent, url_pattern: `https://cdn.cookielaw.org/consent/${n}/${n}.json`, page_text_match: 0.1 });
+    const r = await captureApi(deps([], 0, { request: async () => reply([1, 2, 3, 4, 5, 6, 7].map(hide)) }), { url: "https://a.test/survey" });
+    expect(r.hidden_noise).toBe(7);
+    expect(r.hidden_noise_patterns).toEqual([1, 2, 3, 4, 5].map((n) => `https://cdn.cookielaw.org/consent/${n}/${n}.json`));
+    expect((await captureApi(deps([], 0, { request: async () => reply([hide(1)]) }), { url: "https://a.test/survey" })).hidden_noise_patterns).toEqual(["https://cdn.cookielaw.org/consent/1/1.json"]);
+    expect((await captureApi(deps([], 0, { request: async () => reply([]) }), { url: "https://a.test/survey" })).hidden_noise_patterns).toBeUndefined();
   });
 });
 

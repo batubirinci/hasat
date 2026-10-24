@@ -843,7 +843,8 @@ export async function captureApi(d: Deps, raw: unknown) {
   const got: CaptureResult = Array.isArray(reply) ? { endpoints: reply, page_words: 0, skipped: { too_large: 0, not_json: 0 } } : reply;
   const all = got.endpoints;
   const network = all.filter((e) => !isEmbedded(e));
-  const site = network.filter((e) => !isNoise(e.url_pattern, e.item_shape));
+  const hidden = network.filter((e) => isNoise(e.url_pattern, e.item_shape, e.page_text_match));
+  const site = network.filter((e) => !hidden.includes(e));
   const embedded = all.filter(isEmbedded);
   const pick = (list: Endpoint[]) => (a.endpoint ? list.filter((e) => e.url_pattern === a.endpoint) : list);
   const detail = a.detail || !!a.endpoint;
@@ -859,7 +860,8 @@ export async function captureApi(d: Deps, raw: unknown) {
     endpoints: shown.map(view),
     embedded: pick(embedded).map(view),
     endpoints_more: undefined as number | undefined,
-    hidden_noise: a.endpoint || network.length === site.length ? undefined : network.length - site.length,
+    hidden_noise: a.endpoint || !hidden.length ? undefined : hidden.length,
+    hidden_noise_patterns: a.endpoint || !hidden.length ? undefined : hidden.slice(0, 5).map((e) => e.url_pattern), // what was left out, so a wrong guess can be seen
     skipped: got.skipped.too_large || got.skipped.not_json ? { ...got.skipped, next_call: skippedCall(got.skipped.largest) } : undefined,
     fan_out_how: guide.fan_out_how,
     values_from: guide.values_from,

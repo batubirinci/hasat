@@ -5,23 +5,38 @@ const HOSTS =
 const CONSENT_HOST = /^(?:cmp\d*|consent)\.|\.(?:cmp\d*|consent)\./i; // cmp.example.com, consent.example.com, a.consent.b.com
 const PATHS = /\/(?:v1\/(?:client|environment)|initialize|rgstr|[\w-]*statsig[\w-]*|newsletter[\w-]*|subscribe|sign-?up[\w-]*|csrf|track|collect|telemetry|beacon|heartbeat|_vercel\/insights|cdn-cgi|ingest\/(?:i\/v0\/)?(?:e|s|batch|decide|flags|engage|capture)|consents?|cookie-?consent(?:pub)?|cookie-?(?:banner|settings|preferences)|gdpr|ccpa|privacy-center|cmp)(?:\/|$)/i;
 
-// the families of words a consent list's items use (an IAB vendor list: purposes, legIntPurposes, vendors…); two families make it one
-const CONSENT_KEYS = [/purpose/i, /vendor/i, /consent/i];
-// ponytail: item keys only (the first item's shape), and two families of words; a consent API with other words needs its host or path above
-const consentShape = (shape: Record<string, string>) => CONSENT_KEYS.filter((re) => Object.keys(shape).some((k) => re.test(k))).length >= 2;
+// the keys of IAB TCF data (the Global Vendor List and the vendor lists built from it), matched exactly and case-insensitively
+const PURPOSE_KEYS = ["purposes", "legintpurposes", "flexiblepurposes", "specialpurposes", "specialfeatures"];
+/**
+ * Items that are consent data by their keys: purposes with vendors; a vendor's purposes with its legitimate-interest, flexible or special
+ * purposes (two of the TCF purpose keys); or a vendorId with purposeIds / consentPurposes. Any other vendor- or purpose-like name (vendor,
+ * purpose, vendor_name, consent_given) is a site's own data.
+ */
+const consentShape = (shape: Record<string, string>) => {
+  const k = new Set(Object.keys(shape).map((x) => x.toLowerCase()));
+  const has = (...names: string[]) => names.some((n) => k.has(n));
+  return (k.has("purposes") && k.has("vendors")) || PURPOSE_KEYS.filter((n) => k.has(n)).length >= 2 || (k.has("vendorid") && has("purposeids", "consentpurposes", "legintpurposeids"));
+};
+/** A response with at least this share of the page's own words is the page's content, whatever its URL or keys look like. */
+export const OWN_CONTENT = 0.5;
 
 /**
- * An endpoint that is a site's plumbing (sign-in, analytics, feature flags, newsletter, cookie consent), not its content: by its
- * URL, or by its items' keys (itemShape: purposes + vendors / consent records served from the site's own path).
+ * An endpoint that is a site's plumbing (sign-in, analytics, feature flags, newsletter, cookie consent), not its content. A named vendor's
+ * host (an analytics or consent-manager service) always is. A path, a host name pattern (cmp., consent.) or consent-list keys (itemShape)
+ * only when the response does not carry the page's own text (pageTextMatch under OWN_CONTENT): a site's /api/consents or /api/gdpr list that
+ * the page shows is its content.
  */
-export function isNoise(urlPattern: string, itemShape?: Record<string, string>): boolean {
-  if (itemShape && consentShape(itemShape)) return true;
+export function isNoise(urlPattern: string, itemShape?: Record<string, string>, pageTextMatch?: number): boolean {
+  let u: URL | undefined;
   try {
-    const u = new URL(urlPattern);
-    return HOSTS.test(u.hostname) || /^clerk\./i.test(u.hostname) || CONSENT_HOST.test(u.hostname) || PATHS.test(u.pathname);
+    u = new URL(urlPattern);
   } catch {
-    return false;
+    // not a URL: no host or path to judge
   }
+  if (u && HOSTS.test(u.hostname)) return true;
+  if ((pageTextMatch ?? 0) >= OWN_CONTENT) return false;
+  if (itemShape && consentShape(itemShape)) return true;
+  return !!u && (/^clerk\./i.test(u.hostname) || CONSENT_HOST.test(u.hostname) || PATHS.test(u.pathname));
 }
 
 const BINARY_TYPE = /^(?:image|font|video|audio)\/|^(?:application|binary)\/(?:octet-stream|pdf|zip|x-zip[\w-]*|gzip|x-gzip|x-tar|x-7z-compressed|vnd\.rar|wasm)\b/i;
