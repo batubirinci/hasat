@@ -1,8 +1,11 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { describe, expect, it } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { captureTimeoutMs, DAEMON_CALL_TIMEOUT_MS, detectTimeoutMs, HUB_WAIT_CAP_MS } from "@hasat/shared";
 import type { Config } from "../src/config";
-import { ensureDaemon } from "../src/mcp";
+import { buildServer, ensureDaemon, withProgress } from "../src/mcp";
 
 /** A stand-in daemon on a free port that answers /health with body. */
 async function daemonAnswering(body: unknown) {
@@ -23,5 +26,115 @@ describe("ensureDaemon", () => {
     const d = await daemonAnswering({ ok: true }); // what scraper61's /health says
     await expect(ensureDaemon(d.cfg)).rejects.toThrow(new RegExp(`older scraper61 daemon is running on port ${d.cfg.port} — run \`node .+ stop\``));
     await d.close();
+  });
+});
+
+/** A stand-in daemon: /health answers hasat, /api/<tool> answers {tool} after delayMs. */
+async function slowDaemon(delayMs: number) {
+  const calls: string[] = [];
+  const s = createServer((req, res) => {
+    if (req.url === "/health") return void res.end(JSON.stringify({ ok: true, name: "hasat" }));
+    calls.push(req.url ?? "");
+    req.resume();
+    setTimeout(() => res.end(JSON.stringify({ tool: req.url })), delayMs);
+  });
+  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+  const cfg = { port: (s.address() as AddressInfo).port, token: "t" } as Config;
+  return { cfg, calls, close: () => new Promise((r) => s.close(r)) };
+}
+
+async function connect(cfg: Config, opts: Parameters<typeof buildServer>[1]) {
+  const server = buildServer(cfg, opts);
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "1" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  return client;
+}
+
+describe("withProgress: a notification every few seconds while a long daemon call is pending", () => {
+  afterEach(() => vi.useRealTimers());
+  const extra = (token?: string | number) => {
+    const sent: { method: string; params: { progressToken: string | number; progress: number; message?: string } }[] = [];
+    return { sent, extra: { ...(token === undefined ? {} : { _meta: { progressToken: token } }), sendNotification: async (n: never) => void sent.push(n) } };
+  };
+
+  it("every 10 s with the client's token: progress counts up, the message says how long, and it stops when the call ends", async () => {
+    vi.useFakeTimers();
+    const { sent, extra: e } = extra("tok");
+    let done!: (v: string) => void;
+    const p = withProgress(e, "detect_lists: waiting for the browser", () => new Promise<string>((r) => (done = r)));
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(sent.map((n) => n.params.progress)).toEqual([1, 2, 3]);
+    expect(sent[0]).toMatchObject({ method: "notifications/progress", params: { progressToken: "tok", message: "detect_lists: waiting for the browser (10 s)" } });
+    expect(sent[2].params.message).toContain("(30 s)");
+    done("answer");
+    expect(await p).toBe("answer");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent).toHaveLength(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("no token, no notification; a call that fails clears the timer too", async () => {
+    vi.useFakeTimers();
+    const { sent, extra: e } = extra();
+    const p = withProgress(e, "x", async () => {
+      await new Promise((r) => setTimeout(r, 25_000));
+      return 1;
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await p).toBe(1);
+    expect(sent).toEqual([]);
+    const { sent: s2, extra: e2 } = extra(7);
+    const failing = withProgress(e2, "x", () => Promise.reject(new Error("boom")));
+    await expect(failing).rejects.toThrow("boom");
+    expect(vi.getTimerCount()).toBe(0);
+    expect(s2).toEqual([]);
+  });
+
+  it("a notification that cannot be sent never breaks the call", async () => {
+    vi.useFakeTimers();
+    const e = { _meta: { progressToken: 1 }, sendNotification: async () => Promise.reject(new Error("closed")) };
+    const p = withProgress(e as never, "x", () => new Promise<string>((r) => setTimeout(() => r("ok"), 25_000)));
+    await vi.advanceTimersByTimeAsync(26_000);
+    expect(await p).toBe("ok");
+  });
+});
+
+describe("the MCP server's long tools", () => {
+  it("detect_lists and capture_api send progress notifications while the daemon works, when the client asked for them; other tools do not", async () => {
+    const d = await slowDaemon(150);
+    const client = await connect(d.cfg, { progressMs: 25 });
+    for (const [name, args] of [["detect_lists", { url: "https://a.test/" }], ["capture_api", { url: "https://a.test/" }]] as const) {
+      const got: { progress: number; message?: string }[] = [];
+      const r = await client.callTool({ name, arguments: args }, undefined, { onprogress: (p) => got.push(p) });
+      expect(JSON.parse((r.content as { text: string }[])[0].text)).toEqual({ tool: `/api/${name}` });
+      expect(got.length, name).toBeGreaterThanOrEqual(3);
+      expect(got.map((p) => p.progress)).toEqual(got.map((_, i) => i + 1));
+      expect(got[0].message).toContain(name);
+    }
+    const quiet: unknown[] = [];
+    await client.callTool({ name: "list_runs", arguments: {} }, undefined, { onprogress: (p) => quiet.push(p) });
+    expect(quiet).toEqual([]);
+    const noToken = await client.callTool({ name: "detect_lists", arguments: { url: "https://a.test/" } }); // no onprogress: no token, nothing sent
+    expect(noToken.isError).toBeFalsy();
+    await client.close();
+    await d.close();
+  });
+
+  it("the call to the daemon has its own explicit timeout, not the 300 s the HTTP client would give", async () => {
+    const d = await slowDaemon(400);
+    const client = await connect(d.cfg, { callTimeoutMs: 80 });
+    const r = await client.callTool({ name: "list_runs", arguments: {} });
+    expect(r.isError).toBe(true);
+    expect((r.content as { text: string }[])[0].text).toMatch(/did not answer within/);
+    await client.close();
+    await d.close();
+  });
+
+  it("the daemon call outlasts every hub wait, which stays under it: no silent ceiling at timeout_seconds 120", () => {
+    expect(DAEMON_CALL_TIMEOUT_MS).toBeGreaterThan(HUB_WAIT_CAP_MS);
+    expect(detectTimeoutMs(120_000)).toBeLessThanOrEqual(HUB_WAIT_CAP_MS);
+    expect(captureTimeoutMs(120_000)).toBeLessThanOrEqual(HUB_WAIT_CAP_MS);
+    expect(DAEMON_CALL_TIMEOUT_MS).toBeGreaterThan(240_000 + 60_000); // get_run / scrape wait_seconds 240 and a cold start
   });
 });
