@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { captureVerdict, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type JoinSpec } from "@hasat/shared";
+import { captureVerdict, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
@@ -456,29 +456,43 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
 
 /**
  * The lists on a page, best first. Within the answer budget like every tool: each candidate's first 30 fields (fields_more
- * counts the rest) in sample rows of cells cut at 200 characters, the first 10 rare leaves (fields_rare, fields_rare_more counts the
- * rest), and candidates past the budget counted (candidates_more)
- * — a page of long items (arXiv's list) once answered 584K.
+ * counts the rest) in sample rows of cells cut at 200 characters, and candidates past the budget counted (candidates_more)
+ * — a page of long items (arXiv's list) once answered 584K. The rare leaves (fields_rare, fields_rare_more counts the others)
+ * come last: the first 10 whose css is at most 200 characters (a css is never cut: a cut one reads another element), as many as the
+ * budget leaves once the candidates are in.
  */
 export async function detectLists(d: Deps, raw: unknown) {
   const a = detectArgs.parse(raw);
   const conn = await d.instance(a.browser ?? "auto");
-  const candidates = (await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined)).map(({ fields_rare = [], ...c }) => {
+  const rares: { rare: RareField[]; more: number }[] = [];
+  const candidates = (await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined)).map(({ fields_rare = [], fields_rare_more = 0, ...c }) => {
     const fields = c.fields.slice(0, MAX_FIELDS);
     const shown = new Set(fields);
     const more = c.fields.length - fields.length;
     const sample = c.sample.map((r) => cutRow(more ? Object.fromEntries(Object.entries(r).filter(([k]) => shown.has(k))) : r, BUDGET.cellChars));
-    const rare = fields_rare.slice(0, MAX_RARE).map((r) => ({ ...r, css: r.css.slice(0, 200) }));
-    return {
-      ...c,
-      fields,
-      ...(more ? { fields_more: more } : {}),
-      ...(rare.length ? { fields_rare: rare, ...(fields_rare.length > rare.length ? { fields_rare_more: fields_rare.length - rare.length } : {}) } : {}),
-      sample,
-    };
+    const rare = fields_rare.filter((r) => r.css.length <= MAX_RARE_CSS).slice(0, MAX_RARE);
+    rares.push({ rare, more: fields_rare_more + fields_rare.length - rare.length });
+    return { ...c, fields, ...(more ? { fields_more: more } : {}), sample } as Omit<Candidate, "fields_rare" | "fields_rare_more"> & { fields_more?: number; fields_rare?: RareField[]; fields_rare_more?: number };
   });
   const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined };
   res.candidates_more = fit(res, ["candidates"], BUDGET.responseChars, 1).candidates || undefined;
+  res.candidates.forEach((c, i) => {
+    const { rare, more } = rares[i];
+    const show = (k: number) => {
+      if (k) c.fields_rare = rare.slice(0, k);
+      else delete c.fields_rare;
+      if (more + rare.length - k) c.fields_rare_more = more + rare.length - k;
+      else delete c.fields_rare_more;
+    };
+    let fits = -1; // the most entries that fit with the candidates; -1: not even the count of them
+    for (let j = 0; j <= rare.length; j++) {
+      show(j);
+      if (JSON.stringify(res).length > BUDGET.responseChars) break;
+      fits = j;
+    }
+    show(Math.max(fits, 0));
+    if (fits < 0) delete c.fields_rare_more;
+  });
   return res;
 }
 
@@ -705,6 +719,7 @@ export async function runRecipe(d: Deps, raw: unknown) {
 
 const MAX_FIELDS = 30;
 const MAX_RARE = 10;
+const MAX_RARE_CSS = 200;
 
 /** The call that scrapes an endpoint as it is: api mode on the page (its list), else its URL as JSON (the object as one row). */
 function nextCall(e: Endpoint, page: string) {

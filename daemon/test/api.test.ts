@@ -88,9 +88,23 @@ describe("detect_lists answers within the budget", () => {
       expect((await answer(rare(10))).candidates[0]).not.toHaveProperty("fields_rare_more");
     });
 
-    it("cuts a css at 200 characters", async () => {
-      const r = await answer(rare(1, `:scope > ${"div > ".repeat(60)}span`));
-      expect(r.candidates[0].fields_rare?.[0].css).toHaveLength(200);
+    it("never cuts a css: an entry over 200 characters is left out and counted in fields_rare_more", async () => {
+      const long = `:scope > ${"div > ".repeat(60)}span`;
+      const mixed = [...rare(2), { name: "deep", css: long, items: 1 }, ...rare(3).map((r) => ({ ...r, name: `${r.name}b` }))];
+      const r = await answer(mixed);
+      expect(r.candidates[0].fields_rare).toEqual(mixed.filter((x) => x.css.length <= 200));
+      expect(r.candidates[0]).toMatchObject({ fields_rare_more: 1 });
+      const only = await answer([{ name: "deep", css: long, items: 1 }]);
+      expect("fields_rare" in only.candidates[0]).toBe(false);
+      expect(only.candidates[0]).toMatchObject({ fields_rare_more: 1 });
+    });
+
+    it("adds the leaves the extension did not send (fields_rare_more) to those it cuts", async () => {
+      const r = await detectLists(detect([{ ...candidate(0, 3, 20), fields_rare: rare(12), fields_rare_more: 31 }]), { url: "https://a.test/list" });
+      expect(r.candidates[0].fields_rare).toHaveLength(10);
+      expect(r.candidates[0]).toMatchObject({ fields_rare_more: 33 });
+      const some = await detectLists(detect([{ ...candidate(0, 3, 20), fields_rare: rare(2), fields_rare_more: 5 }]), { url: "https://a.test/list" });
+      expect(some.candidates[0]).toMatchObject({ fields_rare_more: 5 });
     });
 
     it("is absent when there is none, also when the extension sent an empty list", async () => {
@@ -98,12 +112,32 @@ describe("detect_lists answers within the budget", () => {
       expect(await detectLists(detect([{ ...candidate(0, 3, 20), fields_rare: [] }]), { url: "https://a.test/list" })).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [candidate(0, 3, 20)] });
     });
 
-    it("still fits the answer budget with rare leaves on every candidate", async () => {
-      const r = await detectLists(detect([0, 1, 2, 3, 4].map((i) => ({ ...candidate(i, 80, 5000), fields_rare: rare(40, "x".repeat(400)) }))), { url: "https://a.test/list" });
+    it("candidates come first: rare leaves fill what the budget leaves, the others are counted", async () => {
+      const many = [0, 1, 2, 3, 4].map((i) => ({ ...candidate(i, 10, 5000), fields_rare: rare(40, "x".repeat(150)) })); // about 6.5K each: three fit
+      const r = await detectLists(detect(many), { url: "https://a.test/list" });
+      const without = await detectLists(detect(many.map(({ fields_rare: _, ...c }) => c)), { url: "https://a.test/list" });
       expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
-      expect(r.candidates.length).toBeGreaterThanOrEqual(1);
-      expect(r.candidates[0].fields_rare).toHaveLength(10);
-      expect(r.candidates[0].fields_rare?.[0].css).toHaveLength(200);
+      expect(without.candidates).toHaveLength(3);
+      expect(r.candidates).toHaveLength(3); // rare leaves never push a candidate out
+      expect(r.candidates_more).toBe(without.candidates_more);
+      for (const c of r.candidates) expect((c.fields_rare?.length ?? 0) + (c.fields_rare_more ?? 0)).toBe(40);
+    });
+
+    it("30 long field names, 200-character cells and 10 rare entries: the entries that do not fit are popped and counted", async () => {
+      const names = Array.from({ length: 30 }, (_, i) => `a_rather_long_field_${String(i).padStart(2, "0")}`);
+      const row = () => Object.fromEntries(names.map((n) => [n, "y".repeat(5000)]));
+      const c = { index: 0, item: "li.x", container: "ul", count: 9, fields: names, sample: [row(), row(), row()] };
+      const entries = Array.from({ length: 10 }, (_, i) => ({ name: `rare_${i}`, css: `:scope > div:nth-of-type(${i + 1}) > ${"span > ".repeat(20)}a.tag`, items: 1 }));
+      const none = await detectLists(detect([c]), { url: "https://a.test/list" });
+      const r = await detectLists(detect([{ ...c, fields_rare: entries }]), { url: "https://a.test/list" });
+      const size = JSON.stringify(r).length;
+      expect(size).toBeLessThanOrEqual(24_000);
+      expect(JSON.stringify(none).length).toBeLessThan(24_000); // the fields alone fit: the entries are what gives
+      const shown = r.candidates[0].fields_rare ?? [];
+      expect(shown.length).toBeLessThan(10);
+      expect(shown).toEqual(entries.slice(0, shown.length));
+      expect(shown.length + (r.candidates[0].fields_rare_more ?? 0)).toBe(10);
+      expect(r.candidates[0].fields_rare_more).toBeGreaterThan(0);
     });
   });
 

@@ -41,11 +41,14 @@ export type RemoteJob = (
   /** a Google Maps search URL: every place of its results feed (or one place URL), extracted from its place page */
   | { mode: "maps"; url: string; options: RunOptions }
 ) & { unblocker?: Partial<UnblockerPolicy>; respectRobots?: boolean };
-/** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
-export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[]; fields_rare?: RareField[] };
+/**
+ * One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector.
+ * fields_rare = the leaves the auto fields left out; the extension names the 50 most frequent and counts the others in fields_rare_more.
+ */
+export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[]; fields_rare?: RareField[]; fields_rare_more?: number };
 /**
  * A leaf of a list's items that fewer than 20% of the sampled items have, so the auto fields left it out. name = what the column would
- * be called, css = its selector relative to the item (a scrape `fields` css as is), attr left out for the element's text, items = how many items have it.
+ * be called, css = its selector relative to the item (a scrape `fields_add` entry as is; `:scope` alone is the item itself), attr left out for the element's text, items = how many items have it.
  */
 export type RareField = { name: string; css: string; attr?: string; items: number };
 export type RemoteStatus = "completed" | "failed" | "cancelled";

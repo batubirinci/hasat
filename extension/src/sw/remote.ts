@@ -36,7 +36,7 @@ export async function detectRemote(url: string, respectRobots = true): Promise<C
   await assertRobots(url, respectRobots);
   return withTab(url, 30000, async (tabId) => {
     const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" });
-    return lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample, ...(l.rare.length ? { fields_rare: l.rare } : {}) }));
+    return lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample, ...(l.rare.length ? { fields_rare: l.rare } : {}), ...(l.rareMore ? { fields_rare_more: l.rareMore } : {}) }));
   });
 }
 
