@@ -53,8 +53,8 @@ export function semanticCss(el: Element, root: Document | Element): string | nul
  */
 const clashes = (el: Element) => [...(el.parentElement?.children ?? [])].some((s) => s !== el && s.localName === el.localName && s.tagName !== el.tagName);
 
-/** classed: the elements whose step also names their stable classes (a.tag:nth-of-type(5)), so the position only matches an element of that kind. */
-export function nthCss(el: Element, root: Document | Element, classed: Element[] = []): string {
+/** classed: the classes to name in the step of an element (a.tag:nth-of-type(5)), so the position only matches an element of that kind. */
+export function nthCss(el: Element, root: Document | Element, classed: Map<Element, string[]> = new Map()): string {
   const parts: string[] = [];
   for (let cur: Element | null = el; cur && cur !== root && cur.tagName !== "HTML"; cur = cur.parentElement) {
     const node = cur;
@@ -62,7 +62,7 @@ export function nthCss(el: Element, root: Document | Element, classed: Element[]
     // ponytail: with a prefix clash the only exact index is the position among all siblings; it shifts if an item lacks an earlier element
     const kind = clashes(node) ? "child" : "of-type";
     const pool = kind === "child" ? sibs : sibs.filter((c) => c.tagName === node.tagName);
-    const classes = classed.includes(node) ? stableClasses(node).map((c) => `.${c}`).join("") : "";
+    const classes = (classed.get(node) ?? []).map((c) => `.${c}`).join("");
     parts.unshift(`${tagOf(node)}${classes}:nth-${kind}(${pool.indexOf(node) + 1})`);
   }
   return (root.nodeType === 1 ? ":scope > " : "") + parts.join(" > ");

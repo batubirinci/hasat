@@ -90,6 +90,7 @@ const SERIES_EXTRA = 5;
 const MAX_RARE = 50;
 
 const hasClass = (el: Element) => stableClasses(el).length > 0;
+const intersect = (a: string[], b: string[]) => a.filter((c) => b.includes(c));
 
 /** el's earlier sibling with the same signature (the ones between them, a "," separator, skipped), found by one pass over each parent. */
 function prevIndex(): (el: Element) => Element | undefined {
@@ -176,15 +177,34 @@ export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: Rar
     seriesMemo.set(key, out);
     return out;
   };
+  const classMemo = new Map<string, string[]>();
+  /** the classes every element of the series so far has: the key's own, and those of the members before it */
+  const sharedClasses = (key: string): string[] => {
+    if (classMemo.has(key)) return classMemo.get(key)!;
+    classMemo.set(key, []);
+    let cls = hits.get(key)!.map((l) => stableClasses(l.el)).reduce(intersect);
+    for (const b of series(key)?.before ?? []) cls = intersect(cls, sharedClasses(b));
+    classMemo.set(key, cls);
+    return cls;
+  };
   const cssMemo = new Map<string, string | null>();
-  /** the css that reads only that kind of element; null when a hit of the key is another kind of element (or the key is no series) */
+  /**
+   * The css that reads only that kind of element, naming the classes the whole series shares (not those of one hit: a tag that is also
+   * featured on one page is a plain tag on the next); null when the series shares none, or a hit of the key is another kind of element.
+   */
   const seriesCss = (key: string): string | null => {
     if (cssMemo.has(key)) return cssMemo.get(key)!;
     const s = series(key);
     let css: string | null = null;
-    if (s) {
-      const c = nthCss(s.first.el, s.first.item, [s.anc, s.first.el]);
+    const cls = s ? sharedClasses(key) : [];
+    if (s && cls.length) {
+      const up = (e: Element, d: number): Element => (d ? up(e.parentElement!, d - 1) : e);
+      let depth = 0;
+      for (let e: Element | null = s.first.el; e && e !== s.anc; e = e.parentElement) depth++;
+      const classed = new Map<Element, string[]>([[s.first.el, cls]]);
+      if (depth) classed.set(s.anc, hits.get(key)!.map((l) => stableClasses(up(l.el, depth))).reduce(intersect));
       try {
+        const c = nthCss(s.first.el, s.first.item, classed);
         if (hits.get(key)!.every((h) => h.item.querySelector(c) === h.el)) css = c;
       } catch {
         // a css the page makes invalid is no series
@@ -270,7 +290,7 @@ export function growFields(items: Element[], fields: Field[], grown = 0): { fiel
           steps = 0;
         } else if (++steps > SERIES_EXTRA || n + before.length > MAX_GROWN) break;
         else {
-          const css = nthCss(s, item, [s]);
+          const css = nthCss(s, item, new Map([[s, stableClasses(s)]]));
           if (item.querySelector(css) !== s) break;
           const added = before.map((f) => ({ name: unique(nameFor(s, f.attr, f.type), used), selector: { candidates: [{ type: "css" as const, value: css }] }, attr: f.attr, type: f.type }));
           cur.push(...added);

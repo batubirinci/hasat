@@ -202,6 +202,41 @@ describe("autoFields series columns read only their own kind of element", () => 
     expect(rare.filter((r) => r.css.endsWith("a:nth-of-type(6)")).map((r) => r.items)).toEqual([2, 2]); // text and href
   });
 
+  describe("the class step is the classes the whole series shares", () => {
+    const row5 = (fields: Parameters<typeof cssOf>[0], item: Element) => {
+      const f = fields.find((x) => x.selector?.candidates[0].value.endsWith("nth-of-type(5)"));
+      return f && "name" in f ? extractRow(item, [f as never])[(f as { name: string }).name] : undefined;
+    };
+
+    it("Input A: the first quote's last two tags are tag featured, the others plain tag: the fifth-position column is kept (a.tag) and reads every quote", () => {
+      const featured = (t: number) => tag(t, "tag featured");
+      const first = quote(tag(0) + tag(1) + tag(2) + featured(3) + featured(4));
+      const html = [first, ...Array(6).fill(quote(tags(4))), quote(tags(5)), ...Array(12).fill(quote(tags(2)))];
+      const { fields } = autoFieldsReport(itemsOf(html));
+      const css = fields.map((f) => f.selector?.candidates[0].value).filter((c) => c?.endsWith("nth-of-type(5)"));
+      expect(css).toEqual([":scope > div:nth-of-type(1) > a.tag:nth-of-type(5)", ":scope > div:nth-of-type(1) > a.tag:nth-of-type(5)"]); // text and href
+      const items = [...document.querySelectorAll(".quote")];
+      expect([0, 7, 1, 8].map((i) => row5(fields, items[i]))).toEqual(["t4", "t4", "", ""]);
+    });
+
+    it("Input B: the sampled five-tag quote is all tag featured, later pages are plain: the column still reads a plain page", () => {
+      const html = [quote(Array.from({ length: 5 }, (_, t) => tag(t, "tag featured")).join("")), ...Array(4).fill(quote(tags(4))), ...Array(7).fill(quote(tags(2)))];
+      const { fields } = autoFieldsReport(itemsOf(html));
+      expect(cssOf(fields, fields.find((f) => f.selector?.candidates[0].value.endsWith("nth-of-type(5)"))!.name)).toBe(":scope > div:nth-of-type(1) > a.tag:nth-of-type(5)");
+      const [later] = itemsOf([quote(tags(5))]);
+      expect(row5(fields, later)).toBe("t4");
+    });
+
+    it("no class shared by the elements the column reads (a.foo here, a.bar there): it stays rare, and no kept column has a positional css", () => {
+      const foo = (n: number) => quote(Array.from({ length: n }, (_, t) => tag(t, "foo")).join(""));
+      const bar = (n: number) => quote(Array.from({ length: n }, (_, t) => tag(t, "bar")).join(""));
+      const html = [foo(5), ...Array(3).fill(foo(4)), bar(5), ...Array(3).fill(bar(4)), ...Array(12).fill(foo(2))];
+      const { fields, rare } = autoFieldsReport(itemsOf(html));
+      expect(fields.some((f) => f.selector?.candidates[0].value.endsWith("nth-of-type(5)"))).toBe(false);
+      expect(rare.filter((r) => r.css.endsWith("a:nth-of-type(5)")).map((r) => r.items)).toEqual([2, 2]); // text and href: the plain positional css, for the agent to judge
+    });
+  });
+
   it("a series wrapped per member (ul.tags > li > a.tag) extends too", () => {
     const wrapped = (n: number) => `<div class="quote"><span class="text">Q</span><ul class="tags">${Array.from({ length: n }, (_, t) => `<li>${tag(t)}</li>`).join("")}</ul></div>`;
     const items = itemsOf(counts.map(wrapped));
@@ -242,7 +277,7 @@ describe("autoFields series columns read only their own kind of element", () => 
     expect(fields).toEqual([]);
     expect(rare).toHaveLength(50);
     expect(rareMore).toBe(15_000 - 50);
-    expect(ms).toBeLessThan(3000);
+    expect(ms).toBeLessThan(8000); // about 1.3 s on an idle machine; the quadratic version took 27 s, so a busy one does not make this flaky
   });
 });
 
