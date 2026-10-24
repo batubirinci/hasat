@@ -9,7 +9,7 @@ const MAX_PAGES = 100; // 25,000 products per source
 /** Why a site reads as no store: what each probe answered, and — for a refusal — the way around it (the catalogue is on its pages). */
 function notShopify(origin: string, said: ProbeAnswer[]): string {
   const why = said.map((a) => `${a.path} ${a.says}`).join(", ");
-  const refused = said.some((a) => [401, 403, 429].includes(a.status));
+  const refused = said.some((a) => [401, 403].includes(a.status));
   return `${origin} is not a Shopify store as far as Hasat can tell: ${why} — the store may block it, or it is not Shopify${refused ? ". If it is a store that blocks these files: detect_lists, then scrape mode list on a collection page (the products the page shows), or capture_api on it" : ""}`;
 }
 

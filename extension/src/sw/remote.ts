@@ -14,7 +14,7 @@ import { runMaps } from "./maps";
 import { pagingFor } from "./paging";
 import { runShopify } from "./shopify";
 import { assertRobots, respectsRobots, robotsCheck } from "./robots";
-import { assertHttp, closeTab, explainClosedTab, inject, openTab, pageInfo, send, waitLoaded } from "./tabs";
+import { assertHttp, closeTab, explainDownload, inject, openTab, pageInfo, send, waitLoaded } from "./tabs";
 
 const firstCss = (s: SelectorSet) => s.candidates.find((c) => c.type === "css")?.value ?? "";
 
@@ -27,7 +27,7 @@ async function withTab<T>(url: string, timeoutMs: number, fn: (tabId: number) =>
       await waitLoaded(tabId, timeoutMs);
       await inject(tabId);
     } catch (e) {
-      throw await explainClosedTab(e, url); // a download (a CSV) closes the tab: say what the URL is
+      throw await explainDownload(e, url); // a download (a CSV) closes the tab: say what the URL is
     }
     return await fn(tabId);
   } finally {

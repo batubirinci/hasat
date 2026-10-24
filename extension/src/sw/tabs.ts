@@ -43,15 +43,21 @@ const LONGER = " — pass timeout_seconds (up to 120) to wait longer";
 const timedOut = (e: unknown) => e instanceof Error && e.message.startsWith(TIMEOUT);
 
 /**
- * A tab that vanished while its URL loaded is Chrome handling a download (a CSV, a file): the URL's headers say what it is, so the error
- * can point at scrape mode json instead of "No tab with id". Anything else (another error, a download that is not data, no answer) stays as it was.
+ * A URL Chrome downloads instead of showing (a CSV, a file) fails its load in one of two ways: a new tab is closed ("No tab with id"), and a tab that
+ * already shows a page is not navigated at all ("navigation did not start": no event, it stays on the old page — observed in the headless Chromium).
+ * Neither says what the URL is, so the error is replaced by the URL's own answer: a header read (no cookies, one byte asked for, aborted with the
+ * run and after 10 s) whose content type, on a 2xx answer, is JSON, CSV or XML — "use scrape mode json". Anything else stays as it was.
+ * chrome.downloads.onCreated would name the file without a request, but `downloads` is an optional permission nobody grants in the daemon's
+ * headless profile (chrome.downloads is undefined there), so it cannot be relied on. Limits: a file behind a login (no cookies are sent) keeps
+ * the original error, and the user's own Chrome still saves the file to its Downloads folder, which the extension cannot cancel without that permission.
  */
-export async function explainClosedTab(e: unknown, url: string): Promise<unknown> {
-  if (!(e instanceof Error) || !/No tab with id/.test(e.message)) return e;
+export async function explainDownload(e: unknown, url: string, signal?: AbortSignal): Promise<unknown> {
+  if (!(e instanceof Error) || !/No tab with id|navigation did not start/.test(e.message) || signal?.aborted) return e;
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 10_000);
   try {
-    const note = structuredNote((await fetch(url, { credentials: "include", signal: ac.signal })).headers.get("content-type") ?? "");
+    const r = await fetch(url, { credentials: "omit", headers: { range: "bytes=0-0" }, signal: signal ? AbortSignal.any([signal, ac.signal]) : ac.signal });
+    const note = r.ok ? structuredNote(r.headers.get("content-type") ?? "") : undefined;
     return note ? new Error(note) : e;
   } catch {
     return e;
@@ -127,7 +133,7 @@ export function laneTabs(o: Pick<RunOptions, "timeoutMs" | "delayMs" | "jitterPc
   return {
     load: (w: number, url: string, retry = true) =>
       load(w, url, retry).catch(async (e) => {
-        throw await explainClosedTab(e, url);
+        throw await explainDownload(e, url, signal);
       }),
     async reset(w: number): Promise<void> {
       const t = tabs[w];

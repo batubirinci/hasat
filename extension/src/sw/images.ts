@@ -1,8 +1,8 @@
-import type { RemoteJob, Row } from "@hasat/shared";
+import { structuredNote, type RemoteJob, type Row } from "@hasat/shared";
 import { imageRow, type FoundImage } from "../core/images";
 import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";
-import { assertHttp, inject, laneTabs, send } from "./tabs";
+import { assertHttp, inject, laneTabs, pageInfo, send } from "./tabs";
 import { politeOptions, respectsRobots } from "./robots";
 import { clearBlockers, unblockerPolicy } from "./unblock";
 
@@ -30,6 +30,8 @@ export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emi
           const tabId = await tabs.load(w, url);
           await inject(tabId);
           await clearBlockers(tabId, policy, signal);
+          const note = structuredNote((await pageInfo(tabId)).contentType); // a JSON, CSV or XML document shown as a page has no images: say so
+          if (note) throw new Error(note);
           const { images } = await send<{ images: FoundImage[] }>(tabId, { cmd: "images" });
           rows = images.filter((i) => !seen.has(i.url) && seen.add(i.url)).map((i) => imageRow(i, url, reps));
         } catch (e) {
