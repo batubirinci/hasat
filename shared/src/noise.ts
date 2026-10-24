@@ -17,23 +17,35 @@ const consentShape = (shape: Record<string, string>) => {
   const has = (...names: string[]) => names.some((n) => k.has(n));
   return (k.has("purposes") && k.has("vendors")) || PURPOSE_KEYS.filter((n) => k.has(n)).length >= 2 || (k.has("vendorid") && has("purposeids", "consentpurposes", "legintpurposeids"));
 };
+/**
+ * The registrable domain of a host by a simple rule: its last two labels, three when the last is a country code and the one before it a
+ * generic second level (co.uk, com.au, co.jp, org.br…). An address, localhost or a single label stays as it is. ponytail: not the public suffix list.
+ */
+export function registrableDomain(host: string): string {
+  const h = host.toLowerCase();
+  if (/^[\d.]+$/.test(h) || h.startsWith("[") || !h.includes(".")) return h;
+  const l = h.split(".");
+  const third = l.length >= 3 && l[l.length - 1].length === 2 && /^(?:co|com|org|net|gov|edu|ac|or|ne|go)$/.test(l[l.length - 2]);
+  return l.slice(third ? -3 : -2).join(".");
+}
+
 /** A response with at least this share of the page's own words is the page's content, whatever its URL or keys look like. */
 export const OWN_CONTENT = 0.5;
 
 /**
  * An endpoint that is a site's plumbing (sign-in, analytics, feature flags, newsletter, cookie consent), not its content. A named vendor's
- * host (an analytics or consent-manager service) always is. A path, a host name pattern (cmp., consent.) or consent-list keys (itemShape)
- * only when the response does not carry the page's own text (pageTextMatch under OWN_CONTENT): a site's /api/consents or /api/gdpr list that
- * the page shows is its content.
+ * host (an analytics or consent-manager service) is — unless the captured page is on that vendor's own domain (pageHost: a Datadog dashboard
+ * calls datadoghq.com for its content). A path, a host name pattern (cmp., consent.) or consent-list keys (itemShape) only when the response
+ * does not carry the page's own text (pageTextMatch under OWN_CONTENT): a site's /api/consents or /api/gdpr list that the page shows is its content.
  */
-export function isNoise(urlPattern: string, itemShape?: Record<string, string>, pageTextMatch?: number): boolean {
+export function isNoise(urlPattern: string, itemShape?: Record<string, string>, pageTextMatch?: number, pageHost?: string): boolean {
   let u: URL | undefined;
   try {
     u = new URL(urlPattern);
   } catch {
     // not a URL: no host or path to judge
   }
-  if (u && HOSTS.test(u.hostname)) return true;
+  if (u && HOSTS.test(u.hostname) && !(pageHost && registrableDomain(pageHost) === registrableDomain(u.hostname))) return true;
   if ((pageTextMatch ?? 0) >= OWN_CONTENT) return false;
   if (itemShape && consentShape(itemShape)) return true;
   return !!u && (/^clerk\./i.test(u.hostname) || CONSENT_HOST.test(u.hostname) || PATHS.test(u.pathname));

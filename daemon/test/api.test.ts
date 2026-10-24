@@ -1785,6 +1785,15 @@ describe("capture_api: a cookie-consent response is plumbing, not content", () =
     }
   });
 
+  it("capturing a vendor's own site shows its endpoints; the same endpoints on another site are plumbing", async () => {
+    const own = { ...consent, url_pattern: "https://api.datadoghq.com/api/v1/dashboard", items_path: "$.dashboards", item_count: 12, item_shape: { id: "string", title: "string" }, page_text_match: 0.9 };
+    const on = await captureApi(deps([], 0, { request: async () => reply([own]) }), { url: "https://app.datadoghq.com/dashboard/lists" });
+    expect(on).toMatchObject({ verdict: "api_has_content", hidden_noise: undefined });
+    expect(on.endpoints.map((e) => e.url_pattern)).toEqual([own.url_pattern]);
+    const off = await captureApi(deps([], 0, { request: async () => reply([own]) }), { url: "https://shop.example.com/" });
+    expect(off).toMatchObject({ endpoints: [], hidden_noise: 1 });
+  });
+
   it("names what it hid: the first 5 url_patterns next to the hidden_noise count", async () => {
     const hide = (n: number) => ({ ...consent, url_pattern: `https://cdn.cookielaw.org/consent/${n}/${n}.json`, page_text_match: 0.1 });
     const r = await captureApi(deps([], 0, { request: async () => reply([1, 2, 3, 4, 5, 6, 7].map(hide)) }), { url: "https://a.test/survey" });

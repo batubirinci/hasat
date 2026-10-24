@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { couldBeJson, isNoise, leftBehind } from "@hasat/shared";
+import { couldBeJson, isNoise, leftBehind, registrableDomain } from "@hasat/shared";
 
 describe("isNoise", () => {
   it("sign-in, analytics, flags and newsletter calls — on their own hosts or proxied by the site — but not content", () => {
@@ -72,6 +72,52 @@ describe("isNoise", () => {
     expect(isNoise("https://gov.test/api/config", shape, 0.2)).toBe(true);
     expect(isNoise("https://gov.test/api/config", shape, 0.95)).toBe(false);
     for (const u of ["https://cdn.cookielaw.org/consent/1/1.json", "https://api.segment.io/v1/t", "https://www.google-analytics.com/collect"]) expect(isNoise(u, undefined, 0.95), u).toBe(true);
+  });
+});
+
+describe("a vendor's own host is not plumbing on the vendor's own site", () => {
+  it("registrableDomain: the last two labels, three under a country's second level (co.uk, com.au); an address or a single label as it is", () => {
+    for (const [host, want] of [
+      ["app.datadoghq.com", "datadoghq.com"],
+      ["datadoghq.com", "datadoghq.com"],
+      ["o12.ingest.sentry.io", "sentry.io"],
+      ["www.example.co.uk", "example.co.uk"],
+      ["shop.example.com.au", "example.com.au"],
+      ["a.b.example.co.jp", "example.co.jp"],
+      ["www.example.org.br", "example.org.br"],
+      ["localhost", "localhost"],
+      ["127.0.0.1", "127.0.0.1"],
+      ["[::1]", "[::1]"],
+      ["WWW.Example.COM", "example.com"],
+    ] as const)
+      expect(registrableDomain(host), host).toBe(want);
+  });
+
+  it("capturing a vendor's own dashboard or site: its endpoints stay (the host rule is skipped when the registrable domains are the same)", () => {
+    for (const [endpoint, page] of [
+      ["https://api.datadoghq.com/api/v1/dashboard", "app.datadoghq.com"],
+      ["https://o123.ingest.sentry.io/api/1/envelope", "sentry.io"],
+      ["https://us.posthog.com/api/projects", "us.posthog.com"],
+      ["https://api.hubspot.com/crm/v3/objects", "app.hubspot.com"],
+      ["https://app.launchdarkly.com/api/v2/flags", "app.launchdarkly.com"],
+      ["https://geolocation.cookielaw.org/v1/geo", "www.cookielaw.org"],
+    ] as const) {
+      expect(isNoise(endpoint), endpoint).toBe(true); // on any other site
+      expect(isNoise(endpoint, undefined, undefined, page), endpoint).toBe(false);
+    }
+  });
+
+  it("on another site, the vendor's host is still hidden; a similar domain is not the same domain", () => {
+    expect(isNoise("https://api.datadoghq.com/x", undefined, undefined, "shop.example.com")).toBe(true);
+    expect(isNoise("https://api.datadoghq.com/x", undefined, undefined, "datadoghq.com.evil.test")).toBe(true);
+    expect(isNoise("https://api.datadoghq.com/x", undefined, undefined, "notdatadoghq.com")).toBe(true);
+    expect(isNoise("https://api.datadoghq.com/x", undefined, undefined, undefined)).toBe(true);
+  });
+
+  it("the path and keys rules still apply on the vendor's own site", () => {
+    expect(isNoise("https://app.datadoghq.com/api/track", undefined, undefined, "app.datadoghq.com")).toBe(true);
+    expect(isNoise("https://app.datadoghq.com/api/config", { id: "n", purposes: "a", vendors: "a" }, undefined, "app.datadoghq.com")).toBe(true);
+    expect(isNoise("https://app.datadoghq.com/api/consents", undefined, 0.9, "app.datadoghq.com")).toBe(false); // and the page's-own-text exemption
   });
 });
 
