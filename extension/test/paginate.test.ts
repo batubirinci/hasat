@@ -254,3 +254,39 @@ describe("linked", () => {
     expect(id(row("https://shop.test/p/1"), [row("https://shop.test/p/1")])).toBe(true); // a one-row read has nothing to compare with
   });
 });
+
+describe("timeout_seconds is a page-load timeout: the end-of-list waits stay at 30 s", () => {
+  afterEach(() => vi.useRealTimers());
+  /** Runs paginate on the fake clock: a list that never shows anything new; returns the fake time it took. */
+  async function endless(method: "click_button" | "scroll", timeoutMs: number): Promise<number> {
+    vi.useFakeTimers();
+    vi.stubGlobal("chrome", {
+      scripting: { executeScript: async () => [] },
+      tabs: {
+        get: async () => ({ url: "https://shop.test/", status: "complete" }),
+        // a click that does nothing visible; a page whose request never ends
+        sendMessage: async (_: number, msg: { cmd: string }) => (msg.cmd === "netIdle" ? { pending: 1, idleMs: 0 } : { ok: true }),
+      },
+    });
+    const pagination = { method, next: { candidates: [{ type: "css" as const, value: ".next" }] }, delays: { navigationMs: 0, pageLoadMs: 0, contentLoadMs: 100 } };
+    const rows: Row[] = [];
+    const emit = { rows: async (r: Row[]) => void rows.push(...r), progress: () => {} };
+    const t0 = Date.now();
+    const done = paginate(1, pagination, { concurrency: 1, delayMs: 0, jitterPct: 0, timeoutMs }, async () => [{ title: "same" }], emit as never, new AbortController().signal).then(() => Date.now() - t0);
+    await vi.advanceTimersByTimeAsync(400_000);
+    return done;
+  }
+
+  it.each(["click_button", "scroll"] as const)("%s: with timeout_seconds 120 the list still ends after about 60 s (two misses of 30 s), as with the default", async (method) => {
+    const long = await endless(method, 120_000);
+    const dflt = await endless(method, 30_000);
+    expect(long).toBeLessThanOrEqual(65_000);
+    expect(long).toBeGreaterThanOrEqual(55_000);
+    expect(Math.abs(long - dflt)).toBeLessThan(2000);
+  });
+
+  it("a timeout under 30 s still shortens them", async () => {
+    expect(await endless("click_button", 5000)).toBeLessThanOrEqual(15_000);
+  });
+});
+

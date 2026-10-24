@@ -6,6 +6,12 @@ import { robotsCheck } from "./robots";
 import { inject, send, waitLoaded } from "./tabs";
 import { clearBlockers, unblockerPolicy } from "./unblock";
 
+/**
+ * How long the end of a list is waited for (a slow click, a scroll's request in flight): never more than this, however long a page may take
+ * to load (timeoutMs, the agent's timeout_seconds) — a click-paginated list ends after about two of these, as it always did.
+ */
+export const END_OF_LIST_WAIT_MS = 30_000;
+
 export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Promise<void> {
   const policy = await unblockerPolicy(job.unblocker);
   let read1 = false;
@@ -96,12 +102,12 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
   }
 
   /**
-   * After a click: the next page's rows, waited for up to timeoutMs — a slow fetch or a late render is not the end of the list.
+   * After a click: the next page's rows, waited for up to timeoutMs (at most END_OF_LIST_WAIT_MS) — a slow fetch or a late render is not the end of the list.
    * Rows that came late may still be coming, so it reads on until a read adds nothing. A read that fails while the page is
    * still changing (a late navigation) is retried until the deadline.
    */
   async function extractNext(): Promise<number> {
-    const end = Date.now() + o.timeoutMs;
+    const end = Date.now() + Math.min(o.timeoutMs, END_OF_LIST_WAIT_MS);
     const attempt = () => extract().catch((e: unknown) => (Date.now() < end ? 0 : Promise.reject(e)));
     let total = await attempt();
     if (total) return total;
@@ -116,11 +122,11 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
 
   /**
    * After a scroll: the rows that came. Nothing yet while the page has a fetch/XHR in flight, or ended one within
-   * contentLoadMs, waits for it (up to timeoutMs): a slow batch is not the end of the list, a page gone quiet is — so the
-   * end of a list costs no more than before. ponytail: a page that polls without pause keeps it waiting until timeoutMs.
+   * contentLoadMs, waits for it (up to timeoutMs, at most END_OF_LIST_WAIT_MS): a slow batch is not the end of the list, a page gone quiet is — so the
+   * end of a list costs no more than before. ponytail: a page that polls without pause keeps it waiting until then.
    */
   async function extractScrolled(): Promise<number> {
-    const end = Date.now() + o.timeoutMs;
+    const end = Date.now() + Math.min(o.timeoutMs, END_OF_LIST_WAIT_MS);
     for (;;) {
       const n = await extract();
       if (n || count >= max || signal.aborted || Date.now() >= end) return n;
@@ -150,7 +156,7 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
         await sleep(d.navigationMs);
         await waitLoaded(tabId, o.timeoutMs, before);
         const now = (await chrome.tabs.get(tabId)).url;
-        if (respectRobots && now && !(await robotsCheck(now)).allowed) break; // fetched by the click already; not extracted
+        if (respectRobots && now && !(await robotsCheck(now, signal)).allowed) break; // fetched by the click already; not extracted
         await sleep(d.pageLoadMs);
       } else await sleep(d.contentLoadMs);
     }
