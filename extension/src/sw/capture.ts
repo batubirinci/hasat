@@ -1,10 +1,10 @@
-import { couldBeJson, DEFAULT_DELAYS, type CaptureAction, type CaptureResult, type RemoteJob } from "@hasat/shared";
+import { couldBeJson, DEFAULT_DELAYS, type CaptureAction, type CaptureResult, type PageInfo, type RemoteJob } from "@hasat/shared";
 import { apiEmptyReason, apiHints, apiRows, summarize, type NetRecord } from "../core/netapi";
 import { sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { paginate } from "./list";
 import { cssSet, pagingFor } from "./paging";
-import { assertHttp, closeTab, inject, navigateTo, openTab, pageInfo, send, waitLoaded } from "./tabs";
+import { assertHttp, closeTab, inject, navigateTo, openTab, send, waitLoaded } from "./tabs";
 import { assertRobots, respectsRobots } from "./robots";
 import { clearBlockers, unblockerPolicy } from "./unblock";
 
@@ -82,7 +82,7 @@ export async function captureRemote(url: string, actions: CaptureAction[], budge
     const timeUp = new Promise<void>((r) => (timer = setTimeout(r, Math.max(0, end - Date.now()))));
     await Promise.race([replay(tabId, actions, end), timeUp]).finally(() => clearTimeout(timer));
     const page = await pageOf(tabId);
-    const doc = await pageInfo(tabId).catch(() => undefined); // how the document answered; none when it navigated away
+    const doc = await send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch(() => undefined); // how the document answered; none when it navigated away
     const recs = take();
     // only a response that could be JSON counts as content left behind: a big image, font or video is not
     const big = recs.filter((r) => r.skipped === "too_large" && couldBeJson(r.url, r.content_type)).sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0));
