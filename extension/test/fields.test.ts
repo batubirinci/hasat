@@ -504,3 +504,59 @@ describe("autoFields: header names that hold on to the table", () => {
     expect(names(`<table>${two}<tbody>${rowsOf(3, (k) => cells(`c${k}`, k, k + 1))}</tbody></table>`)).toEqual(["country", "gold", "silver"]);
   });
 });
+
+describe("autoFields: header names, what the second review found", () => {
+  const body = (rows: string[][]) => rows.map((r) => `<tr>${r.join("")}</tr>`).join("");
+  const cells = (...v: (string | number)[]) => v.map((x) => `<td>${x}</td>`);
+  const rowsOf = (n: number, f: (k: number) => string[]) => body(Array.from({ length: n }, (_, k) => f(k)));
+  const names = (html: string) => {
+    document.body.innerHTML = `<main>${html}</main>`;
+    return autoFields([...document.querySelectorAll("tr")].filter((tr) => tr.querySelector("td"))).map((f) => f.name);
+  };
+  const withHead = (head: string[], n = 3) => names(`<table><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rowsOf(n, (k) => cells(...head.map(() => k)))}</tbody></table>`);
+
+  it("distinct columns stay distinct when the strip would make them one: GDP (nominal) and GDP (PPP), Population (2020) and (2021), Sales 2022…", () => {
+    expect(withHead(["GDP (nominal)", "GDP (PPP)"])).toEqual(["gdp_nominal", "gdp_ppp"]);
+    expect(withHead(["Population (2020)", "Population (2021)"])).toEqual(["population_2020", "population_2021"]);
+    expect(withHead(["Sales 2022", "Sales 2023", "Sales 2024"])).toEqual(["sales_2022", "sales_2023", "sales_2024"]);
+    expect(withHead(["Price (USD)", "Price (EUR)", "Name"])).toEqual(["price_usd", "price_eur", "name"]);
+    expect(withHead(["Area (km²)", "Area (mi²)"])).toEqual(["area_km2", "area_mi2"]);
+    expect(withHead(["FY 2023", "FY 2024"])).toEqual(["fy_2023", "fy_2024"]);
+    // every colliding column keeps its text, the others are stripped; a name that is alone after the strip is stripped
+    expect(withHead(["Population", "Population (2020)", "Area (km²)"])).toEqual(["population", "population_2020", "area"]);
+    expect(withHead(["Revenue (USD (millions))", "Name"])).toEqual(["revenue", "name"]);
+  });
+
+  it("an empty leading row does not end the header (a Wikipedia table starts with tr.mw-empty-elt)", () => {
+    const head = `<tr class="mw-empty-elt"></tr><tr><th>Rank</th><th>Name</th></tr>`;
+    expect(names(`<table><tbody>${head}${rowsOf(4, (k) => cells(k, `n${k}`))}</tbody></table>`)).toEqual(["rank", "name"]);
+  });
+
+  it("letters with no decomposition fold: ı İ ß ø đ ł æ œ", () => {
+    expect(withHead(["Sıra", "Yıl", "Çıkış"])).toEqual(["sira", "yil", "cikis"]);
+    expect(withHead(["Straße", "Łódź", "Øre"])).toEqual(["strasse", "lodz", "ore"]);
+    expect(withHead(["Đorđe", "Œuvre", "Æble", "İstanbul"])).toEqual(["dorde", "oeuvre", "aeble", "istanbul"]);
+  });
+
+  it("a rowspan in the body takes away the names from its column on, not the columns before it", () => {
+    const head = `<thead><tr><th>Group</th><th>Team</th><th>Score</th></tr></thead>`;
+    const rows = `<tr><td>A</td><td rowspan="2">Lions</td><td>3</td></tr><tr><td>B</td><td>2</td></tr><tr><td>C</td><td>Owls</td><td>1</td></tr><tr><td>D</td><td>Foxes</td><td>1</td></tr>`;
+    const got = names(`<table>${head}<tbody>${rows}</tbody></table>`);
+    expect(got[0]).toBe("group"); // before the first spanned cell: the positions and the grid agree
+    expect(got.slice(1)).toEqual(["td", "number"]); // from the spanned column on: the type names
+    // a rowspan in the first column leaves nothing to name
+    const first = `<tr><td rowspan="2">A</td><td>Lions</td><td>3</td></tr><tr><td>Bears</td><td>2</td></tr><tr><td>B</td><td>Owls</td><td>1</td></tr>`;
+    expect(names(`<table>${head}<tbody>${first}</tbody></table>`)).toEqual(["td", "td_2", "number"]);
+  });
+
+  it("a column headed URL: the link is url, its text url_text — only under a header, a class named url keeps its names", () => {
+    const head = `<thead><tr><th>URL</th><th>Name</th></tr></thead>`;
+    const rows = rowsOf(3, (k) => [`<td><a href="/p/${k}">https://site${k}.test/page</a></td>`, `<td>n${k}</td>`]);
+    expect(names(`<table>${head}<tbody>${rows}</tbody></table>`)).toEqual(["url_text", "url", "name"]);
+    // plain text under URL: no link, so it is the url
+    expect(names(`<table>${head}<tbody>${rowsOf(3, (k) => cells(`https://s${k}.test`, `n${k}`))}</tbody></table>`)).toEqual(["url", "name"]);
+    // the class names it: as before (text url, href url_2)
+    const classed = rowsOf(3, (k) => [`<td><a class="url" href="/p/${k}">site ${k}</a></td>`, `<td>n${k}</td>`]);
+    expect(names(`<table>${head}<tbody>${classed}</tbody></table>`)).toEqual(["url", "url_2", "name"]);
+  });
+});

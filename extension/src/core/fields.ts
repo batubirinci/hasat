@@ -28,9 +28,12 @@ function baseName(el: Element): string | null {
  */
 export function nameFor(el: Element, attr: string, type: FieldType, header: string | null = null): string {
   if (attr.startsWith("data-")) return snake(attr.slice(5));
-  const base = baseName(el) ?? header;
+  const own = baseName(el);
+  const base = own ?? header;
   if (attr === "href") return base && base !== "url" ? `${base}_url` : "url";
   if (attr === "src") return base ? (header === base && !base.includes("image") ? `${base}_image` : base) : "image";
+  // a column headed URL holds a link: the href is url, so the link's text is url_text (a name from a class or itemprop keeps its old reading)
+  if (own === null && header === "url" && el.closest("a[href]")) return "url_text";
   return base ?? TYPE_NAMES[type] ?? snake(el.prefix ? `${el.prefix}_${el.localName}` : el.localName); // media:title is media_title, as in an HTML parse of the feed; title stays the real <title>
 }
 
@@ -57,20 +60,29 @@ function withoutTrailingGroups(text: string): string {
   }
 }
 
+/** Letters that do not decompose into a base letter and a mark: the dotless ı, ß, ø, đ, ł, æ, œ. */
+const FOLDS: Record<string, string> = { ı: "i", İ: "I", ß: "ss", ø: "o", Ø: "O", đ: "d", Đ: "D", ł: "l", Ł: "L", æ: "ae", Æ: "AE", œ: "oe", Œ: "OE" };
+const fold = (s: string) => s.replace(/[ıİßøØđĐłŁæÆœŒ]/g, (c) => FOLDS[c]);
+
+/** A snake-cased header of 30 characters at most, ending at a word when it is cut; null without a letter. */
+function fit(text: string): string | null {
+  const s = snake(text);
+  if (!/[a-z]/.test(s)) return null;
+  const cut = s.length > HEADER_NAME_MAX && s[HEADER_NAME_MAX] !== "_" && s.lastIndexOf("_", HEADER_NAME_MAX) > 0 ? s.slice(0, s.lastIndexOf("_", HEADER_NAME_MAX)) : s.slice(0, HEADER_NAME_MAX);
+  return cut.replace(/_+$/, "");
+}
+
 /**
- * "Population (2020) [1]" → population: footnote marks, the trailing (unit) and (year) groups, a trailing year and accents off,
- * snake case, 30 characters (a long header ends at a word); null without a letter. A header the strip would empty keeps its text.
+ * The two names a header text gives. plain: footnote marks and accents off (ı ß ø … folded), snake case, 30 characters.
+ * stripped: "Population (2020) [1]" → population, the trailing (unit) and (year) groups and a trailing year gone as well — the name
+ * of a header the strip would empty is its plain one. null without a letter. gridOf uses the stripped name only where the table's
+ * columns stay distinct by it.
  */
-function headerName(text: string): string | null {
-  const plain = norm(text).replace(FOOTNOTE, "").normalize("NFKD").replace(/\p{M}/gu, "");
-  const stripped = withoutTrailingGroups(plain).replace(/[\s,/–-]+(?:19|20)\d{2}$/, "").trim();
-  for (const t of [stripped, plain]) {
-    const s = snake(t);
-    if (!/[a-z]/.test(s)) continue;
-    const cut = s.length > HEADER_NAME_MAX && s[HEADER_NAME_MAX] !== "_" && s.lastIndexOf("_", HEADER_NAME_MAX) > 0 ? s.slice(0, s.lastIndexOf("_", HEADER_NAME_MAX)) : s.slice(0, HEADER_NAME_MAX);
-    return cut.replace(/_+$/, "");
-  }
-  return null;
+function headerNames(text: string): { stripped: string; plain: string } | null {
+  const bare = fold(norm(text).replace(FOOTNOTE, "")).normalize("NFKD").replace(/\p{M}/gu, "");
+  const plain = fit(bare);
+  if (!plain) return null;
+  return { stripped: fit(withoutTrailingGroups(bare).replace(/[\s,/–-]+(?:19|20)\d{2}$/, "").trim()) ?? plain, plain };
 }
 
 const HIDDEN_CLASS = /^(?:sr-only|visually-hidden|screen-reader-text|vh)$/i;
@@ -112,12 +124,13 @@ function gridOf(table: Element): Grid {
   if (!thead)
     for (const r of rows) {
       const cells = cellsOf(r);
-      if (!cells.length || cells.some((c) => c.localName !== "th")) break;
+      if (!cells.length) continue; // an empty row (Wikipedia's tr.mw-empty-elt) is no row of the header and no end of it
+      if (cells.some((c) => c.localName !== "th")) break;
       if (!title(r)) head.add(r);
     }
   // a header is a few rows over a body: more than 3, most of the table or a table with no data row (all th) names nothing
   if (head.size > 3 || head.size * 2 > rows.length || !rows.some((r) => !head.has(r) && cellsOf(r).some((c) => c.localName === "td"))) head.clear();
-  let bodySpans = false;
+  let spanFrom = Infinity; // the first column with a cell in a body row that spans rows
   const col = new Map<Element, number>();
   const text = new Map<Element, string[]>(); // header row → the text above each column
   const pending: number[] = []; // per column: the rows below a rowspan that still hold it
@@ -135,7 +148,7 @@ function gridOf(table: Element): Grid {
       col.set(cell, c);
       const cs = span(cell, "colspan");
       const rs = span(cell, "rowspan");
-      if (rs > 1 && !head.has(row)) bodySpans = true;
+      if (rs > 1 && !head.has(row)) spanFrom = Math.min(spanFrom, c);
       const t = head.has(row) ? cellText(cell) : "";
       for (let j = 0; j < cs; j++, c++) {
         taken[c] = true;
@@ -151,15 +164,20 @@ function gridOf(table: Element): Grid {
   });
   const headRows = rows.filter((r) => head.has(r));
   const width = Math.max(0, ...[...col.values()].map((c) => c + 1));
-  // ponytail: a rowspan in a body row moves the cells below it left of their column, while the fields read by position (td:nth-of-type)
-  // and the grid would name by column: the two would disagree, so such a table keeps its generic names; a column-aware css would fix it
-  const header = Array.from({ length: bodySpans ? 0 : width }, (_, c) => {
+  // A rowspan in a body row moves the cells after it, in the rows below, one position left of their column, while the fields read by
+  // position (td:nth-of-type) and the grid would name by column: from the first such column on the names are left to the type names;
+  // the columns before it are read where the grid says. (A colspan in a body row is left to the 90% agreement of the sampled rows.)
+  const names = Array.from({ length: Math.min(width, spanFrom) }, (_, c) => {
     for (let i = headRows.length - 1; i >= 0; i--) {
-      const name = headerName(text.get(headRows[i])?.[c] ?? "");
-      if (name) return name;
+      const n = headerNames(text.get(headRows[i])?.[c] ?? "");
+      if (n) return n;
     }
     return null;
   });
+  // the unit and year come off only where the columns stay distinct by what is left: Population (2020) and (2021) keep their years
+  const seen = new Map<string, number>();
+  for (const n of names) if (n) seen.set(n.stripped, (seen.get(n.stripped) ?? 0) + 1);
+  const header = names.map((n) => (n ? ((seen.get(n.stripped) ?? 0) > 1 ? n.plain : n.stripped) : null));
   return { col, header };
 }
 
