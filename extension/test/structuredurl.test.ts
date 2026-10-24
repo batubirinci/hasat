@@ -97,6 +97,8 @@ describe("a URL Chrome downloads (a CSV) says what it is, not 'No tab with id'",
     const { init } = probes[0];
     expect(init.credentials).toBe("omit");
     expect(new Headers(init.headers).get("range")).toBe("bytes=0-0");
+    // asked as a browser navigating asks: a URL that serves HTML to a browser and JSON to */* is not misreported as JSON
+    expect(new Headers(init.headers).get("accept")).toBe("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
     expect(init.signal).toBeInstanceOf(AbortSignal);
     expect(init.method ?? "GET").toBe("GET");
   });
@@ -127,6 +129,10 @@ describe("a URL Chrome downloads (a CSV) says what it is, not 'No tab with id'",
     expect((await details(["https://s.test/f.csv"]))[0]).toMatchObject({ _error: "No tab with id: 4." });
     headers = { type: "text/csv", status: 206 }; // a server that honours the range
     expect((await details(["https://s.test/f.csv"]))[0]).toMatchObject({ _error: csv });
+    headers = { type: "text/csv", status: 416 }; // an empty file: bytes 0-0 cannot be satisfied, the content type is still the file's
+    expect((await details(["https://s.test/f.csv"]))[0]).toMatchObject({ _error: csv });
+    headers = { type: "text/html", status: 416 };
+    expect((await details(["https://s.test/f.csv"]))[0]).toMatchObject({ _error: expect.stringMatching(/^No tab with id/) });
   });
 
   it("the run's abort ends the probe at once and no probe starts for a run that is already stopped", async () => {

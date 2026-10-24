@@ -46,7 +46,7 @@ const timedOut = (e: unknown) => e instanceof Error && e.message.startsWith(TIME
  * A URL Chrome downloads instead of showing (a CSV, a file) fails its load in one of two ways: a new tab is closed ("No tab with id"), and a tab that
  * already shows a page is not navigated at all ("navigation did not start": no event, it stays on the old page — observed in the headless Chromium).
  * Neither says what the URL is, so the error is replaced by the URL's own answer: a header read (no cookies, one byte asked for, aborted with the
- * run and after 10 s) whose content type, on a 2xx answer, is JSON, CSV or XML — "use scrape mode json". Anything else stays as it was.
+ * run and after 10 s, asking as a browser navigating asks) whose content type, on a 2xx answer (or a 416, an empty file), is JSON, CSV or XML — "use scrape mode json". Anything else stays as it was.
  * chrome.downloads.onCreated would name the file without a request, but `downloads` is an optional permission nobody grants in the daemon's
  * headless profile (chrome.downloads is undefined there), so it cannot be relied on. Limits: a file behind a login (no cookies are sent) keeps
  * the original error, and the user's own Chrome still saves the file to its Downloads folder, which the extension cannot cancel without that permission.
@@ -56,8 +56,8 @@ export async function explainDownload(e: unknown, url: string, signal?: AbortSig
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 10_000);
   try {
-    const r = await fetch(url, { credentials: "omit", headers: { range: "bytes=0-0" }, signal: signal ? AbortSignal.any([signal, ac.signal]) : ac.signal });
-    const note = r.ok ? structuredNote(r.headers.get("content-type") ?? "") : undefined;
+    const r = await fetch(url, { credentials: "omit", headers: { range: "bytes=0-0", accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" }, signal: signal ? AbortSignal.any([signal, ac.signal]) : ac.signal });
+    const note = r.ok || r.status === 416 ? structuredNote(r.headers.get("content-type") ?? "") : undefined; // 416: an empty file cannot give byte 0
     return note ? new Error(note) : e;
   } catch {
     return e;
