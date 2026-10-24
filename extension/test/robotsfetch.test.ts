@@ -187,6 +187,28 @@ describe("robots.txt in the service worker", () => {
       expect(calls).toHaveLength(1);
     });
 
+    it("a check that starts right after the last waiter aborted does not join the dying probe", async () => {
+      let n = 0;
+      vi.stubGlobal("fetch", (u: string, init: RequestInit) => {
+        calls.push(u);
+        if (++n === 1) return new Promise((_, no) => init.signal?.addEventListener("abort", () => no(init.signal?.reason))); // the first probe hangs until aborted
+        return Promise.resolve(new Response("User-agent: *\nDisallow: /no/\n", { status: 200 }));
+      });
+      const ac = new AbortController();
+      const p1 = robotsCheck("https://race.test/x", ac.signal);
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      ac.abort();
+      // one microtask after the abort: the last waiter has left (its finally ran) but the dying probe's own rejection is still travelling its chain
+      let p2!: ReturnType<typeof robotsCheck>;
+      queueMicrotask(() => void (p2 = robotsCheck("https://race.test/y")));
+      await p1.catch(() => {});
+      expect(await p2).toEqual({ allowed: true });
+      expect(calls).toHaveLength(2); // a new probe, not the aborted one
+      await Promise.resolve();
+      expect(await robotsCheck("https://race.test/no/z")).toMatchObject({ allowed: false }); // and it is the one cached
+      expect(calls).toHaveLength(2);
+    });
+
     it("assertRobots and politeOptions take the signal; politeOptions does not swallow an abort", async () => {
       served = { "https://d.test": text("down", 500) };
       hang = true;

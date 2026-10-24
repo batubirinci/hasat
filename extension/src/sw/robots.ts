@@ -71,7 +71,11 @@ async function entryOf(origin: string, signal?: AbortSignal): Promise<Entry> {
   try {
     return await (signal ? abortable(s.promise, signal) : s.promise);
   } finally {
-    if (--s.waiters === 0 && !s.entry) s.ac.abort(); // nobody waits for this probe any more
+    if (--s.waiters === 0 && !s.entry) {
+      // nobody waits for this probe any more: out of the cache first, so a check that starts before its rejection has travelled starts its own
+      if (cache.get(origin) === s) cache.delete(origin);
+      s.ac.abort();
+    }
   }
 }
 
