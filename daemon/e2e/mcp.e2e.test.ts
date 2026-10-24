@@ -607,8 +607,8 @@ describe("robots.txt over MCP (headless)", () => {
 });
 
 /** The three lines the /echo-page fixture shows (its navigation request, the request its script makes, what its script reads from navigator), parsed. */
-const pageLines = (text: string): Record<"navigation" | "request" | "script", any> =>
-  Object.fromEntries([...text.matchAll(/^(navigation|request|script): (\{.*\})$/gm)].map((m) => [m[1], JSON.parse(m[2])]));
+const pageLines = (text: string) =>
+  Object.fromEntries([...text.matchAll(/^(navigation|request|script): (\{.*\})$/gm)].map((m) => [m[1], JSON.parse(m[2])])) as Record<"navigation" | "request" | "script", any>;
 
 describe("the headless browser's identity over MCP", () => {
   /** What a site sees: no Headless in the user agent, nor in any client hint, whichever request carries them. */
