@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { load } from "./load";
 import { extractRow } from "../src/core/extract";
-import { autoFields, autoFieldsReport, fieldsForElement, nameFor, snake, unique } from "../src/core/fields";
+import { autoFields, autoFieldsReport, checkCss, cssFields, fieldsForElement, nameFor, snake, unique } from "../src/core/fields";
 
 describe("autoFields", () => {
   it("derives semantic, typed fields from the cards", () => {
@@ -158,16 +158,91 @@ describe("autoFields with a repeated series (quotes.toscrape.com: a quote's tags
     expect(rare).toEqual([]);
   });
 
-  it("reports at most 50 rare leaves, the most frequent first, and never the item itself", () => {
+  it("reports at most 50 rare leaves, the most frequent first, the rest counted; the item's own leaves too (css :scope)", () => {
     const li = (inner: string, own = "") => `<li class="row">${own}${inner}</li>`;
     const many = Array.from({ length: 80 }, (_, i) => `<i class="m${i}">x</i>`).join("");
     document.body.innerHTML = "<ul>" + li(many, "own text") + li('<i class="m70">x</i>') + Array.from({ length: 9 }, () => li("")).join("") + "</ul>";
-    const { fields, rare } = autoFieldsReport([...document.querySelectorAll(".row")]);
+    const { fields, rare, rareMore } = autoFieldsReport([...document.querySelectorAll(".row")]);
     expect(fields).toEqual([]);
     expect(rare).toHaveLength(50);
+    expect(rareMore).toBe(81 - 50); // 80 <i> leaves and the item's own text, 50 shown
     expect(rare[0]).toMatchObject({ css: "i.m70", items: 2 });
+    expect(rare[1]).toMatchObject({ css: ":scope", items: 1 }); // first seen of the one-item leaves
     expect(new Set(rare.map((r) => r.name)).size).toBe(50);
-    expect(rare.every((r) => r.css !== "")).toBe(true);
+  });
+});
+
+describe("autoFields series columns read only their own kind of element", () => {
+  const tag = (t: number, cls = "tag") => `<a class="${cls}" href="/tag/t${t}/">t${t}</a>`;
+  const tags = (n: number) => Array.from({ length: n }, (_, t) => tag(t)).join("");
+  const quote = (inner: string) => `<div class="quote"><span class="text">Quote</span><div class="tags">${inner}</div></div>`;
+  const counts = [2, 3, 1, 4, 4, 2, 5, 3, 1, 2];
+  const itemsOf = (html: string[]) => ((document.body.innerHTML = html.join("")), [...document.querySelectorAll(".quote")]);
+  const cssOf = (fields: { name: string; selector: { candidates: { value: string }[] } | null }[], name: string) => fields.find((f) => f.name === name)?.selector?.candidates[0].value;
+
+  it("the css of a column kept as the next member of a series names the element's classes", () => {
+    const { fields } = autoFieldsReport(itemsOf(counts.map((n) => quote(tags(n)))));
+    expect(cssOf(fields, "tag_5")).toBe(":scope > div:nth-of-type(1) > a.tag:nth-of-type(5)");
+    expect(cssOf(fields, "tag_url_5")).toBe(":scope > div:nth-of-type(1) > a.tag:nth-of-type(5)");
+  });
+
+  it("reads nothing, not a neighbour, where another element sits at that position (an item of a later page)", () => {
+    const { fields } = autoFieldsReport(itemsOf(counts.map((n) => quote(tags(n)))));
+    const [later] = itemsOf([quote(tags(4) + '<a class="share" href="/s">Share</a>')]);
+    expect(extractRow(later, fields)).toMatchObject({ tag_4: "t3", tag_5: "", tag_url_5: "" });
+  });
+
+  it("stays rare when, in a sampled item, another kind of element sits where the column would read", () => {
+    // 12 items (minHits 3). item 0: four tags, then two share links; item 1: six tags; item 2: four. Position 6 is a share link in one and a tag in the other.
+    const html = [quote(tags(4) + '<a class="share" href="/s">a</a><a class="share" href="/s">b</a>'), quote(tags(6)), quote(tags(4)), ...Array(9).fill(quote(tags(2)))];
+    const { fields, rare } = autoFieldsReport(itemsOf(html));
+    const names = fields.map((f) => f.name);
+    expect(names).toContain("tag_5");
+    expect(names).not.toContain("tag_6");
+    expect(rare.filter((r) => r.css.endsWith("a:nth-of-type(6)")).map((r) => r.items)).toEqual([2, 2]); // text and href
+  });
+
+  it("a series wrapped per member (ul.tags > li > a.tag) extends too", () => {
+    const wrapped = (n: number) => `<div class="quote"><span class="text">Q</span><ul class="tags">${Array.from({ length: n }, (_, t) => `<li>${tag(t)}</li>`).join("")}</ul></div>`;
+    const items = itemsOf(counts.map(wrapped));
+    const { fields } = autoFieldsReport(items);
+    expect(fields.map((f) => f.name).filter((n) => /^tag/.test(n))).toContain("tag_5");
+    expect(cssOf(fields, "tag_5")).toBe(":scope > ul:nth-of-type(1) > li:nth-of-type(5) > a.tag:nth-of-type(1)");
+    expect(extractRow(items[6], fields).tag_5).toBe("t4");
+    expect(extractRow(items[0], fields).tag_5).toBe("");
+  });
+
+  it("a run of class-less siblings (li) is under the plain 20% rule: its fifth member is reported, not a column", () => {
+    const list = (n: number) => `<div class="quote"><ul>${Array.from({ length: n }, (_, t) => `<li>item ${t}</li>`).join("")}</ul></div>`;
+    const { fields, rare } = autoFieldsReport(itemsOf(counts.map(list)));
+    expect(fields.map((f) => f.name)).toEqual(["li", "li_2", "li_3", "li_4"]);
+    expect(rare).toEqual([{ name: "li_5", css: ":scope > ul:nth-of-type(1) > li:nth-of-type(5)", items: 1 }]);
+  });
+
+  it("a one-off leaf on the item itself is reported with css :scope, which a scrape field can take", () => {
+    const html = Array.from({ length: 10 }, (_, i) => `<div class="quote"${i === 0 ? ' data-price="3"' : ""}><span class="title">T${i}</span></div>`);
+    const items = itemsOf(html);
+    const { rare } = autoFieldsReport(items);
+    expect(rare).toEqual([{ name: "price", css: ":scope", attr: "data-price", items: 1 }]);
+    const fields = cssFields([{ name: "price", css: rare[0].css, attr: rare[0].attr }]);
+    expect(() => checkCss(fields)).not.toThrow();
+    expect(extractRow(items[0], fields)).toEqual({ price: "3" });
+    expect(extractRow(items[1], fields)).toEqual({ price: "" });
+  });
+
+  it("names 15,000 leaves of 50 big items in no more than a couple of seconds, and counts what it does not name", () => {
+    const alpha = (n: number) => String.fromCharCode(97 + Math.floor(n / 26), 97 + (n % 26)); // letters only: a digit run is an unstable class
+    // ten groups of thirty: one parent with 300 children is slow in jsdom whatever the leaves do (its selectors scan every sibling)
+    const item = (i: number) =>
+      `<div class="quote">${Array.from({ length: 10 }, (_, g) => `<div>${Array.from({ length: 30 }, (_, j) => `<span class="k${alpha(i)}${alpha(g)}${alpha(j)}">v${j}</span>`).join("")}</div>`).join("")}</div>`;
+    const items = itemsOf(Array.from({ length: 50 }, (_, i) => item(i)));
+    const t = performance.now();
+    const { fields, rare, rareMore } = autoFieldsReport(items);
+    const ms = performance.now() - t;
+    expect(fields).toEqual([]);
+    expect(rare).toHaveLength(50);
+    expect(rareMore).toBe(15_000 - 50);
+    expect(ms).toBeLessThan(3000);
   });
 });
 
@@ -197,6 +272,16 @@ describe("naming", () => {
   it("unique() suffixes duplicates", () => {
     const used = new Set<string>();
     expect([unique("price", used), unique("price", used), unique("price", used)]).toEqual(["price", "price_2", "price_3"]);
+  });
+
+  it("unique() takes the first free suffix, also when a name already carries one, and stays fast for thousands of the same name", () => {
+    const used = new Set(["x", "x_3"]);
+    expect([unique("x", used), unique("x", used), unique("x", used), unique("y", used), unique("y", used)]).toEqual(["x_2", "x_4", "x_5", "y", "y_2"]);
+    const many = new Set<string>();
+    const t = performance.now();
+    for (let i = 0; i < 20_000; i++) unique("span", many);
+    expect(many.has("span_20000")).toBe(true);
+    expect(performance.now() - t).toBeLessThan(500);
   });
 
   it("fieldsForElement leaves leaf selectors without byteSize so detail pages with other text lengths still resolve", () => {

@@ -5,8 +5,8 @@ import { extractRow, type ConcreteList } from "./extract";
 import { autoFields, autoFieldsReport } from "./fields";
 import { queryAll, resolve, selectorSetFor } from "./selectors";
 
-/** rare: the leaves of the items that the fields left out (fewer than 20% of the items have them). */
-export type DetectedList = { list: ConcreteList; count: number; sample: Row[]; rare: RareField[] };
+/** rare: the leaves of the items that the fields left out (fewer than 20% of the items have them), rareMore how many more there are than shown. */
+export type DetectedList = { list: ConcreteList; count: number; sample: Row[]; rare: RareField[]; rareMore: number };
 export type NextButton = { selector: SelectorSet; navigates: boolean };
 
 // no "form": ASP.NET wraps the whole page in one
@@ -111,9 +111,9 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
     if (chosen.length >= max) break;
   }
   return chosen.map((p) => {
-    const { fields, rare } = autoFieldsReport(p.items);
+    const { fields, rare, rareMore } = autoFieldsReport(p.items);
     const list: ConcreteList = { container: selectorSetFor(p.container), item: p.item, fields, ...(p.deep ? { deep: true } : {}) };
-    return { list, count: p.items.length, sample: p.items.slice(0, 3).map((i) => extractRow(i, fields)), rare };
+    return { list, count: p.items.length, sample: p.items.slice(0, 3).map((i) => extractRow(i, fields)), rare, rareMore };
   });
 }
 

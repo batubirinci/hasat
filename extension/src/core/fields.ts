@@ -1,6 +1,6 @@
 import type { CssField, Field, FieldType, RareField } from "@hasat/shared";
 import { norm, readValue } from "./dom";
-import { relSelector, selectorSetFor, signature, stableClasses } from "./selectors";
+import { nthCss, relSelector, selectorSetFor, signature, stableClasses } from "./selectors";
 import { columnType, valueType } from "./valuetype";
 
 const VOCAB = ["price", "title", "name", "rating", "review", "reviews", "description", "date", "time", "author", "category", "brand", "image", "link", "url", "sku", "stock", "discount", "address", "phone", "email", "location", "company", "tag", "status", "count", "id"];
@@ -29,9 +29,18 @@ export function nameFor(el: Element, attr: string, type: FieldType): string {
   return base ?? TYPE_NAMES[type] ?? snake(el.prefix ? `${el.prefix}_${el.localName}` : el.localName); // media:title is media_title, as in an HTML parse of the feed; title stays the real <title>
 }
 
+// per set and name: the next suffix to try — the sets only grow, so every one below it is taken (a name asked for 20,000 times costs 20,000 steps, not 200 million)
+const nextSuffix = new WeakMap<Set<string>, Map<string, number>>();
+
 export function unique(name: string, used: Set<string>): string {
   let n = name;
-  for (let i = 2; used.has(n); i++) n = `${name}_${i}`;
+  if (used.has(n)) {
+    const next = nextSuffix.get(used) ?? nextSuffix.set(used, new Map()).get(used)!;
+    let i = next.get(name) ?? 2;
+    while (used.has(`${name}_${i}`)) i++;
+    next.set(name, i + 1);
+    n = `${name}_${i}`;
+  }
   used.add(n);
   return n;
 }
@@ -45,7 +54,7 @@ function dataAttr(el: Element): string | null {
 
 const ownText = (el: Element) => [...el.childNodes].some((n) => n.nodeType === 3 && (n.textContent ?? "").trim() !== "");
 
-type Leaf = { key: string; el: Element; attr: string };
+type Leaf = { key: string; el: Element; attr: string; item: Element };
 
 const ELLIPSIS = /\s*(?:\.\.\.|…)$/;
 
@@ -66,7 +75,7 @@ function leaves(item: Element): Leaf[] {
   for (const el of [item, ...item.querySelectorAll("*")]) {
     if (el.closest(SKIP)) continue;
     const rel = el === item ? "" : relSelector(el, item);
-    const add = (attr: string) => out.push({ key: `${rel}|${attr}`, el, attr });
+    const add = (attr: string) => out.push({ key: `${rel}|${attr}`, el, attr, item });
     const d = dataAttr(el);
     if (d) add(d);
     if (ownText(el)) add("text");
@@ -76,27 +85,61 @@ function leaves(item: Element): Leaf[] {
   return out;
 }
 
-/** Past the last member of a repeated series that has 20% of the items, this many more are kept (a 200-item <li> run in one item stays 5). */
+/** Past the last member of a repeated series that has 20% of the items, this many more are kept (a 200-item run in one item stays 5). */
 const SERIES_EXTRA = 5;
 const MAX_RARE = 50;
 
-/**
- * The key of the leaf (same attr) that el's series had just before it: the nearest earlier sibling with the same signature, other
- * siblings between them (a "," separator) skipped. Series are told by the elements: only the first tag has a semantic key, the later ones an nth-of-type.
- */
-function previousInSeries(el: Element, attr: string, keyOf: Map<Element, Leaf[]>): string | undefined {
-  const sig = signature(el);
-  let prev = el.previousElementSibling;
-  while (prev && signature(prev) !== sig) prev = prev.previousElementSibling;
-  return prev ? keyOf.get(prev)?.find((l) => l.attr === attr)?.key : undefined;
+const hasClass = (el: Element) => stableClasses(el).length > 0;
+
+/** el's earlier sibling with the same signature (the ones between them, a "," separator, skipped), found by one pass over each parent. */
+function prevIndex(): (el: Element) => Element | undefined {
+  const prev = new Map<Element, Element | undefined>();
+  const done = new Set<Element>();
+  return (el) => {
+    const p = el.parentElement;
+    if (p && !done.has(p)) {
+      done.add(p);
+      const last = new Map<string, Element>();
+      for (const c of p.children) {
+        const sig = signature(c);
+        prev.set(c, last.get(sig));
+        last.set(sig, c);
+      }
+    }
+    return prev.get(el);
+  };
 }
 
 /**
- * The columns of a list, decided on its (up to 50) first items: a leaf present in ≥20% of them, in first-seen order — or the next
- * member of a repeated series whose previous member is a column (a quote's fifth tag, with only one quote that long) — and `rare`,
- * the leaves that stay out, most frequent first (≤ 50), so a caller can say what the columns do not hold.
+ * The series a leaf element belongs to: its nearest ancestor-or-self below the item that has an earlier same-signature sibling
+ * (`anc`, and `prev` that sibling) — the tag itself in <div class="tags"><a class="tag">, the <li> in <ul><li><a class="tag">. Only an
+ * element whose signature has a class: a run of bare <li>, <td> or <span> is no series, it is under the 20% rule like any leaf.
  */
-export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: RareField[] } {
+function seriesOf(el: Element, item: Element, prevOf: (e: Element) => Element | undefined): { anc: Element; prev: Element } | null {
+  if (!hasClass(el)) return null;
+  for (let anc: Element | null = el; anc && anc !== item; anc = anc.parentElement) {
+    const prev = prevOf(anc);
+    if (prev) return { anc, prev };
+  }
+  return null;
+}
+
+/** The child positions from anc down to el, and the element at the same positions under another element. */
+function pathBelow(anc: Element, el: Element): number[] {
+  const path: number[] = [];
+  for (let c = el; c !== anc; c = c.parentElement!) path.unshift([...c.parentElement!.children].indexOf(c));
+  return path;
+}
+const under = (root: Element, path: number[]) => path.reduce<Element | undefined>((e, i) => e?.children[i], root);
+
+/**
+ * The columns of a list, decided on its (up to 50) first items: a leaf present in ≥20% of them, in first-seen order — or the next
+ * member of a repeated series whose previous member is a column (a quote's fifth tag, with only one quote that long; see seriesOf)
+ * — and `rare`, the leaves that stay out, most frequent first (≤ 50, rareMore counts the others), so a caller can say what the
+ * columns do not hold. A series member's css names its element's classes (a.tag:nth-of-type(5)): where another kind of element
+ * sits at that position it reads empty, never the neighbour.
+ */
+export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: RareField[]; rareMore: number } {
   const sample = items.slice(0, 50);
   const order: string[] = [];
   const hits = new Map<string, Leaf[]>();
@@ -114,18 +157,55 @@ export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: Rar
   const minHits = Math.max(1, Math.ceil(sample.length * 0.2));
   const kept = new Map<string, number>(); // key → members past the last one that has minHits
   for (const key of order) if (hits.get(key)!.length >= minHits) kept.set(key, 0);
-  // a rare key → the keys of the members before its elements in their series; the first one kept makes it kept, and so on down the series
-  const before = new Map<string, string[]>();
-  for (const key of order) if (!kept.has(key)) before.set(key, hits.get(key)!.flatMap((l) => previousInSeries(l.el, l.attr, keyOf) ?? []));
+
+  const prevOf = prevIndex();
+  type Series = { first: Leaf; anc: Element; before: string[] };
+  const seriesMemo = new Map<string, Series | null>();
+  /** how a key's elements continue a series: the keys of the members before them (cheap: no css is built) */
+  const series = (key: string): Series | null => {
+    if (seriesMemo.has(key)) return seriesMemo.get(key)!;
+    let out: Series | null = null;
+    for (const l of hits.get(key)!) {
+      const s = seriesOf(l.el, l.item, prevOf);
+      if (!s) continue;
+      out ??= { first: l, anc: s.anc, before: [] };
+      const sib = under(s.prev, pathBelow(s.anc, l.el));
+      const k = sib && signature(sib) === signature(l.el) ? keyOf.get(sib)?.find((x) => x.attr === l.attr)?.key : undefined;
+      if (k) out.before.push(k);
+    }
+    seriesMemo.set(key, out);
+    return out;
+  };
+  const cssMemo = new Map<string, string | null>();
+  /** the css that reads only that kind of element; null when a hit of the key is another kind of element (or the key is no series) */
+  const seriesCss = (key: string): string | null => {
+    if (cssMemo.has(key)) return cssMemo.get(key)!;
+    const s = series(key);
+    let css: string | null = null;
+    if (s) {
+      const c = nthCss(s.first.el, s.first.item, [s.anc, s.first.el]);
+      try {
+        if (hits.get(key)!.every((h) => h.item.querySelector(c) === h.el)) css = c;
+      } catch {
+        // a css the page makes invalid is no series
+      }
+    }
+    cssMemo.set(key, css);
+    return css;
+  };
+
+  // the first member before a rare key that is kept makes it kept, and so on down the series
   for (let grew = true; grew; ) {
     grew = false;
-    for (const [key, prevs] of before) {
-      const at = kept.has(key) ? undefined : prevs.map((p) => kept.get(p)).find((n) => n !== undefined && n < SERIES_EXTRA);
-      if (at === undefined) continue;
+    for (const key of order) {
+      if (kept.has(key)) continue;
+      const at = series(key)?.before.map((p) => kept.get(p)).find((n) => n !== undefined && n < SERIES_EXTRA);
+      if (at === undefined || !seriesCss(key)) continue;
       kept.set(key, at + 1);
       grew = true;
     }
   }
+
   const used = new Set<string>();
   const describe = (key: string) => {
     const ls = hits.get(key)!;
@@ -138,16 +218,18 @@ export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: Rar
   for (const key of order) {
     if (!kept.has(key)) continue;
     const { name, rel, attr, type } = describe(key);
-    fields.push({ name, selector: rel ? { candidates: [{ type: "css", value: rel }] } : null, attr, type });
+    const css = kept.get(key)! > 0 ? seriesCss(key) : rel;
+    fields.push({ name, selector: css ? { candidates: [{ type: "css", value: css }] } : null, attr, type });
   }
-  const rare: (RareField & { at: number })[] = [];
-  for (const key of order) {
-    if (kept.has(key)) continue;
-    const { name, rel, attr } = describe(key);
-    if (rel) rare.push({ name, css: rel, ...(attr === "text" ? {} : { attr }), items: hits.get(key)!.length, at: rare.length });
-  }
-  rare.sort((a, b) => b.items - a.items || a.at - b.at);
-  return { fields, rare: rare.slice(0, MAX_RARE).map(({ at: _, ...r }) => r) };
+  // only the 50 most frequent are named (what a name costs grows with the leaves of every item), in first-seen order like the columns
+  const left = order.flatMap((key, at) => (kept.has(key) ? [] : [{ key, at, n: hits.get(key)!.length }])).sort((a, b) => b.n - a.n || a.at - b.at);
+  const top = left.slice(0, MAX_RARE);
+  const named = new Map([...top].sort((a, b) => a.at - b.at).map((r) => [r.key, describe(r.key)]));
+  const rare = top.map((r) => {
+    const { name, rel, attr } = named.get(r.key)!;
+    return { name, css: seriesCss(r.key) ?? (rel || ":scope"), ...(attr === "text" ? {} : { attr }), items: r.n };
+  });
+  return { fields, rare, rareMore: left.length - top.length };
 }
 
 export const autoFields = (items: Element[]): Field[] => autoFieldsReport(items).fields;
@@ -184,5 +266,6 @@ export function checkCss(fields: Field[]): void {
 
 /** Fields given as plain CSS (MCP agents): relative to the list item, or to the document on detail pages. */
 export function cssFields(specs: CssField[]): Field[] {
-  return specs.map((s) => ({ name: s.name, selector: { candidates: [{ type: "css", value: s.css }] }, attr: s.attr ?? "text", type: "text" }));
+  // ":scope" alone is the item itself (a leaf on the root of the item, as fields_rare reports it): the selector null every item-wide field has
+  return specs.map((s) => ({ name: s.name, selector: s.css.trim() === ":scope" ? null : { candidates: [{ type: "css", value: s.css }] }, attr: s.attr ?? "text", type: "text" }));
 }
