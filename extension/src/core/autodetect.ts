@@ -112,6 +112,8 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
 }
 
 const NEXT_TEXT = /^(next|next page|›|»|>|→|load more|show more|more|sonraki|daha fazla|weiter|suivant|siguiente|avanti|próximo)$/i;
+/** "Next →", "« Next page", "Load more ↓": the label without the arrows and punctuation around it (a bare "›" is in NEXT_TEXT itself). */
+const nextLabel = (e: Element) => norm(e.textContent).replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
 // slide arrows, site header and menus also say "next"/"more"/"›"; nav stays allowed, pagination often lives there
 const NOT_PAGER = ["carousel", "slider", "swiper", "slick", "glide"]
   .flatMap((w) => [`[class*=${w}]`, `[id*=${w}]`])
@@ -132,7 +134,7 @@ export function findNextButton(doc: Document, container?: Element | null, visibl
   const hit =
     ordered.find((e) => (e as HTMLAnchorElement).relList?.contains("next")) ??
     ordered.find((e) => /\bnext\b/i.test(e.getAttribute("aria-label") ?? "")) ??
-    ordered.find((e) => NEXT_TEXT.test(norm(e.textContent)));
+    ordered.find((e) => NEXT_TEXT.test(norm(e.textContent)) || NEXT_TEXT.test(nextLabel(e)));
   if (!hit) return null;
   const href = hit.getAttribute("href") ?? "";
   const selector = selectorSetFor(hit, { button: true });

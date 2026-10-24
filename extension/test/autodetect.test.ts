@@ -108,6 +108,44 @@ describe("findNextButton", () => {
   });
 });
 
+describe("findNextButton: the visible text carries an arrow", () => {
+  // quotes.toscrape.com's pager: no rel, relative links, the label is "Next →" with the arrow in a span
+  const NEXT = '<li class="next"><a href="/page/3/">Next <span aria-hidden="true">&rarr;</span></a></li>';
+  const PREV = '<li class="previous"><a href="/page/1/"><span aria-hidden="true">&larr;</span> Previous</a></li>';
+  const quotes = (pager: string) => `<div class="container"><div class="row header-box"><h1><a href="/">Quotes to Scrape</a></h1><a href="/login">Login</a></div><div class="quote">q</div><div class="quote">r</div><nav><ul class="pager">${pager}</ul></nav></div>`;
+
+  it("first page: Next → is the next page, and it navigates", () => {
+    document.body.innerHTML = quotes(NEXT.replace("/page/3/", "/page/2/"));
+    const n = findNextButton(document, document.querySelector(".container"), all)!;
+    expect(n.navigates).toBe(true);
+    expect(pick(n)?.getAttribute("href")).toBe("/page/2/");
+  });
+
+  it("a middle page: Next, never Previous; the selector found on page 1 still lands on Next here", () => {
+    document.body.innerHTML = quotes(NEXT.replace("/page/3/", "/page/2/"));
+    const n = findNextButton(document, null, all)!;
+    document.body.innerHTML = quotes(PREV + NEXT);
+    expect(pick(n)?.getAttribute("href")).toBe("/page/3/");
+    expect(findNextButton(document, null, all)!.navigates).toBe(true);
+    expect(pick(findNextButton(document, null, all))?.getAttribute("href")).toBe("/page/3/");
+  });
+
+  it("the last page has only Previous: no next", () => {
+    document.body.innerHTML = quotes(PREV);
+    expect(findNextButton(document, null, all)).toBeNull();
+  });
+
+  it.each(["Next »", "Next page ›", "› Next", "Next >", "Sonraki →", "Load more ↓"])("reads %j as a next control", (label) => {
+    document.body.innerHTML = quotes(`<li><a href="/page/2/">${label}</a></li>`);
+    expect(findNextButton(document, null, all)?.navigates).toBe(true);
+  });
+
+  it.each(["← Previous", "Previous", "Nextdoor", "Next story: Why cats purr", "More about us"])("does not read %j as a next control", (label) => {
+    document.body.innerHTML = quotes(`<li><a href="/x/">${label}</a></li>`);
+    expect(findNextButton(document, null, all)).toBeNull();
+  });
+});
+
 describe("concreteList", () => {
   const set = (css: string) => ({ candidates: [{ type: "css" as const, value: css }] });
 
