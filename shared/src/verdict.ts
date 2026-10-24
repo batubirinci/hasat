@@ -11,22 +11,44 @@ const ITEMS = 3;
 const MATCH = 0.5;
 const DOM_WORDS = 150;
 const WEAK = 0.3; // a list the page barely shows (a provider filter) loses to a response too big to keep
-// The whole title of a block or challenge page (Cloudflare, Akamai, Imperva, DataDome…), optionally ending in . ! … : a page that only starts
-// with these words (an article, a story, "Access denied - The Hindu") is not one. Each phrase is printed as Hasat spells it, never as the page does.
-const BLOCK_TITLES: [RegExp, string][] = [
-  [/access denied(?:\s*\|\s*[\w.-]+ used cloudflare to restrict access)?/, "Access Denied"],
-  [/just a moment/, "Just a moment"],
-  [/attention required(?:!?\s*\|\s*cloudflare)?/, "Attention Required"],
-  [/you have been blocked/, "You have been blocked"],
-  [/request blocked/, "Request blocked"],
-  [/pardon our interruption/, "Pardon Our Interruption"],
-  [/403 forbidden/, "403 Forbidden"],
-  [/error 1020/, "Error 1020"],
-];
-/** The known block-page phrase a title is, or undefined: the page's own text is never passed on. */
-export const blockPhrase = (title = ""): string | undefined => BLOCK_TITLES.find(([re]) => new RegExp(`^\\s*${re.source}\\s*(?:\\.{1,3}|…|!)?\\s*$`, "i").test(title))?.[1];
-/** The document answered an error (HTTP ≥ 400), or its whole title is a known block page's: what Hasat read is not the page's content. */
-export const pageBlocked = (p: PageFacts) => (p.status ?? 0) >= 400 || !!blockPhrase(p.title);
+/**
+ * The whole title of a block or challenge page, as the protection services write it, optionally ending in . ! … and ONE ` | vendor` / ` - vendor`
+ * of the known vendors: a page that only starts with these words (an article, a story, "Access denied - The Hindu") is not one. challenge =
+ * a page that asks to be passed (Cloudflare, Amazon, DataDome, Imperva, Anubis…); refused = a page that says no (Akamai, nginx, F5, HUMAN, CloudFront…).
+ * Each phrase is printed as Hasat spells it, never as the page does. ponytail: the English titles only — Cloudflare translates its title, and
+ * those pages answer 403 or 503, which the status check catches.
+ */
+const VENDORS = "cloudflare|imperva|akamai|nginx|apache|incapsula|sucuri|datadome|perimeterx";
+const BLOCK_TITLES: { re: RegExp; phrase: string; kind: "challenge" | "refused" }[] = (
+  [
+    ["just a moment", "Just a moment", "challenge"],
+    ["attention required", "Attention Required", "challenge"],
+    ["robot check", "Robot Check", "challenge"],
+    ["robot or human\\?", "Robot or human?", "challenge"],
+    ["making sure you['’]re not a bot", "Making sure you're not a bot", "challenge"],
+    ["please wait", "Please Wait", "challenge"],
+    ["pardon our interruption", "Pardon Our Interruption", "challenge"],
+    ["access denied(?:\\s*\\|\\s*[\\w.-]+ used cloudflare to restrict access)?", "Access Denied", "refused"],
+    ["403 forbidden", "403 Forbidden", "refused"],
+    ["request rejected", "Request Rejected", "refused"],
+    ["access to this page has been denied", "Access to this page has been denied", "refused"],
+    ["error: the request could not be satisfied", "ERROR: The request could not be satisfied", "refused"],
+    ["request blocked", "Request blocked", "refused"],
+    ["you have been blocked", "You have been blocked", "refused"],
+    ["error 1020", "Error 1020", "refused"],
+  ] as const
+).map(([src, phrase, kind]) => ({ re: new RegExp(`^\\s*${src}\\s*(?:\\.{1,3}|…|!)?(?:\\s*[|\\-–—]\\s*(?:${VENDORS}))?\\s*$`, "i"), phrase, kind }));
+/** The known block-page title a title is (its phrase as Hasat spells it, and its class), or undefined: the page's own text is never passed on. */
+export const blockTitle = (title = ""): { phrase: string; kind: "challenge" | "refused" } | undefined => BLOCK_TITLES.find((b) => b.re.test(title));
+/**
+ * The document answered an error (HTTP ≥ 400), or its whole title is a known block page's: what Hasat read is not the page's content. On a page
+ * that loaded (a 2xx / 3xx status) only a challenge title counts — "Access Denied" is then that page's own title; with no status (a cached page) any does.
+ */
+export function pageBlocked(p: PageFacts): boolean {
+  if ((p.status ?? 0) >= 400) return true;
+  const b = blockTitle(p.title);
+  return !!b && (p.status === undefined || b.kind === "challenge");
+}
 
 /**
  * What an error page means and the way out, for detect_lists (an error page's lists, or none) and capture_api (page_blocked): the status,
@@ -35,9 +57,9 @@ export const pageBlocked = (p: PageFacts) => (p.status ?? 0) >= 400 || !!blockPh
  */
 export function blockedAdvice(p: PageFacts, browser?: Instance): string {
   const s = p.status ?? 0;
-  const phrase = blockPhrase(p.title);
-  const titled = phrase ? ` (titled "${phrase}")` : "";
-  const was = s >= 400 ? `the page answered HTTP ${s}${titled}` : `the page looks like a block or challenge page${titled}`;
+  const t = blockTitle(p.title);
+  const titled = t ? ` (titled "${t.phrase}")` : "";
+  const was = s >= 400 ? `the page answered HTTP ${s}${titled}` : `the page looks like a ${t?.kind === "refused" ? "block" : "block or challenge"} page${titled}`;
   const way =
     browser === "chrome"
       ? "this was already the user's own Chrome: open the page there to see whether it needs a login or a captcha"
@@ -45,9 +67,9 @@ export function blockedAdvice(p: PageFacts, browser?: Instance): string {
   const status = "scrape mode text or details on the URL reports the status as _http_status; respect_robots is about robots.txt and does not change it";
   if (s === 404 || s === 410) return `${was}: the URL does not exist — check it`;
   if (s === 429) return `${was}: the site rate limits this browser — wait (the Retry-After of its answer says how long) and try again, with a larger delay_ms`;
-  if (s >= 500 && !phrase) return `${was}: the server is failing — try again later`;
-  if (phrase) return `${was}: a bot-protection challenge, not the content — ${way}. ${status}`;
-  if (s === 401 || s === 403) return `${was}: the site refused this browser, so what was read is its error page, not the content — ${way}. ${status}`;
+  if (t?.kind === "challenge") return `${was}: a bot-protection challenge, not the content — ${way}. ${status}`;
+  if (s >= 500) return `${was}: the server is failing — try again later`;
+  if (s === 401 || s === 403 || t) return `${was}: the site refused this browser, so what was read is its error page, not the content — ${way}. ${status}`;
   return `${was}: what was read is an error page, not the content — check the URL; if the site blocks this browser, ${way}. ${status}`;
 }
 const hasContent = (e: Endpoint) => e.item_count >= ITEMS || (e.page_text_match ?? 0) >= MATCH;
