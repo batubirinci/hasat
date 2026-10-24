@@ -1622,3 +1622,31 @@ describe("a page that answered an error is not taken for an empty one", () => {
     expect((await captureApi(ok, { url: "https://a.test/x" })).verdict).toBe("content_in_dom");
   });
 });
+
+describe("capture_api: a cookie-consent response is plumbing, not content", () => {
+  const consent = {
+    url_pattern: "https://cdn.cookielaw.org/consent/0123/0123.json",
+    method: "GET",
+    count: 1,
+    status: 200,
+    items_path: "$.Groups",
+    item_count: 12,
+    item_shape: { GroupName: "string", Cookies: "array" },
+    sample: [],
+    page_text_match: 0.7,
+  };
+  const reply = (endpoints: unknown[]) => ({ endpoints, page_words: 400, skipped: { too_large: 0, not_json: 0 } });
+
+  it("hidden by its host (counted in hidden_noise): the verdict is what the rest of the page says, not api_has_content", async () => {
+    const r = await captureApi(deps([], 0, { request: async () => reply([consent]) }), { url: "https://a.test/survey" });
+    expect(r).toMatchObject({ verdict: "content_in_dom", endpoints: [], hidden_noise: 1 });
+    expect((await captureApi(deps([], 0, { request: async () => reply([consent]) }), { url: "https://a.test/survey", include_noise: true })).endpoints).toHaveLength(1);
+  });
+
+  it("hidden by its items' keys when the site serves it from its own path", async () => {
+    const own = { ...consent, url_pattern: "https://a.test/api/config", item_shape: { id: "number", purposes: "array", vendors: "array" } };
+    expect(await captureApi(deps([], 0, { request: async () => reply([own]) }), { url: "https://a.test/survey" })).toMatchObject({ verdict: "content_in_dom", hidden_noise: 1 });
+    const content = { ...consent, url_pattern: "https://a.test/api/answers", item_shape: { id: "number", question: "string" } };
+    expect(await captureApi(deps([], 0, { request: async () => reply([own, content]) }), { url: "https://a.test/survey" })).toMatchObject({ verdict: "api_has_content", hidden_noise: 1 });
+  });
+});

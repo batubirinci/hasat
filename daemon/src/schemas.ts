@@ -322,7 +322,7 @@ export const captureShape = {
   endpoint: z.string().min(1).optional().describe("only this url_pattern, in detail"),
   respect_robots: respectRobots,
   timeout_seconds: timeoutSeconds.describe("how long the page may take to load, in seconds (5–120, default 30); the actions still stop 90 s after the call started"),
-  include_noise: z.boolean().default(false).describe("also list sign-in, analytics, feature-flag and newsletter calls (hidden by default; hidden_noise counts them)"),
+  include_noise: z.boolean().default(false).describe("also list sign-in, analytics, feature-flag, newsletter and cookie-consent calls (hidden by default; hidden_noise counts them)"),
   browser,
 };
 export const captureArgs = z.object(captureShape);

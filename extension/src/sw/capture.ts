@@ -1,4 +1,4 @@
-import { DEFAULT_DELAYS, type CaptureAction, type CaptureResult, type RemoteJob } from "@hasat/shared";
+import { couldBeJson, DEFAULT_DELAYS, type CaptureAction, type CaptureResult, type RemoteJob } from "@hasat/shared";
 import { apiEmptyReason, apiHints, apiRows, summarize, type NetRecord } from "../core/netapi";
 import { sleep } from "../core/pool";
 import type { Emit } from "../jobs";
@@ -84,7 +84,8 @@ export async function captureRemote(url: string, actions: CaptureAction[], budge
     const page = await pageOf(tabId);
     const doc = await pageInfo(tabId).catch(() => undefined); // how the document answered; none when it navigated away
     const recs = take();
-    const big = recs.filter((r) => r.skipped === "too_large").sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0));
+    // only a response that could be JSON counts as content left behind: a big image, font or video is not
+    const big = recs.filter((r) => r.skipped === "too_large" && couldBeJson(r.url, r.content_type)).sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0));
     return {
       endpoints: summarize([...recs, ...(await embeddedOf(tabId))], page),
       page_words: page?.text.match(/\p{L}+/gu)?.length ?? 0,

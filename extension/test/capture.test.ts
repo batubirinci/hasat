@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPTIONS, type Row } from "@hasat/shared";
 import { captureRemote, recordNet, runApi } from "../src/sw/capture";
+import type { NetRecord } from "../src/core/netapi";
 
 // robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch
 vi.mock("../src/sw/robots", () => ({
@@ -18,6 +19,7 @@ const removedTabs: number[] = [];
 let loading = false; // after a reload, the next tabs.get sees it loading
 let same: { id: number }[] | null = null; // every page answers with these items
 let facts: { httpStatus?: number; title?: string } | "gone" = {}; // what the content script says of the document
+let extra: NetRecord[] = []; // also recorded when the page is scrolled
 const page = (n: number) => ({ url: `https://shop.test/api/items?page=${n}`, method: "GET", status: 200, body: { data: { items: same ?? [{ id: n * 10 + 1 }, { id: n * 10 + 2 }] } } });
 const registered: chrome.scripting.RegisteredContentScript[] = [];
 const unregistered: string[][] = [];
@@ -45,7 +47,10 @@ vi.stubGlobal("chrome", {
     }),
     remove: async (id: number) => void removedTabs.push(id),
     sendMessage: async (_id: number, m: { cmd: string }) => {
-      if (m.cmd === "scrollBottom") recordNet(TAB, page(next++));
+      if (m.cmd === "scrollBottom") {
+        recordNet(TAB, page(next++));
+        extra.forEach((r) => recordNet(TAB, r));
+      }
       if (m.cmd === "pageInfo") {
         if (facts === "gone") throw new Error("Could not establish connection");
         return facts;
@@ -66,6 +71,7 @@ describe("capture", () => {
     unregistered.length = 0;
     removedTabs.length = 0;
     facts = {};
+    extra = [];
   });
 
   it("runApi: rows from the matching responses, paged by scrolling; the hook is registered for the host only while it runs", async () => {
@@ -102,6 +108,26 @@ describe("capture", () => {
     const { endpoints: eps, skipped } = await captureRemote("https://shop.test/spa", [{ type: "scroll" }]);
     expect(eps).toEqual([expect.objectContaining({ url_pattern: "https://shop.test/api/items", count: 2, items_path: "$.data.items", item_count: 2 })]);
     expect(skipped).toEqual({ too_large: 0, not_json: 0, largest: undefined });
+  });
+
+  it("captureRemote: skipped.too_large counts the responses that could be JSON; a big image, font, video or file is not content left behind (Hugging Face's 1 MB PNG)", async () => {
+    const stub = (url: string, content_type: string, bytes: number): NetRecord => ({ url, method: "GET", status: 200, body: undefined, skipped: "too_large", bytes, content_type });
+    extra = [
+      stub("https://hf.test/cdn/banner", "image/png", 1_300_000),
+      stub("https://hf.test/cdn/font.woff2", "font/woff2", 2_000_000),
+      stub("https://hf.test/cdn/clip.mp4", "", 9_000_000),
+      stub("https://hf.test/api/models", "application/json", 1_200_000),
+      stub("https://hf.test/api/more", "application/json", 1_100_000),
+    ];
+    const { skipped } = await captureRemote("https://shop.test/spa", [{ type: "scroll" }]);
+    expect(skipped).toMatchObject({ too_large: 2, not_json: 0, largest: "https://hf.test/api/models" });
+  });
+
+  it("captureRemote: when only media was too big, nothing was left behind", async () => {
+    extra = [{ url: "https://hf.test/cdn/banner", method: "GET", status: 200, body: undefined, skipped: "too_large", bytes: 1_300_000, content_type: "image/png" }];
+    const { skipped } = await captureRemote("https://shop.test/spa", [{ type: "scroll" }]);
+    expect(skipped.too_large).toBe(0);
+    expect(skipped.largest).toBeUndefined();
   });
 
   it("captureRemote says how the document answered (page_status) and its title, so a block page is not taken for content", async () => {

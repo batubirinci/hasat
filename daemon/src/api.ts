@@ -830,7 +830,7 @@ export async function captureApi(d: Deps, raw: unknown) {
   const got: CaptureResult = Array.isArray(reply) ? { endpoints: reply, page_words: 0, skipped: { too_large: 0, not_json: 0 } } : reply;
   const all = got.endpoints;
   const network = all.filter((e) => !isEmbedded(e));
-  const site = network.filter((e) => !isNoise(e.url_pattern));
+  const site = network.filter((e) => !isNoise(e.url_pattern, e.item_shape));
   const embedded = all.filter(isEmbedded);
   const pick = (list: Endpoint[]) => (a.endpoint ? list.filter((e) => e.url_pattern === a.endpoint) : list);
   const detail = a.detail || !!a.endpoint;
