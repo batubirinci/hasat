@@ -1,6 +1,7 @@
 import type { CssField, Field, FieldType, RareField } from "@hasat/shared";
 import { norm, readValue } from "./dom";
-import { nthCss, relSelector, resolve, selectorSetFor, signature, stableClasses } from "./selectors";
+import { groupRows, rowGroupSpan } from "./detect";
+import { hopOf, nthCss, relSelector, resolve, selectorSetFor, signature, stableClasses } from "./selectors";
 import { columnType, valueType } from "./valuetype";
 
 const VOCAB = ["price", "title", "name", "rating", "review", "reviews", "description", "date", "time", "author", "category", "brand", "image", "link", "url", "sku", "stock", "discount", "address", "phone", "email", "location", "company", "tag", "status", "count", "id"];
@@ -156,7 +157,8 @@ function dataAttr(el: Element): string | null {
 
 const ownText = (el: Element) => [...el.childNodes].some((n) => n.nodeType === 3 && (n.textContent ?? "").trim() !== "");
 
-type Leaf = { key: string; el: Element; attr: string; item: Element };
+/** item: the element the key's css starts at — the row of the group a leaf is in (hop: its distance from the list item, 0 = the item itself). */
+type Leaf = { key: string; el: Element; attr: string; item: Element; hop: number };
 
 const ELLIPSIS = /\s*(?:\.\.\.|…)$/;
 
@@ -172,12 +174,14 @@ function untruncated(ls: Leaf[]): string {
   return ls.every(keepsWhole) ? "title" : "text";
 }
 
-function leaves(item: Element): Leaf[] {
+/** The leaves of a row; those of the rows after a group's head are keyed `+N css` (hopOf), the row itself `+N :scope`. */
+function leaves(item: Element, hop = 0): Leaf[] {
   const out: Leaf[] = [];
+  const at = hop ? `+${hop} ` : "";
   for (const el of [item, ...item.querySelectorAll("*")]) {
     if (el.closest(SKIP)) continue;
-    const rel = el === item ? "" : relSelector(el, item);
-    const add = (attr: string) => out.push({ key: `${rel}|${attr}`, el, attr, item });
+    const rel = el === item ? (hop ? ":scope" : "") : relSelector(el, item);
+    const add = (attr: string) => out.push({ key: `${at}${rel}|${attr}`, el, attr, item, hop });
     const d = dataAttr(el);
     if (d) add(d);
     if (ownText(el)) add("text");
@@ -244,11 +248,12 @@ const under = (root: Element, path: number[]) => path.reduce<Element | undefined
  */
 export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: RareField[]; rareMore: number } {
   const sample = items.slice(0, 50);
+  const span = rowGroupSpan(items); // the items are heads of a group: the rows after each are columns too
   const order: string[] = [];
   const hits = new Map<string, Leaf[]>();
   const keyOf = new Map<Element, Leaf[]>(); // elements are unique across items
   for (const it of sample) {
-    for (const l of leaves(it)) {
+    for (const l of groupRows(it, span).flatMap((row, hop) => leaves(row, hop))) {
       if (!hits.has(l.key)) {
         hits.set(l.key, []);
         order.push(l.key);
@@ -307,7 +312,7 @@ export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: Rar
       if (depth) classed.set(s.anc, hits.get(key)!.map((l) => stableClasses(up(l.el, depth))).reduce(intersect));
       try {
         const c = nthCss(s.first.el, s.first.item, classed);
-        if (hits.get(key)!.every((h) => h.item.querySelector(c) === h.el)) css = c;
+        if (hits.get(key)!.every((h) => h.item.querySelector(c) === h.el)) css = s.first.hop ? `+${s.first.hop} ${c}` : c;
       } catch {
         // a css the page makes invalid is no series
       }
@@ -388,7 +393,7 @@ export function growFields(items: Element[], fields: Field[], grown = 0, resolve
     const late = new Map<Element, Field[]>(); // what the columns grown since read
     cur.forEach((f, k) => {
       const el = k < read.length ? read[k] : f.selector ? resolve(item, f.selector) : item;
-      if (!el || el === item) return;
+      if (!el || el === item || !item.contains(el)) return; // a column of another row of the group (`+N css`) grows no series
       const into = k < original ? early : late;
       into.set(el, [...(into.get(el) ?? []), f]);
     });
@@ -450,7 +455,8 @@ export function checkCss(fields: Field[]): void {
     for (const c of f.selector?.candidates ?? []) {
       if (c.type !== "css") continue;
       try {
-        probe.querySelector(c.value);
+        const h = hopOf(c.value);
+        probe.querySelector(h ? (h.css === ":scope" ? "*" : h.css) : c.value);
       } catch {
         throw new Error(`invalid css for field ${f.name}: ${c.value}`);
       }

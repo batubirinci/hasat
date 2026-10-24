@@ -74,7 +74,15 @@ let feed = "";
 const feedJson = () => (feed ||= JSON.stringify({ posts: range(1, FEED_SIZE).map((id) => ({ id, title: `Post ${id}`, body: "lorem ".repeat(100) })) }));
 const served429 = new Set<string>();
 
+/** news.ycombinator.com's markup: a story is three sibling rows (title row, points row, spacer) */
+const story = (k: number) =>
+  `<tr class="athing submission" id="s${k}"><td class="title"><span class="rank">${k}.</span></td><td class="votelinks"><center><a href="/vote?id=${k}"><div class="votearrow"></div></a></center></td>` +
+  `<td class="title"><span class="titleline"><a href="/story/${k}">Story number ${k}</a></span></td></tr>` +
+  `<tr><td colspan="2"></td><td class="subtext"><span class="subline"><span class="score">${10 * k} points</span> by <a class="hnuser" href="/user?id=u${k}">user${k}</a> <span class="age"><a href="/item?id=${k}">${k} hours ago</a></span> | <a href="/item?id=${k}">${k} comments</a></span></td></tr>` +
+  `<tr class="spacer" style="height:5px"></tr>`;
+
 function route(path: string, query: URLSearchParams, host: string): string | null {
+  if (path === "/stories") return page("Stories", `<table id="hnmain"><tbody><tr id="bigbox"><td><table class="itemlist"><tbody>${range(1, 8).map(story).join("")}<tr class="morespace"></tr><tr><td colspan="2"></td><td class="title"><a class="morelink" href="/stories?p=2">More</a></td></tr></tbody></table></td></tr></tbody></table>`);
   if (path === "/list") {
     const n = Math.min(3, Math.max(1, Number(query.get("page")) || 1));
     const next =

@@ -126,6 +126,30 @@ describe("Hasat over MCP (headless)", () => {
     );
   });
 
+  it("a record of several rows (a Hacker News story: title row, points row, spacer) is one candidate and one row per story", async () => {
+    const r = await call("detect_lists", { url: `${base}/stories`, browser: "headless" });
+    expect(r.candidates[0]).toMatchObject({ index: 0, count: 8, item: "tr.athing.submission" });
+    expect(r.candidates.filter((c: { item: string; count: number }) => c.item === "tr" && c.count > 8)).toEqual([]); // not every row as an item
+    const run = await call("scrape", { url: `${base}/stories`, item: r.candidates[0].item, browser: "headless" });
+    expect(run).toMatchObject({ status: "completed", row_count: 8 });
+    const cells = Object.values(run.rows[2]);
+    expect(cells).toEqual(expect.arrayContaining(["3.", "Story number 3", "30 points", "user3", "3 hours ago", "3 comments"])); // the points row's cells are in the title row's row
+    // the points row by hand: `+1 css` is the first row after the item
+    const by = await call("scrape", {
+      url: `${base}/stories`,
+      item: "tr.athing.submission",
+      fields: [{ name: "title", css: ".titleline > a" }, { name: "points", css: "+1 .score" }, { name: "who", css: "+1 .hnuser" }],
+      browser: "headless",
+    });
+    expect(by.rows[4]).toMatchObject({ title: "Story number 5", points: "50 points", who: "user5" });
+    // clean: false, or the default would drop points_by_hand as a duplicate of the auto column that reads the same cell
+    const add = await call("scrape", { url: `${base}/stories`, item: "tr.athing.submission", fields_add: [{ name: "story_id", css: ":scope", attr: "id" }, { name: "points_by_hand", css: "+1 .score" }], clean: false, browser: "headless" });
+    expect(add.rows[6]).toMatchObject({ story_id: "s7", points_by_hand: "70 points" });
+    expect(Object.keys(add.rows[6]).length).toBeGreaterThan(Object.keys(by.rows[6]).length); // the auto columns are all still there
+    const bad = await call("scrape", { url: `${base}/stories`, item: "tr.athing.submission", fields: [{ name: "bad", css: "+1 a[" }], browser: "headless" });
+    expect(bad).toMatchObject({ status: "failed", row_count: 0, error: "invalid css for field bad: +1 a[" }); // fails fast, as a plain css does
+  });
+
   it("follows next-page links with pagination auto", async () => {
     const r = await call("scrape", {
       url: `${base}/list?page=1`,

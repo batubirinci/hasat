@@ -118,9 +118,25 @@ export function selectorSetFor(el: Element, opts: { button?: boolean } = {}): Se
   return { candidates, byteSize: el.outerHTML.length, ...(opts.button ? { text: norm(el.textContent) } : {}) };
 }
 
+/**
+ * `+N css`, a css that starts at a row group's other rows (see rowGroupSpan): the Nth following sibling of the item, then `css`
+ * inside it; `+1 :scope` is that sibling itself. A plain css never starts with a `+`, so no valid selector is read differently.
+ */
+export const hopOf = (css: string): { hop: number; css: string } | null => {
+  const m = /^\+(\d+)\s+(\S[\s\S]*)$/.exec(css);
+  return m ? { hop: Number(m[1]), css: m[2] } : null;
+};
+
 export function queryAll(root: Document | Element, c: SelectorCandidate): Element[] {
   try {
-    if (c.type === "css") return [...root.querySelectorAll(c.value)];
+    if (c.type === "css") {
+      const h = hopOf(c.value);
+      if (!h) return [...root.querySelectorAll(c.value)];
+      if (root.nodeType !== 1) return []; // a hop starts from an item
+      let row: Element | null = root as Element;
+      for (let i = 0; row && i < h.hop; i++) row = row.nextElementSibling;
+      return !row ? [] : h.css === ":scope" ? [row] : [...row.querySelectorAll(h.css)];
+    }
     const doc = (root.ownerDocument ?? root) as Document;
     const r = doc.evaluate(c.value, root, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
     const out: Element[] = [];

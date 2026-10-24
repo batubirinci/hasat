@@ -1,4 +1,4 @@
-import { stableClasses, tagOf } from "./selectors";
+import { signature, stableClasses, tagOf } from "./selectors";
 
 export type ListPick = { container: Element; item: string; items: Element[] };
 
@@ -45,4 +45,38 @@ export function findList(clicked: Element): ListPick | null {
     if (level && level.items.length >= 2) levels.push(level);
   }
   return levels.find((l) => l.items.length >= 3 && isRich(l.items)) ?? levels.find((l) => l.items.length >= 3) ?? levels[0] ?? null;
+}
+
+/** The longest row group read (a head and the rows after it): a longer period is not a record's rows but a coincidence. */
+const MAX_SPAN = 6;
+
+/**
+ * Rows that make one record: when the items are siblings that come at a fixed period k (2 ≤ k ≤ 6), followed each time by the same
+ * k−1 rows (same signatures) that are shaped unlike the item (another cell structure), the item is the head of a group and the
+ * rows after it belong to it — a Hacker News story is `tr.athing`, a points row and a spacer. Returns k, or 1 for anything else:
+ * rows that follow one another, striped rows of one shape (odd, even), a gap that varies, items of several parents, fewer than 3.
+ * A field of the other rows is written `+N css` (see hopOf).
+ */
+export function rowGroupSpan(items: Element[]): number {
+  const parent = items[0]?.parentElement;
+  if (items.length < 3 || !parent || items.some((i) => i.parentElement !== parent)) return 1;
+  const kids = [...parent.children];
+  const pos = new Map(kids.map((c, i) => [c, i]));
+  const at = items.map((i) => pos.get(i)!);
+  const k = at[1] - at[0];
+  if (k < 2 || k > MAX_SPAN || at.some((a, j) => j > 0 && a - at[j - 1] !== k)) return 1;
+  const shape = (e: Element) => [...e.children].map(signature).join(",");
+  for (let o = 1; o < k; o++) {
+    const first = kids[at[0] + o];
+    if (shape(first) === shape(items[0])) return 1; // a striped row: the same record kind again, not part of this one
+    if (at.some((a) => kids[a + o] && signature(kids[a + o]) !== signature(first))) return 1;
+  }
+  return k;
+}
+
+/** The rows of a group: the item and the span − 1 siblings after it (fewer where the parent ends). */
+export function groupRows(item: Element, span: number): Element[] {
+  const rows = [item];
+  for (let r = item.nextElementSibling; r && rows.length < span; r = r.nextElementSibling) rows.push(r);
+  return rows;
 }

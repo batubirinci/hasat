@@ -1,5 +1,5 @@
 import type { RareField, RecipeList, Row, SelectorSet } from "@hasat/shared";
-import { deepItemsOf, isRich, itemsOf, levelAt, type ListPick } from "./detect";
+import { deepItemsOf, groupRows, isRich, itemsOf, levelAt, rowGroupSpan, type ListPick } from "./detect";
 import { norm } from "./dom";
 import { extractRow, type ConcreteList } from "./extract";
 import { autoFields, autoFieldsReport, cellsOf, tableRows } from "./fields";
@@ -11,9 +11,11 @@ export type NextButton = { selector: SelectorSet; navigates: boolean };
 
 // no "form": ASP.NET wraps the whole page in one
 const SKIP_ZONES = "nav,header,footer,aside,select,[role=navigation],[role=menu],[role=menubar],.pagination,script,style,noscript,template,svg";
-const avgText = (items: Element[]) => items.reduce((n, e) => n + Math.min(norm(e.textContent).length, 300), 0) / items.length;
+/** members: the elements of each record (one, or the rows of a group) */
+const avgText = (members: Element[][]) => members.reduce((n, m) => n + Math.min(m.reduce((t, e) => t + norm(e.textContent).length, 0), 300), 0) / members.length;
 
-type Found = ListPick & { deep?: boolean; score: number; demoted?: boolean };
+/** rows: for a row group (rowGroupSpan), every row of it — the items are its heads. */
+type Found = ListPick & { deep?: boolean; score: number; demoted?: boolean; rows?: Element[][] };
 
 /**
  * One item signature in several containers (10 shelves × 8 products) is one list: its items are the deep matches under the
@@ -98,6 +100,8 @@ const inTable = (f: { items: Element[] }) => f.items.every((i) => i.closest("tab
 /**
  * Finds repeating, content-rich sibling groups without a click and ranks them best-first.
  * ponytail: score = count × log2(2 + avg text) × (0.5 + share of items with a link/image); tune on real pages if the wrong list wins.
+ * Rows that make one record (rowGroupSpan) are one list, scored on all their rows; heads of several parents are not merged into one
+ * group (the merged list reads the heads alone). A table keeps a place in the answer (see the end).
  */
 export function detectLists(doc: Document, max = 5): DetectedList[] {
   const picks: ListPick[] = [];
@@ -132,25 +136,37 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
     }
   }
   if (skipped) console.warn(`hasat: detectLists skipped ${skipped} candidate(s) whose selector the page makes invalid`);
-  const found: Found[] = merge(picks).map((p) => {
-    const media = p.items.filter((e) => e.querySelector("a[href],img")).length / p.items.length;
-    return { ...p, score: p.items.length * Math.log2(2 + avgText(p.items)) * (0.5 + media) };
+  // rows that make one record (HN: a story is three rows) are one list, headed by the first row; the plain list of the same rows,
+  // where every row is an "item", is not proposed next to it
+  const groups = new Map<ListPick, Element[][]>();
+  for (const p of picks) {
+    const span = rowGroupSpan(p.items);
+    if (span > 1) groups.set(p, p.items.map((i) => groupRows(i, span)));
+  }
+  const inGroup = new Set([...groups.values()].flat(2));
+  const listed = picks.filter((p) => groups.has(p) || !p.items.some((i) => inGroup.has(i)));
+  const found: Found[] = merge(listed).map((p) => {
+    const rows = groups.get(p);
+    const members = rows ?? p.items.map((i) => [i]);
+    const media = members.filter((m) => m.some((e) => e.querySelector("a[href],img"))).length / members.length;
+    return { ...p, ...(rows ? { rows } : {}), score: p.items.length * Math.log2(2 + avgText(members)) * (0.5 + media) };
   });
   demoteNested(found);
   found.sort((a, b) => b.score - a.score);
   const chosen: Found[] = [];
   const taken = new Set<Element>();
+  const all = (f: Found) => f.rows?.flat() ?? f.items;
   for (const f of found) {
-    if (f.items.some((i) => taken.has(i))) continue; // shares items with a better list: same data
-    for (const i of f.items) taken.add(i);
+    if (all(f).some((i) => taken.has(i))) continue; // shares items with a better list: same data
+    for (const i of all(f)) taken.add(i);
     chosen.push(f);
     if (chosen.length >= max) break;
   }
   // a table is what a question about "the table" is about, however much prose outweighs it: the last slot goes to the best candidate
   // in a table when no other of the answer is in one (the first slots, and one slot alone, are the ranking's)
   if (max > 1 && chosen.length === max && !chosen.some(inTable)) {
-    const rest = new Set(chosen.slice(0, -1).flatMap((f) => f.items));
-    const table = found.find((f) => inTable(f) && !f.items.some((i) => rest.has(i)));
+    const rest = new Set(chosen.slice(0, -1).flatMap(all));
+    const table = found.find((f) => inTable(f) && !all(f).some((i) => rest.has(i)));
     if (table) chosen[max - 1] = table;
   }
   return chosen.map((p) => {
