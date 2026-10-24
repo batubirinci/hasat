@@ -113,8 +113,9 @@ describe("paginate waits for an infinite list's next batch", () => {
 /**
  * A list of `pages` where a click moves to the next one: it replaces the rows (navigate) or adds below them (grow: load more).
  * endless: the last page's "next" still answers ok and shows the same page again, like a next link that points at itself.
+ * wrap: it answers ok and shows the first page again.
  */
-function paged(pages: Row[][], grow = false, endless = false) {
+function paged(pages: Row[][], grow = false, endless = false, wrap = false) {
   let page = 0;
   let loads = 0; // every click loads a page, so the URL changes even when the same page comes back
   vi.stubGlobal("chrome", {
@@ -125,6 +126,7 @@ function paged(pages: Row[][], grow = false, endless = false) {
         if (msg.cmd !== "click") return {};
         loads++;
         if (page + 1 < pages.length) page++;
+        else if (wrap) page = 0;
         else if (!endless) return { ok: false };
         return { ok: true };
       },
@@ -133,7 +135,18 @@ function paged(pages: Row[][], grow = false, endless = false) {
   return async (): Promise<Row[]> => (grow ? pages.slice(0, page + 1).flat() : pages[page]);
 }
 
-async function collect(read: () => Promise<Row[]>, method: "navigate" | "click_button", identified?: (r: Row) => boolean) {
+/** A client-rendered list: the first read after each click finds nothing yet. */
+function rendering(read: () => Promise<Row[]>): () => Promise<Row[]> {
+  let at: string | undefined;
+  return async () => {
+    const url = (await chrome.tabs.get(1)).url!;
+    const empty = at !== undefined && url !== at; // a click came since the last read
+    at = url;
+    return empty ? [] : read();
+  };
+}
+
+async function collect(read: () => Promise<Row[]>, method: "navigate" | "click_button", identified?: (r: Row, rows: Row[]) => boolean) {
   const rows: Row[] = [];
   const emit = { rows: async (r: Row[]) => void rows.push(...r), progress: () => {} };
   const pagination = { method, next: { candidates: [{ type: "css" as const, value: ".next" }] }, delays: { navigationMs: 0, pageLoadMs: 0, contentLoadMs: 10 } };
@@ -180,6 +193,42 @@ describe("paginate never drops an item that only looks like another", () => {
   it("navigate: a next link that shows the same page again ends the run", async () => {
     expect(await collect(paged([[a, b], [c, msi]], false, true), "navigate")).toEqual([a, b, c, msi]);
   });
+
+  it.each(["navigate", "click_button"] as const)("%s: a Next on the last page that wraps around to the first ends the run", async (method) => {
+    expect(await collect(paged([[a, b], [c, msi]], false, false, true), method)).toEqual([a, b, c, msi]);
+  });
+
+  it("navigate: a last page shown again with one row that rotates ends the run", async () => {
+    const view = paged([[a, b], [c, msi]], false, true);
+    let k = 0;
+    const read = async () => {
+      const rows = await view();
+      return rows[0] === a ? rows : [rows[0], { title: `ad${k++ % 2}` }];
+    };
+    expect((await collect(read, "navigate")).length).toBeLessThanOrEqual(6);
+  });
+
+  it("navigate: a list that renders late, on a last page that links to itself, ends the run", async () => {
+    expect(await collect(rendering(paged([[a, b], [c, msi]], false, true)), "navigate")).toEqual([a, b, c, msi]);
+  });
+
+  it("click_button: a list that grows and renders empty for a moment does not show its rows again", async () => {
+    expect(await collect(rendering(paged([[a, a], [b]], true)), "click_button")).toEqual([a, a, b]);
+  });
+
+  it("click_button: a Next that replaces the rows keeps an identical item on the next page, like navigate", async () => {
+    expect(await collect(paged([[a, msi], [msi, b]]), "click_button")).toEqual([a, msi, msi, b]);
+    expect(await collect(paged([[a, msi], [msi, b]]), "navigate")).toEqual([a, msi, msi, b]);
+  });
+
+  it("rows that all link to the same place, or to #, are not identified: an overlap is not merged", async () => {
+    const f = (name: string, attr: string) => ({ name, attr, selector: null, type: "text" as const });
+    const id = linked([f("title", "text"), f("url", "href")]);
+    const shared = (r: Row): Row => ({ ...r, url: "https://shop.test/all" });
+    const hash = (r: Row): Row => ({ ...r, url: "https://shop.test/laptops#" });
+    expect(await collect(paged([[a, b].map(shared), [b, c].map(shared)]), "navigate", id)).toEqual([a, b, b, c].map(shared));
+    expect(await collect(paged([[a, b].map(hash), [b, c].map(hash)]), "navigate", id)).toEqual([a, b, b, c].map(hash));
+  });
 });
 
 describe("linked", () => {
@@ -189,5 +238,19 @@ describe("linked", () => {
     expect(id({ title: "A", title_url: "https://x.test/a", image: "https://x.test/a.png", sku: "1" })).toBe(true);
     expect(id({ title: "A", title_url: "", image: "https://x.test/a.png", sku: "1" })).toBe(false);
     expect(linked([f("title", "text")])({ title: "A" })).toBe(false);
+  });
+
+  it("a link that is # or javascript:, or that every row of the read shares, identifies nothing", () => {
+    const id = linked([f("title", "text"), f("url", "href")]);
+    const row = (url: string): Row => ({ title: "A", url });
+    expect(id(row("#"))).toBe(false);
+    expect(id(row("https://shop.test/laptops#"))).toBe(false); // an href="#" arrives made absolute
+    expect(id(row("javascript:void(0)"))).toBe(false);
+    expect(id(row("https://shop.test/p/1"))).toBe(true);
+    const rows = [row("https://shop.test/all"), row("https://shop.test/all")];
+    expect(id(rows[0], rows)).toBe(false);
+    const mixed = [row("https://shop.test/p/1"), row("https://shop.test/p/2")];
+    expect(id(mixed[0], mixed)).toBe(true);
+    expect(id(row("https://shop.test/p/1"), [row("https://shop.test/p/1")])).toBe(true); // a one-row read has nothing to compare with
   });
 });

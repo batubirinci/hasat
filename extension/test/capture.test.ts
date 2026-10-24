@@ -16,7 +16,8 @@ let next = 1; // the API page the next request loads
 let redirect: string | null = null; // where the first navigation ends up
 const removedTabs: number[] = [];
 let loading = false; // after a reload, the next tabs.get sees it loading
-const page = (n: number) => ({ url: `https://shop.test/api/items?page=${n}`, method: "GET", status: 200, body: { data: { items: [{ id: n * 10 + 1 }, { id: n * 10 + 2 }] } } });
+let same: { id: number }[] | null = null; // every page answers with these items
+const page = (n: number) => ({ url: `https://shop.test/api/items?page=${n}`, method: "GET", status: 200, body: { data: { items: same ?? [{ id: n * 10 + 1 }, { id: n * 10 + 2 }] } } });
 const registered: chrome.scripting.RegisteredContentScript[] = [];
 const unregistered: string[][] = [];
 vi.stubGlobal("chrome", {
@@ -54,6 +55,7 @@ describe("capture", () => {
   beforeEach(() => {
     url = "about:blank";
     next = 1;
+    same = null;
     redirect = null;
     registered.length = 0;
     unregistered.length = 0;
@@ -75,6 +77,19 @@ describe("capture", () => {
       expect.objectContaining({ js: ["netrelay.js"], matches: ["https://shop.test/*"], runAt: "document_start", persistAcrossSessions: false }),
     ]);
     expect(unregistered).toEqual([registered.map((s) => s.id)]);
+  });
+
+  it("runApi: identical records inside one response are separate items; a response that repeats an earlier one adds nothing", async () => {
+    same = [{ id: 1 }, { id: 1 }, { id: 2 }];
+    const rows: Row[] = [];
+    const emit = { rows: async (r: Row[]) => void rows.push(...r), progress: () => {} };
+    const delays = { pageLoadMs: 0, contentLoadMs: 0 };
+    await runApi(
+      { mode: "api", url: "https://shop.test/spa", api: { urlPattern: "https://shop.test/api/items", itemsPath: "$.data.items" }, pagination: { method: "scroll", maxPages: 3, delays }, options: { ...DEFAULT_OPTIONS, timeoutMs: 100 } },
+      emit,
+      new AbortController().signal,
+    );
+    expect(rows.map((r) => r.id)).toEqual([1, 1, 2]);
   });
 
   it("captureRemote: the endpoints after the actions", async () => {

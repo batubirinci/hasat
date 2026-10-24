@@ -135,12 +135,12 @@ describe("findNextButton: the visible text carries an arrow", () => {
     expect(findNextButton(document, null, all)).toBeNull();
   });
 
-  it.each(["Next »", "Next page ›", "› Next", "Next >", "Sonraki →", "Load more ↓"])("reads %j as a next control", (label) => {
+  it.each(["Next »", "Next page ›", "› Next", "Next >", "Sonraki →", "Load more ↓", "More »", "Show more…"])("reads %j as a next control", (label) => {
     document.body.innerHTML = quotes(`<li><a href="/page/2/">${label}</a></li>`);
     expect(findNextButton(document, null, all)?.navigates).toBe(true);
   });
 
-  it.each(["← Previous", "Previous", "Nextdoor", "Next story: Why cats purr", "More about us"])("does not read %j as a next control", (label) => {
+  it.each(["← Previous", "Previous", "Nextdoor", "Next story: Why cats purr", "More about us", "Next steps", "Next article →"])("does not read %j as a next control", (label) => {
     document.body.innerHTML = quotes(`<li><a href="/x/">${label}</a></li>`);
     expect(findNextButton(document, null, all)).toBeNull();
   });

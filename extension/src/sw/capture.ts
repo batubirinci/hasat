@@ -142,6 +142,7 @@ export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emi
     await sleep(job.pagination.delays?.pageLoadMs ?? DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
     const pagination = await pagingFor(tabId, job.pagination);
     const seen = new Set<string>(); // embedded data: a scroll re-reads the same document
+    const earlier = new Set<string>(); // rows of earlier responses: an overlapping page, or a page that fetched the same thing twice, repeats them
     const all: NetRecord[] = []; // what the page answered, to say why a run made no rows
     let made = 0;
     const counting: Emit = { ...emit, rows: (rows, start) => ((made += rows.length), emit.rows(rows, start)) };
@@ -156,9 +157,16 @@ export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emi
           seen.add(k);
           recs.push(r);
         }
-      return apiRows(recs, job.api);
+      // a record is identified by all of it, but only against other responses: identical items inside one response are separate items
+      return recs.flatMap((rec) => {
+        const rows = apiRows([rec], job.api);
+        const keys = rows.map((r) => JSON.stringify(r));
+        const fresh = rows.filter((_, i) => !earlier.has(keys[i]));
+        for (const k of keys) earlier.add(k);
+        return fresh;
+      });
     };
-    await paginate(tabId, pagination, job.options, read, counting, signal, respect, () => true); // a record is identified by all of it: an overlapping page's repeats are dropped
+    await paginate(tabId, pagination, job.options, read, counting, signal, respect);
     if (!made && !signal.aborted) throw new Error(apiEmptyReason(all, job.api));
   });
 }
