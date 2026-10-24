@@ -90,8 +90,32 @@ describe("parseXml", () => {
     expect(() => parseXml("")).toThrow("malformed XML at offset 0"); // no element at all
   });
 
-  it("a deep document does not blow the stack", () => {
-    const n = 20_000;
-    expect(() => parseXml("<a>".repeat(n) + "x" + "</a>".repeat(n))).not.toThrow();
+  it("CDATA is text as written (no entity decoding); text around the children is trimmed into #text", () => {
+    expect(parseXml("<a><![CDATA[&amp; &lt;b&gt; &#65;]]></a>")).toEqual({ a: "&amp; &lt;b&gt; &#65;" });
+    expect(parseXml('<a x="1">  hi  <b>2</b></a>')).toEqual({ a: { "@x": "1", b: "2", "#text": "hi" } });
+    expect(parseXml("<a>  \n  <b>2</b>\n  </a>")).toEqual({ a: { b: "2" } }); // whitespace only: no #text
+  });
+
+  it("a closing tag with attributes or a slash is malformed", () => {
+    expect(() => parseXml('<a>x</a b="1">')).toThrow("malformed XML at offset 4");
+    expect(() => parseXml("<a>x</a/>")).toThrow("malformed XML at offset 4");
+  });
+
+  it("a code point XML 1.0 forbids (&#0;, a lone surrogate, U+FFFE) stays as written; the allowed ones decode", () => {
+    expect(parseXml("<a>&#0;|&#xD800;|&#xDFFF;|&#xFFFE;|&#11;</a>")).toEqual({ a: "&#0;|&#xD800;|&#xDFFF;|&#xFFFE;|&#11;" });
+    expect(parseXml("<a>&#9;&#xA;&#x1F600;&#xE000;</a>")).toEqual({ a: "\u{1F600}\uE000" }); // the leading tab and newline are whitespace, trimmed
+  });
+
+  it("nesting is capped at 200 levels: deeper is malformed (the rest of the pipeline recurses), 200 is fine", () => {
+    const deep = (n: number) => "<a>".repeat(n) + "x" + "</a>".repeat(n);
+    expect(() => parseXml(deep(200))).not.toThrow();
+    expect(() => parseXml(deep(201))).toThrow("malformed XML at offset 600 — nesting deeper than 200 levels");
+    expect(() => parseXml(deep(20_000))).toThrow("nesting deeper than 200 levels");
+  });
+
+  it("4 MB of declarations is read in linear time (a DOCTYPE search to the end of the text made it quadratic)", () => {
+    const t0 = Date.now();
+    expect(parseXml("<a>" + "<!x>".repeat(1_000_000) + "</a>")).toEqual({ a: "" });
+    expect(Date.now() - t0).toBeLessThan(2000);
   });
 });

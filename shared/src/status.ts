@@ -30,14 +30,24 @@ const embeddedTip = (page: PageInfo) =>
     ? `; the page embeds a list of ${page.embedded.count}: scrape mode api with url this page and api {url_pattern: "${page.embedded.url_pattern}", items_path: "${page.embedded.items_path}"}`
     : "";
 
-/** What a content type carries that mode json reads (not XHTML or SVG, which are pages and images), else undefined. */
-const structured = (type = "") => (/xhtml|svg/.test(type) ? undefined : /\bjson\b/.test(type) ? "JSON" : /\b(csv|tab-separated-values)\b/.test(type) ? "CSV" : /\bxml\b/.test(type) ? "XML" : undefined);
+/**
+ * What a content type carries that mode json reads, else undefined: JSON; CSV (text/csv, x-csv, comma- or tab-separated-values, and
+ * application/vnd.ms-excel, which servers use for a CSV download); XML (…/xml, …+xml: RSS, Atom, RDF). Not XHTML or SVG (pages
+ * and images) nor Office files (…openxmlformats…, zips). The one predicate of the page modes (a pointer to mode json) and of mode json itself.
+ */
+export function structuredKind(contentType = ""): "JSON" | "CSV" | "XML" | undefined {
+  const t = contentType.split(";")[0].trim().toLowerCase();
+  if (/xhtml|svg|openxmlformats/.test(t)) return undefined;
+  if (/\bjson\b/.test(t)) return "JSON";
+  if (/(?:^|[/+-])(?:csv|tab-separated-values|comma-separated-values)$|^application\/vnd\.ms-excel$/.test(t)) return "CSV";
+  return /(?:\/|\+)(?:x-)?xml$/.test(t) ? "XML" : undefined;
+}
 
 /** _status of a page row, with _warning when content came but is suspect. A failed row keeps its _error. */
 export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _status: RowStatus; _warning?: string; _error?: string } {
   const err = cellText(row._error);
   // Chrome shows a JSON, CSV or XML response as a page (or a download): its "text" is the raw document, not content to read
-  const data = structured(page.contentType);
+  const data = structuredKind(page.contentType);
   if (!err && data) return { _status: "unsupported_format", _error: `this URL returns ${data} (${page.contentType}) — use scrape mode json` };
   if (err)
     return {

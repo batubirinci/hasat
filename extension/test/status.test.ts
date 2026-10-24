@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assessRow, pageKind, pageRow } from "@hasat/shared";
+import { assessRow, pageKind, pageRow, structuredKind } from "@hasat/shared";
 
 describe("assessRow", () => {
   it("failures keep _error and get a status from it", () => {
@@ -14,6 +14,15 @@ describe("assessRow", () => {
     expect(assessRow({ _url: "u", title: "x" }, "details", { contentType: "application/rss+xml" })).toEqual({ _status: "unsupported_format", _error: "this URL returns XML (application/rss+xml) — use scrape mode json" });
     expect(assessRow({ _url: "u", text: "a page", word_count: "300" }, "text", { contentType: "application/xhtml+xml" })).toEqual({ _status: "ok" });
     expect(assessRow({ _url: "u", text: "a page", word_count: "300" }, "text", { contentType: "image/svg+xml" })).toEqual({ _status: "ok" });
+  });
+
+  it("structuredKind, the content-type predicate mode json shares: JSON, CSV (x-csv, comma-separated, ms-excel), XML (…/xml, …+xml); not pages, images or Office files", () => {
+    const kind = (t: string) => structuredKind(t);
+    expect(["application/json", "application/ld+json; charset=utf-8", "text/json", "Application/JSON"].map(kind)).toEqual(["JSON", "JSON", "JSON", "JSON"]);
+    expect(["text/csv", "application/csv", "text/x-csv", "application/x-csv", "text/comma-separated-values", "text/tab-separated-values", "application/vnd.ms-excel", "text/csv; charset=iso-8859-9"].map(kind)).toEqual(Array(8).fill("CSV"));
+    expect(["application/xml", "text/xml; charset=utf-8", "application/rss+xml", "application/atom+xml", "application/rdf+xml"].map(kind)).toEqual(Array(5).fill("XML"));
+    expect(["text/html", "text/plain", "application/xhtml+xml", "image/svg+xml", "application/octet-stream", "", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"].map(kind)).toEqual(Array(8).fill(undefined));
+    expect(structuredKind()).toBeUndefined();
   });
 
   it("a JSON document (text / details on a JSON URL) is unsupported_format and points at mode json", () => {

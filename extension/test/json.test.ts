@@ -2,6 +2,7 @@
 // node, not jsdom: runJson needs AbortSignal.any, which jsdom lacks (Chrome has it since 116)
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPTIONS, type RemoteJob, type Row } from "@hasat/shared";
+import { parseXml } from "../src/core/xml";
 import { jsonRows, runJson } from "../src/sw/json";
 
 const robots = { allowed: true };
@@ -223,5 +224,151 @@ describe("runJson", () => {
     expect(rows[0]).toEqual({ _source_url: "https://a.test/bad", _status: "unsupported_format", _error: "malformed XML at offset 20", _http_status: 200 });
     expect(rows[1]._error).toBe("not JSON, CSV or XML (image/svg+xml) — use mode text or details");
     expect(rows[2]._error).toBe("not JSON, CSV or XML (application/xhtml+xml) — use mode text or details");
+  });
+});
+
+describe("jsonRows: a scalar or an array at the top says what the response is", () => {
+  it("not 'top-level keys: number'", () => {
+    const base = { _source_url: "u" };
+    expect(jsonRows(42, { itemsPath: "$" }, base)[0]._warning).toBe("no array of objects or object at $ — the response is a number");
+    expect(jsonRows("x", {}, base)[0]._warning).toBe("no array of objects at $ — the response is a string");
+    expect(jsonRows(null, {}, base)[0]._warning).toBe("no array of objects at $ — the response is null");
+    expect(jsonRows([1, 2], {}, base)[0]._warning).toBe("no array of objects at $ — the response is an array");
+  });
+});
+
+describe("jsonRows: a feed's items come before the largest-array guess", () => {
+  const base = { _source_url: "u" };
+  const rss = (channel: string) => parseXml(`<rss><channel><title>T</title>${channel}</channel></rss>`);
+  const cats = '<category domain="x">a</category><category domain="y">b</category><category domain="z">c</category>';
+  it("three channel <category> with attributes beat two items without it; one item is one row", () => {
+    const two = rss(`${cats}<item><title>1</title></item><item><title>2</title></item>`);
+    expect(jsonRows(two, {}, base).map((r) => r.title)).toEqual(["1", "2"]);
+    expect(jsonRows(rss(`${cats}<item><title>only</title></item>`), {}, base)).toEqual([{ _source_url: "u", title: "only" }]);
+    expect(jsonRows(two, { itemsPath: "$.rss.channel.category" }, base)).toHaveLength(3); // items_path still wins
+  });
+  it("Atom entries and RSS 1.0 (RDF) items", () => {
+    const atom = parseXml('<feed><link href="1"/><link href="2"/><link href="3"/><entry><id>a</id></entry><entry><id>b</id></entry></feed>');
+    expect(jsonRows(atom, {}, base).map((r) => r.id)).toEqual(["a", "b"]);
+    const rdf = parseXml('<rdf:RDF><channel><title>T</title></channel><item><title>1</title></item><item><title>2</title></item></rdf:RDF>');
+    expect(jsonRows(rdf, {}, base).map((r) => r.title)).toEqual(["1", "2"]);
+  });
+});
+
+describe("runJson: charset, delimiter, size ceiling, nesting, what is not data", () => {
+  const u = "https://a.test/x";
+  const bytes = (...parts: (string | number[])[]) => new Uint8Array(parts.flatMap((p) => (typeof p === "string" ? [...Buffer.from(p, "latin1")] : p)));
+  const answer = (body: BodyInit, contentType: string, headers: Record<string, string> = {}) => vi.stubGlobal("fetch", async () => new Response(body, { headers: { "content-type": contentType, ...headers } }));
+  const only = async (url = u, over: Partial<Job["json"]> = {}) => (await run(job([{ url }], over)))[0];
+
+  it("a CSV in ISO-8859-1 or windows-1254 is decoded by the content-type charset; an unknown label falls back to UTF-8", async () => {
+    answer(bytes("name\nCaf", [0xe9], "\n"), "text/csv; charset=iso-8859-1");
+    expect(await only()).toEqual({ _source_url: u, name: "Café" });
+    answer(bytes("name\n", [0xdd, 0xfe, 0xf0], "\n"), 'text/csv; charset="windows-1254"');
+    expect(await only()).toEqual({ _source_url: u, name: "İşğ" });
+    answer("name\nCafé\n", "text/csv; charset=no-such-charset");
+    expect(await only()).toEqual({ _source_url: u, name: "Café" });
+    answer("name\nCafé\n", "text/csv");
+    expect(await only()).toEqual({ _source_url: u, name: "Café" }); // no charset: UTF-8
+  });
+
+  it("an RSS in windows-1254 with no charset in the header is decoded by its XML declaration; the header wins over it", async () => {
+    const feed = (enc: string) => bytes(`<?xml version="1.0" encoding="${enc}"?><rss><channel><item><title>`, [0xdd, 0xfe], "</title></item></channel></rss>");
+    answer(feed("windows-1254"), "application/rss+xml");
+    expect((await only()).title).toBe("İş");
+    answer(feed("windows-1254"), "application/rss+xml; charset=iso-8859-1");
+    expect((await only()).title).toBe("Ýþ"); // the header said Latin-1: the bytes are read as Latin-1
+    answer(feed("utf-8"), "text/xml");
+    expect((await only()).title).toBe("��"); // lone high bytes are not UTF-8
+  });
+
+  it("JSON is always UTF-8 (a BOM is removed, a charset label is not followed)", async () => {
+    answer("﻿" + JSON.stringify({ data: [{ n: "Café" }] }), "application/json; charset=iso-8859-1");
+    expect(await only()).toEqual({ _source_url: u, n: "Café" });
+  });
+
+  it("a delimiter other than the comma is read from the header line: ; and | (Eurostat, Excel locales), a TSV keeps its quotes", async () => {
+    answer("geo;time;value\r\nDE;2020;1,5\r\n", "text/csv");
+    expect(await only()).toEqual({ _source_url: u, geo: "DE", time: "2020", value: "1,5" });
+    answer("a|b\n1|2\n", "text/plain");
+    expect(await only("https://a.test/x.csv")).toEqual({ _source_url: "https://a.test/x.csv", a: "1", b: "2" });
+    answer("a,b,c\td\n1,2,3\t4\n", "text/tab-separated-values"); // the type says tab though the header has more commas
+    expect(await only()).toEqual({ _source_url: u, "a,b,c": "1,2,3", d: "4" });
+    answer("a,b,c\td\n1,2,3\t4\n", "text/plain");
+    expect(await only("https://a.test/x.tsv")).toEqual({ _source_url: "https://a.test/x.tsv", "a,b,c": "1,2,3", d: "4" });
+    answer('title\tyear\n"Hamlet" Revisited\t2001\n"Weird\t2002\n', "text/tab-separated-values");
+    expect(await run(job([{ url: u }]))).toEqual([{ _source_url: u, title: '"Hamlet" Revisited', year: "2001" }, { _source_url: u, title: '"Weird', year: "2002" }]);
+  });
+
+  it("a CSV that ends inside a quote is read, its first row is partial and says so", async () => {
+    answer('a,b\n1,2\n"Weird,3\nmore,4\n', "text/csv");
+    const rows = await run(job([{ url: u }]));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toEqual({ _source_url: u, a: "1", b: "2", _status: "partial", _warning: expect.stringContaining("ends inside an open quote") });
+    expect(rows[1]).toEqual({ _source_url: u, a: "Weird,3\nmore,4\n", b: "" }); // a field the quote swallowed
+    answer('a,b\n1,2\n"ok",3\n', "text/csv");
+    expect((await run(job([{ url: u }])))[0]).toEqual({ _source_url: u, a: "1", b: "2" });
+  });
+
+  it("a CSV or XML over 25 MB is one unsupported_format row: by its content-length before the body is read, else by the bytes read; JSON has no ceiling", async () => {
+    const limit = "response too large (% MB) for json mode — the limit is 25 MB";
+    const res = new Response("a,b\n1,2\n", { headers: { "content-type": "text/csv", "content-length": "60000000" } });
+    const read = vi.spyOn(res, "arrayBuffer");
+    const cancel = vi.spyOn(res.body as ReadableStream, "cancel");
+    vi.stubGlobal("fetch", async () => res);
+    expect(await only()).toEqual({ _source_url: u, _status: "unsupported_format", _error: limit.replace("%", "60"), _http_status: 200 });
+    expect(read).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalled(); // the connection is not left streaming
+    answer("a,b\n" + "1,2\n".repeat(6_500_000), "text/csv"); // 26 MB, no content-length
+    expect((await only())._error).toBe(limit.replace("%", "26"));
+    answer("<rss>" + "<a>1</a>".repeat(3_300_000) + "</rss>", "application/xml");
+    expect((await only())._error).toBe(limit.replace("%", "26"));
+    answer("a,b\n1,2\n", "text/plain", { "content-length": "60000000" }); // a .csv path says it is a CSV; a path that does not, may be JSON
+    expect((await only("https://a.test/x.csv"))._error).toBe(limit.replace("%", "60"));
+    answer(JSON.stringify({ data: [{ x: 1 }] }), "text/plain", { "content-length": "60000000" });
+    expect(await only("https://a.test/raw")).toEqual({ _source_url: "https://a.test/raw", x: 1 });
+    answer(JSON.stringify({ data: [{ x: "a".repeat(26_000_000) }] }), "application/json");
+    expect(((await only()).x as string).length).toBe(26_000_000);
+  });
+
+  it("a 5000-level XML document is one unsupported_format row, never a throw; the next URL is still read", async () => {
+    vi.stubGlobal("fetch", async (url: string) => (url.endsWith("deep") ? new Response("<a>".repeat(5000) + "x" + "</a>".repeat(5000), { headers: { "content-type": "application/xml" } }) : json({ data: [{ ok: 1 }] })));
+    const rows = await run(job([{ url: "https://a.test/deep" }, { url: "https://a.test/next" }]));
+    expect(rows[0]).toMatchObject({ _status: "unsupported_format", _error: "malformed XML at offset 600 — nesting deeper than 200 levels" });
+    expect(rows[1]).toEqual({ _source_url: "https://a.test/next", ok: 1 });
+  });
+
+  it("XHTML and SVG are not data even with an <?xml prolog or a text/plain type; neither is an HTML login page on a .csv URL, a spreadsheet or a binary file", async () => {
+    const xhtml = '<?xml version="1.0"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><body>hi</body></html>';
+    const no = (type: string) => `not JSON, CSV or XML (${type}) — use mode text or details`;
+    answer(xhtml, "text/plain");
+    expect((await only())._error).toBe(no("text/plain"));
+    answer(xhtml, "application/xml");
+    expect((await only())._error).toBe(no("application/xml"));
+    answer('<?xml version="1.0"?><!-- logo --><svg xmlns="http://www.w3.org/2000/svg"><g/></svg>', "text/xml");
+    expect((await only())._error).toBe(no("text/xml"));
+    answer("<!DOCTYPE html>\n<html><body>Sign in</body></html>", "text/plain");
+    expect((await only("https://a.test/export.csv"))._error).toBe(no("text/plain"));
+    answer("a,b\n1,2\n", "text/html"); // a .csv URL that answers an HTML type is a page
+    expect((await only("https://a.test/export.csv"))._error).toBe(no("text/html"));
+    answer("<!doctype html><p>Sign in", "text/csv");
+    expect((await only())._error).toBe(no("text/csv"));
+    answer(bytes("PK\x03\x04\x14\x00\x06\x00PK"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    expect((await only("https://a.test/book.xlsx"))._error).toBe(no("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
+    answer(bytes([0xd0, 0xcf, 0x11, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]), "application/vnd.ms-excel");
+    expect((await only())._error).toBe(no("application/vnd.ms-excel"));
+    answer("a,b\n1,2\n", "application/vnd.ms-excel"); // servers send a CSV download as ms-excel
+    expect(await only()).toEqual({ _source_url: u, a: "1", b: "2" });
+    answer('<?xml version="1.0"?><feed><entry><id>1</id></entry></feed>', "text/plain");
+    expect(await only()).toEqual({ _source_url: u, id: "1" }); // a prolog alone does not make a page
+    answer("<rdf:RDF><item><title>1</title></item></rdf:RDF>", "text/plain"); // RSS 1.0 is told by the body too
+    expect(await only()).toEqual({ _source_url: u, title: "1" });
+  });
+
+  it("x-csv and comma-separated-values are CSV like text/csv", async () => {
+    for (const type of ["text/x-csv", "application/x-csv", "text/comma-separated-values"]) {
+      answer("a,b\n1,2\n", type);
+      expect(await only()).toEqual({ _source_url: u, a: "1", b: "2" });
+    }
   });
 });
