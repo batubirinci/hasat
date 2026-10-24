@@ -42,7 +42,12 @@ export type RemoteJob = (
   | { mode: "maps"; url: string; options: RunOptions }
 ) & { unblocker?: Partial<UnblockerPolicy>; respectRobots?: boolean };
 /** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
-export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[] };
+export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[]; fields_rare?: RareField[] };
+/**
+ * A leaf of a list's items that fewer than 20% of the sampled items have, so the auto fields left it out. name = what the column would
+ * be called, css = its selector relative to the item (a scrape `fields` css as is), attr left out for the element's text, items = how many items have it.
+ */
+export type RareField = { name: string; css: string; attr?: string; items: number };
 export type RemoteStatus = "completed" | "failed" | "cancelled";
 /** capture_api: page interactions before the endpoints are summarised. */
 export type CaptureAction = { type: "scroll" } | { type: "click"; css: string } | { type: "wait"; ms: number };

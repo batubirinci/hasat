@@ -1,11 +1,12 @@
-import type { RecipeList, Row, SelectorSet } from "@hasat/shared";
+import type { RareField, RecipeList, Row, SelectorSet } from "@hasat/shared";
 import { deepItemsOf, isRich, itemsOf, levelAt, type ListPick } from "./detect";
 import { norm } from "./dom";
 import { extractRow, type ConcreteList } from "./extract";
-import { autoFields } from "./fields";
+import { autoFields, autoFieldsReport } from "./fields";
 import { queryAll, resolve, selectorSetFor } from "./selectors";
 
-export type DetectedList = { list: ConcreteList; count: number; sample: Row[] };
+/** rare: the leaves of the items that the fields left out (fewer than 20% of the items have them). */
+export type DetectedList = { list: ConcreteList; count: number; sample: Row[]; rare: RareField[] };
 export type NextButton = { selector: SelectorSet; navigates: boolean };
 
 // no "form": ASP.NET wraps the whole page in one
@@ -110,9 +111,9 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
     if (chosen.length >= max) break;
   }
   return chosen.map((p) => {
-    const fields = autoFields(p.items);
+    const { fields, rare } = autoFieldsReport(p.items);
     const list: ConcreteList = { container: selectorSetFor(p.container), item: p.item, fields, ...(p.deep ? { deep: true } : {}) };
-    return { list, count: p.items.length, sample: p.items.slice(0, 3).map((i) => extractRow(i, fields)) };
+    return { list, count: p.items.length, sample: p.items.slice(0, 3).map((i) => extractRow(i, fields)), rare };
   });
 }
 

@@ -39,6 +39,26 @@ describe("detectLists", () => {
     expect(lists.some((l) => l.list.item === "section.shelf" && l.count === 10)).toBe(true);
   });
 
+  it("keeps the fifth tag of a quote that only one quote has, and says which leaf it left out (rare)", () => {
+    const counts = [2, 3, 1, 4, 4, 2, 5, 3, 1, 2];
+    const quote = (n: number, i: number) =>
+      `<div class="quote"><span class="text">“A fairly long quote number ${i}, long enough to be content.”</span><span>by <a class="author" href="/author/${i}">Author ${i}</a></span>${i === 3 ? '<span class="badge">NEW</span>' : ""}<div class="tags">${Array.from({ length: n }, (_, t) => `<a class="tag" href="/tag/t${t}/">t${t}</a>`).join(" ")}</div></div>`;
+    document.body.innerHTML = `<div class="container">${counts.map(quote).join("")}</div>`;
+    const list = detectLists(document)[0];
+    expect(list).toMatchObject({ count: 10, list: { item: "div.quote" } });
+    const names = list.list.fields.map((f) => f.name);
+    expect(names).toEqual(expect.arrayContaining(["tag", "tag_2", "tag_3", "tag_4", "tag_5", "tag_url_5"]));
+    expect(names).not.toContain("tag_6");
+    expect(list.rare).toHaveLength(1);
+    expect(list.rare[0]).toMatchObject({ css: "span.badge", items: 1 });
+    expect(extractList(document, list.list)[6].tag_5).toBe("t4");
+  });
+
+  it("rare is empty when every leaf is a column", () => {
+    document.body.innerHTML = `<div class="grid">${cards(12)}</div>`;
+    expect(detectLists(document)[0].rare).toEqual([]);
+  });
+
   it("keeps cards first when each card holds a small sub-list (swatches)", () => {
     const swatches = '<ul class="sw"><li class="s"><img src="/r.png"><span>R</span></li><li class="s"><img src="/g.png"><span>G</span></li><li class="s"><img src="/b.png"><span>B</span></li></ul>';
     document.body.innerHTML = `<div class="grid">${Array.from({ length: 12 }, (_, k) => `<div class="card"><a href="/p/${k}"><img src="/i${k}.png"></a><h3>A rather long product title ${k}</h3><span class="price">$${k}.99</span>${swatches}</div>`).join("")}</div>`;

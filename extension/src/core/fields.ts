@@ -1,6 +1,6 @@
-import type { CssField, Field, FieldType } from "@hasat/shared";
+import type { CssField, Field, FieldType, RareField } from "@hasat/shared";
 import { norm, readValue } from "./dom";
-import { relSelector, selectorSetFor, stableClasses } from "./selectors";
+import { relSelector, selectorSetFor, signature, stableClasses } from "./selectors";
 import { columnType, valueType } from "./valuetype";
 
 const VOCAB = ["price", "title", "name", "rating", "review", "reviews", "description", "date", "time", "author", "category", "brand", "image", "link", "url", "sku", "stock", "discount", "address", "phone", "email", "location", "company", "tag", "status", "count", "id"];
@@ -76,11 +76,31 @@ function leaves(item: Element): Leaf[] {
   return out;
 }
 
-/** Fields present in ≥20% of (up to 50) items, in first-seen order. */
-export function autoFields(items: Element[]): Field[] {
+/** Past the last member of a repeated series that has 20% of the items, this many more are kept (a 200-item <li> run in one item stays 5). */
+const SERIES_EXTRA = 5;
+const MAX_RARE = 50;
+
+/**
+ * The key of the leaf (same attr) that el's series had just before it: the nearest earlier sibling with the same signature, other
+ * siblings between them (a "," separator) skipped. Series are told by the elements: only the first tag has a semantic key, the later ones an nth-of-type.
+ */
+function previousInSeries(el: Element, attr: string, keyOf: Map<Element, Leaf[]>): string | undefined {
+  const sig = signature(el);
+  let prev = el.previousElementSibling;
+  while (prev && signature(prev) !== sig) prev = prev.previousElementSibling;
+  return prev ? keyOf.get(prev)?.find((l) => l.attr === attr)?.key : undefined;
+}
+
+/**
+ * The columns of a list, decided on its (up to 50) first items: a leaf present in ≥20% of them, in first-seen order — or the next
+ * member of a repeated series whose previous member is a column (a quote's fifth tag, with only one quote that long) — and `rare`,
+ * the leaves that stay out, most frequent first (≤ 50), so a caller can say what the columns do not hold.
+ */
+export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: RareField[] } {
   const sample = items.slice(0, 50);
   const order: string[] = [];
   const hits = new Map<string, Leaf[]>();
+  const keyOf = new Map<Element, Leaf[]>(); // elements are unique across items
   for (const it of sample) {
     for (const l of leaves(it)) {
       if (!hits.has(l.key)) {
@@ -88,22 +108,49 @@ export function autoFields(items: Element[]): Field[] {
         order.push(l.key);
       }
       hits.get(l.key)!.push(l);
+      keyOf.set(l.el, [...(keyOf.get(l.el) ?? []), l]);
     }
   }
   const minHits = Math.max(1, Math.ceil(sample.length * 0.2));
+  const kept = new Map<string, number>(); // key → members past the last one that has minHits
+  for (const key of order) if (hits.get(key)!.length >= minHits) kept.set(key, 0);
+  // a rare key → the keys of the members before its elements in their series; the first one kept makes it kept, and so on down the series
+  const before = new Map<string, string[]>();
+  for (const key of order) if (!kept.has(key)) before.set(key, hits.get(key)!.flatMap((l) => previousInSeries(l.el, l.attr, keyOf) ?? []));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [key, prevs] of before) {
+      const at = kept.has(key) ? undefined : prevs.map((p) => kept.get(p)).find((n) => n !== undefined && n < SERIES_EXTRA);
+      if (at === undefined) continue;
+      kept.set(key, at + 1);
+      grew = true;
+    }
+  }
   const used = new Set<string>();
-  const fields: Field[] = [];
-  for (const key of order) {
+  const describe = (key: string) => {
     const ls = hits.get(key)!;
-    if (ls.length < minHits) continue;
-    const el = ls[0].el;
     const attr = ls[0].attr === "text" ? untruncated(ls) : ls[0].attr;
     const rel = key.slice(0, key.lastIndexOf("|"));
     const type: FieldType = attr === "src" ? "image" : attr === "href" ? "link" : columnType(ls.map((l) => readValue(l.el, attr)));
-    fields.push({ name: unique(nameFor(el, attr, type), used), selector: rel ? { candidates: [{ type: "css", value: rel }] } : null, attr, type });
+    return { name: unique(nameFor(ls[0].el, attr, type), used), rel, attr, type };
+  };
+  const fields: Field[] = [];
+  for (const key of order) {
+    if (!kept.has(key)) continue;
+    const { name, rel, attr, type } = describe(key);
+    fields.push({ name, selector: rel ? { candidates: [{ type: "css", value: rel }] } : null, attr, type });
   }
-  return fields;
+  const rare: (RareField & { at: number })[] = [];
+  for (const key of order) {
+    if (kept.has(key)) continue;
+    const { name, rel, attr } = describe(key);
+    if (rel) rare.push({ name, css: rel, ...(attr === "text" ? {} : { attr }), items: hits.get(key)!.length, at: rare.length });
+  }
+  rare.sort((a, b) => b.items - a.items || a.at - b.at);
+  return { fields, rare: rare.slice(0, MAX_RARE).map(({ at: _, ...r }) => r) };
 }
+
+export const autoFields = (items: Element[]): Field[] => autoFieldsReport(items).fields;
 
 // leaf values vary in length between detail pages, so a recorded byteSize would reject the right candidate
 const leafSet = (el: Element) => {
