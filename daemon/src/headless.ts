@@ -106,18 +106,36 @@ export function chromeUserAgent(launch: () => Promise<UaBrowser> = launchThrowAw
 }
 
 /**
+ * The language of the headless browser: en-US, not the OS locale, so a page comes back in the same language on every machine.
+ * HASAT_HEADLESS_LANG names another BCP-47 tag; an invalid one is ignored with a line to the daemon log. launchOptions passes it as
+ * --lang (the UI language) and --accept-lang (the Accept-Language header of every request, service worker fetches included, and
+ * navigator.language / navigator.languages): on macOS --lang alone leaves those on the OS locale. The user's own Chrome is never touched.
+ */
+export function headlessLang(raw: string | undefined = env("HEADLESS_LANG"), warn: (msg: string) => void = console.error): string {
+  if (raw === undefined) return "en-US";
+  try {
+    // a 2–3 letter language first: getCanonicalLocales alone also takes "english" (a registered 5–8 letter subtag)
+    if (/^[A-Za-z]{2,3}(-|$)/.test(raw)) return Intl.getCanonicalLocales(raw)[0];
+  } catch {
+    // falls through to the warning
+  }
+  warn(`hasat: HASAT_HEADLESS_LANG "${raw}" is not a BCP-47 tag (de-DE, fr, zh-Hant-TW); the headless browser uses en-US`);
+  return "en-US";
+}
+
+/**
  * Playwright options for the headless profile. The proxy (config.json headless.proxy) is read when the daemon starts, so
  * changing it needs `hasat stop`. Chromium sends loopback (the daemon's WebSocket) around the proxy. `userAgent` (see
  * chromeUserAgent) goes in as --user-agent: the one switch that reaches every request, the extension's service worker included.
  * The price: Chromium then sends the detailed client hints (architecture, platform version, bitness, full version list) empty and
  * getHighEntropyValues answers empty strings; the brands and the user agent itself are intact.
  */
-export function launchOptions(cfg: Config, userAgent?: string) {
+export function launchOptions(cfg: Config, userAgent?: string, lang = headlessLang()) {
   return {
     channel: "chromium", // full Chromium in new headless mode: the headless shell cannot load extensions
     headless: true,
     chromiumSandbox: true,
-    args: [`--disable-extensions-except=${cfg.extensionDir}`, `--load-extension=${cfg.extensionDir}`, ...(userAgent ? [`--user-agent=${userAgent}`] : [])],
+    args: [`--disable-extensions-except=${cfg.extensionDir}`, `--load-extension=${cfg.extensionDir}`, `--lang=${lang}`, `--accept-lang=${lang}`, ...(userAgent ? [`--user-agent=${userAgent}`] : [])],
     ...(cfg.proxy ? { proxy: cfg.proxy } : {}),
   };
 }

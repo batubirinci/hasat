@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { launchOptions, sessionCookies, toPlaywrightCookie, withoutHeadless, type UaBrowser } from "../src/headless";
+import { headlessLang, launchOptions, sessionCookies, toPlaywrightCookie, withoutHeadless, type UaBrowser } from "../src/headless";
 
 describe("headless", () => {
   it("session cookies have no expiry (memory only) and Playwright's sameSite", () => {
@@ -29,6 +29,24 @@ describe("headless", () => {
     expect(withoutHeadless(ua)).toBe("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36");
     expect(launchOptions(cfg, withoutHeadless(ua)).args).toContain(`--user-agent=${withoutHeadless(ua)}`);
     expect(launchOptions(cfg).args.some((a) => a.startsWith("--user-agent"))).toBe(false);
+  });
+
+  it("the page language is en-US, not the OS locale: --lang, unless HASAT_HEADLESS_LANG names another BCP-47 tag", () => {
+    const cfg = { home: "/h", port: 1, token: "t", extensionDir: "/ext" };
+    const warn = vi.fn();
+    expect(headlessLang(undefined, warn)).toBe("en-US");
+    expect(headlessLang("de-DE", warn)).toBe("de-DE");
+    expect(headlessLang("de-de", warn)).toBe("de-DE"); // the canonical case
+    expect(headlessLang("zh-Hant-TW", warn)).toBe("zh-Hant-TW");
+    expect(warn).not.toHaveBeenCalled();
+    for (const bad of ["english", "de_DE", "de DE", "--lang=x", "12", "de-"]) expect(headlessLang(bad, warn), bad).toBe("en-US");
+    expect(warn).toHaveBeenCalledTimes(6);
+    expect(warn.mock.calls[0][0]).toMatch(/HASAT_HEADLESS_LANG.*"english".*en-US/);
+    // --lang is the UI language, --accept-lang what the pages and requests carry (macOS ignores --lang for those)
+    expect(launchOptions(cfg).args).toEqual(expect.arrayContaining(["--lang=en-US", "--accept-lang=en-US"]));
+    const de = launchOptions(cfg, undefined, "de-DE").args;
+    expect(de).toEqual(expect.arrayContaining(["--lang=de-DE", "--accept-lang=de-DE"]));
+    expect(de.filter((a) => /^--(accept-)?lang/.test(a))).toHaveLength(2);
   });
 
   it("use_session: a run removes only the cookies it added; one a concurrent run also added stays until that run ends", async () => {

@@ -606,6 +606,10 @@ describe("robots.txt over MCP (headless)", () => {
   });
 });
 
+/** The three lines the /echo-page fixture shows (its navigation request, the request its script makes, what its script reads from navigator), parsed. */
+const pageLines = (text: string): Record<"navigation" | "request" | "script", any> =>
+  Object.fromEntries([...text.matchAll(/^(navigation|request|script): (\{.*\})$/gm)].map((m) => [m[1], JSON.parse(m[2])]));
+
 describe("the headless browser's identity over MCP", () => {
   /** What a site sees: no Headless in the user agent, nor in any client hint, whichever request carries them. */
   const clean = (h: Record<string, unknown>, where: string) => {
@@ -618,16 +622,54 @@ describe("the headless browser's identity over MCP", () => {
     expect(r).toMatchObject({ status: "completed", row_count: 1 });
     const h = Object.fromEntries(Object.entries(r.rows[0]).filter(([k]) => k.startsWith("headers.")).map(([k, v]) => [k.slice(8), v]));
     clean(h, "service worker fetch");
+    expect(h["accept-language"], "service worker fetch: accept-language").toMatch(/^en-US\b/); // not the OS locale
   });
 
   it("a page's navigation, the request it makes and what its scripts read from navigator say Chrome, not HeadlessChrome", async () => {
     const r = await call("scrape", { mode: "text", urls: [`${base}/echo-page`], browser: "headless", max_cell_chars: 0 });
-    const lines = Object.fromEntries([...(r.rows[0].text as string).matchAll(/^(navigation|request|script): (\{.*\})$/gm)].map((m) => [m[1], JSON.parse(m[2])]));
+    const lines = pageLines(r.rows[0].text);
     clean(lines.navigation, "page navigation");
     clean(lines.request, "page request");
     expect(lines.navigation["sec-ch-ua"]).toMatch(/Chromium/); // the brands are still sent, as Chromium
     expect(lines.script.userAgent).toBe(lines.navigation["user-agent"]); // one identity everywhere
     expect(JSON.stringify(lines.script.brands)).not.toMatch(/headless/i);
+  });
+
+  it("speaks en-US whatever the OS locale is: Accept-Language of the navigation and of the request, navigator.language(s)", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/echo-page`], browser: "headless", max_cell_chars: 0 });
+    const lines = pageLines(r.rows[0].text);
+    expect(lines.navigation["accept-language"]).toMatch(/^en-US\b/);
+    expect(lines.request["accept-language"]).toMatch(/^en-US\b/);
+    expect(lines.script.language).toBe("en-US");
+    expect(lines.script.languages[0]).toBe("en-US");
+  });
+});
+
+describe("HASAT_HEADLESS_LANG over MCP (a second daemon)", () => {
+  const home2 = mkdtempSync(join(tmpdir(), "s61-lang-e2e-"));
+  const port2 = port + 2000 + Math.floor(Math.random() * 500);
+  const client2 = new Client({ name: "e2e-lang", version: "0" });
+
+  beforeAll(async () => {
+    const env = { ...process.env, HASAT_HOME: home2, HASAT_PORT: String(port2), HASAT_HEADLESS_LANG: "de-DE" } as Record<string, string>;
+    await client2.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "mcp"], env }));
+  });
+
+  afterAll(async () => {
+    const token = readFileSync(join(home2, "token"), "utf8").trim();
+    await fetch(`http://127.0.0.1:${port2}/api/shutdown`, { method: "POST", headers: { authorization: `Bearer ${token}` } }).catch(() => {});
+    await client2.close();
+    for (let i = 0; i < 50 && (await fetch(`http://127.0.0.1:${port2}/health`).then(() => true, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+    rmSync(home2, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  it("a daemon started with HASAT_HEADLESS_LANG=de-DE browses in German, in the navigation, the page's own request and navigator", async () => {
+    const r = await client2.callTool({ name: "scrape", arguments: { mode: "text", urls: [`${base}/echo-page`], browser: "headless", max_cell_chars: 0 } });
+    const rows = JSON.parse((r.content as { text: string }[])[0].text).rows;
+    const lines = pageLines(rows[0].text);
+    expect(lines.navigation["accept-language"]).toMatch(/^de-DE\b/);
+    expect(lines.request["accept-language"]).toMatch(/^de-DE\b/);
+    expect(lines.script.language).toBe("de-DE");
   });
 });
 
