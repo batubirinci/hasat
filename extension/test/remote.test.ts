@@ -90,6 +90,42 @@ describe("runRemote / detectRemote", () => {
     expect(runList.mock.calls[0][0]).toMatchObject({ list: { item: "li.r" }, pagination: { method: "navigate", next, delays: { pageLoadMs: 5 } } });
   });
 
+  describe("fieldsAdd and fields", () => {
+    const title = { name: "title", selector: null, attr: "text", type: "text" };
+    const found = lists[0].list as { fields: unknown[]; auto?: boolean };
+    const given = (extra: object) => run(job({ candidate: 0, ...extra })).then(() => runList.mock.calls.at(-1)![0] as { list: { fields: { name: string; attr: string; selector: unknown }[]; auto?: boolean } });
+    beforeEach(() => {
+      found.fields = [title];
+      found.auto = true;
+    });
+
+    it("fieldsAdd are appended to the detected columns, with names made unique, and the list stays auto", async () => {
+      const { list } = await given({ fieldsAdd: [{ name: "title", css: "span.badge" }, { name: "price", css: ":scope", attr: "data-price" }] });
+      expect(list.fields.map((f) => f.name)).toEqual(["title", "title_2", "price"]);
+      expect(list.fields[1]).toMatchObject({ attr: "text", selector: { candidates: [{ type: "css", value: "span.badge" }] } });
+      expect(list.fields[2]).toMatchObject({ attr: "data-price", selector: null }); // :scope is the item itself
+      expect(list.auto).toBe(true);
+    });
+
+    it("fields replace every detected column and end the auto: those columns are the agent's, they do not grow", async () => {
+      const { list } = await given({ fields: [{ name: "h", css: "h3" }] });
+      expect(list.fields.map((f) => f.name)).toEqual(["h"]);
+      expect(list.auto).toBeUndefined();
+    });
+
+    it("both: fields first, then fieldsAdd after them (not auto)", async () => {
+      const { list } = await given({ fields: [{ name: "h", css: "h3" }], fieldsAdd: [{ name: "h", css: "i" }] });
+      expect(list.fields.map((f) => f.name)).toEqual(["h", "h_2"]);
+      expect(list.auto).toBeUndefined();
+    });
+
+    it("without either the detected list is run as it is", async () => {
+      const { list } = await given({});
+      expect(list.fields).toEqual([title]);
+      expect(list.auto).toBe(true);
+    });
+  });
+
   it("fails clearly when a recipe's list is gone", async () => {
     resolved = null;
     await expect(run(job({ list: { container: { candidates: [{ type: "css", value: "#gone" }] }, fields: "auto" } }))).rejects.toThrow(/recipe's list was not found/);

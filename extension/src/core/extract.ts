@@ -3,7 +3,8 @@ import { deepItemsOf, itemsOf } from "./detect";
 import { readValue } from "./dom";
 import { queryAll, resolve } from "./selectors";
 
-export type ConcreteList = ListSpec & { fields: Field[] };
+/** auto: the fields were detected (not given): a read may grow them (readList); grown = how many of the last fields it added in this run. */
+export type ConcreteList = ListSpec & { fields: Field[]; auto?: true; grown?: number };
 
 export function extractRow(root: Document | Element, fields: Field[]): Row {
   const row: Row = {};

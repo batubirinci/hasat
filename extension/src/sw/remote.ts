@@ -1,7 +1,7 @@
 import type { Candidate, DetailsStep, RemoteJob, SelectorSet, ToDaemon } from "@hasat/shared";
 import type { DetectedList } from "../core/autodetect";
 import type { ConcreteList } from "../core/extract";
-import { cssFields } from "../core/fields";
+import { cssFields, unique } from "../core/fields";
 import type { Emit } from "../jobs";
 import { runApi } from "./capture";
 import { runJson } from "./json";
@@ -108,7 +108,11 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
   await withTab(job.url, job.options.timeoutMs, async (tabId) => {
     const found = await listFor(tabId, job);
     if (signal.aborted) return;
-    const list: ConcreteList = job.fields?.length ? { ...found, fields: cssFields(job.fields) } : found;
+    // fields replace every detected column (and end the auto: they are the agent's); fieldsAdd come after whatever columns there are
+    const { auto: _auto, grown: _grown, ...plain } = found;
+    const base: ConcreteList = job.fields?.length ? { ...plain, fields: cssFields(job.fields) } : found;
+    const used = new Set(base.fields.map((f) => f.name));
+    const list: ConcreteList = job.fieldsAdd?.length ? { ...base, fields: [...base.fields, ...cssFields(job.fieldsAdd).map((f) => ({ ...f, name: unique(f.name, used) }))] } : base;
     const pagination = await pagingFor(tabId, job.pagination, firstCss(found.container));
     await runList({ kind: "list", title: "", url: job.url, tabId, list, pagination, options: job.options, clean: false, unblocker: job.unblocker, respectRobots: respect }, emit, signal);
   });

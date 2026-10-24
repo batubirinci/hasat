@@ -21,9 +21,9 @@ export type RemotePagination = { method: PaginationMethod | "auto"; nextCss?: st
 export type RemoteJob = (
   /**
    * list (recipes) = use this list, no detection. Otherwise item (from detect_lists) picks the list by its item signature;
-   * candidate (index) is the fallback and the tiebreak.
+   * candidate (index) is the fallback and the tiebreak. fields replace every detected column; fieldsAdd come after them.
    */
-  | { mode: "list"; url: string; candidate: number; item?: string; list?: RecipeList; fields?: CssField[]; pagination: RemotePagination; options: RunOptions }
+  | { mode: "list"; url: string; candidate: number; item?: string; list?: RecipeList; fields?: CssField[]; fieldsAdd?: CssField[]; pagination: RemotePagination; options: RunOptions }
   /** steps (recipes) come first, then fields, then actions. */
   | { mode: "details"; urls: string[]; fields?: CssField[]; actions: DetailsAction[]; steps?: DetailsStep[]; options: RunOptions }
   /** rows = the items at api.itemsPath of the page's JSON responses whose URL matches api.urlPattern (from capture_api) */

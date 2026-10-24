@@ -178,7 +178,11 @@ export const scrapeShape = {
   urls: z.array(httpUrl).max(5000).optional().describe("details, contacts, images, text: pages to visit; json: URLs to GET (or urls_from)"),
   item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists — pass it: it finds the same list even if the ranking changes"),
   candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best); used when item is absent or to pick among lists with the same item"),
-  fields: z.array(field).optional().describe("override auto fields: CSS relative to each list item (list) or to the page (details)"),
+  fields: z.array(field).optional().describe("REPLACES every auto column: CSS relative to each list item (list) or to the page (details)"),
+  fields_add: z
+    .array(field)
+    .optional()
+    .describe('list mode: columns ADDED to the auto ones (fields replaces them), CSS relative to each list item — the entries of fields_rare from detect_lists ({name, css, attr?}) as they are; ":scope" is the item itself'),
   pagination: z
     .object({
       method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]).describe('auto: follows a rel=next link, an aria-label next or a control whose text is Next / Next page / Load more / Show more (arrows and punctuation around it are ignored), else scrolls; navigate and click_button need next_css'),

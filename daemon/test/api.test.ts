@@ -151,6 +151,18 @@ describe("toRemoteJob", () => {
   it("list defaults: candidate 0, no pagination", () => {
     expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test" }))).toMatchObject({ mode: "list", candidate: 0, pagination: { method: "none" } });
   });
+  it("fields_add (fields_rare's entries) goes to the list job as fieldsAdd, apart from fields", () => {
+    const add = [{ name: "price", css: ":scope", attr: "data-price" }, { name: "badge", css: "span.badge" }];
+    expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test", fields_add: add }))).toMatchObject({ mode: "list", fieldsAdd: add });
+    expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test", fields: [{ name: "t", css: "h3" }], fields_add: add }))).toMatchObject({ fields: [{ name: "t", css: "h3" }], fieldsAdd: add });
+    expect("fieldsAdd" in toRemoteJob(scrapeArgs.parse({ url: "https://a.test" }))).toBe(false);
+    expect(() => scrapeArgs.parse({ url: "https://a.test", fields_add: [{ name: "x" }] })).toThrow();
+  });
+  it("fields_add adds columns to a list run: any other mode refuses it", () => {
+    const add = [{ name: "price", css: ":scope", attr: "data-price" }];
+    for (const a of [{ mode: "details", urls: ["https://a.test/1"] }, { mode: "api", url: "https://a.test", api: { url_pattern: "/x", items_path: "$.a" } }, { mode: "contacts", urls: ["https://a.test"] }])
+      expect(() => toRemoteJob(scrapeArgs.parse({ ...a, fields_add: add }))).toThrow(/fields_add .*mode "list"/);
+  });
   it("passes the item signature from detect_lists", () => {
     expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test", item: "div.card" }))).toMatchObject({ candidate: 0, item: "div.card" });
   });

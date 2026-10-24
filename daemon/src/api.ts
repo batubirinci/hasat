@@ -81,6 +81,7 @@ export function toRemoteJob(a: ScrapeArgs, source?: Row[]): RemoteJob {
 }
 
 function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
+  if (a.fields_add?.length && a.mode !== "list") throw new Error(`fields_add adds columns to the auto fields of a list run: it needs mode "list" (mode ${a.mode} has none) — use fields`);
   const options = {
     ...DEFAULT_OPTIONS,
     ...(a.mode === "json" ? JSON_OPTIONS : {}), // requests, not tabs: lighter on both ends
@@ -115,7 +116,7 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
     if (!a.api) throw new Error("api mode needs api {url_pattern, items_path} — call capture_api first");
     return { mode: "api", url: a.url, api: { urlPattern: a.api.url_pattern, itemsPath: a.api.items_path, fields: a.api.fields, filter: a.api.filter }, pagination, options };
   }
-  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, pagination, options };
+  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add } : {}), pagination, options };
 }
 
 /** Modes that visit pages: only their rows carry _status / _error of ours (images: page failures are _error rows). */
