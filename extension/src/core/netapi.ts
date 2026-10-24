@@ -83,7 +83,7 @@ export function apiEmptyReason(recs: NetRecord[], api: { urlPattern: string; ite
   if (api.filter && hit.some((r) => Array.isArray(getPath(r.body, api.itemsPath)))) return `no rows: filter ${api.filter} kept none of the items at ${api.itemsPath}`;
   const lists = [...new Set(hit.map((r) => findItemsPath(r.body)).filter((p): p is string => !!p))];
   const n = `${hit.length} response${hit.length > 1 ? "s" : ""}`;
-  return `no rows: url_pattern matched ${n} but items_path ${api.itemsPath} holds no list of objects — ${lists.length ? `try items_path ${lists.join(" or ")}` : "they hold no list (mode json reads an object as one row)"}`;
+  return `no rows: url_pattern matched ${n} but items_path ${api.itemsPath} holds no list of objects — ${lists.length ? `try items_path ${lists.join(" or ")}` : 'they hold no list (mode json reads an object as one row: items_path "$")'}`;
 }
 
 /** The relay's check on a posted hook record (the page can post anything): a JSON object or array of ≤ 1 MB, else null. */

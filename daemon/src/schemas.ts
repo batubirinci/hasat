@@ -109,7 +109,7 @@ const CONTACTS_COLUMNS = new Set<string>(["emails", "pages_scanned", ...SOCIAL_P
 export const contactsOptions = z
   .object({
     emails: z.boolean().default(true),
-    social: z.boolean().default(true),
+    social: z.boolean().default(true).describe("false turns the platforms off; customPatterns still run"),
     platforms: z.array(z.enum(SOCIAL_PLATFORMS)).min(1).optional().describe("default all: linkedin, twitter (x.com too), facebook, instagram, youtube, tiktok, github, pinterest, bluesky (bsky.app/profile links), mastodon (/@user links on known instances such as fosstodon.org, mastodon.social, hachyderm.io, or links marked rel=\"me\" or named Mastodon)"),
     customPatterns: z
       .array(
@@ -123,7 +123,7 @@ export const contactsOptions = z
       )
       .max(20)
       .optional()
-      .describe('extra columns {name, pattern}: the links matching a regex, e.g. {name: "threads", pattern: "^https://(?:www\\.)?threads\\.net/@"}'),
+      .describe('extra columns {name, pattern}: the links matching a regex, each column holds the whole matching link (they run even with social false), e.g. {name: "threads", pattern: "^https://(?:www\\.)?threads\\.net/@"}'),
     maxDepth: z.number().int().min(0).max(3).default(1).describe("sub-page link hops from each url (0 = the url only)"),
     maxLinksPerPage: z.number().int().min(1).max(50).default(10).describe("sub-pages opened per page (contact/about-like first)"),
     stayOnDomain: z.boolean().default(true),
@@ -156,14 +156,14 @@ export const unblockerOptions = z
 export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots };
 export const scrapeShape = {
   mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]).default("list"),
-  url: httpUrl.optional().describe("list/api: the page; json: the JSON URL; shopify: the store; maps: a Google Maps search URL"),
+  url: httpUrl.optional().describe("list/api: the page; json: the JSON, CSV or XML URL; shopify: the store; maps: a Google Maps search URL"),
   urls: z.array(httpUrl).max(5000).optional().describe("details, contacts, images, text: pages to visit; json: URLs to GET (or urls_from)"),
   item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists — pass it: it finds the same list even if the ranking changes"),
   candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best); used when item is absent or to pick among lists with the same item"),
   fields: z.array(field).optional().describe("override auto fields: CSS relative to each list item (list) or to the page (details)"),
   pagination: z
     .object({
-      method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]),
+      method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]).describe('auto: follows a rel=next link, an aria-label next or a control whose text is Next / Next page / Load more / Show more (arrows and punctuation around it are ignored), else scrolls; navigate and click_button need next_css'),
       next_css: z.string().optional().describe("CSS of the next/load-more control (navigate, click_button)"),
       max_pages: z.number().int().positive().optional(),
     })
@@ -175,7 +175,7 @@ export const scrapeShape = {
     .describe("api mode: url_pattern and items_path of an endpoint from capture_api; fields / filter pick columns and items"),
   json: z
     .object({
-      items_path: jsonPath.optional().describe('the items of each response, e.g. "$.data" (default: the largest array of objects; none = the response object is one row)'),
+      items_path: jsonPath.optional().describe('where the rows are in each response: an array gives its objects, an object is ONE row — "$" makes the whole response object one row (fields paths are then relative to it), "$.message" a nested object, "$[1]" the rows of a [meta, rows] body, "$.data" a list in it, "$.feed.entry" the entries of an Atom feed (default: the largest array of objects, else the response object)'),
       url_template: z
         .string()
         .min(1)
