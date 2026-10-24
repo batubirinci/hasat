@@ -54,6 +54,8 @@ export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | fa
   if (mode === "api" || mode === "json") return { removeEchoColumns: false, removeSparseColumns: false, missingAsNull: true, ...given };
   return given ?? (FIXED_COLUMNS.has(mode) ? false : undefined);
 };
+/** The columns a contacts run's default cut spares: its data (emails, social links, custom patterns), not the _ columns (_url, _warning, _error…). */
+const keepData = (column: string) => !column.startsWith("_");
 /** The answer budget an agent asked for (zod fills ~24k characters; max_cell_chars stays unset when not given: 200, and a contacts run's data columns whole). */
 const budgetOf = (a: { max_cell_chars?: number; max_response_chars: number }): Budget => ({ cellChars: a.max_cell_chars, responseChars: a.max_response_chars });
 /** timeout_seconds as the milliseconds of a page load's timeout; undefined = the extension's default. */
@@ -343,7 +345,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const s = summary(d, r);
   // max_cell_chars not given: 200, except that a contacts run's data columns (emails, social links, custom patterns: whatever does not start with _) stay whole — the response budget still applies
   const cells = b.cellChars ?? BUDGET.cellChars;
-  const keep = b.cellChars === undefined && s.mode === "contacts" ? (c: string) => !c.startsWith("_") : undefined;
+  const keep = b.cellChars === undefined && s.mode === "contacts" ? keepData : undefined;
   const all = d.store.columns(runId);
   const types = d.store.columnTypes(runId);
   // a failed run says why in its error: the "no rows" hint (json.filter, items_path…) would blame the wrong thing
@@ -587,7 +589,7 @@ export function listRuns(d: Deps, raw: unknown) {
 export function cancelRun(d: Deps, raw: unknown) {
   const a = runIdArgs.parse(raw);
   if (d.store.getRun(a.run_id)?.status === "running") (stops.get(a.run_id) ?? (() => d.hub.cancel(a.run_id)))();
-  return view(d, a.run_id, 0, 10); // after the cancel: a queued run is already cancelled, a started one ends when its browser answers
+  return view(d, a.run_id, 0, 10, { responseChars: BUDGET.responseChars }); // as get_run's default: after the cancel, a queued run is already cancelled, a started one ends when its browser answers
 }
 
 /** Creates or replaces (same id) a recipe. */
@@ -941,7 +943,9 @@ export function diffRuns(d: Deps, raw: unknown) {
   const lists = [r.added, r.removed, r.changed];
   const b = budgetOf(a);
   const cells = b.cellChars ?? BUDGET.cellChars;
-  const cut = (v: Cell) => (typeof v === "string" ? cutCell(v, cells) : v);
+  // max_cell_chars not given and both runs are contacts runs: their data columns stay whole, as in get_run
+  const keep = b.cellChars === undefined && summary(d, A).mode === "contacts" && summary(d, B).mode === "contacts" ? keepData : undefined;
+  const cut = (v: Cell, column: string) => (typeof v === "string" && !keep?.(column) ? cutCell(v, cells) : v);
   const res = {
     run_a: runA,
     run_b: runB,
@@ -949,9 +953,9 @@ export function diffRuns(d: Deps, raw: unknown) {
     counts: { added: r.added.length, removed: r.removed.length, changed: r.changed.length, unkeyed: r.unkeyed },
     columns_added: r.columns.added.length ? r.columns.added : undefined,
     columns_removed: r.columns.removed.length ? r.columns.removed : undefined,
-    added: r.added.slice(0, a.limit).map((x) => cutRow(x, cells)),
-    removed: r.removed.slice(0, a.limit).map((x) => cutRow(x, cells)),
-    changed: r.changed.slice(0, a.limit).map((c) => ({ key: c.key, changes: Object.fromEntries(Object.entries(c.changes).map(([k, v]) => [k, { from: cut(v.from), to: cut(v.to) }])) })),
+    added: r.added.slice(0, a.limit).map((x) => cutRow(x, cells, undefined, keep)),
+    removed: r.removed.slice(0, a.limit).map((x) => cutRow(x, cells, undefined, keep)),
+    changed: r.changed.slice(0, a.limit).map((c) => ({ key: c.key, changes: Object.fromEntries(Object.entries(c.changes).map(([k, v]) => [k, { from: cut(v.from, k), to: cut(v.to, k) }])) })),
     truncated: lists.some((l) => l.length > a.limit) || undefined,
   };
   if (Object.values(fit(res, ["added", "removed", "changed"], b.responseChars)).some(Boolean)) res.truncated = true;

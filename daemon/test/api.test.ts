@@ -1824,6 +1824,61 @@ describe("contacts: the default cut leaves the emails and social cells whole", (
     expect(l).toMatchObject({ row_cut: true });
   });
 
+  it("diff_runs: two contacts runs show a changed emails cell whole, the new address at its end included; an explicit max_cell_chars cuts, other modes cut at 200", async () => {
+    const list = (n: number) => Array.from({ length: n }, (_, i) => `person${i}@company.example`).join("; ");
+    const long = list(40);
+    const longer = `${long}; newest@company.example`;
+    const events: RunEvent[] = [{ type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/", emails: long, _warning: "w".repeat(300) }] }, { type: "done", status: "completed" }];
+    const d = deps(events);
+    const { recipe } = saveRecipe(d, { name: "c", mode: "contacts", start: { urls: ["https://a.test/"] }, key: "_url" });
+    await runRecipe(d, { id: recipe.id });
+    events[0] = { type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/", emails: longer, _warning: "x".repeat(300) }] };
+    await runRecipe(d, { id: recipe.id });
+    const r = diffRuns(d, { recipe_id: recipe.id });
+    expect(r.changed[0].changes.emails).toEqual({ from: long, to: longer });
+    expect(String(r.changed[0].changes.emails.to).endsWith("newest@company.example")).toBe(true);
+    // _warning is a fetch-time column the diff ignores; a column with _ that it compares is still cut
+    const cut = diffRuns(d, { recipe_id: recipe.id, max_cell_chars: 100 });
+    expect(cut.changed[0].changes.emails).toEqual({ from: `${long.slice(0, 100)}…(+${long.length - 100})`, to: `${longer.slice(0, 100)}…(+${longer.length - 100})` });
+    expect(diffRuns(d, { recipe_id: recipe.id, max_cell_chars: 0 }).changed[0].changes.emails.to).toBe(longer);
+    // a contacts run's added rows too
+    events[0] = { type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/", emails: longer }, { _url: "https://b.test/", emails: longer, linkedin: "l".repeat(250), _note: "n".repeat(300) }] };
+    await runRecipe(d, { id: recipe.id });
+    const added = diffRuns(d, { recipe_id: recipe.id }).added[0];
+    expect(added).toMatchObject({ emails: longer, linkedin: "l".repeat(250), _note: `${"n".repeat(200)}…(+100)` });
+    // another mode: cut at 200 as ever
+    const e2: RunEvent[] = [{ type: "rows", startIdx: 0, rows: [{ u: "1", emails: long }] }, { type: "done", status: "completed" }];
+    const d2 = deps(e2);
+    const { recipe: r2 } = saveRecipe(d2, { ...listRecipe, key: "u" });
+    await runRecipe(d2, { id: r2.id });
+    e2[0] = { type: "rows", startIdx: 0, rows: [{ u: "1", emails: longer }] };
+    await runRecipe(d2, { id: r2.id });
+    expect(String(diffRuns(d2, { recipe_id: r2.id }).changed[0].changes.emails.to)).toContain("…(+");
+  });
+
+  it("diff_runs: a contacts run against a run of another mode cuts at 200 — the rule needs both runs to be contacts runs", async () => {
+    const long = Array.from({ length: 40 }, (_, i) => `person${i}@company.example`).join("; ");
+    const events: RunEvent[] = [{ type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/", emails: long }] }, { type: "done", status: "completed" }];
+    const d = deps(events);
+    const a = await scrape(d, { mode: "contacts", urls: ["https://a.test/"] });
+    events[0] = { type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/", emails: `${long}; newest@company.example` }] };
+    const b = await scrape(d, { mode: "details", urls: ["https://a.test/"] });
+    const c = await scrape(d, { mode: "contacts", urls: ["https://a.test/"] });
+    expect(String(diffRuns(d, { run_a: a.run_id, run_b: b.run_id, key: "_url" }).changed[0].changes.emails.to)).toContain("…(+");
+    expect(String(diffRuns(d, { run_a: a.run_id, run_b: c.run_id, key: "_url" }).changed[0].changes.emails.to)).toMatch(/newest@company\.example$/);
+  });
+
+  it("cancel_run's answer cuts like get_run's: a contacts run's emails whole by default", async () => {
+    const long = Array.from({ length: 40 }, (_, i) => `person${i}@company.example`).join("; ");
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/", emails: long, _warning: "w".repeat(300) }] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "contacts", urls: ["https://a.test/"] });
+    const c = cancelRun(d, { run_id: r.run_id });
+    expect(c.rows[0].emails).toBe(long);
+    expect(c.rows[0]._warning).toBe(`${"w".repeat(200)}…(+100)`);
+    const same = await getRun(d, { run_id: r.run_id, limit: 10 });
+    expect(c.rows).toEqual(same.rows);
+  });
+
   it("max_cell_chars is optional in the schema (its default is the mode's)", () => {
     expect(scrapeArgs.parse({ mode: "contacts", urls: ["https://a.test/"] }).max_cell_chars).toBeUndefined();
     expect(scrapeArgs.parse({ mode: "contacts", urls: ["https://a.test/"], max_cell_chars: 0 }).max_cell_chars).toBe(0);
