@@ -537,9 +537,8 @@ export function listRuns(d: Deps, raw: unknown) {
 /** Asks the browser running it to stop (a mode join run: ends its wait); the run ends as cancelled (rows so far are kept). */
 export function cancelRun(d: Deps, raw: unknown) {
   const a = runIdArgs.parse(raw);
-  const v = view(d, a.run_id, 0, 10);
-  if (v.status === "running") (stops.get(a.run_id) ?? (() => d.hub.cancel(a.run_id)))();
-  return v;
+  if (d.store.getRun(a.run_id)?.status === "running") (stops.get(a.run_id) ?? (() => d.hub.cancel(a.run_id)))();
+  return view(d, a.run_id, 0, 10); // after the cancel: a queued run is already cancelled, a started one ends when its browser answers
 }
 
 /** Creates or replaces (same id) a recipe. */

@@ -152,10 +152,12 @@ describe("scrape", () => {
     const sock = Object.assign(new EventEmitter(), { send: () => {}, close() {} });
     const conn = hub.attach(sock, "headless", "m");
     const d = { ...deps([]), hub, instance: async () => conn };
-    for (let i = 0; i < 3; i++) await scrape(d, { url: `https://a.test/${i}`, wait_seconds: 0 });
+    const started: string[] = [];
+    for (let i = 0; i < 3; i++) started.push((await scrape(d, { url: `https://a.test/${i}`, wait_seconds: 0 })).run_id);
     const queued = (await scrape(d, { url: "https://a.test/q", wait_seconds: 0 })).run_id;
-    cancelRun(d, { run_id: queued });
+    expect(cancelRun(d, { run_id: queued })).toMatchObject({ status: "cancelled" }); // the answer is taken after the cancel
     expect(await getRun(d, { run_id: queued })).toMatchObject({ status: "cancelled", row_count: 0 });
+    expect(cancelRun(d, { run_id: started[0] })).toMatchObject({ status: "running" }); // a started run ends when its browser answers
   });
 
   it("a run that failed with an error and no rows gives its error, not the no-rows hint that blames the filter", async () => {

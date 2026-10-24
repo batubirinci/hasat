@@ -88,8 +88,9 @@ describe("hub", () => {
     const ahead = (n: number): RunEvent => ({ type: "progress", done: 0, message: `queued: ${n} run(s) ahead` });
 
     it("sends the first 3, tells the others how many runs are ahead, and starts the next as a slot frees", () => {
-      const { got, sent, done, s } = setup();
+      const { hub, c, got, sent, done, s } = setup();
       expect(sent()).toEqual(["r1", "r2", "r3"]);
+      expect(hub.list()).toEqual([{ id: c.id, kind: "headless", runs: 3, queued: 2 }]);
       expect(got.r4).toEqual([ahead(3)]);
       expect(got.r5).toEqual([ahead(4)]);
       s.reply({ type: "done", runId: "r5", status: "failed" }); // the browser knows nothing of a queued run
@@ -148,6 +149,116 @@ describe("hub", () => {
         const failed: RunEvent = { type: "done", status: "failed", error: "browser extension disconnected" };
         for (const id of ["r1", "r3", "r4", "r5"]) expect(got[id].at(-1)).toEqual(failed);
         expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a done listener may start a run: it waits behind the queue, or starts once with a free slot, never sent twice", () => {
+      const { hub, c, sent, done } = setup(0);
+      for (const id of ["r1", "r2", "r3", "r4"]) hub.run(c, id, job, (e) => id === "r1" && e.type === "done" && hub.run(c, "chain", job, () => {}));
+      done("r1");
+      expect(sent()).toEqual(["r1", "r2", "r3", "r4"]); // r4 got the slot; chain waits its turn
+      done("r2");
+      expect(sent()).toEqual(["r1", "r2", "r3", "r4", "chain"]);
+      expect(c.runs.size).toBe(3);
+      expect(c.queue).toEqual([]);
+      const s2 = new FakeSock();
+      const c2 = hub.attach(s2, "chrome", "m");
+      hub.run(c2, "a", job, (e) => e.type === "done" && hub.run(c2, "b", job, () => {}));
+      s2.reply({ type: "done", runId: "a", status: "completed" });
+      expect(s2.sent.filter((m) => m.type === "run").map((m) => m.runId)).toEqual(["a", "b"]);
+      expect([...c2.runs]).toEqual(["b"]);
+    });
+
+    it("a listener that throws when its run leaves the queue does not lose the run or strand the queue", () => {
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const hub = createHub();
+        const s = new FakeSock();
+        const c = hub.attach(s, "headless", "m");
+        for (const id of ["r1", "r2", "r3"]) hub.run(c, id, job, () => {});
+        let calls = 0;
+        hub.run(c, "r4", job, () => {
+          if (++calls > 1) throw new Error("boom"); // the first call is the queued message
+        });
+        hub.run(c, "r5", job, () => {});
+        s.reply({ type: "done", runId: "r1", status: "completed" });
+        s.reply({ type: "done", runId: "r2", status: "completed" });
+        expect(s.sent.filter((m) => m.type === "run").map((m) => m.runId)).toEqual(["r1", "r2", "r3", "r4", "r5"]);
+        expect(c.queue).toEqual([]);
+        expect(err).toHaveBeenCalled();
+      } finally {
+        err.mockRestore();
+      }
+    });
+
+    it("a throwing first queued message is logged: the run stays queued and still starts", () => {
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const { hub, c, s, done } = setup(3);
+        expect(() =>
+          hub.run(c, "r4", job, () => {
+            throw new Error("boom");
+          }),
+        ).not.toThrow();
+        expect(c.queue.map((q) => q.runId)).toEqual(["r4"]);
+        done("r1");
+        expect(s.sent.filter((m) => m.type === "run").map((m) => m.runId)).toContain("r4");
+      } finally {
+        err.mockRestore();
+      }
+    });
+
+    it("a cancel inside a notification does not over-commit: only the freed slot is filled, in order", () => {
+      const { hub, c, s, done } = setup(3);
+      hub.run(c, "r4", job, (e) => e.type === "progress" && e.message === undefined && hub.cancel("r5")); // fires as r4 starts
+      hub.run(c, "r5", job, () => {});
+      hub.run(c, "r6", job, () => {});
+      done("r1");
+      expect(s.sent.filter((m) => m.type === "run").map((m) => m.runId)).toEqual(["r1", "r2", "r3", "r4"]);
+      expect(c.runs.size).toBe(3);
+      expect(c.queue.map((q) => q.runId)).toEqual(["r6"]);
+      done("r2");
+      expect(s.sent.filter((m) => m.type === "run").map((m) => m.runId)).toEqual(["r1", "r2", "r3", "r4", "r6"]);
+    });
+
+    it("a listener that throws when the 10-minute timer tells it how many are ahead does not throw out of the timer", () => {
+      vi.useFakeTimers();
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const { hub, c, got } = setup(4);
+        hub.run(c, "r5", job, (e) => {
+          (got.r5 ??= []).push(e);
+          if (got.r5.length > 1) throw new Error("boom");
+        });
+        expect(() => vi.advanceTimersByTime(10 * 60_000)).not.toThrow();
+        expect(got.r4.at(-1)).toMatchObject({ type: "done", status: "failed" });
+        expect(got.r5.at(-1)).toMatchObject({ type: "done", status: "failed" }); // its own timer fired too
+        expect(c.queue).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        err.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("a run on a connection that already closed fails at once, sends nothing and leaves nothing behind", () => {
+      vi.useFakeTimers();
+      try {
+        const { hub, c, s } = setup(0);
+        s.close();
+        const before = s.sent.length;
+        const got: RunEvent[] = [];
+        hub.run(c, "stale", job, (e) => got.push(e));
+        expect(got).toEqual([{ type: "done", status: "failed", error: "browser extension disconnected" }]);
+        expect(s.sent).toHaveLength(before);
+        expect(c.runs.size).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+        const late: RunEvent[] = [];
+        for (const id of ["a", "b", "c", "d"]) hub.run(c, id, job, (e) => late.push(e)); // a full set: none queues on a dead connection either
+        expect(late).toHaveLength(4);
+        expect(c.queue).toEqual([]);
       } finally {
         vi.useRealTimers();
       }

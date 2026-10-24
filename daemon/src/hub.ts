@@ -24,15 +24,18 @@ export function createHub() {
   const waiters: { kind: Instance; resolve: (c: HubConn) => void }[] = [];
   const send = (c: HubConn, m: ToExtension) => c.sock.send(JSON.stringify(m));
   const pick = (kind: Instance) => [...conns.values()].find((c) => c.kind === kind);
-  /** Ends a run for its listener. A failing listener (store write) is logged, not thrown: the other runs of a closing connection must still end, and a timer must not crash the daemon. */
-  const end = (runId: string, e: Extract<RunEvent, { type: "done" }>) => {
-    const on = listeners.get(runId);
-    listeners.delete(runId);
+  /** Tells a listener (not always the run's: see run). A failing listener (store write) is logged, not thrown: the other runs of a closing connection must still end, the queue must still move, and a timer must not crash the daemon. */
+  const notify = (on: ((e: RunEvent) => void) | undefined, runId: string, e: RunEvent) => {
     try {
       on?.(e);
     } catch (err) {
-      console.error(`hasat: the end of run ${runId} was not recorded: ${err instanceof Error ? err.message : String(err)}`);
+      console.error(`hasat: run ${runId} was not told of its ${e.type}: ${err instanceof Error ? err.message : String(err)}`);
     }
+  };
+  const end = (runId: string, e: Extract<RunEvent, { type: "done" }>) => {
+    const on = listeners.get(runId);
+    listeners.delete(runId);
+    notify(on, runId, e);
   };
   const start = (conn: HubConn, runId: string, job: RemoteJob) => {
     conn.runs.add(runId);
@@ -44,15 +47,19 @@ export function createHub() {
     if (i >= 0) clearTimeout(conn.queue.splice(i, 1)[0].timer);
     return i >= 0;
   }
-  /** Starts queued runs while a slot is free; those still waiting hear how many runs are ahead of them. */
+  /**
+   * Starts queued runs while a slot is free; those still waiting hear how many runs are ahead of them. A run is started before
+   * anyone is told: a listener that cancels from inside its notification (which pumps again) finds the slots and the queue as
+   * they are, so the nested call cannot start more than the free slots hold. The loops re-read both each turn.
+   */
   function pump(conn: HubConn) {
     while (conn.queue.length && conn.runs.size < MAX_CONCURRENT_RUNS) {
       const q = conn.queue.shift()!;
       clearTimeout(q.timer);
-      listeners.get(q.runId)?.({ type: "progress", done: 0 }); // no longer queued
       start(conn, q.runId, q.job);
+      notify(listeners.get(q.runId), q.runId, { type: "progress", done: 0 }); // no longer queued
     }
-    conn.queue.forEach((q, i) => listeners.get(q.runId)?.(ahead(conn.runs.size + i)));
+    for (let i = 0; i < conn.queue.length; i++) notify(listeners.get(conn.queue[i].runId), conn.queue[i].runId, ahead(conn.runs.size + i));
   }
 
   /** Never throws: a bad frame or a failing listener (store write) must not take the daemon down. */
@@ -129,7 +136,7 @@ export function createHub() {
       for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i].kind === kind) waiters.splice(i, 1)[0].resolve(conn);
       return conn;
     },
-    list: () => [...conns.values()].map((c) => ({ id: c.id, kind: c.kind, runs: c.runs.size })),
+    list: () => [...conns.values()].map((c) => ({ id: c.id, kind: c.kind, runs: c.runs.size, queued: c.queue.length })),
     pick,
     busy: (kind: Instance) => [...conns.values()].some((c) => c.kind === kind && c.runs.size > 0),
     waitFor(kind: Instance, timeoutMs: number): Promise<HubConn> {
@@ -155,6 +162,7 @@ export function createHub() {
     detect: (conn: HubConn, url: string, respectRobots?: false, timeoutMs = 60000) => request<Candidate[]>(conn, { type: "detect", url, ...(respectRobots === false ? { respectRobots } : {}) }, timeoutMs),
     /** Starts the run, or queues it when the connection already has MAX_CONCURRENT_RUNS (the extension would refuse it as busy). */
     run(conn: HubConn, runId: string, job: RemoteJob, on: (e: RunEvent) => void) {
+      if (!conns.has(conn.id)) return notify(on, runId, { type: "done", status: "failed", error: DISCONNECTED }); // closed: ws drops a send to it and the run would hang
       listeners.set(runId, on);
       if (conn.runs.size < MAX_CONCURRENT_RUNS) return start(conn, runId, job);
       const timer = setTimeout(() => {
@@ -163,8 +171,9 @@ export function createHub() {
         pump(conn);
       }, QUEUE_TIMEOUT_MS);
       timer.unref();
-      on(ahead(conn.runs.size + conn.queue.length));
+      const n = conn.runs.size + conn.queue.length;
       conn.queue.push({ runId, job, timer });
+      notify(on, runId, ahead(n)); // queued first: a listener that throws or cancels here finds the run where it is
     },
     /** A started run is cancelled by its browser (which then ends it); a queued one ends here, cancelled. */
     cancel(runId: string) {
