@@ -256,6 +256,17 @@ describe("row groups: what they must not take, and what they must read the same"
     expect(detectLists(document)[0]).toMatchObject({ count: 9, list: { item: "div.card" } });
   });
 
+  it("a last record longer than the others would lose rows: no group, while one that ends on time is", () => {
+    const rec = (k: number) => `<h2><a href="/s/${k}">Section ${k}</a></h2><p>Intro of section ${k} with <em>some</em> words</p><ul><li><a href="/i/${k}">Item</a> and <b>more</b></li><li>Another item</li></ul>`;
+    const heads = (extra: string) => {
+      document.body.innerHTML = `<div>${[0, 1, 2].map(rec).join("")}${extra}</div>`;
+      return [...document.querySelectorAll("h2")];
+    };
+    expect(rowGroupSpan(heads(""))).toBe(3);
+    expect(rowGroupSpan(heads(`<footer>Colophon</footer>`))).toBe(3); // another kind after the last record is not its row
+    expect(rowGroupSpan(heads(`<p>One more paragraph of the last section</p>`))).toBe(1); // a follower kind goes on past the span
+  });
+
   it("an article of 27 paragraphs and 3 blockquotes keeps its paragraph list, a blockquote with the paragraphs after it is no record", () => {
     const quote = (k: number) => `<blockquote><b>Quote ${k}</b> <i>a quoted line number ${k} of some length</i></blockquote>` + [0, 1, 2].map((j) => `<p>Paragraph ${k}-${j} <em>with</em> <a href="#n${k}${j}">a note</a> and enough words in it to count.</p>`).join("");
     const lead = Array.from({ length: 18 }, (_, k) => `<p>Lead paragraph ${k} <em>with</em> <a href="#l${k}">a link</a> and enough words in it to count.</p>`).join("");
