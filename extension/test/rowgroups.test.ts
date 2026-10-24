@@ -21,7 +21,7 @@ const rowsOf = (html: string) => {
 };
 
 describe("a hop in a css: `+N css` reads the Nth following sibling of the item", () => {
-  const page = `<table><tbody><tr id="a"><td class="t">Title</td></tr><tr id="b"><td class="s"><span class="score">7 points</span></td></tr><tr id="c" class="spacer"></tr><tr id="d"></tr></tbody></table>`;
+  const page = `<table><tbody><tr id="a" class="head"><td class="t">Title</td></tr><tr id="b"><td class="s"><span class="score">7 points</span></td></tr><tr id="c" class="spacer"></tr><tr id="d"></tr></tbody></table>`;
   const css = (value: string) => ({ candidates: [{ type: "css" as const, value }] });
   const a = () => {
     document.body.innerHTML = page;
@@ -207,5 +207,144 @@ describe("detectLists: row groups (Hacker News, a story is three rows)", () => {
     // a single head or two cannot show a period: they stay plain
     expect(autoFields(heads.slice(0, 2)).every((f) => !f.selector?.candidates[0].value.startsWith("+"))).toBe(true);
     expect(selectorSetFor(heads[0]).candidates.length).toBeGreaterThan(0);
+  });
+});
+
+describe("row groups: what they must not take, and what they must read the same", () => {
+  const hops = (list: { fields: { selector: { candidates: { value: string }[] } | null }[] }) => list.fields.filter((f) => f.selector?.candidates[0].value.startsWith("+"));
+  const table = (rows: string) => `<table><tbody>${rows}</tbody></table>`;
+  const tr = (cls: string, ...cells: string[]) => `<tr${cls ? ` class="${cls}"` : ""}>${cells.map((c) => `<td>${c}</td>`).join("")}</tr>`;
+
+  it("a record's last row is not its head: text-only dt with rich dd pairs no definition with the next term", () => {
+    document.body.innerHTML = `<dl>${Array.from({ length: 6 }, (_, k) => `<dt>Term number ${k}</dt><dd><div class="meta"><a href="/e/${k}">Entry ${k}</a> <span>A definition of term ${k} with words</span></div></dd>`).join("")}</dl>`;
+    expect(rowGroupSpan([...document.querySelectorAll("dd")])).toBe(1);
+    const lists = detectLists(document);
+    const dd = lists.find((l) => l.list.item === "dd")!;
+    expect(dd).toMatchObject({ count: 6 });
+    expect(hops(dd.list)).toEqual([]);
+    expect(extractList(document, dd.list).every((r) => !Object.values(r).some((v) => /^Term number/.test(String(v))))).toBe(true);
+  });
+
+  it("an accordion table (a summary row and its detail row) stays a group, so does a leading spacer row with no content", () => {
+    const accordion = (lead: string) => table(lead + Array.from({ length: 6 }, (_, k) => tr("summary", `<a href="/o/${k}">Order ${k}</a>`, `<b>$${k}</b>`, `<i>shipped</i>`) + tr("detail", `<span class="note">Note for order ${k}: leave at the door</span>`)).join(""));
+    document.body.innerHTML = accordion("");
+    expect(detectLists(document)[0]).toMatchObject({ count: 6, list: { item: "tr.summary" } });
+    expect(hops(detectLists(document)[0].list).length).toBeGreaterThan(0);
+    document.body.innerHTML = accordion(tr("detail"));
+    expect(rowGroupSpan([...document.querySelectorAll("tr.summary")])).toBe(2); // an empty detail row ahead is a spacer
+  });
+
+  it("sections of a header row and data rows are the plain list of rows, not a list of headers with junk columns", () => {
+    const section = (n: number, s: number) => `<tr class="hdr"><th colspan="3"><b>Section ${s}</b></th></tr>` + Array.from({ length: n }, (_, k) => tr("", `<a href="/f/${s}-${k}">File ${s}-${k}</a>`, `<span>${k * 7} KB</span>`, `<em>ok</em>`)).join("");
+    document.body.innerHTML = table(section(4, 0) + section(4, 1) + section(4, 2));
+    expect(rowGroupSpan([...document.querySelectorAll("tr.hdr")])).toBe(1);
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ count: 15, list: { item: "tr" } });
+    expect(lists.some((l) => l.list.item === "tr.hdr" && hops(l.list).length)).toBe(false);
+    // sections of 4, 4 and 9 rows: every row of the last one is read
+    document.body.innerHTML = table(section(4, 0) + section(4, 1) + section(9, 2));
+    expect(rowGroupSpan([...document.querySelectorAll("tr.hdr")])).toBe(1);
+    const all = detectLists(document)[0];
+    expect(all).toMatchObject({ count: 20, list: { item: "tr" } });
+    expect(extractList(document, all.list)).toHaveLength(20);
+  });
+
+  it("three sections of a heading and three cards are the cards, not a list of headings", () => {
+    const section = (s: number) => `<div class="hd">Heading ${s}</div>` + Array.from({ length: 3 }, (_, k) => `<div class="card"><a href="/c/${s}-${k}">Card ${s}-${k}</a><p>Text of the card ${s}-${k} with some words</p></div>`).join("");
+    document.body.innerHTML = `<main>${section(0)}${section(1)}${section(2)}</main>`;
+    expect(rowGroupSpan([...document.querySelectorAll("div.hd")])).toBe(1);
+    expect(detectLists(document)[0]).toMatchObject({ count: 9, list: { item: "div.card" } });
+  });
+
+  it("an article of 27 paragraphs and 3 blockquotes keeps its paragraph list, a blockquote with the paragraphs after it is no record", () => {
+    const quote = (k: number) => `<blockquote><b>Quote ${k}</b> <i>a quoted line number ${k} of some length</i></blockquote>` + [0, 1, 2].map((j) => `<p>Paragraph ${k}-${j} <em>with</em> <a href="#n${k}${j}">a note</a> and enough words in it to count.</p>`).join("");
+    const lead = Array.from({ length: 18 }, (_, k) => `<p>Lead paragraph ${k} <em>with</em> <a href="#l${k}">a link</a> and enough words in it to count.</p>`).join("");
+    document.body.innerHTML = `<article>${lead}${[0, 1, 2].map(quote).join("")}</article>`;
+    expect(document.querySelectorAll("article > p")).toHaveLength(27);
+    expect(rowGroupSpan([...document.querySelectorAll("blockquote")])).toBe(1);
+    expect(detectLists(document)[0]).toMatchObject({ count: 27, list: { item: "p" } });
+  });
+
+  it("a blockquote followed by one paragraph at the end of the article: the paragraphs still win the overlap by their score", () => {
+    const lead = Array.from({ length: 24 }, (_, k) => `<p>Lead paragraph ${k} <em>with</em> <a href="#l${k}">a link</a> and enough words in it to count.</p>`).join("");
+    const quote = (k: number) => `<blockquote><b>Quote ${k}</b> <i>a quoted line number ${k} of some length</i></blockquote><p>Reply ${k} <em>with</em> <a href="#r${k}">a link</a> and enough words to count here.</p>`;
+    document.body.innerHTML = `<article>${lead}${[0, 1, 2].map(quote).join("")}</article>`;
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ count: 27, list: { item: "p" } });
+  });
+
+  it("Hacker News still wins its overlap against the plain list of all its rows, by score", () => {
+    document.body.innerHTML = hn(30);
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ count: 30, list: { item: "tr.athing.submission" } });
+    expect(lists.filter((l) => l.list.item === "tr" && l.count > 30)).toEqual([]); // beaten, so not offered: it shares the rows
+  });
+
+  it("stories in two tbodys are the plain list of their rows, with its points and authors, as before", () => {
+    const half = (from: number) => `<tbody>${Array.from({ length: 4 }, (_, k) => story(from + k)).join("")}</tbody>`;
+    document.body.innerHTML = `<table class="itemlist">${half(0)}${half(10)}</table>`;
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ list: { item: "tr", deep: true } });
+    expect(lists[0].count).toBe(24);
+    const rows = extractList(document, lists[0].list);
+    expect(rows.some((r) => Object.values(r).some((v) => /points/.test(String(v))))).toBe(true);
+    expect(rows.some((r) => Object.values(r).some((v) => /^user\d/.test(String(v))))).toBe(true);
+  });
+
+  it("one injected ad row between stories keeps the group (a majority of the heads share the period)", () => {
+    const ad = `<tr class="ad"><td colspan="3">Sponsored</td></tr>`;
+    const html = Array.from({ length: 7 }, (_, k) => story(k) + (k === 3 ? ad : "")).join("");
+    document.body.innerHTML = `<table><tbody>${html}</tbody></table>`;
+    const heads = [...document.querySelectorAll("tr.athing")];
+    expect(rowGroupSpan(heads)).toBe(3);
+    const [first] = detectLists(document);
+    expect(first).toMatchObject({ count: 7, list: { item: "tr.athing.submission" } });
+    const rows = extractList(document, first.list);
+    expect(Object.values(rows[2])).toContain("12 points");
+    expect(Object.values(rows[5])).toContain("15 points"); // after the ad: the same
+    // a recipe's automatic list reads it the same again
+    const again = concreteList(document, { container: first.list.container, item: first.list.item, fields: "auto" })!;
+    expect(extractList(document, again)).toEqual(rows);
+  });
+
+  it("a story without its spacer row (a gap of 2) reads empty from the row it lacks, never the next story", () => {
+    const html = Array.from({ length: 8 }, (_, k) => (k === 4 ? story(k).replace(/<tr class="spacer"[^>]*><\/tr>/, "") : story(k))).join("");
+    document.body.innerHTML = `<table><tbody>${html}</tbody></table>`;
+    const heads = [...document.querySelectorAll("tr.athing")];
+    expect(rowGroupSpan(heads)).toBe(3); // 6 of 7 gaps agree
+    const next = (css: string) => extractRow(heads[4], cssFields([{ name: "x", css }]))["x"];
+    expect(next("+1 .score")).toBe("14 points");
+    expect(next("+2 :scope")).toBe(""); // +2 would be the next story's title row
+    expect(extractRow(heads[4], cssFields([{ name: "rank_next", css: "+2 .rank" }])).rank_next).toBe("");
+  });
+
+  it("a hop never crosses into the next record: h2 + p + p, a post with one paragraph on a later page", () => {
+    const post = (k: number, paras: number) => `<h2>Post ${k}</h2>${Array.from({ length: paras }, (_, j) => `<p>Paragraph ${j} of post ${k}</p>`).join("")}`;
+    document.body.innerHTML = `<div>${post(0, 2)}${post(1, 2)}${post(2, 2)}</div>`;
+    const fields = cssFields([{ name: "p", css: "+1 :scope" }, { name: "p_2", css: "+2 :scope" }]); // as page 1 gave them
+    const first = [...document.querySelectorAll("h2")];
+    expect(extractRow(first[0], fields)).toEqual({ p: "Paragraph 0 of post 0", p_2: "Paragraph 1 of post 0" });
+    document.body.innerHTML = `<div>${post(3, 2)}${post(4, 1)}${post(5, 2)}</div>`;
+    const later = [...document.querySelectorAll("h2")];
+    expect(extractRow(later[1], fields)).toEqual({ p: "Paragraph 0 of post 4", p_2: "" }); // not "Post 5"
+    expect(extractRow(later[2], fields)).toEqual({ p: "Paragraph 0 of post 5", p_2: "Paragraph 1 of post 5" });
+  });
+
+  it("a head with more classes than another is still the next record (a hop stops at a row of the head's kind)", () => {
+    const row = (k: number, cls: string) => `<tr class="${cls}"><td>Head ${k}</td></tr><tr><td class="sub">Sub ${k}</td></tr>`;
+    document.body.innerHTML = table(row(0, "athing submission") + row(1, "athing submission promoted") + `<tr class="athing submission"><td>Head 2</td></tr>`);
+    const heads = [...document.querySelectorAll("tr.athing")];
+    expect(extractRow(heads[0], cssFields([{ name: "s", css: "+1 .sub" }, { name: "next", css: "+2 :scope" }]))).toEqual({ s: "Sub 0", next: "" });
+    expect(extractRow(heads[2], cssFields([{ name: "s", css: "+1 .sub" }]))).toEqual({ s: "" });
+  });
+});
+
+describe("+N css is for list items: details mode refuses it at once", () => {
+  it("checkCss says so for a details field, and keeps accepting it for a list", () => {
+    const fields = cssFields([{ name: "points", css: "+1 .score" }, { name: "ok", css: "h1" }]);
+    expect(() => checkCss(fields)).not.toThrow(); // a list: unchanged
+    expect(() => checkCss(fields, "details")).toThrow("`+N css` reads following sibling rows of a list item: it works in list mode only (field points: +1 .score)");
+    expect(() => checkCss(cssFields([{ name: "ok", css: "h1 > a" }]), "details")).not.toThrow();
+    expect(() => checkCss(cssFields([{ name: "bad", css: "a[" }]), "details")).toThrow("invalid css for field bad: a[");
   });
 });

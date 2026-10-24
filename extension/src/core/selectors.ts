@@ -127,15 +127,30 @@ export const hopOf = (css: string): { hop: number; css: string } | null => {
   return m ? { hop: Number(m[1]), css: m[2] } : null;
 };
 
+/**
+ * Whether `a` is another record of the kind `b` heads: the same tag, and — when b has stable classes — one of them (a head with a
+ * class more, tr.athing.submission.promoted, is still a head). A classless head is matched by classless siblings of its tag only.
+ */
+export function sameKind(a: Element, b: Element): boolean {
+  if (a.localName !== b.localName) return false;
+  const ca = stableClasses(a);
+  const cb = stableClasses(b);
+  return cb.length === 0 ? ca.length === 0 : ca.some((c) => cb.includes(c));
+}
+
 export function queryAll(root: Document | Element, c: SelectorCandidate): Element[] {
   try {
     if (c.type === "css") {
       const h = hopOf(c.value);
       if (!h) return [...root.querySelectorAll(c.value)];
       if (root.nodeType !== 1) return []; // a hop starts from an item
-      let row: Element | null = root as Element;
-      for (let i = 0; row && i < h.hop; i++) row = row.nextElementSibling;
-      return !row ? [] : h.css === ":scope" ? [row] : [...row.querySelectorAll(h.css)];
+      let row = root as Element;
+      for (let i = 0; i < h.hop; i++) {
+        const next = row.nextElementSibling;
+        if (!next || sameKind(next, root as Element)) return []; // past the last row, or into the next record: what the record lacks reads empty
+        row = next;
+      }
+      return h.css === ":scope" ? [row] : [...row.querySelectorAll(h.css)];
     }
     const doc = (root.ownerDocument ?? root) as Document;
     const r = doc.evaluate(c.value, root, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);

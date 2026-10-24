@@ -507,14 +507,18 @@ export function fieldsForElement(el: Element): Field[] {
   return out;
 }
 
-/** Throws for a css selector that does not parse (agent-supplied fields), instead of yielding a silently empty column. */
-export function checkCss(fields: Field[]): void {
+/**
+ * Throws for a css selector that does not parse (agent-supplied fields), instead of yielding a silently empty column. For a page's
+ * fields ("details"), a `+N css` is refused as well: it starts at the following rows of a list item, which a page has not.
+ */
+export function checkCss(fields: Field[], mode: "list" | "details" = "list"): void {
   const probe = document.createDocumentFragment();
   for (const f of fields)
     for (const c of f.selector?.candidates ?? []) {
       if (c.type !== "css") continue;
+      const h = hopOf(c.value);
+      if (h && mode === "details") throw new Error(`\`+N css\` reads following sibling rows of a list item: it works in list mode only (field ${f.name}: ${c.value})`);
       try {
-        const h = hopOf(c.value);
         probe.querySelector(h ? (h.css === ":scope" ? "*" : h.css) : c.value);
       } catch {
         throw new Error(`invalid css for field ${f.name}: ${c.value}`);

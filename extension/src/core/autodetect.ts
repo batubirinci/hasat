@@ -111,8 +111,8 @@ const inTable = (f: { items: Element[] }) => f.items.every((i) => i.closest("tab
 /**
  * Finds repeating, content-rich sibling groups without a click and ranks them best-first.
  * ponytail: score = count × log2(2 + avg text) × (0.5 + share of items with a link/image); tune on real pages if the wrong list wins.
- * Rows that make one record (rowGroupSpan) are one list, scored on all their rows; heads of several parents are not merged into one
- * group (the merged list reads the heads alone). A table keeps a place in the answer (see the end).
+ * Rows that make one record (rowGroupSpan) are one list, scored on all their rows; heads of several parents merged into one deep
+ * list are not a group (it reads the heads alone, and the plain list competes). A table keeps a place in the answer (see the end).
  */
 export function detectLists(doc: Document, max = 5): DetectedList[] {
   const picks: ListPick[] = [];
@@ -147,20 +147,21 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
     }
   }
   if (skipped) console.warn(`hasat: detectLists skipped ${skipped} candidate(s) whose selector the page makes invalid`);
-  // rows that make one record (HN: a story is three rows) are one list, headed by the first row; the plain list of the same rows,
-  // where every row is an "item", is not proposed next to it
+  // rows that make one record (HN: a story is three rows) are one list, headed by the first row. It competes with the plain list of
+  // the same rows under the overlap rule below, by score: it counts every row of its records, as that list does, on the text of the
+  // whole record — so a real group wins (more text per record) and a look-alike that rowGroupSpan let through loses to a bigger list.
+  // Only a pick that stays a single list is a group: heads merged across parents (below) are read as heads, and the plain list competes.
   const groups = new Map<ListPick, Element[][]>();
   for (const p of picks) {
     const span = rowGroupSpan(p.items);
     if (span > 1) groups.set(p, p.items.map((i) => groupRows(i, span)));
   }
-  const inGroup = new Set([...groups.values()].flat(2));
-  const listed = picks.filter((p) => groups.has(p) || !p.items.some((i) => inGroup.has(i)));
-  const found: Found[] = merge(listed).map((p) => {
+  const found: Found[] = merge(picks).map((p) => {
     const rows = groups.get(p);
     const members = rows ?? p.items.map((i) => [i]);
     const media = members.filter((m) => m.some((e) => e.querySelector("a[href],img"))).length / members.length;
-    return { ...p, ...(rows ? { rows } : {}), score: p.items.length * Math.log2(2 + avgText(members)) * (0.5 + media) };
+    const covered = members.reduce((n, m) => n + m.length, 0); // the rows: of a plain list its items
+    return { ...p, ...(rows ? { rows } : {}), score: covered * Math.log2(2 + avgText(members)) * (0.5 + media) };
   });
   demoteNested(found);
   found.sort((a, b) => b.score - a.score);

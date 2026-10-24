@@ -60,7 +60,7 @@ function picked(kind: PickKind, id: string, el: Element): Picked | PickCancelled
 }
 
 async function extractPage(steps: DetailsStep[]): Promise<{ row: Row; pageWords?: number }> {
-  for (const s of steps) if (s.kind === "elements") checkCss(s.fields); // fail fast, before waiting for the page
+  for (const s of steps) if (s.kind === "elements") checkCss(s.fields, "details"); // fail fast, before waiting for the page
   await waitForContent(document, 8000, 400, 2);
   const row: Row = {};
   let pageWords: number | undefined;
