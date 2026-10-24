@@ -339,7 +339,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const s = summary(d, r);
   const all = d.store.columns(runId);
   const types = d.store.columnTypes(runId);
-  const empty = s.row_count === 0 && r.status !== "running" && r.status !== "cancelled";
+  // a failed run says why in its error: the "no rows" hint (json.filter, items_path…) would blame the wrong thing
+  const empty = s.row_count === 0 && r.status !== "running" && r.status !== "cancelled" && !(r.status === "failed" && r.error);
   const quality = FAILABLE.has(s.mode) ? d.store.quality(runId) : {};
   const pages = Object.values(quality).reduce((a, b) => a + b, 0);
   const notOk = pages - (quality.ok ?? 0);

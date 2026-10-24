@@ -158,6 +158,11 @@ describe("scrape", () => {
     expect(await getRun(d, { run_id: queued })).toMatchObject({ status: "cancelled", row_count: 0 });
   });
 
+  it("a run that failed with an error and no rows gives its error, not the no-rows hint that blames the filter", async () => {
+    const d = deps([{ type: "done", status: "failed", error: "browser extension disconnected" }]);
+    const r = await scrape(d, { mode: "json", url: "https://a.test/s", json: { filter: "$.x == 1" } });
+    expect(r).toMatchObject({ status: "failed", row_count: 0, error: "browser extension disconnected", hint: undefined });
+  });
   it("a list run that finishes empty hints at detect_lists", async () => {
     const r = await scrape(deps([{ type: "done", status: "completed" }]), { url: "https://a.test" });
     expect(r).toMatchObject({ status: "completed", row_count: 0, hint: expect.stringMatching(/detect_lists/) });
