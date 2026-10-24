@@ -41,11 +41,12 @@ export async function detectRemote(url: string, respectRobots = true, timeoutMs 
   return withTab(url, timeoutMs, async (tabId) => {
     const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" });
     const candidates = lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample, ...(l.rare.length ? { fields_rare: l.rare } : {}), ...(l.rareMore ? { fields_rare_more: l.rareMore } : {}) }));
-    if (candidates.length) return candidates;
-    // no list: on an error page, a block page or a JSON / CSV / XML document the daemon says so instead of leaving the agent with an empty answer
+    // a document that answered an error comes with its status and title even when lists were found (a nav menu is not the content); with none,
+    // also a block page and a JSON / CSV / XML document: the daemon says so instead of leaving the agent with an empty answer
     const page = await pageInfo(tabId).catch(() => ({}) as PageInfo);
     const facts = { status: page.httpStatus, title: page.title, contentType: page.contentType };
-    return pageBlocked(facts) || structuredKind(page.contentType) ? { candidates, page: facts } : candidates;
+    const note = (page.httpStatus ?? 0) >= 400 || (!candidates.length && (pageBlocked(facts) || structuredKind(page.contentType)));
+    return note ? { candidates, page: facts } : candidates;
   });
 }
 

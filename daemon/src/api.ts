@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { blockedAdvice, captureVerdict, pageBlocked, structuredNote, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
+import { blockedAdvice, captureVerdict, pageBlocked, structuredNote, type Instance, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
@@ -468,6 +468,13 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
  * come last: the first 10 whose css is at most 200 characters (a css is never cut: a cut one reads another element), as many as the
  * budget leaves once the candidates are in.
  */
+/** Why a detect answer needs a word: the page answered an error (its lists may be its menu), or there is no list and the page is a block page or a JSON / CSV / XML document. */
+function detectHint(page: PageFacts, found: number, browser: Instance): string | undefined {
+  if (pageBlocked(page)) return found ? `the lists found may belong to the error page, not the content: ${blockedAdvice(page, browser)}` : `no list: ${blockedAdvice(page, browser)}`;
+  const note = structuredNote(page.contentType);
+  return note && !found ? `no list: ${note}` : undefined;
+}
+
 export async function detectLists(d: Deps, raw: unknown) {
   const a = detectArgs.parse(raw);
   const conn = await d.instance(a.browser ?? "auto");
@@ -489,7 +496,7 @@ export async function detectLists(d: Deps, raw: unknown) {
   candidates.forEach((c, i) => {
     if (total[i]) c.fields_rare_more = total[i];
   });
-  const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined, hint: blocked && !candidates.length ? `no list: ${pageBlocked(blocked) ? blockedAdvice(blocked, conn.kind) : structuredNote(blocked.contentType)}` : undefined };
+  const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined, hint: blocked ? detectHint(blocked, candidates.length, conn.kind) : undefined };
   let dropped = fit(res, ["candidates"], BUDGET.responseChars, 1).candidates;
   if (dropped) {
     res.candidates_more = dropped; // the count is part of the answer: fit again with it in

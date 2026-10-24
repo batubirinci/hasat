@@ -47,7 +47,8 @@ export function structuredKind(contentType = ""): "JSON" | "CSV" | "XML" | undef
 /** What to say of a document that is JSON, CSV or XML instead of a page ("this URL returns XML (…) — use scrape mode json"); undefined for anything else. */
 export function structuredNote(contentType = ""): string | undefined {
   const kind = structuredKind(contentType);
-  return kind ? `this URL returns ${kind} (${contentType}) — use scrape mode json` : undefined;
+  const type = contentType.split(";")[0].trim(); // the media type only: the header's parameters and anything else it says are the server's text
+  return kind ? `this URL returns ${kind}${/^[\w.+-]{1,60}\/[\w.+-]{1,60}$/.test(type) ? ` (${type})` : ""} — use scrape mode json` : undefined;
 }
 
 /** _status of a page row, with _warning when content came but is suspect. A failed row keeps its _error. */

@@ -10,7 +10,7 @@ describe("assessRow", () => {
   });
 
   it("a CSV or XML document (an RSS feed, a data download) points at mode json too; XHTML and SVG are not data", () => {
-    expect(assessRow({ _url: "u", text: "a,b", word_count: "3" }, "text", { contentType: "text/csv; charset=utf-8" })).toEqual({ _status: "unsupported_format", _error: "this URL returns CSV (text/csv; charset=utf-8) — use scrape mode json" });
+    expect(assessRow({ _url: "u", text: "a,b", word_count: "3" }, "text", { contentType: "text/csv; charset=utf-8" })).toEqual({ _status: "unsupported_format", _error: "this URL returns CSV (text/csv) — use scrape mode json" });
     expect(assessRow({ _url: "u", title: "x" }, "details", { contentType: "application/rss+xml" })).toEqual({ _status: "unsupported_format", _error: "this URL returns XML (application/rss+xml) — use scrape mode json" });
     expect(assessRow({ _url: "u", text: "a page", word_count: "300" }, "text", { contentType: "application/xhtml+xml" })).toEqual({ _status: "ok" });
     expect(assessRow({ _url: "u", text: "a page", word_count: "300" }, "text", { contentType: "image/svg+xml" })).toEqual({ _status: "ok" });

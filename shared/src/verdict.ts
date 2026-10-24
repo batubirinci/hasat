@@ -11,34 +11,53 @@ const ITEMS = 3;
 const MATCH = 0.5;
 const DOM_WORDS = 150;
 const WEAK = 0.3; // a list the page barely shows (a provider filter) loses to a response too big to keep
-// the titles of the block pages of Cloudflare, Akamai, Imperva, DataDome…: anchored, so an article that merely says so is not one
-const BLOCK_TITLE = /^\s*(?:access denied|just a moment|attention required|you have been blocked|request blocked|pardon our interruption|403 forbidden|error 1020)(?=\s*(?:$|[!.|:–—-]))/i;
-/** The document answered an error (HTTP ≥ 400), or its title is a block page's: what Hasat read is not the page's content. */
-export const pageBlocked = (p: PageFacts) => (p.status ?? 0) >= 400 || BLOCK_TITLE.test(p.title ?? "");
+// The whole title of a block or challenge page (Cloudflare, Akamai, Imperva, DataDome…), optionally ending in . ! … : a page that only starts
+// with these words (an article, a story, "Access denied - The Hindu") is not one. Each phrase is printed as Hasat spells it, never as the page does.
+const BLOCK_TITLES: [RegExp, string][] = [
+  [/access denied(?:\s*\|\s*[\w.-]+ used cloudflare to restrict access)?/, "Access Denied"],
+  [/just a moment/, "Just a moment"],
+  [/attention required(?:!?\s*\|\s*cloudflare)?/, "Attention Required"],
+  [/you have been blocked/, "You have been blocked"],
+  [/request blocked/, "Request blocked"],
+  [/pardon our interruption/, "Pardon Our Interruption"],
+  [/403 forbidden/, "403 Forbidden"],
+  [/error 1020/, "Error 1020"],
+];
+/** The known block-page phrase a title is, or undefined: the page's own text is never passed on. */
+export const blockPhrase = (title = ""): string | undefined => BLOCK_TITLES.find(([re]) => new RegExp(`^\\s*${re.source}\\s*(?:\\.{1,3}|…|!)?\\s*$`, "i").test(title))?.[1];
+/** The document answered an error (HTTP ≥ 400), or its whole title is a known block page's: what Hasat read is not the page's content. */
+export const pageBlocked = (p: PageFacts) => (p.status ?? 0) >= 400 || !!blockPhrase(p.title);
 
 /**
- * What an error page means and the way out, for detect_lists (no list) and capture_api (page_blocked): the status and title, who
- * answered (a refusal, a missing page, a failing server) and what to do; browser = the one that read the page.
+ * What an error page means and the way out, for detect_lists (an error page's lists, or none) and capture_api (page_blocked): the status,
+ * who answered (a refusal, a missing page, a rate limit, a failing server, a challenge page) and what to do; browser = the one that read
+ * the page. Only the status and a known block page's phrase are printed — never the page's own title.
  */
 export function blockedAdvice(p: PageFacts, browser?: Instance): string {
   const s = p.status ?? 0;
-  const title = p.title?.trim() ? ` (titled "${p.title.trim().slice(0, 60)}")` : "";
-  const was = s >= 400 ? `the page answered HTTP ${s}${title}` : `the page looks like a block page${title}`;
-  if (s === 404 || s === 410) return `${was}: the URL does not exist — check it`;
-  if (s >= 500) return `${was}: the server failed — try again later`;
+  const phrase = blockPhrase(p.title);
+  const titled = phrase ? ` (titled "${phrase}")` : "";
+  const was = s >= 400 ? `the page answered HTTP ${s}${titled}` : `the page looks like a block or challenge page${titled}`;
   const way =
     browser === "chrome"
       ? "this was already the user's own Chrome: open the page there to see whether it needs a login or a captcha"
       : 'try browser "chrome" (the user\'s own Chrome, which sites usually let in)';
-  return `${was}: the site refused this browser, so what was read is its error page, not the content — ${way}. scrape mode text or details on the URL reports the status as _http_status; respect_robots is about robots.txt and does not change it`;
+  const status = "scrape mode text or details on the URL reports the status as _http_status; respect_robots is about robots.txt and does not change it";
+  if (s === 404 || s === 410) return `${was}: the URL does not exist — check it`;
+  if (s === 429) return `${was}: the site rate limits this browser — wait (the Retry-After of its answer says how long) and try again, with a larger delay_ms`;
+  if (s >= 500 && !phrase) return `${was}: the server is failing — try again later`;
+  if (phrase) return `${was}: a bot-protection challenge, not the content — ${way}. ${status}`;
+  if (s === 401 || s === 403) return `${was}: the site refused this browser, so what was read is its error page, not the content — ${way}. ${status}`;
+  return `${was}: what was read is an error page, not the content — check the URL; if the site blocks this browser, ${way}. ${status}`;
 }
 const hasContent = (e: Endpoint) => e.item_count >= ITEMS || (e.page_text_match ?? 0) >= MATCH;
 
 /**
  * What capture_api saw, in one word, and what to do next: the page's content came from an endpoint, is embedded in the
- * HTML as data, the document itself answered an error or is a block page (the content is not there: checked after the endpoints, which
- * a single-page app's catch-all 404 may still serve, and before anything that reads the error page as content), was in a response too big to keep (also when the lists kept match the page's text under 0.3), an endpoint
- * failed (rate limited, 5xx), is in the HTML as text, or did not show at all. endpoints are the site's own (plumbing
+ * HTML as data, was in a response too big to keep (also when the lists kept match the page's text under 0.3: a 403 or 404 shell may still
+ * have the real data in it), the document itself answered an error or is a block page (the content is not there: checked after the endpoints,
+ * which a single-page app's catch-all 404 may still serve, and before the failing endpoint and the HTML text, which read the error page as
+ * content), an endpoint failed (rate limited, 5xx), is in the HTML as text, or did not show at all. endpoints are the site's own (plumbing
  * hidden), best first.
  */
 export function captureVerdict(o: { endpoints: Endpoint[]; embedded: Endpoint[]; page_words: number; skipped: Skipped; page_status?: number; page_title?: string; browser?: Instance }): { verdict: Verdict; suggestion: string } {
@@ -52,8 +71,6 @@ export function captureVerdict(o: { endpoints: Endpoint[]; embedded: Endpoint[];
       verdict: "embedded_has_content",
       suggestion: `the data is embedded in the page: ${emb.url_pattern} holds ${emb.item_count} items at ${emb.items_path} — run its next_call (scrape mode api with that url_pattern)`,
     };
-  const facts = { status: o.page_status, title: o.page_title };
-  if (pageBlocked(facts)) return { verdict: "page_blocked", suggestion: blockedAdvice(facts, o.browser) };
   if (big) {
     const weak = [...o.endpoints, ...o.embedded].find(hasContent);
     return {
@@ -61,6 +78,8 @@ export function captureVerdict(o: { endpoints: Endpoint[]; embedded: Endpoint[];
       suggestion: `a response over 1 MB was not kept (${o.skipped.too_large}); the page's content is likely there — run skipped.next_call (scrape mode json with url "${big}", max_items 20)${weak ? `; ${weak.url_pattern} (${weak.item_count} items) matches the page's text only ${weak.page_text_match ?? 0}` : ""}`,
     };
   }
+  const facts = { status: o.page_status, title: o.page_title };
+  if (pageBlocked(facts)) return { verdict: "page_blocked", suggestion: blockedAdvice(facts, o.browser) };
   const failing = o.endpoints.find((e) => e.status === 429 || e.status >= 500);
   if (failing)
     return {

@@ -67,11 +67,22 @@ describe("runRemote / detectRemote", () => {
     expect(await detectRemote("https://a.test")).toEqual([]);
     facts = { title: "Shop" }; // a page served from cache has no status
     expect(await detectRemote("https://a.test")).toEqual([]);
-    shown = { lists }; // candidates found on an error page: the answer as before
-    facts = { httpStatus: 404, title: "Not found" };
-    expect(Array.isArray(await detectRemote("https://a.test"))).toBe(true);
+  });
+
+  it("candidates found on a page that answered an error (a nav menu on a 403 page) still come with its status and title; healthy pages stay a plain array", async () => {
     shown = { lists };
-    facts = { httpStatus: 200, title: "Shop" };
+    facts = { httpStatus: 403, title: "Access Denied", contentType: "text/html" };
+    const blocked = (await detectRemote("https://a.test")) as { candidates: Candidate[]; page: unknown };
+    expect(blocked.candidates).toHaveLength(2);
+    expect(blocked.page).toEqual({ status: 403, title: "Access Denied", contentType: "text/html" });
+    facts = { httpStatus: 404, title: "Not found" };
+    expect(await detectRemote("https://a.test")).toMatchObject({ page: { status: 404 } });
+    facts = { httpStatus: 200, title: "Just a moment..." }; // a 200 page with candidates and a challenge title: the candidates, as before
+    expect(Array.isArray(await detectRemote("https://a.test"))).toBe(true);
+    facts = { httpStatus: 200, title: "Shop", contentType: "text/html" };
+    expect(Array.isArray(await detectRemote("https://a.test"))).toBe(true);
+    facts = {};
+    expect(Array.isArray(await detectRemote("https://a.test"))).toBe(true);
   });
 
   it("no list on a JSON, CSV or XML document: detect says which, from its content type; a feed with items needs no hint", async () => {
