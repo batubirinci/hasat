@@ -54,31 +54,63 @@ export function sessionCookies(context: () => CookieContext | null) {
 /** Chromium's user agent says `HeadlessChrome/156…` in headless mode; sites key on that token (a 500 for robots.txt, a 403). Chromium's client hints already say "Chromium". */
 export const withoutHeadless = (ua: string) => ua.replace(/Headless/g, "");
 
+/** What chromeUserAgent needs of a browser (Playwright's Browser has it); a parameter so a test can stand in for Chromium. */
+export type UaBrowser = { newBrowserCDPSession(): Promise<{ send(method: "Browser.getVersion"): Promise<{ userAgent: string }> }>; close(): Promise<void> };
+const launchThrowAway = (): Promise<UaBrowser> => chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: true });
+const UA_READ_MS = 15_000;
+
+async function readUserAgent(launch: () => Promise<UaBrowser>, ms: number): Promise<string | undefined> {
+  let b: UaBrowser | undefined;
+  let over = false;
+  const read = (async () => {
+    const opened = await launch();
+    if (over) {
+      await opened.close().catch(() => {}); // came up after the limit: nobody waits for it any more
+      return undefined;
+    }
+    b = opened;
+    const { userAgent } = await (await opened.newBrowserCDPSession()).send("Browser.getVersion");
+    return userAgent.includes("Headless") ? withoutHeadless(userAgent) : undefined;
+  })();
+  read.catch(() => {}); // after the limit a late failure is nobody's
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error(`no answer in ${ms / 1000} s`)), ms)));
+  try {
+    const ua = await Promise.race([read, limit]);
+    await b?.close().catch(() => {});
+    return ua;
+  } catch (e) {
+    over = true;
+    void b?.close().catch(() => {}); // a hung browser is closed in the background, never waited for
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 let chromeUA: Promise<string | undefined> | undefined;
 /**
  * The user agent the headless browser sends, with Headless taken out: asked once per daemon of a throw-away Chromium (CDP
- * Browser.getVersion), so it carries the real version and platform. undefined (one line to stderr) when it cannot be read, or
- * needs no change: the browser then keeps its own.
+ * Browser.getVersion), so it carries the real version and platform. undefined when Chromium needs no change (remembered), or when
+ * the read failed or took longer than 15 s (one line to stderr; not remembered, the next headless launch asks again): the browser
+ * then keeps its own user agent.
  */
-export function chromeUserAgent(): Promise<string | undefined> {
-  return (chromeUA ??= (async () => {
-    const b = await chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: true });
-    try {
-      const { userAgent } = await (await b.newBrowserCDPSession()).send("Browser.getVersion");
-      return userAgent.includes("Headless") ? withoutHeadless(userAgent) : undefined;
-    } finally {
-      await b.close().catch(() => {});
-    }
-  })().catch((e) => {
+export function chromeUserAgent(launch: () => Promise<UaBrowser> = launchThrowAway, ms = UA_READ_MS): Promise<string | undefined> {
+  if (chromeUA) return chromeUA;
+  const p: Promise<string | undefined> = readUserAgent(launch, ms).catch((e) => {
+    if (chromeUA === p) chromeUA = undefined;
     console.error(`hasat: could not read Chromium's user agent (${(e instanceof Error ? e.message : String(e)).split("\n")[0]}); the headless browser keeps its own, which says Headless`);
     return undefined;
-  }));
+  });
+  return (chromeUA = p);
 }
 
 /**
  * Playwright options for the headless profile. The proxy (config.json headless.proxy) is read when the daemon starts, so
  * changing it needs `hasat stop`. Chromium sends loopback (the daemon's WebSocket) around the proxy. `userAgent` (see
  * chromeUserAgent) goes in as --user-agent: the one switch that reaches every request, the extension's service worker included.
+ * The price: Chromium then sends the detailed client hints (architecture, platform version, bitness, full version list) empty and
+ * getHighEntropyValues answers empty strings; the brands and the user agent itself are intact.
  */
 export function launchOptions(cfg: Config, userAgent?: string) {
   return {

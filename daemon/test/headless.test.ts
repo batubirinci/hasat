@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { launchOptions, sessionCookies, toPlaywrightCookie, withoutHeadless } from "../src/headless";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { launchOptions, sessionCookies, toPlaywrightCookie, withoutHeadless, type UaBrowser } from "../src/headless";
 
 describe("headless", () => {
   it("session cookies have no expiry (memory only) and Playwright's sameSite", () => {
@@ -55,5 +55,72 @@ describe("headless", () => {
     const sid = cleared[1];
     expect(sid.path).toBe("/");
     expect(["shop.test", ".shop.test", "evilshop.test", ".a.shop.test"].map((dm) => sid.domain.test(dm))).toEqual([true, true, false, false]);
+  });
+});
+
+describe("chromeUserAgent: the read is bounded and a transient failure is not remembered", () => {
+  const HEADLESS = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36";
+  const CHROME = HEADLESS.replace("Headless", "");
+  const fake = (userAgent: string) => {
+    const close = vi.fn(async () => {});
+    return { close, browser: { newBrowserCDPSession: async () => ({ send: async () => ({ userAgent }) }), close } satisfies UaBrowser };
+  };
+  // the cache is per module: every test starts a fresh one
+  const fresh = async () => {
+    vi.resetModules();
+    return (await import("../src/headless")).chromeUserAgent;
+  };
+  const stderr = () => vi.spyOn(console, "error").mockImplementation(() => {});
+  afterEach(() => vi.restoreAllMocks());
+
+  it("reads once, without Headless, closes the throw-away browser, and remembers the answer", async () => {
+    const chromeUserAgent = await fresh();
+    const { browser, close } = fake(HEADLESS);
+    const launch = vi.fn(async () => browser);
+    expect(await chromeUserAgent(launch)).toBe(CHROME);
+    expect(await chromeUserAgent(async () => Promise.reject(new Error("must not launch again")))).toBe(CHROME);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("a Chromium that does not say Headless needs no change: undefined, remembered, nothing logged", async () => {
+    const chromeUserAgent = await fresh();
+    const err = stderr();
+    const launch = vi.fn(async () => fake(CHROME).browser);
+    expect(await chromeUserAgent(launch)).toBeUndefined();
+    expect(await chromeUserAgent(launch)).toBeUndefined();
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(err).not.toHaveBeenCalled();
+  });
+
+  it("a thrown error gives undefined and one stderr line, and the next call reads again", async () => {
+    const chromeUserAgent = await fresh();
+    const err = stderr();
+    expect(await chromeUserAgent(async () => Promise.reject(new Error("spawn EAGAIN")))).toBeUndefined();
+    expect(err).toHaveBeenCalledTimes(1);
+    expect(err.mock.calls[0][0]).toContain("spawn EAGAIN");
+    expect(await chromeUserAgent(async () => fake(HEADLESS).browser)).toBe(CHROME);
+  });
+
+  it("a launch that never answers gives up after the limit; the browser that comes up later is closed", async () => {
+    const chromeUserAgent = await fresh();
+    const err = stderr();
+    let up!: (b: UaBrowser) => void;
+    expect(await chromeUserAgent(() => new Promise<UaBrowser>((r) => (up = r)), 20)).toBeUndefined();
+    expect(err).toHaveBeenCalledTimes(1);
+    expect(err.mock.calls[0][0]).toContain("no answer");
+    const { browser, close } = fake(HEADLESS);
+    up(browser);
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    expect(await chromeUserAgent(async () => fake(HEADLESS).browser)).toBe(CHROME); // not remembered as undefined
+  });
+
+  it("a browser whose CDP session hangs is closed at the limit, without waiting for it", async () => {
+    const chromeUserAgent = await fresh();
+    stderr();
+    const close = vi.fn(() => new Promise<void>(() => {})); // a hung browser's close never returns either
+    const hung = { newBrowserCDPSession: () => new Promise<never>(() => {}), close } as UaBrowser;
+    expect(await chromeUserAgent(async () => hung, 20)).toBeUndefined();
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });
