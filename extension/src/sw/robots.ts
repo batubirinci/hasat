@@ -2,17 +2,19 @@ import { parseRobots, robotsDecision, type RobotsRules } from "@hasat/shared";
 import { sleep } from "../core/pool";
 
 const DAY = 24 * 3600_000;
+const UNREACHABLE_TTL = 60_000; // an answer that failed is asked again after a minute: the site may have recovered
+const RETRY_WAITS = [1000, 3000]; // three tries, these waits between them
 const MAX_BYTES = 500 * 1024;
 type Entry = { at: number; rules?: RobotsRules; unreachable?: string };
 // ponytail: memory only — a restarted service worker fetches robots.txt again; add chrome.storage.session if that shows up
 const cache = new Map<string, Promise<Entry>>();
 export const clearRobotsCache = () => cache.clear();
 
-/** robots.txt of an origin: rules (2xx text), none (4xx, or HTML served as robots.txt), or unreachable after one retry (5xx, network). */
+/** robots.txt of an origin: rules (2xx text), none (4xx, or HTML served as robots.txt), or unreachable after 3 tries (5xx, timeout, network). */
 async function load(origin: string): Promise<Entry> {
   let why = "";
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (attempt) await sleep(1000);
+  for (let attempt = 0; attempt <= RETRY_WAITS.length; attempt++) {
+    if (attempt) await sleep(RETRY_WAITS[attempt - 1]);
     try {
       const r = await fetch(`${origin}/robots.txt`, { credentials: "omit", signal: AbortSignal.timeout(15_000) });
       if (r.status >= 400 && r.status < 500) return { at: Date.now() };
@@ -23,19 +25,19 @@ async function load(origin: string): Promise<Entry> {
       }
       why = `HTTP ${r.status}`;
     } catch (e) {
-      why = e instanceof Error ? e.message : String(e);
+      why = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError") ? "timed out after 15 s" : e instanceof Error ? e.message : String(e);
     }
   }
-  return { at: Date.now(), unreachable: why };
+  return { at: Date.now(), unreachable: `${why} on ${RETRY_WAITS.length + 1} tries` };
 }
 
-/** May Hasat open url? Cached per origin for a day; concurrent checks of one origin share one fetch. */
+/** May Hasat open url? Cached per origin for a day (an unreachable robots.txt for a minute); concurrent checks of one origin share one fetch. */
 export async function robotsCheck(url: string): Promise<{ allowed: boolean; reason?: string; crawlDelayMs?: number }> {
   const u = new URL(url);
   let e = cache.get(u.origin);
-  if (!e || Date.now() - (await e).at > DAY) cache.set(u.origin, (e = load(u.origin)));
+  if (!e || Date.now() - (await e).at > ((await e).unreachable ? UNREACHABLE_TTL : DAY)) cache.set(u.origin, (e = load(u.origin)));
   const got = await e;
-  if (got.unreachable) return { allowed: false, reason: `robots.txt unreachable (${got.unreachable}) — every page counts as disallowed` };
+  if (got.unreachable) return { allowed: false, reason: `robots.txt unreachable (${got.unreachable}) — every page counts as disallowed; the page itself may be fine` };
   if (!got.rules) return { allowed: true };
   const d = robotsDecision(got.rules, url);
   const delay = d.crawlDelayMs !== undefined ? { crawlDelayMs: d.crawlDelayMs } : {};
