@@ -71,6 +71,7 @@ function demoteNested(found: Found[]): void {
  */
 export function detectLists(doc: Document, max = 5): DetectedList[] {
   const picks: ListPick[] = [];
+  let skipped = 0;
   for (const parent of (doc.body ?? doc.documentElement).querySelectorAll("*")) {
     if (parent.children.length < 3 || parent.closest(SKIP_ZONES)) continue;
     const tried: string[] = [];
@@ -81,8 +82,11 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
       try {
         if (tried.some((sel) => child.matches(sel))) continue;
         pick = levelAt(child);
-      } catch {
-        continue; // a signature that does not parse as a selector is no candidate; it never fails the whole detect
+      } catch (e) {
+        // a signature the page makes an invalid selector is no candidate and never fails the whole detect; any other error is a bug
+        if ((e as { name?: string } | null)?.name !== "SyntaxError") throw e;
+        skipped++;
+        continue;
       }
       if (!pick) continue;
       tried.push(pick.item);
@@ -90,6 +94,7 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
       picks.push(pick);
     }
   }
+  if (skipped) console.warn(`hasat: detectLists skipped ${skipped} candidate(s) whose selector the page makes invalid`);
   const found: Found[] = merge(picks).map((p) => {
     const media = p.items.filter((e) => e.querySelector("a[href],img")).length / p.items.length;
     return { ...p, score: p.items.length * Math.log2(2 + avgText(p.items)) * (0.5 + media) };

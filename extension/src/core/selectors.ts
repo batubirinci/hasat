@@ -39,6 +39,7 @@ function first(root: Document | Element, sel: string): Element | null {
 export function semanticCss(el: Element, root: Document | Element): string | null {
   const parts: string[] = [];
   for (let cur: Element | null = el; cur && cur !== root && cur.tagName !== "HTML" && parts.length < 6; cur = cur.parentElement) {
+    if (clashes(cur)) return null; // a bare type selector would also match the look-alike under another prefix
     parts.unshift(step(cur, root.nodeType === 9));
     const sel = parts.join(" > ");
     if (first(root, sel) === el) return sel;
@@ -46,12 +47,21 @@ export function semanticCss(el: Element, root: Document | Element): string | nul
   return null;
 }
 
+/**
+ * A sibling with the same local name under another prefix (<media:title> beside <title>): the type selector matches both and so
+ * does :nth-of-type, which counts by expanded name, not by the qualified name el.tagName carries.
+ */
+const clashes = (el: Element) => [...(el.parentElement?.children ?? [])].some((s) => s !== el && s.localName === el.localName && s.tagName !== el.tagName);
+
 export function nthCss(el: Element, root: Document | Element): string {
   const parts: string[] = [];
   for (let cur: Element | null = el; cur && cur !== root && cur.tagName !== "HTML"; cur = cur.parentElement) {
     const node = cur;
-    const same = node.parentElement ? [...node.parentElement.children].filter((c) => c.tagName === node.tagName) : [node];
-    parts.unshift(`${tagOf(node)}:nth-of-type(${same.indexOf(node) + 1})`);
+    const sibs = node.parentElement ? [...node.parentElement.children] : [node];
+    // ponytail: with a prefix clash the only exact index is the position among all siblings; it shifts if an item lacks an earlier element
+    const kind = clashes(node) ? "child" : "of-type";
+    const pool = kind === "child" ? sibs : sibs.filter((c) => c.tagName === node.tagName);
+    parts.unshift(`${tagOf(node)}:nth-${kind}(${pool.indexOf(node) + 1})`);
   }
   return (root.nodeType === 1 ? ":scope > " : "") + parts.join(" > ");
 }

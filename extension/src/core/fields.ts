@@ -26,7 +26,7 @@ export function nameFor(el: Element, attr: string, type: FieldType): string {
   const base = baseName(el);
   if (attr === "href") return base && base !== "url" ? `${base}_url` : "url";
   if (attr === "src") return base ?? "image";
-  return base ?? TYPE_NAMES[type] ?? snake(el.localName);
+  return base ?? TYPE_NAMES[type] ?? snake(el.prefix ? `${el.prefix}_${el.localName}` : el.localName); // media:title is media_title, as in an HTML parse of the feed; title stays the real <title>
 }
 
 export function unique(name: string, used: Set<string>): string {

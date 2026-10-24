@@ -14,12 +14,12 @@ export function deepItemsOf(container: Element, item: string): Element[] {
   });
 }
 
-/** tag + the stable classes common to el and the same-tag siblings that share a stable class with it, so varying extras (first/last/instock) don't split items. */
+/** tag + the stable classes common to el and the same-local-name siblings (the type selector matches any prefix) that share a stable class with it, so varying extras (first/last/instock) don't split items. */
 function itemSignature(el: Element): string {
   const tag = tagOf(el);
   const own = stableClasses(el);
   if (!own.length) return tag;
-  const sibs = [...(el.parentElement?.children ?? [])].filter((s) => s.tagName === el.tagName && stableClasses(s).some((c) => own.includes(c)));
+  const sibs = [...(el.parentElement?.children ?? [])].filter((s) => s.localName === el.localName && stableClasses(s).some((c) => own.includes(c)));
   return [tag, ...own.filter((c) => sibs.every((s) => stableClasses(s).includes(c)))].join(".");
 }
 

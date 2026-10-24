@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { load } from "./load";
 import { detectLists } from "../src/core/autodetect";
-import { findList } from "../src/core/detect";
+import { findList, levelAt } from "../src/core/detect";
+import { nthCss } from "../src/core/selectors";
 import { extractList } from "../src/core/extract";
 
 describe("findList", () => {
@@ -87,10 +88,70 @@ describe("detectLists on prefixed XML (RSS)", () => {
       if (sel === "div.bad") throw new SyntaxError(`'${sel}' is not a valid selector`);
       return matches.call(this, sel);
     });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       expect(detectLists(document).map((l) => l.list.item)).toEqual(["div.card"]);
+      expect(warn).toHaveBeenCalledTimes(1); // one line per detect call, however many candidates were skipped
+    } finally {
+      spy.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("rethrows anything that is not a SyntaxError (a real bug is not a skipped candidate)", () => {
+    document.body.innerHTML = `<main>${Array.from({ length: 4 }, (_, k) => `<div class="card"><a href="/${k}">Item ${k}</a><b>x</b></div>`).join("")}</main>`;
+    const matches = Element.prototype.matches;
+    const spy = vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, sel: string) {
+      if (sel === "div.card") throw new TypeError("boom");
+      return matches.call(this, sel);
+    });
+    try {
+      expect(() => detectLists(document)).toThrow(TypeError);
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+// jsdom's selector engine disagrees with Blink on a prefixed element ("title" never matches <media:title> in jsdom, always does in
+// Blink), so these tests assert the selectors emitted and the real <title>'s values, never what a media column reads. Against real
+// Blink (about:blank, DOMParser application/xml) both orders gave title = T, media_title = M and no repeated selector.
+describe("detectLists on a feed with a prefixed element beside one of the same local name (MRSS)", () => {
+  const item = (k: number, order: "media-first" | "title-first") => {
+    const media = `<media:title>M${k}</media:title><media:description>Media text ${k}</media:description>`;
+    const own = `<title>T${k}</title><description>Own text ${k}</description>`;
+    return `<item>${order === "media-first" ? media + own : own + media}<link>https://news.test/${k}</link></item>`;
+  };
+  const feed = (order: "media-first" | "title-first") =>
+    new DOMParser().parseFromString(
+      `<?xml version="1.0"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>World</title>${[1, 2, 3].map((k) => item(k, order)).join("")}</channel></rss>`,
+      "application/xml",
+    );
+
+  it.each(["title-first", "media-first"] as const)("%s: title is the real <title>, no column or selector repeats", (order) => {
+    const doc = feed(order);
+    const [best] = detectLists(doc);
+    const names = best.list.fields.map((f) => f.name);
+    const selectors = best.list.fields.map((f) => f.selector?.candidates[0].value);
+    expect(names).toEqual(expect.arrayContaining(["title", "description", "media_title", "media_description", "link"]));
+    expect(new Set(names).size).toBe(names.length);
+    expect(new Set(selectors).size).toBe(selectors.length);
+    expect(extractList(doc, best.list).map((r) => [r.title, r.description])).toEqual([1, 2, 3].map((k) => [`T${k}`, `Own text ${k}`]));
+  });
+
+  it("a clashing element is addressed by its position among all siblings, a lone one by its type", () => {
+    const first = feed("media-first").querySelector("item")!;
+    expect(nthCss(first.children[0], first)).toBe(":scope > title:nth-child(1)");
+    expect(nthCss(first.children[1], first)).toBe(":scope > description:nth-child(2)");
+    expect(nthCss(first.children[2], first)).toBe(":scope > title:nth-child(3)");
+    expect(nthCss(first.children[4], first)).toBe(":scope > link:nth-of-type(1)");
+  });
+
+  it("the item signature counts same-local-name siblings, as the type selector it emits does", () => {
+    const doc = new DOMParser().parseFromString(
+      `<r xmlns:m="urn:m"><m:i class="a">1</m:i><i class="a b">2</i><i class="a b">3</i></r>`,
+      "application/xml",
+    );
+    expect(levelAt(doc.querySelectorAll("i")[0])!.item).toBe("i.a");
   });
 });
