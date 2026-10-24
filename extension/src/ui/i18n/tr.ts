@@ -134,7 +134,7 @@ export const tr: Record<Key, string> = {
   "contacts.emails": "E-postalar",
   "contacts.emailsHint": "düz, mailto ve gizlenmiş (“ad [at] site [dot] com”)",
   "contacts.social": "Sosyal medya profilleri",
-  "contacts.socialHint": "LinkedIn, X, Facebook, Instagram, YouTube, TikTok, GitHub, Pinterest",
+  "contacts.socialHint": "LinkedIn, X, Facebook, Instagram, YouTube, TikTok, GitHub, Pinterest, Bluesky, Mastodon",
   "contacts.depth": "Alt sayfa derinliği",
   "contacts.perPage": "Sayfa başına alt sayfa",
   "contacts.sameDomain": "Aynı alan adında kal",

@@ -51,9 +51,15 @@ export const SOCIAL: Record<SocialPlatform, RegExp> = {
   // by host: any instance can serve /@user, so a name must be a known instance or (MASTODON_HINTED) the link must say so
   mastodon: /^https?:\/\/(?:www\.)?(?:mastodon\.[a-z0-9.-]+|mstdn\.[a-z0-9.-]+|social\.[a-z0-9.-]+|[a-z0-9-]+\.social|fosstodon\.org|hachyderm\.io|infosec\.exchange|mas\.to|masto\.ai|universeodon\.com|toot\.community)\/@[\w.-]+(?:@[\w.-]+)?/i,
 };
-// a /@user link on another host is Mastodon when it carries rel="me" or its text / label / alt says Mastodon; sites with their own /@ profiles are not
-const MASTODON_HINTED = /^https?:\/\/(?!(?:www\.)?(?:medium|tiktok|youtube|threads|substack)\.)[a-z0-9.-]+\/@[\w.-]+(?:@[\w.-]+)?/i;
-const mastodonHint = (a: Element) => /\bme\b/i.test(a.getAttribute("rel") ?? "") || /mastodon|fosstodon/i.test([a.textContent, a.getAttribute("aria-label"), a.getAttribute("title"), ...[...a.querySelectorAll("img[alt]")].map((i) => i.getAttribute("alt"))].join(" "));
+// a /@user link on another host is Mastodon when it carries rel="me" or its text / label / alt says Mastodon; sites with their own /@
+// profiles (any subdomain of them: user.medium.com, m.youtube.com, vm.tiktok.com) are not
+const OWN_PROFILES = "medium|tiktok|youtube|threads|substack|flipboard|odysee|hashnode|observablehq|hackmd|steemit";
+const MASTODON_HINTED = new RegExp(`^https?://(?!(?:[a-z0-9-]+\\.)*(?:${OWN_PROFILES})\\.[a-z]{2,}(?:\\.[a-z]{2})?(?::\\d+)?/)[a-z0-9.-]+/@[\\w.-]+(?:@[\\w.-]+)?`, "i");
+/** The href is checked first: the text and label are only read for a link that has the /@user shape on a host that may be an instance. */
+const mastodonHint = (a: HTMLAnchorElement) =>
+  MASTODON_HINTED.test(a.href) &&
+  (!!a.getAttribute("rel")?.toLowerCase().split(/\s+/).includes("me") ||
+    /mastodon|fosstodon/i.test([a.textContent, a.getAttribute("aria-label"), a.getAttribute("title"), ...[...a.querySelectorAll("img[alt]")].map((i) => i.getAttribute("alt"))].join(" ")));
 
 /**
  * Links of the given platforms (plus custom {name, pattern} columns): column → profile URLs. A platform's match is its profile
@@ -76,7 +82,7 @@ export function socialLinks(hrefs: string[], o: Pick<ContactsOptions, "platforms
     const found = new Set<string>();
     for (const h of hrefs) {
       const m = hit(h);
-      if (m) found.add(m.replace(/\/$/, ""));
+      if (m) found.add(m); // built-in matches never end in "/"; a custom pattern's link is kept as it is
     }
     out[name] = [...found];
   }
@@ -107,10 +113,11 @@ export function pageContacts(doc: Document, o: ContactsOptions): PageContacts {
       return "";
     }
   });
+  const hinted = o.social && (o.platforms ?? SOCIAL_PLATFORMS).includes("mastodon") ? anchors.filter(mastodonHint).map((a) => a.href) : [];
   return {
     emails: o.emails ? pageEmails(doc.body ?? doc.documentElement, mailto, o.domainFilters) : [],
     // social switches the built-in platforms; custom patterns run whenever they are given
-    social: socialLinks(links, { platforms: o.social ? o.platforms : [], customPatterns: o.customPatterns }, new Set(anchors.filter(mastodonHint).map((a) => a.href))),
+    social: socialLinks(links, { platforms: o.social ? o.platforms : [], customPatterns: o.customPatterns }, new Set(hinted)),
     links,
   };
 }

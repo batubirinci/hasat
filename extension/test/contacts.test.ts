@@ -95,6 +95,38 @@ describe("socialLinks", () => {
     });
   });
 
+  it("the hint never makes a site with its own /@ profiles Mastodon, subdomains included; rel is a token, not a substring", () => {
+    const doc = parse(`<body>
+      <a rel="me" href="https://user.medium.com/@x">blog</a>
+      <a href="https://m.youtube.com/@x">Mastodon talks</a>
+      <a rel="me" href="https://vm.tiktok.com/@x">tt</a>
+      <a href="https://flipboard.com/@mastodon">Mastodon news</a>
+      <a rel="me" href="https://hackmd.io/@x">notes</a>
+      <a rel="me" href="https://odysee.com/@chan:3">chan</a>
+      <a rel="home-me" href="https://example.com/@homer">home</a>
+      <a rel="me" href="https://fosstodon.org/@iscdotorg">isc</a>
+      <a rel="ME" href="https://unknown.example/@iscdotorg">isc</a>
+      <a href="https://mymedium.com/@plain" rel="me">not a medium subdomain</a>
+    </body>`);
+    expect(pageContacts(doc, { ...DEFAULT_CONTACTS, platforms: ["mastodon"] }).social).toEqual({
+      mastodon: ["https://fosstodon.org/@iscdotorg", "https://unknown.example/@iscdotorg", "https://mymedium.com/@plain"],
+    });
+  });
+
+  it("a link's text and label are read only when Mastodon is wanted and the href has the /@user shape", () => {
+    const doc = parse(`<body><a href="https://x.com/acme">X</a><a href="https://example.com/about">About</a><a href="https://toot.example/@a">Mastodon</a></body>`);
+    const text = vi.spyOn(Node.prototype, "textContent", "get");
+    try {
+      pageContacts(doc, { ...DEFAULT_CONTACTS, emails: false, platforms: ["twitter"] });
+      pageContacts(doc, { ...DEFAULT_CONTACTS, emails: false, social: false });
+      expect(text).not.toHaveBeenCalled();
+      pageContacts(doc, { ...DEFAULT_CONTACTS, emails: false, platforms: ["mastodon"] });
+      expect(text).toHaveBeenCalledTimes(1); // only the /@ link
+    } finally {
+      text.mockRestore();
+    }
+  });
+
   it("the ISC footer: a Fosstodon link is found with the default platforms", () => {
     const doc = parse(`<body><footer><a href="https://www.facebook.com/iscdotorg">Facebook</a><a href="https://fosstodon.org/@iscdotorg">Follow us on Fosstodon</a><a href="https://bsky.app/profile/isc.org">Bluesky</a></footer></body>`);
     const { social } = pageContacts(doc, DEFAULT_CONTACTS);
@@ -109,6 +141,10 @@ describe("socialLinks", () => {
       bsky: ["https://bsky.app/profile/iscdotorg.bsky.social"],
       rust: ["https://social.rust-lang.org/@rust/?ref=x"],
     });
+  });
+
+  it("a custom pattern's link keeps its trailing slash (the page itself, not another one)", () => {
+    expect(socialLinks(["https://x.test/page/", "https://x.test/page"], { platforms: [], customPatterns: [{ name: "p", pattern: "/page" }] })).toEqual({ p: ["https://x.test/page/", "https://x.test/page"] });
   });
 
   it("only the chosen platforms, plus custom patterns as their own columns", () => {
