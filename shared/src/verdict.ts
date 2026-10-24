@@ -1,8 +1,8 @@
 import type { Endpoint, Instance } from "./protocol";
 
 export type Verdict = "api_has_content" | "embedded_has_content" | "page_blocked" | "response_skipped" | "endpoint_error" | "content_in_dom" | "no_content_seen";
-/** What the extension saw of a loaded document: its HTTP status (absent for a page served from cache) and title. */
-export type PageFacts = { status?: number; title?: string };
+/** What the extension saw of a loaded document: its HTTP status (absent for a page served from cache), title and content type. */
+export type PageFacts = { status?: number; title?: string; contentType?: string };
 /** Responses the page got that capture_api did not keep; largest = the URL of the biggest one over 1 MB. */
 export type Skipped = { too_large: number; not_json: number; largest?: string };
 

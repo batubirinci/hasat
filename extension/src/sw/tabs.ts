@@ -1,5 +1,5 @@
 import { assertRobots } from "./robots";
-import type { PageInfo, RunOptions } from "@hasat/shared";
+import { structuredNote, type PageInfo, type RunOptions } from "@hasat/shared";
 import { jitter, sleep } from "../core/pool";
 import type { ContentMsg } from "../messages";
 
@@ -41,6 +41,25 @@ export async function send<T>(tabId: number, msg: ContentMsg, timeoutMs = 60000)
 const TIMEOUT = "page load timeout";
 const LONGER = " — pass timeout_seconds (up to 120) to wait longer";
 const timedOut = (e: unknown) => e instanceof Error && e.message.startsWith(TIMEOUT);
+
+/**
+ * A tab that vanished while its URL loaded is Chrome handling a download (a CSV, a file): the URL's headers say what it is, so the error
+ * can point at scrape mode json instead of "No tab with id". Anything else (another error, a download that is not data, no answer) stays as it was.
+ */
+export async function explainClosedTab(e: unknown, url: string): Promise<unknown> {
+  if (!(e instanceof Error) || !/No tab with id/.test(e.message)) return e;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 10_000);
+  try {
+    const note = structuredNote((await fetch(url, { credentials: "include", signal: ac.signal })).headers.get("content-type") ?? "");
+    return note ? new Error(note) : e;
+  } catch {
+    return e;
+  } finally {
+    clearTimeout(timer);
+    ac.abort(); // the headers are enough: the body is never read
+  }
+}
 
 /**
  * Polls until the tab is "complete". With fromUrl, first waits up to urlChangeTimeoutMs for the URL to change or loading to start.
@@ -87,25 +106,29 @@ export function laneTabs(o: Pick<RunOptions, "timeoutMs" | "delayMs" | "jitterPc
     await waitLoaded(id, o.timeoutMs);
     return id;
   };
+  const load = async (w: number, url: string, retry: boolean): Promise<number> => {
+    await assertRobots(url, respectRobots); // before the page is fetched: a disallowed URL becomes its row's error
+    try {
+      return await open(w, url);
+    } catch (e) {
+      if (!retry || !timedOut(e) || signal?.aborted) throw e;
+    }
+    const stuck = tabs[w];
+    tabs[w] = undefined;
+    if (stuck !== undefined) await closeTab(stuck);
+    await sleep(jitter(Math.min(o.delayMs, 10000), o.jitterPct));
+    if (signal?.aborted) throw new Error(`${TIMEOUT} after ${o.timeoutMs / 1000} s${LONGER}`);
+    try {
+      return await open(w, url);
+    } catch (e) {
+      throw timedOut(e) ? new Error(`${TIMEOUT} after 2 tries of ${o.timeoutMs / 1000} s each${LONGER}`) : e;
+    }
+  };
   return {
-    async load(w: number, url: string, retry = true): Promise<number> {
-      await assertRobots(url, respectRobots); // before the page is fetched: a disallowed URL becomes its row's error
-      try {
-        return await open(w, url);
-      } catch (e) {
-        if (!retry || !timedOut(e) || signal?.aborted) throw e;
-      }
-      const stuck = tabs[w];
-      tabs[w] = undefined;
-      if (stuck !== undefined) await closeTab(stuck);
-      await sleep(jitter(Math.min(o.delayMs, 10000), o.jitterPct));
-      if (signal?.aborted) throw new Error(`${TIMEOUT} after ${o.timeoutMs / 1000} s${LONGER}`);
-      try {
-        return await open(w, url);
-      } catch (e) {
-        throw timedOut(e) ? new Error(`${TIMEOUT} after 2 tries of ${o.timeoutMs / 1000} s each${LONGER}`) : e;
-      }
-    },
+    load: (w: number, url: string, retry = true) =>
+      load(w, url, retry).catch(async (e) => {
+        throw await explainClosedTab(e, url);
+      }),
     async reset(w: number): Promise<void> {
       const t = tabs[w];
       if (t !== undefined && !(await chrome.tabs.get(t).catch(() => null))) tabs[w] = undefined;

@@ -16,6 +16,10 @@ describe("assessRow", () => {
     expect(assessRow({ _url: "u", text: "a page", word_count: "300" }, "text", { contentType: "image/svg+xml" })).toEqual({ _status: "ok" });
   });
 
+  it("a page row whose tab Chrome closed for a download is flagged by its error (unsupported_format), like one read as a document", () => {
+    expect(assessRow({ _url: "u", _error: "this URL returns CSV (text/csv) — use scrape mode json" }, "text")).toEqual({ _status: "unsupported_format" });
+  });
+
   it("structuredKind, the content-type predicate mode json shares: JSON, CSV (x-csv, comma-separated, ms-excel), XML (…/xml, …+xml); not pages, images or Office files", () => {
     const kind = (t: string) => structuredKind(t);
     expect(["application/json", "application/ld+json; charset=utf-8", "text/json", "Application/JSON"].map(kind)).toEqual(["JSON", "JSON", "JSON", "JSON"]);

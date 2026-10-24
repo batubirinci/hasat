@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { blockedAdvice, captureVerdict, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
+import { blockedAdvice, captureVerdict, pageBlocked, structuredNote, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
@@ -481,7 +481,7 @@ export async function detectLists(d: Deps, raw: unknown) {
     rares.push({ rare, more: fields_rare_more + fields_rare.length - rare.length });
     return { ...c, fields, ...(more ? { fields_more: more } : {}), sample } as Omit<Candidate, "fields_rare" | "fields_rare_more"> & { fields_more?: number; fields_rare?: RareField[]; fields_rare_more?: number };
   });
-  const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined, hint: blocked && !candidates.length ? `no list: ${blockedAdvice(blocked, conn.kind)}` : undefined };
+  const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined, hint: blocked && !candidates.length ? `no list: ${pageBlocked(blocked) ? blockedAdvice(blocked, conn.kind) : structuredNote(blocked.contentType)}` : undefined };
   res.candidates_more = fit(res, ["candidates"], BUDGET.responseChars, 1).candidates || undefined;
   res.candidates.forEach((c, i) => {
     const { rare, more } = rares[i];

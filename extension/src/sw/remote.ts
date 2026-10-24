@@ -1,4 +1,4 @@
-import { pageBlocked, type Candidate, type DetailsStep, type DetectReply, type PageInfo, type RemoteJob, type SelectorSet, type ToDaemon } from "@hasat/shared";
+import { pageBlocked, structuredKind, structuredNote, type Candidate, type DetailsStep, type DetectReply, type PageInfo, type RemoteJob, type SelectorSet, type ToDaemon } from "@hasat/shared";
 import type { DetectedList } from "../core/autodetect";
 import type { ConcreteList } from "../core/extract";
 import { cssFields, unique } from "../core/fields";
@@ -14,7 +14,7 @@ import { runMaps } from "./maps";
 import { pagingFor } from "./paging";
 import { runShopify } from "./shopify";
 import { assertRobots, respectsRobots, robotsCheck } from "./robots";
-import { assertHttp, closeTab, inject, openTab, pageInfo, send, waitLoaded } from "./tabs";
+import { assertHttp, closeTab, explainClosedTab, inject, openTab, pageInfo, send, waitLoaded } from "./tabs";
 
 const firstCss = (s: SelectorSet) => s.candidates.find((c) => c.type === "css")?.value ?? "";
 
@@ -23,8 +23,12 @@ async function withTab<T>(url: string, timeoutMs: number, fn: (tabId: number) =>
   assertHttp(url);
   const tabId = await openTab(url);
   try {
-    await waitLoaded(tabId, timeoutMs);
-    await inject(tabId);
+    try {
+      await waitLoaded(tabId, timeoutMs);
+      await inject(tabId);
+    } catch (e) {
+      throw await explainClosedTab(e, url); // a download (a CSV) closes the tab: say what the URL is
+    }
     return await fn(tabId);
   } finally {
     await closeTab(tabId);
@@ -38,10 +42,10 @@ export async function detectRemote(url: string, respectRobots = true, timeoutMs 
     const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" });
     const candidates = lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample, ...(l.rare.length ? { fields_rare: l.rare } : {}), ...(l.rareMore ? { fields_rare_more: l.rareMore } : {}) }));
     if (candidates.length) return candidates;
-    // no list: on an error page or a block page the daemon says so instead of leaving the agent with an empty answer
+    // no list: on an error page, a block page or a JSON / CSV / XML document the daemon says so instead of leaving the agent with an empty answer
     const page = await pageInfo(tabId).catch(() => ({}) as PageInfo);
-    const facts = { status: page.httpStatus, title: page.title };
-    return pageBlocked(facts) ? { candidates, page: facts } : candidates;
+    const facts = { status: page.httpStatus, title: page.title, contentType: page.contentType };
+    return pageBlocked(facts) || structuredKind(page.contentType) ? { candidates, page: facts } : candidates;
   });
 }
 
@@ -58,7 +62,8 @@ async function listFor(tabId: number, job: Extract<RemoteJob, { mode: "list" }>)
   const found = job.item === undefined ? byIndex : byIndex?.list.item === job.item ? byIndex : lists.find((l) => l.list.item === job.item);
   if (!found) {
     const page = await pageInfo(tabId);
-    if (/\bjson\b/.test(page.contentType ?? "")) throw new Error(`${job.url} returns JSON, not a page with a list — use scrape mode json with this url`);
+    const note = structuredNote(page.contentType);
+    if (note) throw new Error(`${job.url}: ${note}`); // not a page with a list
     const e = page.embedded;
     if (e && !lists.length)
       throw new Error(`no list in ${job.url}'s HTML, but the page embeds one (${e.count} items): scrape mode api with this url and api {url_pattern: "${e.url_pattern}", items_path: "${e.items_path}"}`);

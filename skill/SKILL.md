@@ -119,7 +119,7 @@ Cookie banners are rejected, age gates confirmed and popups closed automatically
 | 0 rows on a SPA | `capture_api`, then its `next_call` |
 | `no rows: no JSON response matched` / `holds no list of objects` | the error names what the page called or the `items_path` to try |
 | `robots.txt disallows` / `robots.txt unreachable` | tell the user; `respect_robots: false` only if they take responsibility. `unreachable` = the site's robots.txt did not answer on 3 tries (HTTP 5xx, a timeout, a network error): the page itself may be fine, and Hasat asks again after 60 s — so a retry a minute later often works without `respect_robots: false` |
-| `returns JSON` | `mode: "json"` with that URL |
+| `this URL returns` | the URL is a JSON, CSV or XML document (an API, a file, an RSS / Atom feed), not a page: `mode: "json"` with that URL; `text`, `details`, `contacts`, `images`, `list` and `detect_lists` all say so |
 | `not JSON, CSV or XML` | the URL is HTML or an image: use `mode: "text"` or `"details"` |
 | `response too large` | a CSV or XML over 25 MB is not read in json mode (JSON has no ceiling): use a URL that returns less (a date range, a page or limit parameter) |
 | `a reserved column name` | a contacts custom pattern is named like a built-in column: rename it (not `emails`, `pages_scanned` or a platform) |

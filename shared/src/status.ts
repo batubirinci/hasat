@@ -44,15 +44,21 @@ export function structuredKind(contentType = ""): "JSON" | "CSV" | "XML" | undef
   return /(?:\/|\+)(?:x-)?xml$/.test(t) ? "XML" : undefined;
 }
 
+/** What to say of a document that is JSON, CSV or XML instead of a page ("this URL returns XML (…) — use scrape mode json"); undefined for anything else. */
+export function structuredNote(contentType = ""): string | undefined {
+  const kind = structuredKind(contentType);
+  return kind ? `this URL returns ${kind} (${contentType}) — use scrape mode json` : undefined;
+}
+
 /** _status of a page row, with _warning when content came but is suspect. A failed row keeps its _error. */
 export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _status: RowStatus; _warning?: string; _error?: string } {
   const err = cellText(row._error);
   // Chrome shows a JSON, CSV or XML response as a page (or a download): its "text" is the raw document, not content to read
-  const data = structuredKind(page.contentType);
-  if (!err && data) return { _status: "unsupported_format", _error: `this URL returns ${data} (${page.contentType}) — use scrape mode json` };
+  const note = structuredNote(page.contentType);
+  if (!err && note) return { _status: "unsupported_format", _error: note };
   if (err)
     return {
-      _status: err.startsWith("blocked:") ? "blocked" : err.startsWith("robots.txt") ? "robots_disallowed" : /^HTTP \d{3}$/.test(err) || (page.httpStatus ?? 0) >= 400 ? "http_error" : "error",
+      _status: err.startsWith("blocked:") ? "blocked" : err.startsWith("robots.txt") ? "robots_disallowed" : err.startsWith("this URL returns") ? "unsupported_format" : /^HTTP \d{3}$/.test(err) || (page.httpStatus ?? 0) >= 400 ? "http_error" : "error",
     };
   if (kind === "text") {
     const words = Number(row.word_count) || 0;

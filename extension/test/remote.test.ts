@@ -23,7 +23,7 @@ const session: Record<string, unknown> = {};
 const sent: { cmd: string; container?: string }[] = [];
 let resolved: unknown = null; // the content script's answer to resolveList
 let shown: { lists: unknown[] } = { lists }; // what detectLists finds
-let facts: { httpStatus?: number; title?: string } = { httpStatus: 200, title: "Shop" }; // what the page was
+let facts: { httpStatus?: number; title?: string; contentType?: string } = { httpStatus: 200, title: "Shop" }; // what the page was
 const answer = (cmd: string) => (cmd === "detectLists" ? shown : cmd === "resolveList" ? { list: resolved } : cmd === "pageInfo" ? facts : { next: null });
 const tabs = { create: vi.fn(async () => ({ id: 7 })), get: async () => ({ status: "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), answer(m.cmd)) };
 vi.stubGlobal("chrome", {
@@ -72,6 +72,29 @@ describe("runRemote / detectRemote", () => {
     expect(Array.isArray(await detectRemote("https://a.test"))).toBe(true);
     shown = { lists };
     facts = { httpStatus: 200, title: "Shop" };
+  });
+
+  it("no list on a JSON, CSV or XML document: detect says which, from its content type; a feed with items needs no hint", async () => {
+    shown = { lists: [] };
+    for (const contentType of ["application/json", "text/csv", "application/rss+xml", "application/atom+xml", "text/xml"]) {
+      facts = { httpStatus: 200, title: "", contentType };
+      expect(await detectRemote("https://a.test"), contentType).toEqual({ candidates: [], page: { status: 200, title: "", contentType } });
+    }
+    facts = { httpStatus: 200, title: "Shop", contentType: "text/html" };
+    expect(await detectRemote("https://a.test")).toEqual([]);
+    shown = { lists }; // an RSS feed whose items were found: the candidates, as always
+    facts = { httpStatus: 200, title: "", contentType: "application/rss+xml" };
+    expect(Array.isArray(await detectRemote("https://a.test"))).toBe(true);
+  });
+
+  it("list mode on a JSON, CSV or XML document with no list in it points at scrape mode json", async () => {
+    shown = { lists: [] };
+    for (const [contentType, kind] of [["application/json", "JSON"], ["text/csv", "CSV"], ["application/rss+xml", "XML"], ["text/xml", "XML"]]) {
+      facts = { httpStatus: 200, contentType };
+      await expect(run(job({ item: "li.x" })), contentType).rejects.toThrow(`this URL returns ${kind} (${contentType}) — use scrape mode json`);
+    }
+    facts = { httpStatus: 200, contentType: "text/html" };
+    await expect(run(job({ item: "li.x" }))).rejects.toThrow("list li.x not found on page; call detect_lists again");
   });
 
   it("picks the list by item, falls back to the index without one, and errors when the item is gone", async () => {

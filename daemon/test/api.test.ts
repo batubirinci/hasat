@@ -1613,6 +1613,15 @@ describe("a page that answered an error is not taken for an empty one", () => {
     expect(await detectLists(detect({ candidates: [c] }), { url: "https://a.test/x" })).toMatchObject({ candidates: [c] });
   });
 
+  it("detect_lists: no list in a JSON, CSV or XML document: a hint that names the kind and mode json", async () => {
+    for (const [contentType, kind] of [["application/json", "JSON"], ["text/csv", "CSV"], ["application/atom+xml", "XML"], ["text/xml", "XML"]]) {
+      const r = await detectLists(detect({ candidates: [], page: { status: 200, title: "", contentType } }), { url: "https://a.test/feed" });
+      expect(r.hint, contentType).toBe(`no list: this URL returns ${kind} (${contentType}) — use scrape mode json`);
+    }
+    // an error status wins over the content type
+    expect((await detectLists(detect({ candidates: [], page: { status: 403, contentType: "application/json" } }), { url: "https://a.test/x.json" })).hint).toContain("HTTP 403");
+  });
+
   it("capture_api: a document that answered 403 is page_blocked, not content_in_dom", async () => {
     const asked = { page_words: 400, skipped: { too_large: 0, not_json: 0 }, endpoints: [] as unknown[] };
     const d = deps([], 0, { request: async () => ({ ...asked, page_status: 403, page_title: "Access Denied" }) });
