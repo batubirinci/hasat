@@ -34,17 +34,56 @@ export function nameFor(el: Element, attr: string, type: FieldType, header: stri
   return base ?? TYPE_NAMES[type] ?? snake(el.prefix ? `${el.prefix}_${el.localName}` : el.localName); // media:title is media_title, as in an HTML parse of the feed; title stays the real <title>
 }
 
-/** "Population [1]" → population: footnote marks and accents off, snake case, 40 characters (a long header ends at a word); null without a letter. */
-function headerName(text: string): string | null {
-  const s = snake(norm(text).replace(/\[(?:\d+|[a-z]|note \w+|nb \w+)\]/gi, "").normalize("NFKD").replace(/\p{M}/gu, ""));
-  const cut = s.length > 40 && s[40] !== "_" && s.lastIndexOf("_", 40) > 0 ? s.slice(0, s.lastIndexOf("_", 40)) : s.slice(0, 40);
-  return /[a-z]/.test(cut) ? cut.replace(/_+$/, "") : null;
+/** The longest header name: _url, _image and _N still fit 40 characters in all. */
+const HEADER_NAME_MAX = 30;
+const FOOTNOTE = /\[(?:\d+|[a-z]|note \w+|nb \w+)\]/gi;
+/** A sup that is only a mark: 1, 12, a, *, †, (a). */
+const BARE_MARK = /^\s*[[(]?(?:\d{1,3}|[a-z]|[*†‡§¶#]+)[\])]?\s*$/i;
+
+/** "Revenue (USD (millions))" → "Revenue": the groups in () or [] that end the text, nested ones too. */
+function withoutTrailingGroups(text: string): string {
+  let t = text.trimEnd();
+  for (;;) {
+    const close = t.at(-1);
+    if (close !== ")" && close !== "]") return t;
+    let depth = 0;
+    let open = -1;
+    for (let i = t.length - 1; i >= 0 && open < 0; i--) {
+      if (t[i] === ")" || t[i] === "]") depth++;
+      else if ((t[i] === "(" || t[i] === "[") && --depth === 0) open = i;
+    }
+    if (open < 0) return t; // unbalanced: left as it is
+    t = t.slice(0, open).trimEnd();
+  }
 }
 
-/** The text of a header cell with a space where a line break or block ends ("% of<br>world" is "% of world", not "% ofworld"). */
+/**
+ * "Population (2020) [1]" → population: footnote marks, the trailing (unit) and (year) groups, a trailing year and accents off,
+ * snake case, 30 characters (a long header ends at a word); null without a letter. A header the strip would empty keeps its text.
+ */
+function headerName(text: string): string | null {
+  const plain = norm(text).replace(FOOTNOTE, "").normalize("NFKD").replace(/\p{M}/gu, "");
+  const stripped = withoutTrailingGroups(plain).replace(/[\s,/–-]+(?:19|20)\d{2}$/, "").trim();
+  for (const t of [stripped, plain]) {
+    const s = snake(t);
+    if (!/[a-z]/.test(s)) continue;
+    const cut = s.length > HEADER_NAME_MAX && s[HEADER_NAME_MAX] !== "_" && s.lastIndexOf("_", HEADER_NAME_MAX) > 0 ? s.slice(0, s.lastIndexOf("_", HEADER_NAME_MAX)) : s.slice(0, HEADER_NAME_MAX);
+    return cut.replace(/_+$/, "");
+  }
+  return null;
+}
+
+const HIDDEN_CLASS = /^(?:sr-only|visually-hidden|screen-reader-text|vh)$/i;
+const hidden = (e: Element) => e.hasAttribute("hidden") || e.getAttribute("aria-hidden") === "true" || /display\s*:\s*none/i.test(e.getAttribute("style") ?? "") || [...e.classList].some((c) => HIDDEN_CLASS.test(c));
+
+/**
+ * The text of a header cell as it shows: a space where a line break or block ends ("% of<br>world" is "% of world", not
+ * "% ofworld"), without what is hidden (a screen-reader "sort ascending", a sort arrow) and without a bare footnote mark (<sup>1</sup>).
+ */
 function cellText(cell: Element): string {
   const c = cell.cloneNode(true) as Element;
-  for (const e of c.querySelectorAll("style,script,noscript")) e.remove();
+  for (const e of [...c.querySelectorAll("*")]) if (/^(?:style|script|noscript)$/i.test(e.localName) || hidden(e) || (e.localName === "sup" && BARE_MARK.test(e.textContent ?? ""))) e.remove();
+  for (const e of c.querySelectorAll("sup,sub")) e.prepend(" "); // what stays of one is a word: Rate<sup>per capita</sup>
   for (const e of c.querySelectorAll("br")) e.replaceWith(" ");
   for (const e of c.querySelectorAll("p,div,li")) e.append(" ");
   return norm(c.textContent);
@@ -76,6 +115,9 @@ function gridOf(table: Element): Grid {
       if (!cells.length || cells.some((c) => c.localName !== "th")) break;
       if (!title(r)) head.add(r);
     }
+  // a header is a few rows over a body: more than 3, most of the table or a table with no data row (all th) names nothing
+  if (head.size > 3 || head.size * 2 > rows.length || !rows.some((r) => !head.has(r) && cellsOf(r).some((c) => c.localName === "td"))) head.clear();
+  let bodySpans = false;
   const col = new Map<Element, number>();
   const text = new Map<Element, string[]>(); // header row → the text above each column
   const pending: number[] = []; // per column: the rows below a rowspan that still hold it
@@ -93,6 +135,7 @@ function gridOf(table: Element): Grid {
       col.set(cell, c);
       const cs = span(cell, "colspan");
       const rs = span(cell, "rowspan");
+      if (rs > 1 && !head.has(row)) bodySpans = true;
       const t = head.has(row) ? cellText(cell) : "";
       for (let j = 0; j < cs; j++, c++) {
         taken[c] = true;
@@ -108,7 +151,9 @@ function gridOf(table: Element): Grid {
   });
   const headRows = rows.filter((r) => head.has(r));
   const width = Math.max(0, ...[...col.values()].map((c) => c + 1));
-  const header = Array.from({ length: width }, (_, c) => {
+  // ponytail: a rowspan in a body row moves the cells below it left of their column, while the fields read by position (td:nth-of-type)
+  // and the grid would name by column: the two would disagree, so such a table keeps its generic names; a column-aware css would fix it
+  const header = Array.from({ length: bodySpans ? 0 : width }, (_, c) => {
     for (let i = headRows.length - 1; i >= 0; i--) {
       const name = headerName(text.get(headRows[i])?.[c] ?? "");
       if (name) return name;
@@ -335,12 +380,26 @@ export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: Rar
 
   const used = new Set<string>();
   const grids = new WeakMap<Element, Grid>();
+  /**
+   * The header the column's sampled cells are under, when ≥ 90% of them agree on one (a list over several tables, whose columns
+   * come in another order, has no one header); null for the rows after a group's head, which are not the head's columns.
+   */
+  const agreedHeader = (ls: Leaf[], g: WeakMap<Element, Grid>): string | null => {
+    if (ls[0].hop) return null;
+    const count = new Map<string, number>();
+    for (const l of ls) {
+      const h = columnHeader(l.el, l.item, g);
+      if (h) count.set(h, (count.get(h) ?? 0) + 1);
+    }
+    const [best, n] = [...count].sort((a, b) => b[1] - a[1])[0] ?? [null, 0];
+    return best !== null && n >= ls.length * 0.9 ? best : null;
+  };
   const describe = (key: string) => {
     const ls = hits.get(key)!;
     const attr = ls[0].attr === "text" ? untruncated(ls) : ls[0].attr;
     const rel = key.slice(0, key.lastIndexOf("|"));
     const type: FieldType = attr === "src" ? "image" : attr === "href" ? "link" : columnType(ls.map((l) => readValue(l.el, attr)));
-    return { name: unique(nameFor(ls[0].el, attr, type, columnHeader(ls[0].el, ls[0].item, grids)), used), rel, attr, type };
+    return { name: unique(nameFor(ls[0].el, attr, type, agreedHeader(ls, grids)), used), rel, attr, type };
   };
   const fields: Field[] = [];
   for (const key of order) {
