@@ -222,14 +222,37 @@ async function sheetsToken(sa: ServiceAccount): Promise<string> {
 /** The A1 letters of a 1-based column: 1 → A, 26 → Z, 27 → AA. */
 const columnName = (n: number): string => (n > 26 ? columnName(Math.floor((n - 1) / 26)) : "") + String.fromCharCode(65 + ((n - 1) % 26));
 
+/** Column names for a log line or an answer: control characters out (a name comes from a page), the first ten, then how many more. */
+const listed = (names: string[]) =>
+  names
+    .slice(0, 10)
+    .map((n) => n.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim())
+    .join(", ") + (names.length > 10 ? ` and ${names.length - 10} more` : "");
+
+/** One delivery at a time per sheet in this process: a delivery reads the header, adds to it and writes rows by it. */
+const sheetTails = new Map<string, Promise<unknown>>();
+function serial<T>(key: string, job: () => Promise<T>): Promise<T> {
+  const run = (sheetTails.get(key) ?? Promise.resolve()).then(job, job); // after the one before, whether it worked or not
+  const tail = run.catch(() => {});
+  sheetTails.set(key, tail);
+  void tail.then(() => sheetTails.get(key) === tail && sheetTails.delete(key));
+  return run;
+}
+
 /**
  * Appends rows to a sheet (Sheets REST values:append, RAW: nothing is evaluated as a formula). The header row is written when the sheet
  * is empty; on a later run the columns this run has that the header lacks are added to its right (a renamed column is a new one: the
- * old cell and its values stay, never renamed or deleted), and every row is written by the merged header. The log and the answer say
- * which columns were added.
- * ponytail: two runs delivered at the same moment may both add the same column; the header is read once per delivery.
+ * old cell and its values stay, never renamed or deleted), the sheet grows first when the grid has no room (a values update does not
+ * grow it, an append does), the header is read back (another process may have taken the cell: the column then goes in the next free
+ * one) and every row is written by the merged header. When the columns cannot be added the rows are delivered by the header the sheet
+ * has and the answer and the log name the columns left out. Deliveries to one sheet run one after the other in this process.
+ * ponytail: another daemon on the same sheet is only caught by the read-back, not locked out.
  */
-export async function toSheets(def: { serviceAccountFile: string; spreadsheetId: string; sheet: string }, t: SinkTarget, api = "https://sheets.googleapis.com"): Promise<string> {
+export function toSheets(def: { serviceAccountFile: string; spreadsheetId: string; sheet: string }, t: SinkTarget, api = "https://sheets.googleapis.com"): Promise<string> {
+  return serial(`${def.spreadsheetId}\0${def.sheet}`, () => sheetsDelivery(def, t, api));
+}
+
+async function sheetsDelivery(def: { serviceAccountFile: string; spreadsheetId: string; sheet: string }, t: SinkTarget, api: string): Promise<string> {
   const text = readFileSync(def.serviceAccountFile, "utf8");
   let sa: ServiceAccount;
   try {
@@ -238,34 +261,62 @@ export async function toSheets(def: { serviceAccountFile: string; spreadsheetId:
     throw new Error("service account file is not valid JSON"); // V8's parse message quotes the text: the private key
   }
   const auth = { authorization: `Bearer ${await sheetsToken(sa)}` };
-  const range = (r: string) => `${api}/v4/spreadsheets/${def.spreadsheetId}/values/${encodeURIComponent(`${def.sheet}!${r}`)}`;
-  const got = await fetch(range("1:1"), { headers: auth, signal: AbortSignal.timeout(30_000) });
-  if (!got.ok) throw new Error(`reading the header row failed: HTTP ${got.status}`);
-  let header = ((await got.json()) as { values?: string[][] }).values?.[0] ?? [];
+  const book = `${api}/v4/spreadsheets/${def.spreadsheetId}`;
+  const range = (r: string) => `${book}/values/${encodeURIComponent(`${def.sheet}!${r}`)}`;
+  const readHeader = async (): Promise<string[]> => {
+    const got = await fetch(range("1:1"), { headers: auth, signal: AbortSignal.timeout(30_000) });
+    if (!got.ok) throw new Error(`reading the header row failed: HTTP ${got.status}`);
+    return ((await got.json()) as { values?: string[][] }).values?.[0] ?? [];
+  };
+  const send = (url: string, method: string, body: unknown) => fetch(url, { method, headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
+  /** Room for `needed` columns: the grid grows by what it lacks (spreadsheets.batchUpdate appendDimension); a sheet whose size cannot be read is tried as it is. */
+  const room = async (needed: number) => {
+    const meta = await fetch(`${book}?fields=${encodeURIComponent("sheets.properties")}`, { headers: auth, signal: AbortSignal.timeout(30_000) });
+    if (!meta.ok) return;
+    const sheets = ((await meta.json()) as { sheets?: { properties?: { sheetId?: number; title?: string; gridProperties?: { columnCount?: number } } }[] }).sheets ?? [];
+    const p = sheets.find((x) => x.properties?.title === def.sheet)?.properties;
+    const have = p?.gridProperties?.columnCount;
+    if (p?.sheetId === undefined || have === undefined || needed <= have) return;
+    const grown = await send(`${book}:batchUpdate`, "POST", { requests: [{ appendDimension: { sheetId: p.sheetId, dimension: "COLUMNS", length: needed - have } }] });
+    if (!grown.ok) throw new Error(`growing the sheet failed: HTTP ${grown.status}`);
+  };
+
+  let header = await readHeader();
   const values: (string | number | boolean)[][] = []; // RAW: a number cell stays a number in the sheet
   const columns = [...new Set(t.rows.flatMap((r) => Object.keys(r)))];
-  let added: string[] = [];
+  const added: string[] = [];
+  let left: { names: string[]; why: string } | null = null;
   if (!header.length) values.push((header = columns));
-  else if ((added = columns.filter((c) => !header.includes(c))).length) {
-    const put = await fetch(`${range(`${columnName(header.length + 1)}1`)}?valueInputOption=RAW`, {
-      method: "PUT",
-      headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify({ values: [added] }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!put.ok) throw new Error(`adding columns to the header failed: HTTP ${put.status}`);
-    header = [...header, ...added];
-    console.error(`hasat: sheet ${def.sheet}: added to the header ${added.join(", ")} (columns of this run that it lacked)`);
-  }
+  else
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const missing = columns.filter((c) => !header.includes(c));
+      if (!missing.length) break;
+      try {
+        await room(header.length + missing.length);
+        const put = await send(`${range(`${columnName(header.length + 1)}1`)}?valueInputOption=RAW`, "PUT", { values: [missing] });
+        if (!put.ok) throw new Error(`adding columns to the header failed: HTTP ${put.status}`);
+      } catch (e) {
+        left = { names: missing, why: e instanceof Error ? e.message : String(e) };
+        break;
+      }
+      const fresh = await readHeader().catch(() => [...header, ...missing]); // what the sheet has now: another writer may have taken a cell
+      added.push(...missing.filter((c) => fresh.includes(c)));
+      header = fresh;
+      if (attempt === 2 && columns.some((c) => !header.includes(c))) left = { names: columns.filter((c) => !header.includes(c)), why: "the header kept changing under it" };
+    }
   for (const r of t.rows) values.push(header.map((c) => r[c] ?? ""));
   for (let i = 0; i < values.length; i += BATCH) {
-    const r = await fetch(`${range("A1")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
-      method: "POST",
-      headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify({ values: values.slice(i, i + BATCH) }),
-      signal: AbortSignal.timeout(30_000),
-    });
+    const r = await send(`${range("A1")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, "POST", { values: values.slice(i, i + BATCH) });
     if (!r.ok) throw new Error(`append failed: HTTP ${r.status}`);
   }
-  return `${t.rows.length} rows → sheet ${def.sheet}${added.length ? ` (columns added to the header: ${added.join(", ")})` : ""}`;
+  const notes: string[] = [];
+  if (added.length) {
+    notes.push(`columns added to the header: ${listed(added)}`);
+    console.error(`hasat: sheet ${def.sheet}: added to the header ${listed(added)} (columns of this run that it lacked)`);
+  }
+  if (left) {
+    notes.push(`columns not written, the header could not take them: ${listed(left.names)} (${left.why})`);
+    console.error(`hasat: sheet ${def.sheet}: ${listed(left.names)} not written (${left.why}); the rows are delivered by the sheet's header`);
+  }
+  return `${t.rows.length} rows → sheet ${def.sheet}${notes.length ? ` (${notes.join("; ")})` : ""}`;
 }
