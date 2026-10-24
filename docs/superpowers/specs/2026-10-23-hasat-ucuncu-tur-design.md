@@ -159,16 +159,21 @@ Tool açıklamaları (`daemon/src/mcp.ts`), skill (`skill/`) ve README şunları
 
 **Eval (4. tur):** Aynı OpenRouter görevi subagent eval'iyle koşulur.
 
-| Ölçü | 3. tur | Hedef |
-| --- | --- | --- |
-| Toplam çağrı (veri + join + export + durum) | 14 | ≤ 8 |
-| Durum çağrısı (`list_runs` / `get_run` bekleme için) | 4 + yerel `sleep` | 0 |
-| v1 kaç kez çekildi | 2 | 1 |
-| Zekâ seçimi | yerelde (59 fark) | Hasat içinde (`pick`), yerelde yok |
-| `max_response_chars`'ı aşan yanıt | 1 (4K istendi, ~12K) | 0 |
-| capture_api model sayfası | ~23–24K, `endpoints_more: 1` | ≤ ~18K, `endpoints_more` yok |
-| Hasat dışına çıkış | %0 | %0 |
-| Kapsam (satır / batch / zekâ / hız / gecikme) | 393 / 75 / 226 / 373 / 375 | aynı |
+| Ölçü | 3. tur | Hedef | 4. tur (2026-10-24) |
+| --- | --- | --- | --- |
+| Toplam çağrı (veri + join + export + durum) | 14 | ≤ 8 | **8** (`round4-table`, çevrimdışı; ikisi 20 satırlık ön bakış) |
+| Durum çağrısı (`list_runs` / `get_run` bekleme için) | 4 + yerel `sleep` | 0 | **0** (join çağrısı fan-out'ları kendisi bekledi) |
+| v1 kaç kez çekildi | 2 | 1 | **1** (`mode: "join"` + `base`) |
+| Zekâ seçimi | yerelde (59 fark) | Hasat içinde (`pick`), yerelde yok | **Hasat içinde** (`pick: {max}`, 18 tekrar; `pick` olmasa cevap yanlış çıkardı) |
+| `max_response_chars`'ı aşan yanıt | 1 (4K istendi, ~12K) | 0 | **0** (2000–30000 taraması ve eval) |
+| capture_api model sayfası | ~23–24K, `endpoints_more: 1` | ≤ ~18K, `endpoints_more` yok | canlıya alınınca ölçülecek (Faz 8 Task 7) |
+| Hasat dışına çıkış | %0 | %0 | **%0** (eval ve 9 persona sorusu) |
+| Kapsam (satır / batch / zekâ / hız / gecikme) | 393 / 75 / 226 / 373 / 375 | aynı | koşulmadı (canlı tablo görevi kullanıcı kararıyla atlandı) |
+
+**4. tur özeti:**
+- **Çevrimdışı eval:** 20/20 doğru ([round4](../../../daemon/eval/results/2026-10-24-round4.md)). 3. turun görevi çevrimdışı kopyasında 8 çağrıda bitti; yerelde birleştirme ve bekleme döngüsü yok.
+- **Persona testi:** Gerçek sitelerde 9/9 doğru ([personas](../../../daemon/eval/results/2026-10-24-personas.md)). Test, bütçe dışında kalan tek aracı buldu: `detect_lists` arXiv'de 584K döndürüyordu. Düzeltildi; gerçek sayfada 8.950 karakter.
+- **Hâlâ yerelde kalanlar:** Bir run üzerinde "filtrele, sonra en küçüğü"; Shopify satırlarında başlığın varyant satırlarına taşınması. Sonraki tur için not edildi.
 
 Hedef akış: `capture_api /models` → `capture_api model sayfası` → `scrape json v1` → `scrape api AA` → `scrape json tps fan-out` → `scrape json latency fan-out` → `scrape mode join (wait_seconds 240, pick max)` → `export_run xlsx`. İsteğe bağlı `max_urls` denemesi hedefe sayılmaz ama raporda yazılır.
 
