@@ -120,22 +120,23 @@ export function selectorSetFor(el: Element, opts: { button?: boolean } = {}): Se
 
 /**
  * `+N css`, a css that starts at a row group's other rows (see rowGroupSpan): the Nth following sibling of the item, then `css`
- * inside it; `+1 :scope` is that sibling itself. A plain css never starts with a `+`, so no valid selector is read differently.
+ * inside it; `+1 :scope` is that sibling itself. `+N(sig) css` also names the kind of row it was found on, as signature() prints it
+ * (tag.class.class): the field reads nothing from a row of another kind. A plain css never starts with a `+`, so no valid selector
+ * is read differently.
  */
-export const hopOf = (css: string): { hop: number; css: string } | null => {
-  const m = /^\+(\d+)\s+(\S[\s\S]*)$/.exec(css);
-  return m ? { hop: Number(m[1]), css: m[2] } : null;
+export const hopOf = (css: string): { hop: number; sig?: string; css: string } | null => {
+  const m = /^\+(\d+)(?:\(([^()\s]+)\))?\s+(\S[\s\S]*)$/.exec(css);
+  return m ? { hop: Number(m[1]), ...(m[2] ? { sig: m[2] } : {}), css: m[3] } : null;
 };
 
 /**
  * Whether `a` is another record of the kind `b` heads: the same tag, and — when b has stable classes — one of them (a head with a
- * class more, tr.athing.submission.promoted, is still a head). A classless head is matched by classless siblings of its tag only.
+ * class more, tr.athing.submission.promoted, is still a head). A classless head is matched by every sibling of its tag, classed or not.
  */
 export function sameKind(a: Element, b: Element): boolean {
   if (a.localName !== b.localName) return false;
-  const ca = stableClasses(a);
   const cb = stableClasses(b);
-  return cb.length === 0 ? ca.length === 0 : ca.some((c) => cb.includes(c));
+  return cb.length === 0 || stableClasses(a).some((c) => cb.includes(c));
 }
 
 export function queryAll(root: Document | Element, c: SelectorCandidate): Element[] {
@@ -145,9 +146,12 @@ export function queryAll(root: Document | Element, c: SelectorCandidate): Elemen
       if (!h) return [...root.querySelectorAll(c.value)];
       if (root.nodeType !== 1) return []; // a hop starts from an item
       let row = root as Element;
-      for (let i = 0; i < h.hop; i++) {
+      for (let i = 1; i <= h.hop; i++) {
         const next = row.nextElementSibling;
-        if (!next || sameKind(next, root as Element)) return []; // past the last row, or into the next record: what the record lacks reads empty
+        if (!next) return [];
+        // on the way (and at the Nth row when no kind is given) a row of the item's own kind is the next record: what this record lacks
+        // reads empty; the Nth row must be the kind the field was found on, or it is empty too
+        if (i < h.hop || h.sig === undefined ? sameKind(next, root as Element) : signature(next) !== h.sig) return [];
         row = next;
       }
       return h.css === ":scope" ? [row] : [...row.querySelectorAll(h.css)];

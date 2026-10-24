@@ -237,10 +237,10 @@ function untruncated(ls: Leaf[]): string {
   return ls.every(keepsWhole) ? "title" : "text";
 }
 
-/** The leaves of a row; those of the rows after a group's head are keyed `+N css` (hopOf), the row itself `+N :scope`. */
+/** The leaves of a row; those of the rows after a group's head are keyed `+N(sig) css` (hopOf), the row itself `+N(sig) :scope`. */
 function leaves(item: Element, hop = 0): Leaf[] {
   const out: Leaf[] = [];
-  const at = hop ? `+${hop} ` : "";
+  const at = hop ? `+${hop}(${signature(item)}) ` : ""; // the row the css starts at, and the kind of row it is
   for (const el of [item, ...item.querySelectorAll("*")]) {
     if (el.closest(SKIP)) continue;
     const rel = el === item ? (hop ? ":scope" : "") : relSelector(el, item);
@@ -375,7 +375,7 @@ export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: Rar
       if (depth) classed.set(s.anc, hits.get(key)!.map((l) => stableClasses(up(l.el, depth))).reduce(intersect));
       try {
         const c = nthCss(s.first.el, s.first.item, classed);
-        if (hits.get(key)!.every((h) => h.item.querySelector(c) === h.el)) css = s.first.hop ? `+${s.first.hop} ${c}` : c;
+        if (hits.get(key)!.every((h) => h.item.querySelector(c) === h.el)) css = s.first.hop ? `+${s.first.hop}(${signature(s.first.item)}) ${c}` : c;
       } catch {
         // a css the page makes invalid is no series
       }

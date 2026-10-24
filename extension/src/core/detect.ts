@@ -50,48 +50,46 @@ export function findList(clicked: Element): ListPick | null {
 
 /** The longest row group read (a head and the rows after it): a longer period is not a record's rows but a coincidence. */
 const MAX_SPAN = 6;
-/** The share of the heads that must have the period (and the rows after them the same signatures): the rest is tolerated. */
-const MOST = 0.8;
+
+let grouping = true;
+/** Switches the grouping of rows off and on (the tests compare what a page reads with and without it); it is on. */
+export const setRowGroups = (on: boolean) => {
+  grouping = on;
+};
 
 /**
- * Rows that make one record: when the items are siblings that come at a period k (2 ≤ k ≤ 6) — for at least 80% of them, the rest
- * is tolerated — and are followed each time by the same k−1 rows (same tag and classes) that are shaped unlike the item (another
- * cell structure), the item is the head of a group and the rows after it belong to it: a Hacker News story is `tr.athing`, a points
- * row and a spacer. Returns k, or 1 for anything else: rows that follow one another, striped rows of one shape (odd, even), no common
- * period, items of several parents, fewer than 3, and three look-alikes of a group that are none:
- * - the item is a record's LAST row, not its head: the row before the first head looks like the last follower and holds content
- *   (a dl of text-only dt and rich dd: the "head" dd would read the next term);
- * - the k−1 rows after it are all the same kind (a heading and its cards, a header row and its data rows): they are a list of their
- *   own, which the plain list of rows reads better — a spacer or a points row differs from the title row;
- * - rows of the follower kinds go on past the last record's k−1 rows (a last section that is longer): they would never be read.
- * A field of the other rows is written `+N css` (see hopOf), which reads empty where a record lacks a row.
+ * Rows that make one record: when the items are siblings that come at ONE period k (2 ≤ k ≤ 6), every head, the last included, is
+ * followed by its k−1 rows, and those are the same kind of row after every head (same tag and classes) and shaped unlike the item
+ * (another cell structure), the item is the head of a group and the rows after it belong to it: a Hacker News story is `tr.athing`,
+ * a points row and a spacer. Returns k, or 1 — the plain list of rows, the safe reading — for anything else:
+ * - a page that is not exactly periodic: an ad row between records, a record that lacks a row, a last head with a missing or foreign
+ *   follower (a group of last rows, which would read the next record's head, always has one), a pager after the last record in
+ *   place of its rows;
+ * - rows that follow one another, striped rows of one shape (odd, even), items of several parents, fewer than 3 items;
+ * - a row before the first head that has the tag of a row after it and is not an empty spacer (the "head" may be a record's last
+ *   row: a dl of dt and dd with the dd taken for the head, a "Showing 1-6" line above the records);
+ * - k−1 ≥ 2 rows after the head that are all of one kind (a heading and its cards, a header row and its data rows): a list of their own;
+ * - rows of a follower's kind past the last record, which would never be read (a last section that is longer).
+ * What the rows after a head give is written `+N(sig) css` (see hopOf), which reads empty where the row is not of that kind.
  */
 export function rowGroupSpan(items: Element[]): number {
   const parent = items[0]?.parentElement;
-  if (items.length < 3 || !parent || items.some((i) => i.parentElement !== parent)) return 1;
+  if (!grouping || items.length < 3 || !parent || items.some((i) => i.parentElement !== parent)) return 1;
   const kids = [...parent.children];
   const pos = new Map(kids.map((c, i) => [c, i]));
   const at = items.map((i) => pos.get(i)!);
-  const gaps = at.slice(1).map((a, j) => a - at[j]);
-  const count = new Map<number, number>();
-  for (const g of gaps) count.set(g, (count.get(g) ?? 0) + 1);
-  const [k, n] = [...count].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
-  if (k < 2 || k > MAX_SPAN || n < gaps.length * MOST) return 1;
-  // the heads that have the period (and the last, which has no gap): the first of them shows the shape of a record
-  const regular = at.filter((a, j) => j === gaps.length || gaps[j] === k);
+  const k = at[1] - at[0];
+  if (k < 2 || k > MAX_SPAN || at.some((a, j) => j > 0 && a - at[j - 1] !== k)) return 1;
+  const followers = Array.from({ length: k - 1 }, (_, o) => kids[at[0] + o + 1]);
+  const sigs = followers.map(signature);
+  if (at.some((a) => sigs.some((sg, o) => !kids[a + o + 1] || signature(kids[a + o + 1]) !== sg))) return 1; // every head, the last too
   const shape = (e: Element) => [...e.children].map(signature).join(",");
-  const first = regular[0];
-  const followers = Array.from({ length: k - 1 }, (_, o) => kids[first + o + 1]);
-  if (followers.some((f) => shape(f) === shape(kids[first]))) return 1; // a striped row: the same record kind again
-  if (k > 2 && new Set(followers.map(signature)).size === 1) return 1; // a list of its own
-  for (let o = 1; o < k; o++) {
-    const alike = regular.filter((a) => kids[a + o] && signature(kids[a + o]) === signature(followers[o - 1])).length;
-    if (alike < regular.length * MOST) return 1;
-  }
-  const before = kids[at[0] - 1];
-  if (before && signature(before) === signature(followers[k - 2]) && norm(before.textContent)) return 1; // the head is not the first row
+  if (followers.some((f) => shape(f) === shape(kids[at[0]]))) return 1; // a striped row: the same record kind again
+  if (k > 2 && new Set(sigs).size === 1) return 1; // a list of its own
+  const tags = new Set(followers.map((f) => f.localName));
+  if (kids.slice(0, at[0]).some((r) => tags.has(r.localName) && (r.children.length > 0 || norm(r.textContent) !== ""))) return 1; // not the first row
   const past = kids[at[at.length - 1] + k];
-  if (past && followers.some((f) => signature(f) === signature(past))) return 1; // a longer last record: its rows would be dropped
+  if (past && sigs.includes(signature(past))) return 1; // a longer last record: its rows would be dropped
   return k;
 }
 

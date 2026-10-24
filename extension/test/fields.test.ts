@@ -489,7 +489,7 @@ describe("autoFields: header names that hold on to the table", () => {
     const group = (k: number) => `<tr class="head"><td><a href="/p/${k}">Title ${k}</a></td><td>${k}</td><td>${k} hours</td></tr><tr class="sub"><td colspan="3"><span class="score">${k * 10} points</span> by <a class="user" href="/u/${k}">user${k}</a></td></tr>`;
     document.body.innerHTML = `<table><thead><tr><th>Title</th><th>Votes</th><th>Age</th></tr></thead><tbody>${Array.from({ length: 6 }, (_, k) => group(k)).join("")}</tbody></table>`;
     const fields = autoFields([...document.querySelectorAll("tr.head")]);
-    const hop = fields.filter((f) => f.selector?.candidates[0].value.startsWith("+1 "));
+    const hop = fields.filter((f) => /^\+1[( ]/.test(f.selector?.candidates[0].value ?? ""));
     expect(hop.length).toBeGreaterThanOrEqual(3);
     expect(hop.map((f) => f.name).filter((n) => /^(title|votes|age)/.test(n))).toEqual([]); // the head's own cells are
     expect(fields.slice(0, 3).map((f) => f.name)).toEqual(["title", "title_url", "votes"]);
