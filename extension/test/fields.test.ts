@@ -271,13 +271,14 @@ describe("autoFields series columns read only their own kind of element", () => 
     const item = (i: number) =>
       `<div class="quote">${Array.from({ length: 10 }, (_, g) => `<div>${Array.from({ length: 30 }, (_, j) => `<span class="k${alpha(i)}${alpha(g)}${alpha(j)}">v${j}</span>`).join("")}</div>`).join("")}</div>`;
     const items = itemsOf(Array.from({ length: 50 }, (_, i) => item(i)));
-    const t = performance.now();
+    const cpu = () => (([u]) => (u.user + u.system) / 1000)([process.cpuUsage()]); // CPU time, not the clock: other processes on a busy machine do not count
+    const t = cpu();
     const { fields, rare, rareMore } = autoFieldsReport(items);
-    const ms = performance.now() - t;
+    const ms = cpu() - t;
     expect(fields).toEqual([]);
     expect(rare).toHaveLength(50);
     expect(rareMore).toBe(15_000 - 50);
-    expect(ms).toBeLessThan(8000); // about 1.3 s on an idle machine; the quadratic version took 27 s, so a busy one does not make this flaky
+    expect(ms).toBeLessThan(10_000); // about 1.3 s of CPU idle, up to 3 on a busy machine; the quadratic version took 27 s
   });
 });
 
