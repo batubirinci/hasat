@@ -1,6 +1,8 @@
 import { getPath, isObj, itemRow, parseFilter, type PathField, type RemoteJob, type Row } from "@hasat/shared";
+import { parseCsv } from "../core/csv";
 import { findItemsPath } from "../core/netapi";
 import { jitter, pool, sleep } from "../core/pool";
+import { parseXml } from "../core/xml";
 import type { Emit } from "../jobs";
 import { politeOptions, respectsRobots, robotsCheck } from "./robots";
 import { assertHttp } from "./tabs";
@@ -13,15 +15,17 @@ type Got = { body: unknown; status: number } | { unsupported: string; status: nu
  * to keep as a row. ponytail: a body with a scalar beside it ({"total": 0, "tags": []}) stays a row.
  */
 function emptyListPath(body: unknown): string | undefined {
+  if (Array.isArray(body) && !body.length) return "$";
   if (!isObj(body) || !Object.values(body).every((v) => v !== null && typeof v === "object")) return undefined;
   const k = Object.keys(body).find((k) => Array.isArray(body[k]) && !(body[k] as unknown[]).length);
   return k === undefined ? undefined : `$.${k}`;
 }
 
 /**
- * A response as rows: the objects at itemsPath (else the largest array of objects; else the object itself) that pass
- * filter, each as fields (else flattened) after base. A response with no item to keep is one "empty" row saying why
- * (0 items, filter kept none, no list at itemsPath), so a fan-out shows which URLs came back empty.
+ * A response as rows: the objects at itemsPath that pass filter (an array gives its objects; an object is ONE row, so
+ * "$" reads the response object itself and fields are paths relative to it); itemsPath unset = the largest array of
+ * objects, else the object itself. Each is its fields (else flattened) after base. A response with no item to keep is
+ * one "empty" row saying why (0 items, filter kept none, nothing at itemsPath), so a fan-out shows which URLs came back empty.
  */
 export function jsonRows(body: unknown, spec: { itemsPath?: string; fields?: PathField[]; filter?: string }, base: Row): Row[] {
   const { itemsPath, fields } = spec;
@@ -36,13 +40,38 @@ export function jsonRows(body: unknown, spec: { itemsPath?: string; fields?: Pat
     if (kept.length) return kept;
     return empty(!items.length ? `0 items at ${path}` : objs.length ? `filter ${spec.filter} kept none of the ${objs.length} items at ${path}` : `no objects among the ${items.length} items at ${path}`);
   }
+  if (isObj(items)) return keep(items) ? [row(items)] : empty(`filter ${spec.filter} did not keep the object at ${path}`); // only with itemsPath: the others are arrays
   if (!itemsPath && isObj(body)) return keep(body) ? [row(body)] : empty(`filter ${spec.filter} did not keep the response object`);
   const keys = isObj(body) ? Object.keys(body).join(", ") : Array.isArray(body) ? "(an array)" : typeof body;
-  return empty(`no array of objects at ${itemsPath} — top-level keys: ${keys}`);
+  return empty(itemsPath ? `no array of objects or object at ${itemsPath} — top-level keys: ${keys} (items_path "$" makes the response object one row)` : `no array of objects at $ — top-level keys: ${keys}`);
+}
+
+const CSV_TYPE = /^(?:text|application)\/(?:csv|tab-separated-values)/i;
+const XML_TYPE = /^(?:application|text)\/(?!xhtml)[^;]*xml/i; // application/rss+xml, atom+xml, text/xml…; not XHTML or SVG
+const XML_START = /^[\s\uFEFF]*<(?:\?xml|rss|feed)\b/;
+
+/** A 200 body as data: JSON; else CSV / TSV (items are rows of text) or XML (objects, see parseXml); else why it is neither. */
+function readBody(text: string, contentType: string, url: string): { body: unknown } | { unsupported: string } {
+  try {
+    return { body: JSON.parse(text) as unknown };
+  } catch {
+    // not JSON
+  }
+  const path = new URL(url).pathname.toLowerCase();
+  const sheet = /\.(?:csv|tsv)$/.test(path) && !/html/i.test(contentType); // a download served as text/plain
+  if (CSV_TYPE.test(contentType) || (!XML_TYPE.test(contentType) && sheet)) return { body: parseCsv(text, /tab-separated/i.test(contentType) || path.endsWith(".tsv") ? "\t" : ",") };
+  if (XML_TYPE.test(contentType) || XML_START.test(text)) {
+    try {
+      return { body: parseXml(text) };
+    } catch (e) {
+      return { unsupported: e instanceof Error ? e.message : String(e) };
+    }
+  }
+  return { unsupported: `not JSON, CSV or XML (${contentType || "no content type"}) — use mode text or details` };
 }
 
 /**
- * GET url as JSON with the browser's cookies (as a page of the site would), retrying 429, 5xx and network errors:
+ * GET url as JSON (or CSV or XML, read as JSON items) with the browser's cookies (as a page of the site would), retrying 429, 5xx and network errors:
  * Retry-After, else delayMs × 2^attempt (at least 250 ms), at most 30 s.
  */
 async function getJson(url: string, retries: number, o: RemoteJob["options"], signal: AbortSignal): Promise<Got> {
@@ -50,7 +79,7 @@ async function getJson(url: string, retries: number, o: RemoteJob["options"], si
     const wait = (r?: Response) => Math.min(MAX_WAIT, r?.headers.has("retry-after") ? Number(r.headers.get("retry-after")) * 1000 || 0 : Math.max(o.delayMs, 250) * 2 ** attempt);
     let r: Response;
     try {
-      r = await fetch(url, { credentials: "include", headers: { accept: "application/json" }, signal: AbortSignal.any([signal, AbortSignal.timeout(o.timeoutMs)]) });
+      r = await fetch(url, { credentials: "include", headers: { accept: "application/json, text/csv;q=0.9, application/xml;q=0.8, text/xml;q=0.8, */*;q=0.5" }, signal: AbortSignal.any([signal, AbortSignal.timeout(o.timeoutMs)]) });
     } catch (e) {
       if (signal.aborted) throw e;
       if (attempt < retries) {
@@ -65,11 +94,7 @@ async function getJson(url: string, retries: number, o: RemoteJob["options"], si
     }
     const text = await r.text();
     if (!r.ok) return { status: r.status, error: `HTTP ${r.status}: ${text.slice(0, 200)}` }; // the body often names the missing parameter
-    try {
-      return { status: r.status, body: JSON.parse(text) as unknown };
-    } catch {
-      return { status: r.status, unsupported: r.headers.get("content-type") || "no content type" };
-    }
+    return { status: r.status, ...readBody(text, r.headers.get("content-type") ?? "", url) };
   }
 }
 
@@ -110,7 +135,7 @@ export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: E
           "body" in r
             ? jsonRows(r.body, job.json, base)
             : "unsupported" in r
-              ? [{ ...base, _status: "unsupported_format", _error: `not JSON (${r.unsupported}) — use mode text or details`, _http_status: r.status }]
+              ? [{ ...base, _status: "unsupported_format", _error: r.unsupported, _http_status: r.status }]
               : [{ ...base, _status: r.robots ? "robots_disallowed" : r.status ? "http_error" : "error", _error: r.error, ...(r.status ? { _http_status: r.status } : {}) }];
       }
       ready.set(i, rows); // skipped requests too: later answers must not wait for them
