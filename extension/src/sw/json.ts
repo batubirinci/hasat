@@ -8,6 +8,8 @@ import { politeOptions, respectsRobots, robotsCheck } from "./robots";
 import { assertHttp } from "./tabs";
 
 const MAX_WAIT = 30_000;
+// JSON first, no */*: a site that negotiates content (GitHub, Discourse) answers */* with its HTML page; every type here is named
+const ACCEPT = "application/json, text/csv;q=0.9, application/xml;q=0.8, text/xml;q=0.8, application/rss+xml;q=0.8, application/atom+xml;q=0.8";
 type Got = { body: unknown; status: number } | { unsupported: string; status: number } | { error: string; status?: number; robots?: boolean };
 
 /**
@@ -40,8 +42,14 @@ export function jsonRows(body: unknown, spec: { itemsPath?: string; fields?: Pat
     if (kept.length) return kept;
     return empty(!items.length ? `0 items at ${path}` : objs.length ? `filter ${spec.filter} kept none of the ${objs.length} items at ${path}` : `no objects among the ${items.length} items at ${path}`);
   }
-  if (isObj(items)) return keep(items) ? [row(items)] : empty(`filter ${spec.filter} did not keep the object at ${path}`); // only with itemsPath: the others are arrays
-  if (!itemsPath && isObj(body)) return keep(body) ? [row(body)] : empty(`filter ${spec.filter} did not keep the response object`);
+  if (isObj(items)) {
+    if (!Object.keys(items).length) return empty(`the object at ${path} is empty`); // {data: {}}: a recipe whose shape drifted from {data: […]} must show it, not keep a bare row
+    return keep(items) ? [row(items)] : empty(`filter ${spec.filter} did not keep the object at ${path}`); // only with itemsPath: the others are arrays
+  }
+  if (!itemsPath && isObj(body)) {
+    if (!Object.keys(body).length) return empty("the response is an empty object");
+    return keep(body) ? [row(body)] : empty(`filter ${spec.filter} did not keep the response object`);
+  }
   const keys = isObj(body) ? Object.keys(body).join(", ") : Array.isArray(body) ? "(an array)" : typeof body;
   return empty(itemsPath ? `no array of objects or object at ${itemsPath} — top-level keys: ${keys} (items_path "$" makes the response object one row)` : `no array of objects at $ — top-level keys: ${keys}`);
 }
@@ -79,7 +87,7 @@ async function getJson(url: string, retries: number, o: RemoteJob["options"], si
     const wait = (r?: Response) => Math.min(MAX_WAIT, r?.headers.has("retry-after") ? Number(r.headers.get("retry-after")) * 1000 || 0 : Math.max(o.delayMs, 250) * 2 ** attempt);
     let r: Response;
     try {
-      r = await fetch(url, { credentials: "include", headers: { accept: "application/json, text/csv;q=0.9, application/xml;q=0.8, text/xml;q=0.8, */*;q=0.5" }, signal: AbortSignal.any([signal, AbortSignal.timeout(o.timeoutMs)]) });
+      r = await fetch(url, { credentials: "include", headers: { accept: ACCEPT }, signal: AbortSignal.any([signal, AbortSignal.timeout(o.timeoutMs)]) });
     } catch (e) {
       if (signal.aborted) throw e;
       if (attempt < retries) {

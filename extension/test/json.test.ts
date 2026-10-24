@@ -63,6 +63,12 @@ describe("jsonRows: an object at items_path is one row", () => {
 
 describe("jsonRows: a response with nothing to keep is one empty row", () => {
   const base = { _source_url: "u" };
+  it("an empty object is nothing to keep too: a shape that drifted from {data: [...]} to {data: {}} shows, an object with keys is still a row", () => {
+    expect(jsonRows({}, { itemsPath: "$" }, base)).toEqual([{ _source_url: "u", _status: "empty", _warning: "the object at $ is empty" }]);
+    expect(jsonRows({ data: {} }, { itemsPath: "$.data", fields: [{ name: "x", path: "$.x" }] }, base)).toEqual([{ _source_url: "u", _status: "empty", _warning: "the object at $.data is empty" }]);
+    expect(jsonRows({}, {}, base)).toEqual([{ _source_url: "u", _status: "empty", _warning: "the response is an empty object" }]);
+    expect(jsonRows({ data: { error: "nf" } }, { itemsPath: "$.data" }, base)).toEqual([{ _source_url: "u", error: "nf" }]);
+  });
   it("0 items, a filter that kept none, a list of no objects; an object with a scalar and an empty list stays a row", () => {
     expect(jsonRows({ data: [] }, {}, base)).toEqual([{ _source_url: "u", _status: "empty", _warning: "0 items at $.data" }]);
     expect(jsonRows({ data: [{ t: "a" }] }, { filter: "$.t == 'b'" }, base)).toEqual([{ _source_url: "u", _status: "empty", _warning: "filter $.t == 'b' kept none of the 1 items at $.data" }]);
@@ -152,7 +158,8 @@ describe("runJson", () => {
     const seen: string[] = [];
     vi.stubGlobal("fetch", async (_u: string, init: RequestInit) => (seen.push(String((init.headers as Record<string, string>).accept)), json({ data: [{ a: 1 }] })));
     await run(job([{ url: "https://a.test/1" }]));
-    expect(seen).toEqual(["application/json, text/csv;q=0.9, application/xml;q=0.8, text/xml;q=0.8, */*;q=0.5"]);
+    expect(seen).toEqual(["application/json, text/csv;q=0.9, application/xml;q=0.8, text/xml;q=0.8, application/rss+xml;q=0.8, application/atom+xml;q=0.8"]);
+    expect(seen[0]).not.toContain("*/*"); // */* made GitHub and Discourse answer HTML where Accept: application/json gets JSON
   });
 
   it("a CSV download (FRED) is read like JSON: rows of text, items_path / fields / filter work on them", async () => {
