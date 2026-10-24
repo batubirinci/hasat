@@ -150,10 +150,10 @@ describe("Hasat over MCP (headless)", () => {
     expect(bad).toMatchObject({ status: "failed", row_count: 0, error: "invalid css for field bad: +1 a[" }); // fails fast, as a plain css does
   });
 
-  it("a +N css in details mode (a page has no list item to hop from) fails at once and says it is for lists", async () => {
-    const r = await call("scrape", { mode: "details", urls: [`${base}/article`], fields: [{ name: "x", css: "+1 p" }], browser: "headless" });
-    expect(r.status).not.toBe("completed");
-    expect(JSON.stringify(r)).toMatch(/`\+N css` reads following sibling rows of a list item: it works in list mode only \(field x: \+1 p\)/);
+  it("a +N css in details mode (a page has no list item to hop from) is refused at the call, once, and says it is for lists", async () => {
+    await expect(call("scrape", { mode: "details", urls: [`${base}/article`, `${base}/article`], fields: [{ name: "x", css: "+1 p" }], browser: "headless" })).rejects.toThrow(
+      /`\+N css` reads following sibling rows of a list item: it works in list mode only \(field x: \+1 p\)/,
+    );
   });
 
   it("follows next-page links with pagination auto", async () => {

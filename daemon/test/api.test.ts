@@ -196,6 +196,14 @@ describe("toRemoteJob", () => {
   it("list defaults: candidate 0, no pagination", () => {
     expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test" }))).toMatchObject({ mode: "list", candidate: 0, pagination: { method: "none" } });
   });
+  it("a +N css in a details field is refused once, at the call, naming the field — not once per page after each load", () => {
+    const job = (fields: { name: string; css: string }[]) => toRemoteJob(scrapeArgs.parse({ mode: "details", urls: ["https://a.test/1", "https://a.test/2", "https://a.test/3"], fields }));
+    expect(() => job([{ name: "title", css: "h1" }, { name: "points", css: "+1 .score" }])).toThrow("`+N css` reads following sibling rows of a list item: it works in list mode only (field points: +1 .score)");
+    expect(() => job([{ name: "p", css: "+2(tr.spacer) :scope" }])).toThrow("field p: +2(tr.spacer) :scope");
+    expect(job([{ name: "title", css: "h1" }, { name: "price", css: "div + .price" }])).toMatchObject({ mode: "details", fields: [{ name: "title" }, { name: "price" }] }); // a sibling combinator is no hop
+    // a list run takes it
+    expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test", fields: [{ name: "points", css: "+1 .score" }] }))).toMatchObject({ mode: "list", fields: [{ name: "points", css: "+1 .score" }] });
+  });
   it("fields_add (fields_rare's entries) goes to the list job as fieldsAdd, apart from fields", () => {
     const add = [{ name: "price", css: ":scope", attr: "data-price" }, { name: "badge", css: "span.badge" }];
     expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test", fields_add: add }))).toMatchObject({ mode: "list", fieldsAdd: add });

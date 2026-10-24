@@ -107,6 +107,9 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
     if (a.mode === "contacts") return { mode: "contacts", urls, contacts: a.contacts ?? DEFAULT_CONTACTS, options };
     if (a.mode === "images") return { mode: "images", urls, options };
     if (a.mode === "text") return { mode: "details", urls, actions: [], steps: [{ kind: "text", options: a.text ?? DEFAULT_TEXT }], options };
+    // a hop (+N css, +N(sig) css) starts at the rows after a list item: a page has none, and refusing it here is once, not per page
+    const hop = a.fields?.find((f) => /^\+\d+(?:\([^()\s]*\))?\s/.test(f.css));
+    if (hop) throw new Error(`\`+N css\` reads following sibling rows of a list item: it works in list mode only (field ${hop.name}: ${hop.css})`);
     const actions: DetailsAction[] = a.actions ?? (a.fields?.length ? [] : ["json_ld"]);
     return { mode: "details", urls, fields: a.fields, actions, options };
   }
