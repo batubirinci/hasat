@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Row } from "@hasat/shared";
-import { paginate } from "../src/sw/list";
+import { linked, paginate } from "../src/sw/list";
 
 /** A list whose "next" click shows the following page only after `lag` ms (a slow fetch or a late render); page `pages` has no next. */
 function site(pages: number, lag: number) {
@@ -107,5 +107,87 @@ describe("paginate waits for an infinite list's next batch", () => {
     const { titles, ms } = await scroll(feed(2, 60_000), 300);
     expect(titles).toEqual(all(1));
     expect(ms).toBeLessThan(2000);
+  });
+});
+
+/**
+ * A list of `pages` where a click moves to the next one: it replaces the rows (navigate) or adds below them (grow: load more).
+ * endless: the last page's "next" still answers ok and shows the same page again, like a next link that points at itself.
+ */
+function paged(pages: Row[][], grow = false, endless = false) {
+  let page = 0;
+  let loads = 0; // every click loads a page, so the URL changes even when the same page comes back
+  vi.stubGlobal("chrome", {
+    scripting: { executeScript: async () => [] },
+    tabs: {
+      get: async () => ({ url: `https://shop.test/?page=${page}&load=${loads}`, status: "complete" }),
+      sendMessage: async (_: number, msg: { cmd: string }) => {
+        if (msg.cmd !== "click") return {};
+        loads++;
+        if (page + 1 < pages.length) page++;
+        else if (!endless) return { ok: false };
+        return { ok: true };
+      },
+    },
+  });
+  return async (): Promise<Row[]> => (grow ? pages.slice(0, page + 1).flat() : pages[page]);
+}
+
+async function collect(read: () => Promise<Row[]>, method: "navigate" | "click_button", identified?: (r: Row) => boolean) {
+  const rows: Row[] = [];
+  const emit = { rows: async (r: Row[]) => void rows.push(...r), progress: () => {} };
+  const pagination = { method, next: { candidates: [{ type: "css" as const, value: ".next" }] }, delays: { navigationMs: 0, pageLoadMs: 0, contentLoadMs: 10 } };
+  await paginate(1, pagination, { concurrency: 1, delayMs: 0, jitterPct: 0, timeoutMs: 150 }, read, emit as never, new AbortController().signal, false, identified);
+  return rows;
+}
+
+describe("paginate never drops an item that only looks like another", () => {
+  const msi = { title: "MSI GL72M 7RDX", price: "$1099" };
+  const a = { title: "Acer", price: "$300" };
+  const b = { title: "Asus", price: "$400" };
+  const c = { title: "Dell", price: "$500" };
+  const withLink = (r: Row, id: number): Row => ({ ...r, url: `https://shop.test/p/${id}` });
+  const hasLink = (r: Row) => !!r.url;
+
+  it.each(["navigate", "click_button"] as const)("%s: two identical items on one page both come out", async (method) => {
+    expect(await collect(paged([[a, a, b]]), method)).toEqual([a, a, b]);
+  });
+
+  it("navigate: the same title and price on two pages (no link column) is two rows", async () => {
+    expect(await collect(paged([[a, msi], [msi, b]]), "navigate")).toEqual([a, msi, msi, b]);
+  });
+
+  it("click_button: rows already read are not read again, a later identical item is a new row", async () => {
+    expect(await collect(paged([[a, a, b], [c, a]], true), "click_button")).toEqual([a, a, b, c, a]);
+  });
+
+  it("navigate: pages with links that overlap give each linked item once (identical in every cell, link included)", async () => {
+    const p1 = [withLink(a, 1), withLink(b, 2)];
+    const p2 = [withLink(b, 2), withLink(c, 3)];
+    expect(await collect(paged([p1, p2]), "navigate", hasLink)).toEqual([withLink(a, 1), withLink(b, 2), withLink(c, 3)]);
+  });
+
+  it("a linked item whose other cells changed, or that has another link, is not a duplicate", async () => {
+    const p1 = [withLink(a, 1)];
+    const p2 = [withLink({ ...a, price: "$250" }, 1), withLink(a, 2)];
+    expect(await collect(paged([p1, p2]), "navigate", hasLink)).toHaveLength(3);
+  });
+
+  it("without a link column an overlap is not merged", async () => {
+    expect(await collect(paged([[a, b], [b, c]]), "navigate")).toEqual([a, b, b, c]);
+  });
+
+  it("navigate: a next link that shows the same page again ends the run", async () => {
+    expect(await collect(paged([[a, b], [c, msi]], false, true), "navigate")).toEqual([a, b, c, msi]);
+  });
+});
+
+describe("linked", () => {
+  const f = (name: string, attr: string) => ({ name, attr, selector: null, type: "text" as const });
+  it("a row is identified when a link field has a value; images, text and data fields do not identify", () => {
+    const id = linked([f("title", "text"), f("title_url", "href"), f("image", "src"), f("sku", "data-sku")]);
+    expect(id({ title: "A", title_url: "https://x.test/a", image: "https://x.test/a.png", sku: "1" })).toBe(true);
+    expect(id({ title: "A", title_url: "", image: "https://x.test/a.png", sku: "1" })).toBe(false);
+    expect(linked([f("title", "text")])({ title: "A" })).toBe(false);
   });
 });

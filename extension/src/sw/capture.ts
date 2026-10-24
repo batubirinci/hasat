@@ -158,7 +158,7 @@ export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emi
         }
       return apiRows(recs, job.api);
     };
-    await paginate(tabId, pagination, job.options, read, counting, signal, respect);
+    await paginate(tabId, pagination, job.options, read, counting, signal, respect, () => true); // a record is identified by all of it: an overlapping page's repeats are dropped
     if (!made && !signal.aborted) throw new Error(apiEmptyReason(all, job.api));
   });
 }

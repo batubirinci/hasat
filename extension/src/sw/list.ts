@@ -1,4 +1,4 @@
-import { DEFAULT_DELAYS, type PaginationSpec, type Row, type RunOptions } from "@hasat/shared";
+import { cellText, DEFAULT_DELAYS, type Field, type PaginationSpec, type Row, type RunOptions } from "@hasat/shared";
 import { countPending, PENDING_EVENT } from "../core/nethook";
 import { sleep } from "../core/pool";
 import type { Emit, ListJob } from "../jobs";
@@ -12,29 +12,52 @@ export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Pr
     await clearBlockers(job.tabId, policy, signal); // before every page: a banner may come with the next one
     return (await send<{ rows: Row[] }>(job.tabId, { cmd: "extractList", list: job.list })).rows;
   };
-  return paginate(job.tabId, job.pagination, job.options, read, emit, signal, job.respectRobots ?? false);
+  return paginate(job.tabId, job.pagination, job.options, read, emit, signal, job.respectRobots ?? false, linked(job.list.fields));
 }
 
-/** Reads rows, then pages (scroll / click next) until a page adds nothing, maxPages or maxItems; each distinct row is emitted once. */
-/** respectRobots: a page that robots.txt disallows ends the pagination (a side-panel run on the user's tab does not check). */
-export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, read: () => Promise<Row[]>, emit: Emit, signal: AbortSignal, respectRobots = false): Promise<void> {
+/** A list row is identified by a link: one of the link (href) fields has a value. */
+export function linked(fields: Field[]): (r: Row) => boolean {
+  const links = fields.filter((f) => f.attr === "href").map((f) => f.name);
+  return (r) => links.some((c) => cellText(r[c]) !== "");
+}
+
+/**
+ * Reads rows, then pages (scroll / click next) until a page adds nothing, maxPages or maxItems.
+ * respectRobots: a page that robots.txt disallows ends the pagination (a side-panel run on the user's tab does not check).
+ * Which rows are new: an `identified` row (it carries a link or key) is a duplicate when a row identical in every cell came before,
+ * the same item shown again after an overlapping page. Any other row is never merged with another item: it counts by content in
+ * the page on screen, so a re-read adds nothing, but two identical-looking items are two rows, on one page and on two. A next link
+ * that brings the same page again, or an old page still showing, adds nothing either.
+ */
+export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, read: () => Promise<Row[]>, emit: Emit, signal: AbortSignal, respectRobots = false, identified: (r: Row) => boolean = () => false): Promise<void> {
   const d = { ...DEFAULT_DELAYS, ...p.delays };
   const max = o.maxItems ?? Infinity;
-  // ponytail: dedupe by full row — two genuinely identical items collapse into one; add a position key if that matters
-  const seen = new Set<string>();
+  const seen = new Set<string>(); // identified rows, whole rows, for the whole run
+  const shown = new Map<string, number>(); // other rows by content: how many of each came from the page on screen
   let count = 0;
   let page = 1;
 
   async function extract(): Promise<number> {
     await inject(tabId);
-    const fresh = (await read())
+    const rows = await read();
+    const here = new Map<string, number>();
+    for (const r of rows) if (!identified(r)) here.set(JSON.stringify(r), (here.get(JSON.stringify(r)) ?? 0) + 1);
+    // navigate replaces the page: a read that lacks rows already shown is another page, all its rows are new (scroll and load more only add)
+    if (p.method === "navigate" && [...shown].some(([k, n]) => (here.get(k) ?? 0) < n)) shown.clear();
+    const nth = new Map<string, number>();
+    const fresh = rows
       .filter((r) => {
         const k = JSON.stringify(r);
-        if (seen.has(k)) return false;
-        seen.add(k);
-        return true;
+        if (identified(r)) {
+          const dup = seen.has(k);
+          seen.add(k);
+          return !dup;
+        }
+        nth.set(k, (nth.get(k) ?? 0) + 1);
+        return nth.get(k)! > (shown.get(k) ?? 0);
       })
       .slice(0, max - count);
+    for (const [k, n] of here) shown.set(k, Math.max(n, shown.get(k) ?? 0));
     if (fresh.length) {
       await emit.rows(fresh, count);
       count += fresh.length;

@@ -93,3 +93,13 @@ describe("clean: missing cells", () => {
     expect(clean([{ a: "x", b: "y" }, { a: "z" }]).rows).toEqual([{ a: "x", b: "y" }, { a: "z", b: "" }]);
   });
 });
+
+describe("clean: rows", () => {
+  it("only an empty row is dropped: items that look alike stay, even when column removal makes them identical", () => {
+    const laptop = { title: "MSI GL72M 7RDX", price: "$1099", image: "MSI GL72M 7RDX" };
+    const rows = [laptop, { ...laptop }, { title: "", price: "", image: "" }, { title: "Acer", price: "$300", image: "Acer" }];
+    const out = clean(rows);
+    expect(out.columns).toEqual(["title", "price", "price_amount"]); // image repeats title: the column goes, the rows stay
+    expect(out.rows.map((r) => r.title)).toEqual(["MSI GL72M 7RDX", "MSI GL72M 7RDX", "Acer"]);
+  });
+});
