@@ -114,7 +114,7 @@ async function handle(m: ContentMsg): Promise<unknown> {
       return { ok: true };
     case "extractList":
       if (m.list.fields !== "auto") checkCss(m.list.fields);
-      return readList(document, m.list);
+      return readList(document, m.list, m.grow);
     case "scrollBottom":
       window.scrollTo(0, document.documentElement.scrollHeight);
       // background tabs don't render, so the browser never fires "scroll"; sites that listen for it need a nudge

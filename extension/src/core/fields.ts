@@ -254,49 +254,69 @@ export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: Rar
 
 export const autoFields = (items: Element[]): Field[] => autoFieldsReport(items).fields;
 
-/** The most fields a run adds while it reads on (growFields), and the most members of one series it adds in a read. */
+/** The most fields a run adds while it reads on (growFields). */
 const MAX_GROWN = 10;
 
 /**
  * An automatic list reads on past its first page, where a series may go on: a quote with a sixth tag when the columns end at tag_5.
- * For each item, a following sibling with the signature (a class too) of a member some field reads, that no field reads yet,
+ * For each item, a following sibling with the signature (a class too) of a member an ORIGINAL column reads, that no column reads yet,
  * becomes a member and gets the fields of the member before it, named on (tag_6, tag_url_6) and with the class-naming css of a series
- * column. At most SERIES_EXTRA members beyond the last known one per series, and MAX_GROWN fields in all, `grown` carrying the count
- * from read to read. Returns the fields as they were when nothing continued.
- * ponytail: members that are siblings only; a series wrapped per member (ul > li > a.tag) is found on the first page, not grown here.
+ * column. What an item grows depends on the original columns alone, so reading the same page again grows nothing more: at most
+ * SERIES_EXTRA members past the last member an original column reads (the columns grown so far do not move that point), and MAX_GROWN
+ * fields in all, `grown` carrying the count from read to read — the last `grown` entries of `fields` are the grown ones.
+ * resolved: what each field read in each item, when the caller has it (nothing is resolved twice). Returns the fields as they were
+ * when nothing continued.
+ * ponytail: members that are siblings only; a series wrapped per member (ul > li > a.tag) is found on the first page, not grown here;
+ * and a series needs a column that reads by position — one member in the columns (every item of page 1 has a single tag) does not grow.
  */
-export function growFields(items: Element[], fields: Field[], grown = 0): { fields: Field[]; grown: number } {
+export function growFields(items: Element[], fields: Field[], grown = 0, resolved?: (Element | null)[][]): { fields: Field[]; grown: number } {
+  const original = Math.max(0, fields.length - grown);
+  // a series with columns has one that reads by position (tag_2, tag_3 …): without any, there is nothing to scan for
+  if (!fields.slice(0, original).some((f) => f.selector?.candidates.some((c) => c.type === "css" && c.value.includes(":nth-")))) return { fields, grown };
   const cur = [...fields];
   const used = new Set(cur.map((f) => f.name));
+  const sigs = new Map<Element, string>();
+  const sigOf = (e: Element) => sigs.get(e) ?? sigs.set(e, signature(e)).get(e)!;
   let n = grown;
-  for (const item of items) {
+  for (const [i, item] of items.entries()) {
     if (n >= MAX_GROWN) break;
-    const at = new Map<Element, Field[]>(); // what each field reads in this item
-    for (const f of cur) {
-      const el = f.selector ? resolve(item, f.selector) : item;
-      if (el && el !== item) at.set(el, [...(at.get(el) ?? []), f]);
-    }
-    const walked = new Set<Element>();
-    for (const start of [...at.keys()]) {
-      if (walked.has(start) || !hasClass(start)) continue;
-      const sig = signature(start);
-      let before = at.get(start)!; // the fields of the member before
-      let steps = 0;
-      for (let s = start.nextElementSibling; s && n < MAX_GROWN; s = s.nextElementSibling) {
-        if (signature(s) !== sig) continue;
-        walked.add(s);
-        if (at.has(s)) {
-          before = at.get(s)!;
-          steps = 0;
-        } else if (++steps > SERIES_EXTRA || n + before.length > MAX_GROWN) break;
-        else {
-          const css = nthCss(s, item, new Map([[s, stableClasses(s)]]));
-          if (item.querySelector(css) !== s) break;
-          const added = before.map((f) => ({ name: unique(nameFor(s, f.attr, f.type), used), selector: { candidates: [{ type: "css" as const, value: css }] }, attr: f.attr, type: f.type }));
-          cur.push(...added);
-          at.set(s, added);
-          before = added;
-          n += added.length;
+    const read = resolved?.[i] ?? [];
+    const early = new Map<Element, Field[]>(); // what the original columns read in this item
+    const late = new Map<Element, Field[]>(); // what the columns grown since read
+    cur.forEach((f, k) => {
+      const el = k < read.length ? read[k] : f.selector ? resolve(item, f.selector) : item;
+      if (!el || el === item) return;
+      const into = k < original ? early : late;
+      into.set(el, [...(into.get(el) ?? []), f]);
+    });
+    const parents = new Set<Element>();
+    for (const el of early.keys()) {
+      const p = el.parentElement;
+      if (!p || parents.has(p)) continue;
+      parents.add(p);
+      const groups = new Map<string, Element[]>();
+      for (const c of p.children) groups.set(sigOf(c), [...(groups.get(sigOf(c)) ?? []), c]);
+      for (const members of groups.values()) {
+        const from = members.findIndex((m) => early.has(m));
+        if (members.length < 2 || from < 0 || !hasClass(members[0])) continue;
+        let before = early.get(members[from])!; // the fields of the member before
+        let steps = 0;
+        for (const s of members.slice(from + 1)) {
+          if (early.has(s)) {
+            before = early.get(s)!;
+            steps = 0;
+          } else if (++steps > SERIES_EXTRA) continue;
+          else if (late.has(s)) before = late.get(s)!;
+          else {
+            if (n + before.length > MAX_GROWN) break;
+            const css = nthCss(s, item, new Map([[s, stableClasses(s)]]));
+            if (item.querySelector(css) !== s) break;
+            const added = before.map((f) => ({ name: unique(nameFor(s, f.attr, f.type), used), selector: { candidates: [{ type: "css" as const, value: css }] }, attr: f.attr, type: f.type }));
+            cur.push(...added);
+            late.set(s, added);
+            before = added;
+            n += added.length;
+          }
         }
       }
     }

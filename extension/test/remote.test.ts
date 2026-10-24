@@ -143,12 +143,12 @@ describe("runRemote / detectRemote", () => {
       found.auto = true;
     });
 
-    it("fieldsAdd are appended to the detected columns, with names made unique, and the list stays auto", async () => {
+    it("fieldsAdd are appended to the detected columns, with names made unique, and the list no longer grows (not auto)", async () => {
       const { list } = await given({ fieldsAdd: [{ name: "title", css: "span.badge" }, { name: "price", css: ":scope", attr: "data-price" }] });
       expect(list.fields.map((f) => f.name)).toEqual(["title", "title_2", "price"]);
       expect(list.fields[1]).toMatchObject({ attr: "text", selector: { candidates: [{ type: "css", value: "span.badge" }] } });
       expect(list.fields[2]).toMatchObject({ attr: "data-price", selector: null }); // :scope is the item itself
-      expect(list.auto).toBe(true);
+      expect(list.auto).toBeUndefined(); // the agent named columns of its own: the list does not add any behind its back
     });
 
     it("fields replace every detected column and end the auto: those columns are the agent's, they do not grow", async () => {

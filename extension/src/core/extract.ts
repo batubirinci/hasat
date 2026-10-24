@@ -17,21 +17,26 @@ export function extractRow(root: Document | Element, fields: Field[]): Row {
 }
 
 /**
- * The rows of the list on the page and — for an automatic list whose items continue a series past its columns (growFields) — the
- * fields grown to hold it (the caller keeps them for the next read) with `grown`, how many of the last fields that is. Those
- * columns are left out of the rows of items that have nothing in them, so a page read again gives the rows it gave before.
+ * The rows of the list on the page and — for an automatic list whose items continue a series past its columns (growFields), unless
+ * grow is false — the fields grown to hold it (the caller keeps them for the next read) with `grown`, how many of the last fields
+ * that is. Those columns are left out of the rows of items that have nothing in them. Every field is resolved once.
  */
-export function readList(doc: Document, list: ConcreteList): { rows: Row[]; fields?: Field[]; grown?: number } {
+export function readList(doc: Document, list: ConcreteList, grow = true): { rows: Row[]; fields?: Field[]; grown?: number } {
   // first candidate match that still holds items: the container may have grown or an earlier look-alike may exist
   for (const c of list.container.candidates)
     for (const el of queryAll(doc, c)) {
       const items = list.deep ? deepItemsOf(el, list.item) : itemsOf(el, list.item);
       if (!items.length) continue;
       if (!list.auto) return { rows: items.map((i) => extractRow(i, list.fields)) };
-      const g = growFields(items, list.fields, list.grown ?? 0);
+      const els = items.map((i) => list.fields.map((f) => (f.selector ? resolve(i, f.selector) : i)));
+      const g = grow ? growFields(items, list.fields, list.grown ?? 0, els) : { fields: list.fields, grown: list.grown ?? 0 };
       const late = g.fields.slice(Math.max(0, g.fields.length - g.grown));
-      const rows = items.map((i) => {
-        const row = extractRow(i, g.fields);
+      const rows = items.map((i, k) => {
+        const row: Row = {};
+        g.fields.forEach((f, j) => {
+          const e = j < els[k].length ? els[k][j] : f.selector ? resolve(i, f.selector) : i;
+          row[f.name] = e ? readValue(e, f.attr) : "";
+        });
         for (const f of late) if (row[f.name] === "") delete row[f.name];
         return row;
       });

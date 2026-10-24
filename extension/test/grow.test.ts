@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { extractList, readList, type ConcreteList } from "../src/core/extract";
-import { autoFieldsReport } from "../src/core/fields";
+import { autoFieldsReport, cssFields } from "../src/core/fields";
 import { selectorSetFor } from "../src/core/selectors";
 
 // quotes.toscrape.com: page 1 has quotes with at most five tags, a later page one with six, one with seven
@@ -98,7 +98,7 @@ describe("readList's limits", () => {
   const spans = (n: number) => `<div class="quote"><span class="text">Q</span><div class="tags">${Array.from({ length: n }, (_, t) => span(t)).join("")}</div></div>`;
   const spanList = () => firstPage([2, 3, 1, 4, 4, 2, 3, 3, 1, 4].map(spans));
 
-  it("at most 5 members beyond the last known one in a read, and at most 10 new fields in a run", () => {
+  it("at most 5 members beyond the last original one in a read; reading on from the grown columns adds nothing", () => {
     const list = spanList();
     expect(tagNames(list.fields)).toEqual(["tag", "tag_2", "tag_3", "tag_4"]);
     show([spans(20)]);
@@ -106,12 +106,20 @@ describe("readList's limits", () => {
     expect(tagNames(a.fields!).slice(4)).toEqual(["tag_5", "tag_6", "tag_7", "tag_8", "tag_9"]);
     expect(a.grown).toBe(5);
     const b = readList(document, { ...list, fields: a.fields!, grown: a.grown });
-    expect(tagNames(b.fields!).slice(9)).toEqual(["tag_10", "tag_11", "tag_12", "tag_13", "tag_14"]);
-    expect(b.grown).toBe(10);
-    const c = readList(document, { ...list, fields: b.fields!, grown: b.grown });
-    expect(c.fields).toBeUndefined(); // the run has had its 10
-    expect(c.rows[0].tag_14).toBe("t13");
-    expect("tag_15" in c.rows[0]).toBe(false);
+    expect(b.fields).toBeUndefined();
+    expect(b.rows[0].tag_9).toBe("t8");
+    expect("tag_10" in b.rows[0]).toBe(false);
+  });
+
+  it("at most 10 new fields in a run: three series of an item grow five each, the third finds the run full", () => {
+    const series = (cls: string, n: number) => `<div class="${cls}s">${Array.from({ length: n }, (_, t) => `<span class="${cls}">${cls}${t}</span>`).join("")}</div>`;
+    const quoteOf = (n: number) => `<div class="quote">${series("tag", n)}${series("category", n)}${series("status", n)}</div>`;
+    const list = firstPage([2, 2, 2, 2, 2].map(quoteOf));
+    show([quoteOf(20)]);
+    const r = readList(document, list);
+    expect(r.grown).toBe(10);
+    const added = names(r.fields!).filter((x) => !names(list.fields).includes(x));
+    expect(added).toEqual(["tag_3", "tag_4", "tag_5", "tag_6", "tag_7", "category_3", "category_4", "category_5", "category_6", "category_7"]);
   });
 
   it("the cap of 10 counts fields, a link member being two: five members of a.tag are the whole run", () => {
@@ -122,5 +130,62 @@ describe("readList's limits", () => {
     expect(tagNames(a.fields!).slice(-2)).toEqual(["tag_9", "tag_url_9"]);
     show([quote(tags(14))]);
     expect(readList(document, { ...list, fields: a.fields!, grown: a.grown }).fields).toBeUndefined();
+  });
+});
+
+describe("growth is a fixed point: a column read later depends on the original columns only", () => {
+  const am = (n: number) => `<div class="quote"><span class="text">Q</span><div class="am">${Array.from({ length: n }, (_, t) => `<span class="tag">t${t}</span>`).join("")}</div></div>`;
+  const nine = [2, 3, 2, 3, 2, 3, 2, 3, 2].map(am);
+
+  it("a second read of the same page grows nothing and gives the very rows the first gave", () => {
+    const list = firstPage([...nine, am(30)]);
+    expect(tagNames(list.fields)).toEqual(["tag", "tag_2", "tag_3", "tag_4", "tag_5", "tag_6", "tag_7", "tag_8"]); // 3 with 20% of the items, 5 more by the series rule
+    const a = readList(document, list);
+    expect(tagNames(a.fields!).slice(8)).toEqual(["tag_9", "tag_10", "tag_11", "tag_12", "tag_13"]);
+    const b = readList(document, { ...list, fields: a.fields!, grown: a.grown });
+    expect(b.fields).toBeUndefined();
+    expect(b.rows).toEqual(a.rows);
+    const c = readList(document, { ...list, fields: a.fields!, grown: a.grown });
+    expect(c.rows).toEqual(a.rows);
+    expect(a.rows[9].tag_13).toBe("t12");
+    expect("tag_14" in a.rows[9]).toBe(false);
+  });
+
+  it("in one read a 10-tag and a 20-tag item add tag_6 to tag_10 only, five past the page-1 maximum, not five past each other", () => {
+    const spans = (n: number) => `<div class="quote"><span class="text">Q</span><div class="tags">${Array.from({ length: n }, (_, t) => `<span class="tag">t${t}</span>`).join("")}</div></div>`;
+    const list = firstPage([2, 3, 1, 4, 5, 2, 3, 5, 1, 2].map(spans));
+    expect(tagNames(list.fields).at(-1)).toBe("tag_5");
+    show([spans(10), spans(20)]);
+    const r = readList(document, list);
+    expect(tagNames(r.fields!).slice(5)).toEqual(["tag_6", "tag_7", "tag_8", "tag_9", "tag_10"]);
+    expect(r.rows[1].tag_10).toBe("t9");
+    expect("tag_11" in r.rows[1]).toBe(false);
+    expect(readList(document, { ...list, fields: r.fields!, grown: r.grown }).rows).toEqual(r.rows);
+  });
+
+  it("grow false reads the columns it is given: nothing grows, the rows lack what the page holds beyond them", () => {
+    const list = firstPage(FIVE);
+    show([quote(tags(7))]);
+    const r = readList(document, list, false);
+    expect(r.fields).toBeUndefined();
+    expect("tag_6" in r.rows[0]).toBe(false);
+    expect(readList(document, list, true).fields).toBeDefined();
+  });
+});
+
+describe("reading with growth costs about what a plain read does", () => {
+  const alpha = (n: number) => String.fromCharCode(97 + Math.floor(n / 26), 97 + (n % 26));
+  const best = (f: () => void) => Math.min(...[0, 1, 2].map(() => (([t]) => (f(), performance.now() - t))([performance.now()])));
+
+  it("50 items of 200 fields: at most 1.5 times the plain read (the fields are resolved once; no series column, no scan)", () => {
+    const item = `<div class="quote">${Array.from({ length: 10 }, (_, g) => `<div>${Array.from({ length: 20 }, (_, j) => `<span class="f${alpha(g * 20 + j)}">v${g * 20 + j}</span>`).join("")}</div>`).join("")}</div>`;
+    show(Array(50).fill(item));
+    const fields = cssFields(Array.from({ length: 200 }, (_, k) => ({ name: `f${k}`, css: `span.f${alpha(k)}` })));
+    const base = { container: selectorSetFor(document.querySelector(".list")!), item: "div.quote", fields };
+    const plain = best(() => readList(document, base));
+    const grown = best(() => readList(document, { ...base, auto: true }));
+    expect(readList(document, { ...base, auto: true }).fields).toBeUndefined();
+    console.log("ratio", (grown / plain).toFixed(2), plain.toFixed(0), grown.toFixed(0));
+    expect(grown / plain).toBeLessThan(1.5);
   });
 });

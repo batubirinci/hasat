@@ -118,11 +118,12 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
   await withTab(job.url, job.options.timeoutMs, async (tabId) => {
     const found = await listFor(tabId, job);
     if (signal.aborted) return;
-    // fields replace every detected column (and end the auto: they are the agent's); fieldsAdd come after whatever columns there are
+    // fields replace every detected column and fieldsAdd come after whatever columns there are; either ends the auto: the agent has named
+    // columns of its own, so the list adds none behind its back while it reads on
     const { auto: _auto, grown: _grown, ...plain } = found;
     const base: ConcreteList = job.fields?.length ? { ...plain, fields: cssFields(job.fields) } : found;
     const used = new Set(base.fields.map((f) => f.name));
-    const list: ConcreteList = job.fieldsAdd?.length ? { ...base, fields: [...base.fields, ...cssFields(job.fieldsAdd).map((f) => ({ ...f, name: unique(f.name, used) }))] } : base;
+    const list: ConcreteList = job.fieldsAdd?.length ? { ...plain, fields: [...base.fields, ...cssFields(job.fieldsAdd).map((f) => ({ ...f, name: unique(f.name, used) }))] } : base;
     const pagination = await pagingFor(tabId, job.pagination, firstCss(found.container));
     await runList({ kind: "list", title: "", url: job.url, tabId, list, pagination, options: job.options, clean: false, unblocker: job.unblocker, respectRobots: respect }, emit, signal);
   });

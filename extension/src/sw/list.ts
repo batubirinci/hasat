@@ -8,13 +8,19 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
 
 export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Promise<void> {
   const policy = await unblockerPolicy(job.unblocker);
+  let read1 = false;
   const read = async () => {
     await clearBlockers(job.tabId, policy, signal); // before every page: a banner may come with the next one
-    const r = await send<{ rows: Row[]; fields?: Field[]; grown?: number }>(job.tabId, { cmd: "extractList", list: job.list });
+    // the first read is the first page as detect_lists showed it: the columns grow from the second on
+    const r = await send<{ rows: Row[]; fields?: Field[]; grown?: number }>(job.tabId, { cmd: "extractList", list: job.list, grow: read1 });
+    read1 = true;
     if (r.fields) job.list = { ...job.list, fields: r.fields, grown: r.grown }; // an automatic list grew (a series went on): the next page reads those columns too
     return r.rows;
   };
-  return paginate(job.tabId, job.pagination, job.options, read, emit, signal, job.respectRobots ?? false, linked(job.list.fields));
+  // rows are told apart by the columns the run started with: a page read again after its columns grew is the page already read
+  const start = new Set(job.list.fields.map((f) => f.name));
+  const key = job.list.auto ? (r: Row) => JSON.stringify(Object.keys(r).every((k) => start.has(k)) ? r : Object.fromEntries(Object.entries(r).filter(([k]) => start.has(k)))) : undefined;
+  return paginate(job.tabId, job.pagination, job.options, read, emit, signal, job.respectRobots ?? false, linked(job.list.fields), key);
 }
 
 /**
@@ -40,9 +46,10 @@ export function linked(fields: Field[]): (r: Row, rows?: Row[]) => boolean {
  * the page on screen, so a re-read adds nothing, but two identical-looking items are two rows, on one page and on two (an overlap
  * between two pages of keyless rows is therefore emitted twice). A page read before (a Next that wraps around, the last page
  * shown again, an old page still showing) adds nothing and, once nothing else comes, ends the run: that is the brake on a loop.
- * scroll reads are cumulative and never compared as pages.
+ * scroll reads are cumulative and never compared as pages. rowKey says what a row is by (default: every cell): a list whose columns grow
+ * leaves out the grown ones, so a row read again with more columns is the row it was.
  */
-export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, read: () => Promise<Row[]>, emit: Emit, signal: AbortSignal, respectRobots = false, identified: (r: Row, rows: Row[]) => boolean = () => false): Promise<void> {
+export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, read: () => Promise<Row[]>, emit: Emit, signal: AbortSignal, respectRobots = false, identified: (r: Row, rows: Row[]) => boolean = () => false, rowKey: (r: Row) => string = (r) => JSON.stringify(r)): Promise<void> {
   const d = { ...DEFAULT_DELAYS, ...p.delays };
   const max = o.maxItems ?? Infinity;
   const seen = new Set<string>(); // identified rows, whole rows, for the whole run
@@ -54,7 +61,7 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
   async function extract(): Promise<number> {
     await inject(tabId);
     const rows = await read();
-    const keys = rows.map((r) => JSON.stringify(r));
+    const keys = rows.map(rowKey);
     if (p.method !== "scroll") {
       const sig = keys.join("\n");
       if (pages.has(sig)) return 0;
