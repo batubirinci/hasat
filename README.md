@@ -213,7 +213,7 @@ The **captcha solver** is off by default. Turn it on in ⚙ Settings with your o
 - The sitemap same-site check uses a registrable-domain heuristic (no Public Suffix List): on shared hosts such as `*.github.io`, sibling sites count as the same site.
 - The Google Sheets sink writes the header row once. Later runs follow that header and drop new columns.
 - Google Maps selectors follow its 2025 DOM and break when Google changes it (they live in `extension/src/core/maps.ts`). CI tests a static look-alike, not live Maps.
-- Shopify stores that block `products.json` are not supported (no sitemap fallback).
+- Shopify stores that block `products.json` are not supported (no sitemap fallback): the run fails with `is not a Shopify store as far as Hasat can tell`, naming what `/meta.json` and `/products.json` answered (HTTP 403 and the like), and for a 401 / 403 / 429 the way around — `detect_lists` and `scrape` mode `list` on a collection page, or `capture_api`.
 - The text extractor is a readability-style heuristic, not Mozilla Readability.
 - The modes with fixed columns (contacts, text, images, shopify, maps) are not cleaned unless `clean: true`.
 

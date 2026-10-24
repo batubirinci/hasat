@@ -47,13 +47,16 @@ const str = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 const bool = (v: unknown) => (v === undefined || v === null ? "" : v ? "TRUE" : "FALSE");
 const https = (u: string) => (u.startsWith("//") ? `https:${u}` : u);
 
-/** GET JSON (no cookies) or null when the URL is not JSON / not 2xx. */
-export async function getJson(url: string, signal?: AbortSignal): Promise<Json | null> {
+/** GET JSON (no cookies): the body, or null with what the URL answered ("HTTP 403", "HTTP 200 but not JSON") when it is not JSON / not 2xx. */
+async function fetchJson(url: string, signal?: AbortSignal): Promise<{ json: Json | null; says: string; status: number }> {
   const r = await fetch(url, { credentials: "omit", signal });
   if (r.status === 429) throw new Error(`rate limited by ${new URL(url).host} (HTTP 429) — raise delayMs`);
-  if (!r.ok || !/json|javascript/.test(r.headers.get("content-type") ?? "")) return null;
-  return r.json().catch(() => null);
+  if (!r.ok || !/json|javascript/.test(r.headers.get("content-type") ?? "")) return { json: null, says: r.ok ? `HTTP ${r.status} but not JSON` : `HTTP ${r.status}`, status: r.status };
+  return { json: await r.json().catch(() => null), says: "", status: r.status };
 }
+
+/** GET JSON (no cookies) or null when the URL is not JSON / not 2xx. */
+export const getJson = async (url: string, signal?: AbortSignal): Promise<Json | null> => (await fetchJson(url, signal)).json;
 
 /** .catch() for "no data": a network or parse error is null, but HTTP 429 still fails the run (raise delayMs). */
 export function unless429(e: unknown): null {
@@ -61,9 +64,23 @@ export function unless429(e: unknown): null {
   return null;
 }
 
-/** The store behind origin: /meta.json, or a products.json probe for stores that hide it. Null = not a Shopify store. */
-export async function shopifyInfo(origin: string, signal?: AbortSignal): Promise<ShopInfo | null> {
-  const meta = await getJson(`${origin}/meta.json`, signal).catch(unless429);
+/** What a probe of a store answered: its path and what it said ("HTTP 403", or the network error); status 0 = no answer. */
+export type ProbeAnswer = { path: string; says: string; status: number };
+
+/**
+ * The store behind origin: /meta.json, or a products.json probe for stores that hide it. Null = not a Shopify store. said, when given,
+ * collects what each probe answered (a store that blocks both looks like no store).
+ */
+export async function shopifyInfo(origin: string, signal?: AbortSignal, said?: ProbeAnswer[]): Promise<ShopInfo | null> {
+  const ask = async (path: string): Promise<Json | null> => {
+    const a = await fetchJson(`${origin}${path}`, signal).catch((e): { json: null; says: string; status: number } => {
+      unless429(e);
+      return { json: null, says: e instanceof Error ? e.message : String(e), status: 0 };
+    });
+    if (!a.json) said?.push({ path: path.split("?")[0], says: a.says || "no JSON", status: a.status });
+    return a.json;
+  };
+  const meta = await ask("/meta.json");
   if (meta?.myshopify_domain)
     return {
       name: str(meta.name),
@@ -73,7 +90,7 @@ export async function shopifyInfo(origin: string, signal?: AbortSignal): Promise
       currency: str(meta.currency),
       location: [meta.city, meta.country].filter(Boolean).join(", "),
     };
-  const probe = await getJson(`${origin}/products.json?limit=1`, signal).catch(unless429);
+  const probe = await ask("/products.json?limit=1");
   return Array.isArray(probe?.products) ? { name: new URL(origin).hostname, domain: "", products: null, collections: null, currency: "", location: "" } : null;
 }
 

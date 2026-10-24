@@ -138,6 +138,40 @@ describe("shopify fetches", () => {
     expect(rows).toEqual([]);
   });
 
+  describe("not a Shopify store: the error says what each probe answered", () => {
+    const refuse = (url = "https://other.test") => runShopify({ mode: "shopify", url, shopify: DEFAULT_SHOPIFY, options: DEFAULT_OPTIONS }, { rows: async () => {}, progress: () => {} }, new AbortController().signal);
+    const answering = (f: (path: string) => Response) => vi.stubGlobal("fetch", vi.fn(async (u: string) => f(new URL(u).pathname)));
+    const page = () => new Response("<html></html>", { headers: { "content-type": "text/html" } });
+
+    it("a store that blocks both (gymshark.com): both answers, and the way out — a collection page with detect_lists, or capture_api", async () => {
+      answering(() => new Response("denied", { status: 403, headers: { "content-type": "text/html" } }));
+      const e = await refuse("https://gym.test").catch((x: Error) => x.message);
+      expect(e).toContain("https://gym.test is not a Shopify store");
+      expect(e).toContain("/meta.json HTTP 403, /products.json HTTP 403 — the store may block it, or it is not Shopify");
+      expect(e).toContain("detect_lists");
+      expect(e).toContain("scrape mode list on a collection page");
+      expect(e).toContain("capture_api");
+    });
+
+    it("401 counts as a refusal too; a 404 (not Shopify) gets no way out; a page that is not JSON, and a network error, are named", async () => {
+      answering((p) => (p === "/meta.json" ? page() : new Response("login", { status: 401 })));
+      const e = await refuse().catch((x: Error) => x.message);
+      expect(e).toContain("/meta.json HTTP 200 but not JSON, /products.json HTTP 401");
+      expect(e).toContain("capture_api");
+      answering(() => new Response("gone", { status: 404 }));
+      const nf = await refuse().catch((x: Error) => x.message);
+      expect(nf).toContain("/meta.json HTTP 404, /products.json HTTP 404 — the store may block it, or it is not Shopify");
+      expect(nf).not.toContain("capture_api");
+      vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+      expect(await refuse().catch((x: Error) => x.message)).toContain("/meta.json Failed to fetch, /products.json Failed to fetch");
+    });
+
+    it("a store that hides only /meta.json is still read: no error", async () => {
+      answering((p) => (p === "/products.json" ? json({ products: [] }) : new Response("no", { status: 403 })));
+      await expect(refuse(S)).resolves.toBeUndefined();
+    });
+  });
+
   it("refuses a site that is not a Shopify store", async () => {
     await expect(runShopify({ mode: "shopify", url: "https://other.test", shopify: DEFAULT_SHOPIFY, options: DEFAULT_OPTIONS }, { rows: async () => {}, progress: () => {} }, new AbortController().signal)).rejects.toThrow(/not a Shopify store/);
   });

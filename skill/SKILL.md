@@ -125,6 +125,7 @@ Cookie banners are rejected, age gates confirmed and popups closed automatically
 | `a reserved column name` | a contacts custom pattern is named like a built-in column: rename it (not `emails`, `pages_scanned` or a platform) |
 | `queued for 10 minutes` | the browser stayed busy (3 runs at once): `cancel_run` the runs you no longer need, then start this one again; next time start fewer at once |
 | `page load timeout` | the page was not loaded in `timeout_seconds` (default 30; details, text, contacts and images already tried it twice, the error then says `2 tries`): a slow site needs more, `timeout_seconds` up to 120 on `scrape`, `detect_lists`, `capture_api` or `discover_urls`; if it stays slow, try again later or `browser: "chrome"` |
+| `is not a Shopify store` | the error names what `/meta.json` and `/products.json` answered: HTTP 404 = not Shopify; HTTP 401 / 403 = a store that blocks those files — `detect_lists` and `scrape` mode `list` on a collection page, or `capture_api` |
 | `blocked:` + a captcha category | see "Blockers and captchas" |
 | `must be an http(s) URL` | only `http://` and `https://` pages can be scraped |
 
