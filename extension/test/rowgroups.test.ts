@@ -163,6 +163,10 @@ describe("detectLists: row groups (Hacker News, a story is three rows)", () => {
     document.body.innerHTML = hn(10).replace(/<span id="unv_3"><\/span>/, '<span class="flag">flagged</span>');
     const [{ rare }] = detectLists(document);
     expect(rare.map((r) => r.css)).toEqual(["+1(tr) span.flag"]); // a hop names the kind of row it was found on
+    // the entry goes into fields_add as it is
+    const head = document.querySelectorAll("tr.athing")[3];
+    expect(extractRow(head, cssFields([{ name: "flag", css: rare[0].css }]))).toEqual({ flag: "flagged" });
+    expect(extractRow(document.querySelectorAll("tr.athing")[2], cssFields([{ name: "flag", css: rare[0].css }]))).toEqual({ flag: "" });
   });
 
   it("does not make a group of a normal data table: rows of one shape stay rows, striped or not", () => {
