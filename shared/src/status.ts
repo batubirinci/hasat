@@ -30,11 +30,15 @@ const embeddedTip = (page: PageInfo) =>
     ? `; the page embeds a list of ${page.embedded.count}: scrape mode api with url this page and api {url_pattern: "${page.embedded.url_pattern}", items_path: "${page.embedded.items_path}"}`
     : "";
 
+/** What a content type carries that mode json reads (not XHTML or SVG, which are pages and images), else undefined. */
+const structured = (type = "") => (/xhtml|svg/.test(type) ? undefined : /\bjson\b/.test(type) ? "JSON" : /\b(csv|tab-separated-values)\b/.test(type) ? "CSV" : /\bxml\b/.test(type) ? "XML" : undefined);
+
 /** _status of a page row, with _warning when content came but is suspect. A failed row keeps its _error. */
 export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _status: RowStatus; _warning?: string; _error?: string } {
   const err = cellText(row._error);
-  // Chrome shows a JSON response as a page: its "text" is the raw document, not content to read
-  if (!err && /\bjson\b/.test(page.contentType ?? "")) return { _status: "unsupported_format", _error: `this URL returns JSON (${page.contentType}) — use scrape mode json` };
+  // Chrome shows a JSON, CSV or XML response as a page (or a download): its "text" is the raw document, not content to read
+  const data = structured(page.contentType);
+  if (!err && data) return { _status: "unsupported_format", _error: `this URL returns ${data} (${page.contentType}) — use scrape mode json` };
   if (err)
     return {
       _status: err.startsWith("blocked:") ? "blocked" : err.startsWith("robots.txt") ? "robots_disallowed" : /^HTTP \d{3}$/.test(err) || (page.httpStatus ?? 0) >= 400 ? "http_error" : "error",

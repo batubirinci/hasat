@@ -9,6 +9,13 @@ describe("assessRow", () => {
     expect(assessRow({ _url: "u", _error: "page did not answer" }, "text", { httpStatus: 503 })).toEqual({ _status: "http_error" });
   });
 
+  it("a CSV or XML document (an RSS feed, a data download) points at mode json too; XHTML and SVG are not data", () => {
+    expect(assessRow({ _url: "u", text: "a,b", word_count: "3" }, "text", { contentType: "text/csv; charset=utf-8" })).toEqual({ _status: "unsupported_format", _error: "this URL returns CSV (text/csv; charset=utf-8) — use scrape mode json" });
+    expect(assessRow({ _url: "u", title: "x" }, "details", { contentType: "application/rss+xml" })).toEqual({ _status: "unsupported_format", _error: "this URL returns XML (application/rss+xml) — use scrape mode json" });
+    expect(assessRow({ _url: "u", text: "a page", word_count: "300" }, "text", { contentType: "application/xhtml+xml" })).toEqual({ _status: "ok" });
+    expect(assessRow({ _url: "u", text: "a page", word_count: "300" }, "text", { contentType: "image/svg+xml" })).toEqual({ _status: "ok" });
+  });
+
   it("a JSON document (text / details on a JSON URL) is unsupported_format and points at mode json", () => {
     const why = { _status: "unsupported_format", _error: "this URL returns JSON (application/json) — use scrape mode json" };
     expect(assessRow({ _url: "u", text: '{"data":[]}', word_count: "300" }, "text", { contentType: "application/json" })).toEqual(why);
