@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { launchOptions, sessionCookies, toPlaywrightCookie } from "../src/headless";
+import { launchOptions, sessionCookies, toPlaywrightCookie, withoutHeadless } from "../src/headless";
 
 describe("headless", () => {
   it("session cookies have no expiry (memory only) and Playwright's sameSite", () => {
@@ -21,6 +21,14 @@ describe("headless", () => {
     expect(launchOptions(cfg)).not.toHaveProperty("proxy");
     const proxy = { server: "socks5://p.test:1080", username: "u", password: "pw" };
     expect(launchOptions({ ...cfg, proxy }).proxy).toEqual(proxy);
+  });
+
+  it("identifies as Chrome: --user-agent carries the user agent without Headless, and is left out when there is none", () => {
+    const cfg = { home: "/h", port: 1, token: "t", extensionDir: "/ext" };
+    const ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36";
+    expect(withoutHeadless(ua)).toBe("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36");
+    expect(launchOptions(cfg, withoutHeadless(ua)).args).toContain(`--user-agent=${withoutHeadless(ua)}`);
+    expect(launchOptions(cfg).args.some((a) => a.startsWith("--user-agent"))).toBe(false);
   });
 
   it("use_session: a run removes only the cookies it added; one a concurrent run also added stays until that run ends", async () => {

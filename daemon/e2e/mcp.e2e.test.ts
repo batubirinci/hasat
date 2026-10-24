@@ -606,6 +606,31 @@ describe("robots.txt over MCP (headless)", () => {
   });
 });
 
+describe("the headless browser's identity over MCP", () => {
+  /** What a site sees: no Headless in the user agent, nor in any client hint, whichever request carries them. */
+  const clean = (h: Record<string, unknown>, where: string) => {
+    expect(h["user-agent"], `${where}: user-agent`).toMatch(/ Chrome\/\d+[\d.]* Safari\//);
+    for (const [k, v] of Object.entries(h)) if (k === "user-agent" || k.startsWith("sec-ch-ua")) expect(String(v), `${where}: ${k}`).not.toMatch(/headless/i);
+  };
+
+  it("json mode (fetched from the extension's service worker) carries a user agent without Headless", async () => {
+    const r = await call("scrape", { mode: "json", url: `${base}/echo-headers`, browser: "headless" });
+    expect(r).toMatchObject({ status: "completed", row_count: 1 });
+    const h = Object.fromEntries(Object.entries(r.rows[0]).filter(([k]) => k.startsWith("headers.")).map(([k, v]) => [k.slice(8), v]));
+    clean(h, "service worker fetch");
+  });
+
+  it("a page's navigation, the request it makes and what its scripts read from navigator say Chrome, not HeadlessChrome", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/echo-page`], browser: "headless", max_cell_chars: 0 });
+    const lines = Object.fromEntries([...(r.rows[0].text as string).matchAll(/^(navigation|request|script): (\{.*\})$/gm)].map((m) => [m[1], JSON.parse(m[2])]));
+    clean(lines.navigation, "page navigation");
+    clean(lines.request, "page request");
+    expect(lines.navigation["sec-ch-ua"]).toMatch(/Chromium/); // the brands are still sent, as Chromium
+    expect(lines.script.userAgent).toBe(lines.navigation["user-agent"]); // one identity everywhere
+    expect(JSON.stringify(lines.script.brands)).not.toMatch(/headless/i);
+  });
+});
+
 describe("phase-4 tools over MCP (headless)", () => {
   it("contacts: obfuscated emails and profiles from sub-pages, the logout link never opened", async () => {
     const r = await call("scrape", { mode: "contacts", urls: [`${base}/company`], browser: "headless", wait_seconds: 120 });

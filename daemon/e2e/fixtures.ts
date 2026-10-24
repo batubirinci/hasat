@@ -333,6 +333,21 @@ export async function fixtureServer() {
       });
       return;
     }
+    // the browser's identity as a site sees it: this request's headers as JSON, and a page that shows its own navigation request,
+    // a same-origin request it makes (the hints a page asked for in Accept-CH) and what its scripts read from navigator
+    if (u.pathname === "/echo-headers") return void res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" }).end(JSON.stringify({ headers: req.headers }));
+    if (u.pathname === "/echo-page") {
+      const line = (id: string, v: string) => `<p id="${id}">${id}: ${v.replace(/</g, "&lt;")}</p>`;
+      const show = (h: IncomingHttpHeaders) => JSON.stringify(Object.fromEntries(Object.entries(h).filter(([k]) => k === "user-agent" || k.startsWith("sec-ch-ua"))));
+      return void res
+        .writeHead(200, { "content-type": "text/html; charset=utf-8", "accept-ch": "Sec-CH-UA-Full-Version-List, Sec-CH-UA-Platform-Version" })
+        .end(
+          `<!doctype html><title>Echo</title><article><h1>Echo</h1>${line("navigation", show(req.headers))}<p id="request"></p><p id="script"></p></article>` +
+            `<script>const x=new XMLHttpRequest();x.open("GET","/echo-headers",false);x.send();const h=JSON.parse(x.responseText).headers;` +
+            `document.getElementById("request").textContent="request: "+JSON.stringify(Object.fromEntries(Object.entries(h).filter(([k])=>k==="user-agent"||k.startsWith("sec-ch-ua"))));` +
+            `document.getElementById("script").textContent="script: "+JSON.stringify({userAgent:navigator.userAgent,brands:navigator.userAgentData&&navigator.userAgentData.brands})</script>`,
+        );
+    }
     const d = data(u.pathname, u.searchParams, `http://${req.headers.host}`);
     if (d) return void res.writeHead(d[2] ?? 200, { "content-type": d[0], "access-control-allow-origin": "*", ...d[3] }).end(d[1]);
     const html = route(u.pathname, u.searchParams, req.headers.host ?? "");

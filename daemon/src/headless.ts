@@ -51,16 +51,41 @@ export function sessionCookies(context: () => CookieContext | null) {
   };
 }
 
+/** Chromium's user agent says `HeadlessChrome/156…` in headless mode; sites key on that token (a 500 for robots.txt, a 403). Chromium's client hints already say "Chromium". */
+export const withoutHeadless = (ua: string) => ua.replace(/Headless/g, "");
+
+let chromeUA: Promise<string | undefined> | undefined;
+/**
+ * The user agent the headless browser sends, with Headless taken out: asked once per daemon of a throw-away Chromium (CDP
+ * Browser.getVersion), so it carries the real version and platform. undefined (one line to stderr) when it cannot be read, or
+ * needs no change: the browser then keeps its own.
+ */
+export function chromeUserAgent(): Promise<string | undefined> {
+  return (chromeUA ??= (async () => {
+    const b = await chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: true });
+    try {
+      const { userAgent } = await (await b.newBrowserCDPSession()).send("Browser.getVersion");
+      return userAgent.includes("Headless") ? withoutHeadless(userAgent) : undefined;
+    } finally {
+      await b.close().catch(() => {});
+    }
+  })().catch((e) => {
+    console.error(`hasat: could not read Chromium's user agent (${(e instanceof Error ? e.message : String(e)).split("\n")[0]}); the headless browser keeps its own, which says Headless`);
+    return undefined;
+  }));
+}
+
 /**
  * Playwright options for the headless profile. The proxy (config.json headless.proxy) is read when the daemon starts, so
- * changing it needs `hasat stop`. Chromium sends loopback (the daemon's WebSocket) around the proxy.
+ * changing it needs `hasat stop`. Chromium sends loopback (the daemon's WebSocket) around the proxy. `userAgent` (see
+ * chromeUserAgent) goes in as --user-agent: the one switch that reaches every request, the extension's service worker included.
  */
-export function launchOptions(cfg: Config) {
+export function launchOptions(cfg: Config, userAgent?: string) {
   return {
     channel: "chromium", // full Chromium in new headless mode: the headless shell cannot load extensions
     headless: true,
     chromiumSandbox: true,
-    args: [`--disable-extensions-except=${cfg.extensionDir}`, `--load-extension=${cfg.extensionDir}`],
+    args: [`--disable-extensions-except=${cfg.extensionDir}`, `--load-extension=${cfg.extensionDir}`, ...(userAgent ? [`--user-agent=${userAgent}`] : [])],
     ...(cfg.proxy ? { proxy: cfg.proxy } : {}),
   };
 }
@@ -81,7 +106,7 @@ export function createHeadless(cfg: Config, hub: Hub) {
 
   async function launch(): Promise<HubConn> {
     if (!existsSync(join(cfg.extensionDir, "manifest.json"))) throw new Error(`extension build not found at ${cfg.extensionDir} — run npm run build`);
-    const c = await chromium.launchPersistentContext(join(cfg.home, "headless-profile"), launchOptions(cfg));
+    const c = await chromium.launchPersistentContext(join(cfg.home, "headless-profile"), launchOptions(cfg, await chromeUserAgent()));
     ctx = c;
     c.on("close", () => {
       if (ctx === c) ctx = null;
