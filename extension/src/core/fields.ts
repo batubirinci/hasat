@@ -51,7 +51,8 @@ function cellText(cell: Element): string {
 
 type Grid = { col: Map<Element, number>; header: (string | null)[] };
 const ROWS = ":scope > tr, :scope > thead > tr, :scope > tbody > tr, :scope > tfoot > tr";
-const cellsOf = (row: Element) => [...row.children].filter((c) => c.localName === "td" || c.localName === "th");
+export const tableRows = (table: Element) => [...table.querySelectorAll(ROWS)];
+export const cellsOf = (row: Element) => [...row.children].filter((c) => c.localName === "td" || c.localName === "th");
 const span = (cell: Element, attr: string) => Math.min(100, Math.max(1, Number(cell.getAttribute(attr)) || 1)); // rowspan=0 (to the end of the group) counts as one: only the header rows below matter
 
 /**
@@ -60,7 +61,7 @@ const span = (cell: Element, attr: string) => Math.min(100, Math.max(1, Number(c
  * names a column by its lowest row, by the upper one where the lower has no letter (a rowspan cell is in every row it spans).
  */
 function gridOf(table: Element): Grid {
-  const rows = [...table.querySelectorAll(ROWS)];
+  const rows = tableRows(table);
   const thead = table.querySelector(":scope > thead");
   // a row of one cell that spans the table is its title (an infobox's name, "Built-in Functions"), not the name of any column
   const title = (r: Element) => {

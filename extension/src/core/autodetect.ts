@@ -2,8 +2,8 @@ import type { RareField, RecipeList, Row, SelectorSet } from "@hasat/shared";
 import { deepItemsOf, isRich, itemsOf, levelAt, type ListPick } from "./detect";
 import { norm } from "./dom";
 import { extractRow, type ConcreteList } from "./extract";
-import { autoFields, autoFieldsReport } from "./fields";
-import { queryAll, resolve, selectorSetFor } from "./selectors";
+import { autoFields, autoFieldsReport, cellsOf, tableRows } from "./fields";
+import { queryAll, resolve, selectorSetFor, signature } from "./selectors";
 
 /** rare: the leaves of the items that the fields left out (fewer than 20% of the items have them), rareMore how many more there are than shown. */
 export type DetectedList = { list: ConcreteList; count: number; sample: Row[]; rare: RareField[]; rareMore: number };
@@ -67,18 +67,54 @@ function demoteNested(found: Found[]): void {
 }
 
 /**
+ * A table without any header whose rows hold several cells of one kind (the index of links on docs.python.org: 14 rows of 5, each
+ * cell a link around code) is a grid of records: each cell is an item, the row only wraps them. Any th (a header, a row header) or
+ * a thead makes the table one of rows, as do cells of different kinds (name | price | image) and fewer than 3 rows.
+ */
+function isCellGrid(table: Element): boolean {
+  if (table.querySelector(":scope > thead")) return false;
+  const rows = tableRows(table);
+  const kinds = new Map<string, number>();
+  let wide = 0;
+  let cells = 0;
+  for (const row of rows) {
+    const cs = cellsOf(row);
+    if (cs.some((c) => c.localName === "th")) return false;
+    if (cs.length >= 2) wide++;
+    for (const c of cs) {
+      if (!norm(c.textContent)) continue;
+      const kind = c.firstElementChild ? signature(c.firstElementChild) : "";
+      kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+      cells++;
+    }
+  }
+  const [kind, n] = [...kinds].sort((a, b) => b[1] - a[1])[0] ?? ["", 0];
+  return rows.length >= 3 && wide >= Math.max(3, rows.length * 0.8) && kind !== "" && n >= cells * 0.9;
+}
+
+/** Items that sit inside a table: the rows of one, its cells, or what the cells hold (the lines of a line block). */
+const inTable = (f: { items: Element[] }) => f.items.every((i) => i.closest("table"));
+
+/**
  * Finds repeating, content-rich sibling groups without a click and ranks them best-first.
  * ponytail: score = count × log2(2 + avg text) × (0.5 + share of items with a link/image); tune on real pages if the wrong list wins.
  */
 export function detectLists(doc: Document, max = 5): DetectedList[] {
   const picks: ListPick[] = [];
+  const grids = new Map<Element, boolean>();
   let skipped = 0;
   for (const parent of (doc.body ?? doc.documentElement).querySelectorAll("*")) {
     if (parent.children.length < 3 || parent.closest(SKIP_ZONES)) continue;
     const tried: string[] = [];
     for (const child of parent.children) {
-      // a row's cells are its fields, never records
-      if (child.tagName === "TD" || child.tagName === "TH") continue;
+      // a row's cells are its fields, never records — unless the table is a grid of same-kind cells (isCellGrid)
+      if (child.tagName === "TH") continue;
+      if (child.tagName === "TD") {
+        const table = parent.closest("table");
+        if (!table) continue;
+        if (!grids.has(table)) grids.set(table, isCellGrid(table));
+        if (!grids.get(table)) continue;
+      }
       let pick: ListPick | null;
       try {
         if (tried.some((sel) => child.matches(sel))) continue;
@@ -109,6 +145,13 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
     for (const i of f.items) taken.add(i);
     chosen.push(f);
     if (chosen.length >= max) break;
+  }
+  // a table is what a question about "the table" is about, however much prose outweighs it: the last slot goes to the best candidate
+  // in a table when no other of the answer is in one (the first slots, and one slot alone, are the ranking's)
+  if (max > 1 && chosen.length === max && !chosen.some(inTable)) {
+    const rest = new Set(chosen.slice(0, -1).flatMap((f) => f.items));
+    const table = found.find((f) => inTable(f) && !f.items.some((i) => rest.has(i)));
+    if (table) chosen[max - 1] = table;
   }
   return chosen.map((p) => {
     const { fields, rare, rareMore } = autoFieldsReport(p.items);

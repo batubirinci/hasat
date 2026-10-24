@@ -81,6 +81,88 @@ describe("detectLists", () => {
   });
 });
 
+describe("detectLists: tables are candidates (docs.python.org's built-in functions)", () => {
+  /** 80 definitions of 3 paragraphs each, the prose that outweighs any table on such a page */
+  const defs = (n = 80) =>
+    Array.from(
+      { length: n },
+      (_, k) =>
+        `<dl class="py function"><dt id="f${k}"><code class="sig">fn${k}(x)</code></dt><dd><p>First paragraph about fn${k} with <a href="#x${k}">a link</a> and <em>some emphasis</em> and quite a few more words to read.</p><p>Second paragraph of the description of fn${k}, <code>long</code> enough to count as <em>content</em> text.</p><p>Third paragraph with <code>code</code> and <a href="#y${k}">links</a> in it for length and good measure ${k}.</p></dd></dl>`,
+    ).join("");
+  /** header-less, 5 cells a row, each a link around code; the last row is short */
+  const grid = (rows = 14) =>
+    `<table class="docutils"><tbody>${Array.from({ length: rows }, (_, r) => {
+      const n = r === rows - 1 ? 1 : 5;
+      return `<tr class="row-${r % 2 ? "odd" : "even"}">${Array.from({ length: n }, (_, c) => `<td><a class="reference internal" href="#f${r * 5 + c}"><code class="xref"><span class="pre">f${r * 5 + c}()</span></code></a></td>`).join("")}</tr>`;
+    }).join("")}</tbody></table>`;
+  const items = (lists: ReturnType<typeof detectLists>) => lists.map((l) => `${l.list.item} x${l.count}`);
+
+  it("a header-less grid of same-kind cells is a list of its cells, the rows only wrap them", () => {
+    document.body.innerHTML = `<main><h1>Built-in functions</h1>${grid()}${defs()}</main>`;
+    const cells = detectLists(document).find((l) => l.list.item === "td")!;
+    expect(cells).toMatchObject({ count: 66, list: { deep: true } });
+    const rows = extractList(document, cells.list);
+    expect(rows).toHaveLength(66);
+    expect(rows[0]).toMatchObject({ span: "f0()", url: expect.stringContaining("#f0") });
+    expect(rows[65]).toMatchObject({ span: "f65()" }); // the short last row's only cell too
+  });
+
+  it("the best list stays first and a table candidate is in the answer however few it holds", () => {
+    document.body.innerHTML = `<main>${grid()}${defs()}</main>`;
+    const all = detectLists(document, 5);
+    expect(all[0]).toMatchObject({ list: { item: "p" } });
+    const two = detectLists(document, 2);
+    expect(two).toHaveLength(2);
+    expect(two[0].list.item).toBe(all[0].list.item); // the first is the first
+    expect(two[1].list.item).toBe("td"); // the last slot goes to the table when nothing else of the answer is in one
+    expect(detectLists(document, 1).map((l) => l.list.item)).toEqual([all[0].list.item]); // one slot: the best, no reservation
+  });
+
+  it("a table that is already among the candidates keeps its rank, nothing is reserved", () => {
+    document.body.innerHTML = `<main>${grid()}${defs()}</main>`;
+    const tableRank = items(detectLists(document, 5)).findIndex((i) => i.startsWith("td"));
+    expect(tableRank).toBeGreaterThan(-1);
+    expect(items(detectLists(document, tableRank + 1))).toEqual(items(detectLists(document, 5)).slice(0, tableRank + 1));
+  });
+
+  it("the table's content in the real page's shape (lines in the cells of one row, a title th) reaches the answer", () => {
+    const posts = Array.from({ length: 60 }, (_, k) => `<li class="post"><a href="/post/${k}"><img src="/t${k}.png"></a><h3>A blog post with a rather long title number ${k}</h3><p>${"Words in the teaser of the post. ".repeat(12)}</p></li>`).join("");
+    const col = (c: number) => `<td><div class="line-block">${Array.from({ length: 18 }, (_, k) => `<div class="line"><a class="reference internal" href="#f${c}-${k}"><code class="xref"><span class="pre">f${c}-${k}()</span></code></a></div>`).join("")}</div></td>`;
+    document.body.innerHTML = `<main><table class="docutils"><thead><tr><th colspan="4"><p>Built-in Functions</p></th></tr></thead><tbody><tr>${[0, 1, 2, 3].map(col).join("")}</tr></tbody></table>${defs()}<ul>${posts}</ul></main>`;
+    expect(items(detectLists(document, 5)).findIndex((i) => i.startsWith("div.line"))).toBeGreaterThan(1); // not in the first two on its own
+    const two = detectLists(document, 2);
+    expect(two.map((l) => l.list.item)).toContain("div.line");
+    expect(two.find((l) => l.list.item === "div.line")).toMatchObject({ count: 72 });
+  });
+
+  it("a data table with a header and a body of different columns stays a list of rows, in the answer next to prose", () => {
+    const row = (k: number) => `<tr><td>Country ${k}</td><td>${1000 * k} people</td><td>2024-0${(k % 9) + 1}-01</td></tr>`;
+    const table = `<table><thead><tr><th>Country</th><th>Population</th><th>Date</th></tr></thead><tbody>${Array.from({ length: 8 }, (_, k) => row(k)).join("")}</tbody></table>`;
+    document.body.innerHTML = `<main>${table}${defs()}</main>`;
+    const two = detectLists(document, 2);
+    expect(two[1]).toMatchObject({ count: 8, list: { item: "tr" } });
+    expect(two[1].list.fields.map((f) => f.name)).toEqual(["country", "population", "date"]); // and its columns are named by the header
+    expect(detectLists(document, 5).every((l) => l.list.item !== "td")).toBe(true);
+  });
+
+  it("cells of different kinds, a header (th, a row header, a thead of td) or too few rows make no grid", () => {
+    const link = (k: number) => `<td><a href="/p/${k}"><b>Item ${k}</b></a></td>`;
+    const text = (k: number) => `<td><span>$${k}</span><i>y</i></td>`;
+    const mixed = Array.from({ length: 6 }, (_, k) => `<tr>${link(k)}${text(k)}${link(k + 10)}</tr>`).join(""); // 2 of 3 columns links, 1 text: not one kind
+    const same = (k: number) => `<tr>${[0, 1, 2].map((c) => link(k * 3 + c)).join("")}</tr>`;
+    const grids = (inner: string) => {
+      document.body.innerHTML = `<main><table>${inner}</table>${defs(80)}</main>`;
+      return detectLists(document, 5).some((l) => l.list.item === "td");
+    };
+    expect(grids(`<tbody>${mixed}</tbody>`)).toBe(false);
+    expect(grids(`<tbody>${Array.from({ length: 6 }, (_, k) => same(k)).join("")}</tbody>`)).toBe(true); // the control
+    expect(grids(`<thead><tr><th>A</th><th>B</th><th>C</th></tr></thead><tbody>${Array.from({ length: 6 }, (_, k) => same(k)).join("")}</tbody>`)).toBe(false);
+    expect(grids(`<tbody>${Array.from({ length: 6 }, (_, k) => `<tr><th scope="row">r${k}</th>${link(k)}${link(k + 1)}</tr>`).join("")}</tbody>`)).toBe(false);
+    expect(grids(`<thead><tr><td>A</td><td>B</td><td>C</td></tr></thead><tbody>${Array.from({ length: 6 }, (_, k) => same(k)).join("")}</tbody>`)).toBe(false);
+    expect(grids(`<tbody>${Array.from({ length: 2 }, (_, k) => same(k)).join("")}</tbody>`)).toBe(false);
+  });
+});
+
 describe("findNextButton", () => {
   it("finds rel=next and reports that it navigates", () => {
     const doc = load("cards.html");
