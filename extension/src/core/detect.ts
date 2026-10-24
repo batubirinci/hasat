@@ -1,4 +1,4 @@
-import { stableClasses } from "./selectors";
+import { stableClasses, tagOf } from "./selectors";
 
 export type ListPick = { container: Element; item: string; items: Element[] };
 
@@ -16,7 +16,7 @@ export function deepItemsOf(container: Element, item: string): Element[] {
 
 /** tag + the stable classes common to el and the same-tag siblings that share a stable class with it, so varying extras (first/last/instock) don't split items. */
 function itemSignature(el: Element): string {
-  const tag = el.tagName.toLowerCase();
+  const tag = tagOf(el);
   const own = stableClasses(el);
   if (!own.length) return tag;
   const sibs = [...(el.parentElement?.children ?? [])].filter((s) => s.tagName === el.tagName && stableClasses(s).some((c) => own.includes(c)));

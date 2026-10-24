@@ -11,14 +11,20 @@ export function stableClasses(el: Element): string[] {
   return [...el.classList].filter((c) => IDENT.test(c) && !UNSTABLE.test(c)).sort();
 }
 
+/**
+ * The type selector of el: its local name, case kept and escaped. "media:thumbnail" is local name "thumbnail" in an XML feed (and
+ * a media\:thumbnail element in an HTML parse of one); "pubDate" matches only as written; a bare colon is no selector.
+ */
+export const tagOf = (el: Element): string => el.localName.replace(/[^\w-]/gu, "\\$&");
+
 export function signature(el: Element): string {
-  return [el.tagName.toLowerCase(), ...stableClasses(el)].join(".");
+  return [tagOf(el), ...stableClasses(el)].join(".");
 }
 
 function step(el: Element, withId: boolean): string {
   // ids are per-item in lists, so relative selectors (root is an Element) never use them
   if (withId && el.id && IDENT.test(el.id) && !UNSTABLE.test(el.id)) return `#${el.id}`;
-  return el.tagName.toLowerCase() + stableClasses(el).map((c) => `.${c}`).join("");
+  return tagOf(el) + stableClasses(el).map((c) => `.${c}`).join("");
 }
 
 function first(root: Document | Element, sel: string): Element | null {
@@ -45,7 +51,7 @@ export function nthCss(el: Element, root: Document | Element): string {
   for (let cur: Element | null = el; cur && cur !== root && cur.tagName !== "HTML"; cur = cur.parentElement) {
     const node = cur;
     const same = node.parentElement ? [...node.parentElement.children].filter((c) => c.tagName === node.tagName) : [node];
-    parts.unshift(`${node.tagName.toLowerCase()}:nth-of-type(${same.indexOf(node) + 1})`);
+    parts.unshift(`${tagOf(node)}:nth-of-type(${same.indexOf(node) + 1})`);
   }
   return (root.nodeType === 1 ? ":scope > " : "") + parts.join(" > ");
 }

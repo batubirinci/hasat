@@ -71,13 +71,19 @@ function demoteNested(found: Found[]): void {
  */
 export function detectLists(doc: Document, max = 5): DetectedList[] {
   const picks: ListPick[] = [];
-  for (const parent of doc.body.querySelectorAll("*")) {
+  for (const parent of (doc.body ?? doc.documentElement).querySelectorAll("*")) {
     if (parent.children.length < 3 || parent.closest(SKIP_ZONES)) continue;
     const tried: string[] = [];
     for (const child of parent.children) {
       // a row's cells are its fields, never records
-      if (child.tagName === "TD" || child.tagName === "TH" || tried.some((sel) => child.matches(sel))) continue;
-      const pick = levelAt(child);
+      if (child.tagName === "TD" || child.tagName === "TH") continue;
+      let pick: ListPick | null;
+      try {
+        if (tried.some((sel) => child.matches(sel))) continue;
+        pick = levelAt(child);
+      } catch {
+        continue; // a signature that does not parse as a selector is no candidate; it never fails the whole detect
+      }
       if (!pick) continue;
       tried.push(pick.item);
       if (pick.items.length < 3 || !isRich(pick.items)) continue;

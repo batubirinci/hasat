@@ -26,7 +26,7 @@ export function nameFor(el: Element, attr: string, type: FieldType): string {
   const base = baseName(el);
   if (attr === "href") return base && base !== "url" ? `${base}_url` : "url";
   if (attr === "src") return base ?? "image";
-  return base ?? TYPE_NAMES[type] ?? el.tagName.toLowerCase();
+  return base ?? TYPE_NAMES[type] ?? snake(el.localName);
 }
 
 export function unique(name: string, used: Set<string>): string {
