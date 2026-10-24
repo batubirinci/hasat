@@ -1659,3 +1659,58 @@ describe("capture_api: a cookie-consent response is plumbing, not content", () =
     expect(await captureApi(deps([], 0, { request: async () => reply([own, content]) }), { url: "https://a.test/survey" })).toMatchObject({ verdict: "api_has_content", hidden_noise: 1 });
   });
 });
+
+describe("contacts: the default cut leaves the emails and social cells whole", () => {
+  const emails = Array.from({ length: 40 }, (_, i) => `person${i}@company.example`).join("; "); // 40 addresses: over 900 characters
+  const linkedin = `https://www.linkedin.com/company/${"x".repeat(300)}`;
+  const row = { _url: "https://a.test/", emails, linkedin, threads: `https://threads.net/@${"y".repeat(250)}`, pages_scanned: "3", _status: "ok", _warning: "w".repeat(300) };
+  const run = (extra: object = {}) => deps([{ type: "rows", startIdx: 0, rows: [row] }, { type: "done", status: "completed" }]);
+  const contacts = { mode: "contacts", urls: ["https://a.test/"] };
+
+  it("scrape: emails and the platform and custom columns come back whole; other cells are cut at 200 as ever, and only those are counted", async () => {
+    const r = await scrape(run(), { ...contacts, contacts: { customPatterns: [{ name: "threads", pattern: "threads" }] } });
+    expect(r.rows[0]).toMatchObject({ emails, linkedin, threads: row.threads, pages_scanned: "3", _warning: `${"w".repeat(200)}…(+100)` });
+    expect(r.cells_cut).toBe(1);
+    expect(r.hint).toContain("1 cells cut to 200 characters");
+  });
+
+  it("get_run and run_recipe answer the same; an explicit max_cell_chars cuts every cell, 0 none", async () => {
+    const d = run();
+    const r = await scrape(d, contacts);
+    expect((await getRun(d, { run_id: r.run_id })).rows[0].emails).toBe(emails);
+    const cut = await getRun(d, { run_id: r.run_id, max_cell_chars: 100 });
+    expect(cut.rows[0].emails).toBe(`${emails.slice(0, 100)}…(+${emails.length - 100})`);
+    expect(cut.rows[0].linkedin).toBe(`${linkedin.slice(0, 100)}…(+${linkedin.length - 100})`);
+    expect(cut.hint).toContain("cells cut to 100 characters");
+    expect(cut.hint).toContain('"max_cell_chars":0');
+    const whole = await getRun(d, { run_id: r.run_id, max_cell_chars: 0 });
+    expect(whole.rows[0]._warning).toBe("w".repeat(300));
+    expect(whole.cells_cut).toBeUndefined();
+    const { recipe } = saveRecipe(d, { name: "c", mode: "contacts", start: { urls: ["https://a.test/"] } });
+    expect((await runRecipe(d, { id: recipe.id })).rows[0].emails).toBe(emails);
+  });
+
+  it("other modes keep the cut at 200 by default", async () => {
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/", emails }] }, { type: "done", status: "completed" }]), { mode: "details", urls: ["https://a.test/"] });
+    expect(r.rows[0].emails).toBe(`${emails.slice(0, 200)}…(+${emails.length - 200})`);
+  });
+
+  it("the response budget still applies: rows move to next_offset, and a lone row over it is cut shorter", async () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({ _url: `https://a.test/${i}`, emails: "e".repeat(2000) }));
+    const d = deps([{ type: "rows", startIdx: 0, rows: many }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { ...contacts, urls: many.map((m) => m._url), preview_rows: 50 });
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+    expect(r.rows.length).toBeLessThan(50);
+    expect(r.rows[0].emails).toHaveLength(2000);
+    expect(r.next_offset).toBe(r.rows.length);
+    const lone = deps([{ type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/", emails: "e".repeat(30_000) }] }, { type: "done", status: "completed" }]);
+    const l = await scrape(lone, contacts);
+    expect(JSON.stringify(l).length).toBeLessThanOrEqual(24_000);
+    expect(l).toMatchObject({ row_cut: true });
+  });
+
+  it("max_cell_chars is optional in the schema (its default is the mode's)", () => {
+    expect(scrapeArgs.parse({ mode: "contacts", urls: ["https://a.test/"] }).max_cell_chars).toBeUndefined();
+    expect(scrapeArgs.parse({ mode: "contacts", urls: ["https://a.test/"], max_cell_chars: 0 }).max_cell_chars).toBe(0);
+  });
+});

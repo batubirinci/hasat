@@ -15,8 +15,8 @@ const maxCellChars = z
   .number()
   .int()
   .min(0)
-  .default(200)
-  .describe("cut string cells longer than this to …(+N), N = the characters left out; 0 = whole cells (export_run and sinks always have them whole)");
+  .optional()
+  .describe("cut string cells longer than this to …(+N), N = the characters left out (default 200, except that a contacts run keeps its emails and social columns whole unless this is given); 0 = whole cells (export_run and sinks always have them whole)");
 const maxResponseChars = z
   .number()
   .int()

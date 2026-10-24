@@ -54,8 +54,8 @@ export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | fa
   if (mode === "api" || mode === "json") return { removeEchoColumns: false, removeSparseColumns: false, missingAsNull: true, ...given };
   return given ?? (FIXED_COLUMNS.has(mode) ? false : undefined);
 };
-/** The answer budget an agent asked for (zod fills the defaults: ~24k characters, cells cut at 200). */
-const budgetOf = (a: { max_cell_chars: number; max_response_chars: number }): Budget => ({ cellChars: a.max_cell_chars, responseChars: a.max_response_chars });
+/** The answer budget an agent asked for (zod fills ~24k characters; max_cell_chars stays unset when not given: 200, and a contacts run's data columns whole). */
+const budgetOf = (a: { max_cell_chars?: number; max_response_chars: number }): Budget => ({ cellChars: a.max_cell_chars, responseChars: a.max_response_chars });
 /** timeout_seconds as the milliseconds of a page load's timeout; undefined = the extension's default. */
 const loadMs = (a: { timeout_seconds?: number }) => (a.timeout_seconds ? a.timeout_seconds * 1000 : undefined);
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -341,6 +341,9 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const r = d.store.getRun(runId);
   if (!r) throw new Error(`unknown run_id ${runId}`);
   const s = summary(d, r);
+  // max_cell_chars not given: 200, except that a contacts run's data columns (emails, social links, custom patterns: whatever does not start with _) stay whole — the response budget still applies
+  const cells = b.cellChars ?? BUDGET.cellChars;
+  const keep = b.cellChars === undefined && s.mode === "contacts" ? (c: string) => !c.startsWith("_") : undefined;
   const all = d.store.columns(runId);
   const types = d.store.columnTypes(runId);
   // a failed run says why in its error: the "no rows" hint (json.filter, items_path…) would blame the wrong thing
@@ -425,7 +428,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   let bytes = 0;
   for (const raw of d.store.rows(runId, offset, limit)) {
     const cut = { n: 0 };
-    const row = cutRow(only(raw), b.cellChars, cut);
+    const row = cutRow(only(raw), cells, cut, keep);
     bytes += Buffer.byteLength(JSON.stringify(row));
     if (rows.length && bytes > MAX_RESPONSE_BYTES) {
       v.truncated = true;
@@ -442,7 +445,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const noteCuts = () => {
     const n = cuts.slice(0, rows.length).reduce((a, x) => a + x, 0);
     v.cells_cut = n || undefined;
-    v.hint = hint ?? (n ? `${n} cells cut${v.row_cut ? "" : ` to ${b.cellChars} characters`} — get_run ${JSON.stringify({ run_id: runId, max_cell_chars: 0 })} returns them whole` : undefined);
+    v.hint = hint ?? (n ? `${n} cells cut${v.row_cut ? "" : ` to ${cells} characters`} — get_run ${JSON.stringify({ run_id: runId, max_cell_chars: 0 })} returns them whole` : undefined);
   };
   noteCuts();
   if (fit(v, ["rows"], b.responseChars, 1).rows) Object.assign(v, { truncated: true, next_offset: offset + rows.length });
@@ -918,7 +921,8 @@ export function diffRuns(d: Deps, raw: unknown) {
   const r = diffRows(rowsA, rowsB, key);
   const lists = [r.added, r.removed, r.changed];
   const b = budgetOf(a);
-  const cut = (v: Cell) => (typeof v === "string" ? cutCell(v, b.cellChars) : v);
+  const cells = b.cellChars ?? BUDGET.cellChars;
+  const cut = (v: Cell) => (typeof v === "string" ? cutCell(v, cells) : v);
   const res = {
     run_a: runA,
     run_b: runB,
@@ -926,8 +930,8 @@ export function diffRuns(d: Deps, raw: unknown) {
     counts: { added: r.added.length, removed: r.removed.length, changed: r.changed.length, unkeyed: r.unkeyed },
     columns_added: r.columns.added.length ? r.columns.added : undefined,
     columns_removed: r.columns.removed.length ? r.columns.removed : undefined,
-    added: r.added.slice(0, a.limit).map((x) => cutRow(x, b.cellChars)),
-    removed: r.removed.slice(0, a.limit).map((x) => cutRow(x, b.cellChars)),
+    added: r.added.slice(0, a.limit).map((x) => cutRow(x, cells)),
+    removed: r.removed.slice(0, a.limit).map((x) => cutRow(x, cells)),
     changed: r.changed.slice(0, a.limit).map((c) => ({ key: c.key, changes: Object.fromEntries(Object.entries(c.changes).map(([k, v]) => [k, { from: cut(v.from), to: cut(v.to) }])) })),
     truncated: lists.some((l) => l.length > a.limit) || undefined,
   };
