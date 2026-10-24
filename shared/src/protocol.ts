@@ -104,8 +104,8 @@ export type ToExtension =
   | { type: "challenge"; nonce: string }
   | { type: "welcome"; instanceId: string; mac: string }
   | { type: "pong" }
-  | { type: "detect"; reqId: string; url: string; respectRobots?: boolean }
-  | { type: "capture"; reqId: string; url: string; actions: CaptureAction[]; respectRobots?: boolean }
+  | { type: "detect"; reqId: string; url: string; respectRobots?: boolean; timeoutMs?: number }
+  | { type: "capture"; reqId: string; url: string; actions: CaptureAction[]; respectRobots?: boolean; timeoutMs?: number }
   | { type: "cookies"; reqId: string; url: string }
   | { type: "run"; runId: string; job: RemoteJob }
   | { type: "cancel"; runId: string };

@@ -1527,3 +1527,58 @@ describe("aggregate and join", () => {
     expect(readFileSync(join(ok.cfg.home, "exports", file[0]), "utf8")).toContain('"name": "A"');
   });
 });
+
+describe("timeout_seconds: how long a page may take to load", () => {
+  const seen = (extra: object) => toRemoteJob(scrapeArgs.parse({ url: "https://a.test/x", ...extra })).options.timeoutMs;
+  const modes: object[] = [
+    { mode: "list" },
+    { mode: "details" },
+    { mode: "contacts" },
+    { mode: "text" },
+    { mode: "images" },
+    { mode: "shopify" },
+    { mode: "maps" },
+    { mode: "api", api: { url_pattern: "/api", items_path: "$" } },
+    { mode: "json" },
+  ];
+
+  it("is the job's timeoutMs in every mode that loads pages; the default stays 30 s", () => {
+    for (const m of modes) {
+      expect(seen({ ...m, timeout_seconds: 90 }), JSON.stringify(m)).toBe(90_000);
+      expect(seen(m), JSON.stringify(m)).toBe(30_000);
+    }
+  });
+
+  it("is an integer from 5 to 120", () => {
+    for (const bad of [4, 121, 7.5, "30"]) expect(() => scrapeArgs.parse({ mode: "list", url: "https://a.test/x", timeout_seconds: bad }), String(bad)).toThrow();
+    expect(seen({ mode: "list", timeout_seconds: 5 })).toBe(5000);
+    expect(seen({ mode: "list", timeout_seconds: 120 })).toBe(120_000);
+  });
+
+  it("detect_lists: the page load waits that long, and the daemon waits for the browser longer", async () => {
+    const calls: unknown[][] = [];
+    const d = deps([], 0, { detect: async (...a: unknown[]) => (calls.push(a), []) });
+    await detectLists(d, { url: "https://a.test/x" });
+    await detectLists(d, { url: "https://a.test/x", timeout_seconds: 100 });
+    expect(calls[0].slice(2)).toEqual([undefined, undefined]);
+    expect(calls[1].slice(2)).toEqual([undefined, 100_000]);
+  });
+
+  it("capture_api: the extension is told, and the daemon's request allows for it", async () => {
+    const asked: { m: Record<string, unknown>; ms?: number }[] = [];
+    const d = deps([], 0, { request: async (_c: HubConn, m: Record<string, unknown>, ms?: number) => (asked.push({ m, ms }), []) });
+    await captureApi(d, { url: "https://a.test/spa" });
+    await captureApi(d, { url: "https://a.test/spa", timeout_seconds: 120 });
+    expect(asked[0]).toEqual({ m: { type: "capture", url: "https://a.test/spa", actions: [] }, ms: 120_000 });
+    expect(asked[1].m).toMatchObject({ type: "capture", timeoutMs: 120_000 });
+    expect(asked[1].ms).toBeGreaterThanOrEqual(150_000);
+  });
+
+  it("discover_urls crawl: the crawl's page loads wait that long", async () => {
+    const d = deps([{ type: "done", status: "completed" }]);
+    await discoverUrls(d, { url: "https://a.test/", source: "crawl", timeout_seconds: 60 });
+    expect(jobs.at(-1)).toMatchObject({ mode: "crawl", options: { timeoutMs: 60_000, delayMs: 500 } });
+    await discoverUrls(d, { url: "https://a.test/", source: "crawl" });
+    expect(jobs.at(-1)).toMatchObject({ options: { timeoutMs: 30_000 } });
+  });
+});

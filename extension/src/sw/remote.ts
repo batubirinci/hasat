@@ -31,10 +31,10 @@ async function withTab<T>(url: string, timeoutMs: number, fn: (tabId: number) =>
   }
 }
 
-export async function detectRemote(url: string, respectRobots = true): Promise<Candidate[]> {
+export async function detectRemote(url: string, respectRobots = true, timeoutMs = 30000): Promise<Candidate[]> {
   assertHttp(url);
   await assertRobots(url, respectRobots);
-  return withTab(url, 30000, async (tabId) => {
+  return withTab(url, timeoutMs, async (tabId) => {
     const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" });
     return lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample, ...(l.rare.length ? { fields_rare: l.rare } : {}), ...(l.rareMore ? { fields_rare_more: l.rareMore } : {}) }));
   });

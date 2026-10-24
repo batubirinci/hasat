@@ -99,7 +99,8 @@ export const recipeObject = z.object({
       maxItems: z.number().int().positive(),
     })
     .partial()
-    .default({}),
+    .default({})
+    .describe("run options as in scrape: concurrency, delayMs, jitterPct, timeoutMs (a page load, 1000–120000 ms: scrape timeout_seconds), maxItems"),
   cleaning: z
     .union([
       z.literal(false),

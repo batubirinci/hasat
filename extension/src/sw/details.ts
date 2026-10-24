@@ -13,7 +13,7 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
   const respect = await respectsRobots(job.respectRobots);
   const o = await politeOptions(job.options, job.urls[0], respect);
   const kind = pageKind(job.steps);
-  const tabs = laneTabs(o.timeoutMs, respect);
+  const tabs = laneTabs(o, respect, signal);
   const policy = await unblockerPolicy(job.unblocker);
   let done = 0;
   try {

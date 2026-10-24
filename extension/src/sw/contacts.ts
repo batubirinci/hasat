@@ -22,7 +22,7 @@ export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>,
   const respect = await respectsRobots(job.respectRobots);
   const o = await politeOptions(job.options, job.urls[0], respect);
   const c = job.contacts;
-  const tabs = laneTabs(o.timeoutMs, respect); // a disallowed sub-page is skipped like an unreachable one
+  const tabs = laneTabs(o, respect, signal); // a disallowed sub-page is skipped like an unreachable one
   const policy = await unblockerPolicy(job.unblocker);
   const pause = () => (signal.aborted ? undefined : sleep(jitter(Math.min(o.delayMs, 10000), o.jitterPct)));
   let done = 0;
@@ -34,7 +34,7 @@ export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>,
         const pages: PageEmails[] = []; // a page's links are only needed until its sub-pages are picked
         let page: PageInfo = {};
         const visit = async (url: string, start = false): Promise<string[]> => {
-          const tabId = await tabs.load(w, url);
+          const tabId = await tabs.load(w, url, start); // only the start page is tried twice: a sub-page that hangs is skipped
           await inject(tabId);
           await clearBlockers(tabId, policy, signal);
           if (start) {

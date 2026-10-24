@@ -159,7 +159,9 @@ export function createHub() {
     },
     request,
     /** respectRobots false: the user takes responsibility (the extension follows robots.txt otherwise) */
-    detect: (conn: HubConn, url: string, respectRobots?: false, timeoutMs = 60000) => request<Candidate[]>(conn, { type: "detect", url, ...(respectRobots === false ? { respectRobots } : {}) }, timeoutMs),
+    /** loadMs: the page load's timeout (the extension's default 30 s); the reply is waited for 30 s past it, at least 60 s */
+    detect: (conn: HubConn, url: string, respectRobots?: false, loadMs?: number) =>
+      request<Candidate[]>(conn, { type: "detect", url, ...(respectRobots === false ? { respectRobots } : {}), ...(loadMs ? { timeoutMs: loadMs } : {}) }, Math.max(60000, (loadMs ?? 0) + 30000)),
     /** Starts the run, or queues it when the connection already has MAX_CONCURRENT_RUNS (the extension would refuse it as busy). */
     run(conn: HubConn, runId: string, job: RemoteJob, on: (e: RunEvent) => void) {
       if (!conns.has(conn.id)) return notify(on, runId, { type: "done", status: "failed", error: DISCONNECTED }); // closed: ws drops a send to it and the run would hang

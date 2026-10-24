@@ -31,6 +31,13 @@ const respectRobots = z
   .boolean()
   .optional()
   .describe("follow robots.txt (default true): a disallowed page is not opened — its row is _status robots_disallowed, a single-page job fails. false only when the user takes responsibility");
+const timeoutSeconds = z
+  .number()
+  .int()
+  .min(5)
+  .max(120)
+  .optional()
+  .describe("how long one page may take to load, in seconds (5–120, default 30; json: one request). A page that is not loaded in time fails as page load timeout — raise it for a slow site. details, text, contacts and images try such a page a second time after the delay (a contacts sub-page is skipped instead) and the row's _error then says it took 2 tries");
 const recipeId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "a recipe id from list_recipes");
 const useSession = z
   .boolean()
@@ -171,7 +178,7 @@ export const unblockerOptions = z
     "per blocker category: handle | warn | error, over the extension's settings. Defaults: consent_banner, age_verification, cloudflare_turnstile handle; newsletter_popup, other_popup, country_chooser warn; recaptcha_v2, hcaptcha, recaptcha_v3, datadome, custom_captcha error (a page that stays blocked gets _error \"blocked:<category>\"). The captcha solver is a setting of the user's extension only.",
   );
 
-export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots };
+export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots, timeout_seconds: timeoutSeconds.describe("how long the page may take to load, in seconds (5–120, default 30)") };
 export const scrapeShape = {
   mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]).default("list"),
   url: httpUrl.optional().describe("list/api: the page; json: the JSON, CSV or XML URL; shopify: the store; maps: a Google Maps search URL"),
@@ -248,6 +255,7 @@ export const scrapeShape = {
   max_urls: z.number().int().positive().optional().describe("json: GET only the first N URLs — try a url_template on a few rows of urls_from first"),
   concurrency: z.number().int().min(1).max(10).optional().describe("details: parallel tabs (default 3); json: parallel requests (default 4)"),
   delay_ms: z.number().int().min(0).max(10_000).optional().describe("pause before each request / page load after the first, ±50% (default 1000 ms; json 250 ms)"),
+  timeout_seconds: timeoutSeconds,
   browser,
   clean: z.boolean().optional().describe("drop empty and duplicate columns (default true for list, details, api; false for the fixed-column modes)"),
   use_session: useSession,
@@ -313,6 +321,7 @@ export const captureShape = {
   detail: z.boolean().default(false).describe("also each endpoint's item_shape and 2 sample items (cells cut at 200 characters)"),
   endpoint: z.string().min(1).optional().describe("only this url_pattern, in detail"),
   respect_robots: respectRobots,
+  timeout_seconds: timeoutSeconds.describe("how long the page may take to load, in seconds (5–120, default 30); the actions still stop 90 s after the call started"),
   include_noise: z.boolean().default(false).describe("also list sign-in, analytics, feature-flag and newsletter calls (hidden by default; hidden_noise counts them)"),
   browser,
 };
@@ -324,6 +333,7 @@ export const discoverShape = {
   max: z.number().int().min(1).max(10_000).optional().describe("max URLs (sitemap: default 1000; crawl: default 200, at most 500)"),
   depth: z.number().int().min(1).max(2).optional().describe("crawl: link hops from url (default 1)"),
   respect_robots: respectRobots.describe("leave out the URLs robots.txt disallows (default true): sitemap URLs are filtered, a crawl neither opens nor lists them"),
+  timeout_seconds: timeoutSeconds.describe("crawl: how long one page may take to load, in seconds (5–120, default 30)"),
   browser,
   wait_seconds: waitSeconds,
 };

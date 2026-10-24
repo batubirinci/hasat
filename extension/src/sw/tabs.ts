@@ -1,6 +1,6 @@
 import { assertRobots } from "./robots";
-import type { PageInfo } from "@hasat/shared";
-import { sleep } from "../core/pool";
+import type { PageInfo, RunOptions } from "@hasat/shared";
+import { jitter, sleep } from "../core/pool";
 import type { ContentMsg } from "../messages";
 
 /** Background tab for a run, tracked in session storage so a restarted worker can close what a dead one left open. */
@@ -38,6 +38,10 @@ export async function send<T>(tabId: number, msg: ContentMsg, timeoutMs = 60000)
   return r as T;
 }
 
+const TIMEOUT = "page load timeout";
+const LONGER = " — pass timeout_seconds (up to 120) to wait longer";
+const timedOut = (e: unknown) => e instanceof Error && e.message.startsWith(TIMEOUT);
+
 /**
  * Polls until the tab is "complete". With fromUrl, first waits up to urlChangeTimeoutMs for the URL to change or loading to start.
  * Returns whether a navigation was seen (false = same-document update, e.g. AJAX pagination).
@@ -55,7 +59,7 @@ export async function waitLoaded(tabId: number, timeoutMs: number, fromUrl?: str
     if ((await chrome.tabs.get(tabId)).status === "complete") return navigated;
     await sleep(200);
   }
-  throw new Error("page load timeout");
+  throw new Error(`${TIMEOUT} after ${timeoutMs / 1000} s${LONGER}`);
 }
 
 export async function navigateTo(tabId: number, url: string, timeoutMs: number): Promise<void> {
@@ -67,21 +71,40 @@ export async function navigateTo(tabId: number, url: string, timeoutMs: number):
 
 /**
  * One background tab per pool lane: load(w, url) opens lane w's tab or navigates it; after a failure, reset(w) forgets a
- * tab that got closed, so the lane's next URL opens a new one; close() closes them all.
+ * tab that got closed, so the lane's next URL opens a new one; close() closes them all. A load that timed out is tried
+ * once more in a new tab after the run's delay (retry false: not at all — a sub-page that hangs is skipped); any other
+ * error, a robots.txt refusal first, is final. A cancelled run does not retry.
  */
-export function laneTabs(timeoutMs: number, respectRobots = false) {
+export function laneTabs(o: Pick<RunOptions, "timeoutMs" | "delayMs" | "jitterPct">, respectRobots = false, signal?: AbortSignal) {
   const tabs: (number | undefined)[] = [];
+  const open = async (w: number, url: string): Promise<number> => {
+    const t = tabs[w];
+    if (t !== undefined) {
+      await navigateTo(t, url, o.timeoutMs);
+      return t;
+    }
+    const id = (tabs[w] = await openTab(url));
+    await waitLoaded(id, o.timeoutMs);
+    return id;
+  };
   return {
-    async load(w: number, url: string): Promise<number> {
+    async load(w: number, url: string, retry = true): Promise<number> {
       await assertRobots(url, respectRobots); // before the page is fetched: a disallowed URL becomes its row's error
-      const t = tabs[w];
-      if (t !== undefined) {
-        await navigateTo(t, url, timeoutMs);
-        return t;
+      try {
+        return await open(w, url);
+      } catch (e) {
+        if (!retry || !timedOut(e) || signal?.aborted) throw e;
       }
-      const id = (tabs[w] = await openTab(url));
-      await waitLoaded(id, timeoutMs);
-      return id;
+      const stuck = tabs[w];
+      tabs[w] = undefined;
+      if (stuck !== undefined) await closeTab(stuck);
+      await sleep(jitter(Math.min(o.delayMs, 10000), o.jitterPct));
+      if (signal?.aborted) throw new Error(`${TIMEOUT} after ${o.timeoutMs / 1000} s${LONGER}`);
+      try {
+        return await open(w, url);
+      } catch (e) {
+        throw timedOut(e) ? new Error(`${TIMEOUT} after 2 tries of ${o.timeoutMs / 1000} s each${LONGER}`) : e;
+      }
     },
     async reset(w: number): Promise<void> {
       const t = tabs[w];

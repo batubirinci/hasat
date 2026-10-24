@@ -73,11 +73,11 @@ export async function withCapture<T>(url: string, timeoutMs: number, fn: (tabId:
  * capture_api: load the page, replay the actions, summarise the JSON endpoints it called. The whole capture is capped at
  * budgetMs: past it the remaining actions are dropped and what was recorded so far is summarised.
  */
-export async function captureRemote(url: string, actions: CaptureAction[], budgetMs = CAPTURE_MS, respectRobots = true): Promise<CaptureResult> {
+export async function captureRemote(url: string, actions: CaptureAction[], budgetMs = CAPTURE_MS, respectRobots = true, timeoutMs?: number): Promise<CaptureResult> {
   assertHttp(url);
   await assertRobots(url, respectRobots);
   const end = Date.now() + budgetMs;
-  return withCapture(url, Math.min(30000, budgetMs), async (tabId, take) => {
+  return withCapture(url, timeoutMs ?? Math.min(30000, budgetMs), async (tabId, take) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeUp = new Promise<void>((r) => (timer = setTimeout(r, Math.max(0, end - Date.now()))));
     await Promise.race([replay(tabId, actions, end), timeUp]).finally(() => clearTimeout(timer));

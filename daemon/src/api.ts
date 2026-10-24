@@ -56,6 +56,8 @@ export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | fa
 };
 /** The answer budget an agent asked for (zod fills the defaults: ~24k characters, cells cut at 200). */
 const budgetOf = (a: { max_cell_chars: number; max_response_chars: number }): Budget => ({ cellChars: a.max_cell_chars, responseChars: a.max_response_chars });
+/** timeout_seconds as the milliseconds of a page load's timeout; undefined = the extension's default. */
+const loadMs = (a: { timeout_seconds?: number }) => (a.timeout_seconds ? a.timeout_seconds * 1000 : undefined);
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with Hasat connected (Hasat masası → Bağlantılar) — none is connected; or run with browser: "chrome"';
 const jobUrl = (job: RemoteJob) => ("requests" in job ? job.requests[0].url : "urls" in job ? job.urls[0] : job.url);
@@ -87,6 +89,7 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
     ...(a.mode === "json" ? JSON_OPTIONS : {}), // requests, not tabs: lighter on both ends
     ...(a.concurrency ? { concurrency: a.concurrency } : {}),
     ...(a.delay_ms !== undefined ? { delayMs: a.delay_ms } : {}),
+    ...(a.timeout_seconds !== undefined ? { timeoutMs: loadMs(a) } : {}),
     ...(a.max_items ? { maxItems: a.max_items } : {}),
   };
   if (a.mode === "json")
@@ -466,7 +469,7 @@ export async function detectLists(d: Deps, raw: unknown) {
   const a = detectArgs.parse(raw);
   const conn = await d.instance(a.browser ?? "auto");
   const rares: { rare: RareField[]; more: number }[] = [];
-  const candidates = (await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined)).map(({ fields_rare = [], fields_rare_more = 0, ...c }) => {
+  const candidates = (await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined, loadMs(a))).map(({ fields_rare = [], fields_rare_more = 0, ...c }) => {
     const fields = c.fields.slice(0, MAX_FIELDS);
     const shown = new Set(fields);
     const more = c.fields.length - fields.length;
@@ -818,7 +821,8 @@ const skippedCall = (url?: string) => (url ? { tool: "scrape", args: { mode: "js
 export async function captureApi(d: Deps, raw: unknown) {
   const a = captureArgs.parse(raw);
   const conn = await d.instance(a.browser ?? "auto");
-  const reply = await d.hub.request<CaptureResult | Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions, ...(a.respect_robots === false ? { respectRobots: false } : {}) }, 120_000);
+  const load = loadMs(a);
+  const reply = await d.hub.request<CaptureResult | Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions, ...(a.respect_robots === false ? { respectRobots: false } : {}), ...(load ? { timeoutMs: load } : {}) }, Math.max(120_000, (load ?? 0) + 30_000));
   // an extension from before the verdict answers the endpoints alone
   const got: CaptureResult = Array.isArray(reply) ? { endpoints: reply, page_words: 0, skipped: { too_large: 0, not_json: 0 } } : reply;
   const all = got.endpoints;
@@ -878,7 +882,7 @@ export async function discoverUrls(d: Deps, raw: unknown) {
   const max = a.max ?? 200;
   if (max > 500) throw new Error("crawl max is 500 — use source sitemap for more");
   const conn = await d.instance(a.browser ?? "auto");
-  const job: RemoteJob = { mode: "crawl", url: a.url, depth: a.depth ?? 1, max, pattern: a.pattern, options: { ...DEFAULT_OPTIONS, delayMs: 500 }, ...(a.respect_robots === false ? { respectRobots: false } : {}) };
+  const job: RemoteJob = { mode: "crawl", url: a.url, depth: a.depth ?? 1, max, pattern: a.pattern, options: { ...DEFAULT_OPTIONS, delayMs: 500, ...(a.timeout_seconds ? { timeoutMs: loadMs(a) } : {}) }, ...(a.respect_robots === false ? { respectRobots: false } : {}) };
   const v = await waitView(d, startRun(d, conn.kind, viaHub(d, conn, job), { mode: "crawl", url: a.url }, { cleaning: false }), a.wait_seconds);
   const urls = d.store.rows(v.run_id).map((r) => cellText(r.url));
   const robots = a.respect_robots === false ? "not checked (respect_robots: false)" : "followed: links robots.txt disallows were neither opened nor listed";

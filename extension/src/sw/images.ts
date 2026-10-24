@@ -14,7 +14,7 @@ export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emi
   job.urls.forEach(assertHttp);
   const respect = await respectsRobots(job.respectRobots);
   const o = await politeOptions(job.options, job.urls[0], respect);
-  const tabs = laneTabs(o.timeoutMs, respect);
+  const tabs = laneTabs(o, respect, signal);
   const policy = await unblockerPolicy(job.unblocker);
   const reps: [number, number][] = [];
   const seen = new Set<string>();

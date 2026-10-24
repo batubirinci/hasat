@@ -76,7 +76,7 @@ List runs: `pagination: {method: "auto"}` follows a `rel=next` link, an aria-lab
   | `scrape` | recipe (`save_recipe`) |
   |---|---|
   | `url`, `urls` | `start.urls` (a list) |
-  | `max_items`, `concurrency`, `delay_ms` | `options.maxItems`, `options.concurrency`, `options.delayMs` (defaults: 3 and 1000 ms; json 4 and 250 ms, as in `scrape`) |
+  | `max_items`, `concurrency`, `delay_ms`, `timeout_seconds` | `options.maxItems`, `options.concurrency`, `options.delayMs`, `options.timeoutMs` (milliseconds, 1000–120000) (defaults: 3, 1000 ms and 30 s; json 4 and 250 ms, as in `scrape`) |
   | `pagination.next_css`, `pagination.max_pages` | `pagination.nextCss`, `pagination.maxPages` |
   | `api.url_pattern`, `api.items_path` | `api.urlPattern`, `api.itemsPath` |
   | `json.items_path`, `json.url_template` | `json.itemsPath`, `json.urlTemplate` |
@@ -124,6 +124,7 @@ Cookie banners are rejected, age gates confirmed and popups closed automatically
 | `response too large` | a CSV or XML over 25 MB is not read in json mode (JSON has no ceiling): use a URL that returns less (a date range, a page or limit parameter) |
 | `a reserved column name` | a contacts custom pattern is named like a built-in column: rename it (not `emails`, `pages_scanned` or a platform) |
 | `queued for 10 minutes` | the browser stayed busy (3 runs at once): `cancel_run` the runs you no longer need, then start this one again; next time start fewer at once |
+| `page load timeout` | the page was not loaded in `timeout_seconds` (default 30; details, text, contacts and images already tried it twice, the error then says `2 tries`): a slow site needs more, `timeout_seconds` up to 120 on `scrape`, `detect_lists`, `capture_api` or `discover_urls`; if it stays slow, try again later or `browser: "chrome"` |
 | `blocked:` + a captcha category | see "Blockers and captchas" |
 | `must be an http(s) URL` | only `http://` and `https://` pages can be scraped |
 

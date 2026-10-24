@@ -161,8 +161,8 @@ async function reply(out: (m: ToDaemon) => void, reqId: string, fn: () => Promis
 
 async function handle(m: ToExtension, out: (m: ToDaemon) => void): Promise<void> {
   if (m.type === "cancel") runs.get(m.runId)?.abort();
-  else if (m.type === "detect") await reply(out, m.reqId, () => detectRemote(m.url, m.respectRobots ?? true));
-  else if (m.type === "capture") await reply(out, m.reqId, () => captureRemote(m.url, m.actions, undefined, m.respectRobots ?? true));
+  else if (m.type === "detect") await reply(out, m.reqId, () => detectRemote(m.url, m.respectRobots ?? true, m.timeoutMs));
+  else if (m.type === "capture") await reply(out, m.reqId, () => captureRemote(m.url, m.actions, undefined, m.respectRobots ?? true, m.timeoutMs));
   else if (m.type === "cookies") await reply(out, m.reqId, () => askCookies(m.url));
   else if (m.type === "run") {
     if (runs.has(m.runId)) return out({ type: "done", runId: m.runId, status: "failed", error: "duplicate run id" });
