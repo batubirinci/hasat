@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { load } from "./load";
 import { extractRow } from "../src/core/extract";
-import { autoFields, autoFieldsReport, checkCss, cssFields, fieldsForElement, nameFor, snake, unique } from "../src/core/fields";
+import { autoFields, autoFieldsReport, checkCss, columnHeader, cssFields, fieldsForElement, nameFor, snake, unique } from "../src/core/fields";
 
 describe("autoFields", () => {
   it("derives semantic, typed fields from the cards", () => {
@@ -334,5 +334,88 @@ describe("naming", () => {
     const fields = fieldsForElement(document.querySelector("a.title")!);
     expect(fields.map((f) => [f.name, f.attr, f.type])).toEqual([["title", "text", "text"], ["title_url", "href", "link"]]);
     expect(fields[0].selector?.candidates[0]).toEqual({ type: "css", value: "a.title" });
+  });
+});
+
+describe("autoFields: a table's columns are named by their header", () => {
+  const body = (rows: string[][]) => rows.map((r) => `<tr>${r.join("")}</tr>`).join("");
+  /** the rows of the table (its body rows: the ones with a td), and what autoFields names for them */
+  const named = (table: string) => {
+    document.body.innerHTML = `<main>${table}</main>`;
+    const items = [...document.querySelectorAll("tr")].filter((tr) => tr.querySelector("td"));
+    const fields = autoFields(items);
+    return { names: fields.map((f) => f.name), fields, rows: items.map((i) => extractRow(i, fields)) };
+  };
+  const people = (n = 4) => Array.from({ length: n }, (_, k) => [`<td><a href="/c/${k}">Land ${k}</a></td>`, `<td>${1000 + k}</td>`, `<td>2024-0${k + 1}-01</td>`, `<td>${k + 1}.5 %</td>`]);
+
+  it("names the columns of a table with a thead, a link by its header and header_url", () => {
+    const { names, rows } = named(`<table><thead><tr><th>Country / Dependency</th><th>Population</th><th>Last updated</th><th>% of world</th></tr></thead><tbody>${body(people())}</tbody></table>`);
+    expect(names).toEqual(["country_dependency", "country_dependency_url", "population", "last_updated", "of_world"]);
+    expect(rows[1]).toMatchObject({ country_dependency: "Land 1", country_dependency_url: "https://shop.test/c/1", population: "1001", last_updated: "2024-02-01" });
+  });
+
+  it("takes the first row of th as the header when there is no thead", () => {
+    const { names } = named(`<table><tr><th>Name</th><th>Size</th><th>Changed</th><th>Share</th></tr>${body(people())}</table>`);
+    expect(names).toEqual(["name", "name_url", "size", "changed", "share"]);
+  });
+
+  it("a header row below a data row is no header, nor is a th row that is a group title", () => {
+    const { names } = named(`<table>${body(people())}<tr><th>Name</th><th>Size</th><th>Changed</th><th>Share</th></tr></table>`);
+    expect(names).toEqual(["a", "url", "number", "date", "td"]); // what the table gave before headers named columns
+  });
+
+  it("a two-level header: the lowest row's text; the upper row's where the lower one is empty or has no letter", () => {
+    const rows = [0, 1, 2].map((k) => [`<td>Land ${k}</td>`, `<td>${k}</td>`, `<td>${k + 1}</td>`, `<td>${k + 10}</td>`, `<td>${k + 20}</td>`, `<td>n${k}</td>`]);
+    const head = `<tr><th rowspan="2">Country</th><th colspan="2">Population</th><th colspan="2">Medals</th><th rowspan="2">Notes</th></tr><tr><th>2020</th><th>2021</th><th>Gold</th><th>Silver</th></tr>`;
+    const { names } = named(`<table><thead>${head}</thead><tbody>${body(rows)}</tbody></table>`);
+    expect(names).toEqual(["country", "population", "population_2", "gold", "silver", "notes"]);
+    const empty = `<tr><th>Country</th><th colspan="2">Medals</th></tr><tr><th></th><th></th><th></th></tr>`;
+    expect(named(`<table><thead>${empty}</thead><tbody>${body([0, 1, 2].map((k) => [`<td>${k}x</td>`, `<td>${k}</td>`, `<td>${k}</td>`]))}</tbody></table>`).names).toEqual(["country", "medals", "medals_2"]);
+  });
+
+  it("counts the columns a rowspan from the row above fills, and the colspans before a cell", () => {
+    document.body.innerHTML = `<table><thead><tr><th>Group</th><th>Team</th><th colspan="2">Score</th></tr></thead><tbody>
+      <tr><td rowspan="2">A</td><td>Lions</td><td>3</td><td>1</td></tr><tr><td>Bears</td><td>2</td><td>2</td></tr><tr><td>B</td><td>Owls</td><td>1</td><td>0</td></tr></tbody></table>
+      <table><thead><tr><th colspan="2">Who</th><th>Born</th></tr></thead><tbody><tr><td>Ada</td><td>Lovelace</td><td>1815</td></tr><tr><td colspan="2">Grace Hopper</td><td>1906</td></tr></tbody></table>`;
+    const [bears, owls, grace] = ["Bears", "Owls", "Grace Hopper"].map((t) => [...document.querySelectorAll("tr")].find((r) => r.textContent!.includes(t))!);
+    const header = (row: Element, nth: number) => columnHeader(row.children[nth], row);
+    expect([0, 1, 2].map((n) => header(bears, n))).toEqual(["team", "score", "score"]); // the cell under the rowspan "A" is column 0, so Bears starts at column 1
+    expect([0, 1, 2, 3].map((n) => header(owls, n))).toEqual(["group", "team", "score", "score"]);
+    expect([0, 1].map((n) => header(grace, n))).toEqual(["who", "born"]); // a colspan before a cell moves it two columns
+  });
+
+  it("a leading th scope=row cell is the first column", () => {
+    const { names } = named(`<table><thead><tr><th>Year</th><th>Revenue</th><th>Profit</th></tr></thead><tbody>${[2021, 2022, 2023].map((y) => `<tr><th scope="row">${y}</th><td>${y * 3}</td><td>${y * 2}</td></tr>`).join("")}</tbody></table>`);
+    expect(names).toEqual(["year", "revenue", "profit"]);
+  });
+
+  it("itemprop and a vocabulary class still win over the header; a table without any header is unchanged", () => {
+    const head = `<thead><tr><th>Item</th><th>Cost</th><th>Seen</th></tr></thead>`;
+    const rows = [0, 1, 2].map((k) => `<tr><td>Thing ${k}</td><td class="price">$${k}.99</td><td><time itemprop="datePublished">2024-01-0${k + 1}</time></td></tr>`).join("");
+    expect(named(`<table>${head}<tbody>${rows}</tbody></table>`).names).toEqual(["item", "price", "date_published"]);
+    expect(named(`<table><tbody>${rows}</tbody></table>`).names).toEqual(["td", "price", "date_published"]);
+  });
+
+  it("cleans the header: footnote marks, punctuation, accents, 40 characters; no letter or nothing at all falls back", () => {
+    const head = `<tr><th>Population [1]</th><th>Nüfus:</th><th>${"Source of the figures given by every one of the offices ".repeat(2)}</th><th>#</th><th></th></tr>`;
+    const rows = [0, 1, 2].map((k) => `<tr><td>${k}00</td><td>${k}0</td><td>x${k} y</td><td>${k}</td><td>${k}</td></tr>`).join("");
+    const { names } = named(`<table><thead>${head}</thead><tbody>${rows}</tbody></table>`);
+    expect(names.slice(0, 2)).toEqual(["population", "nufus"]);
+    expect(names[2]).toBe("source_of_the_figures_given_by_every_one");
+    expect(names[2].length).toBeLessThanOrEqual(40);
+    expect(named(`<table><thead><tr><th>Source (official or from the United Nations)</th><th>Other</th></tr></thead><tbody>${body([0, 1, 2].map((k) => [`<td>${k}</td>`, `<td>${k}</td>`]))}</tbody></table>`).names[0]).toBe("source_official_or_from_the_united"); // 40 would cut a word
+    expect(names.slice(3)).toEqual(["number", "number_2"]);
+  });
+
+  it("a title row (one cell across the table) is no header, a line break in a header is a space", () => {
+    const info = `<table class="infobox"><tbody><tr><th colspan="2">Summer Games</th></tr>${[0, 1, 2].map((k) => `<tr><th scope="row">Host ${k}</th><td>City ${k}</td></tr>`).join("")}</tbody></table>`;
+    expect(named(info).names).toEqual(["th", "td"]); // the title is no header: the names are as they were
+    const titled = `<table><thead><tr><th colspan="3">Built-in Functions</th></tr><tr><th>Name</th><th>Size of<br>the file</th><th>Born</th></tr></thead><tbody>${body([0, 1, 2].map((k) => [`<td>n${k}</td>`, `<td>${k}</td>`, `<td>${k}</td>`]))}</tbody></table>`;
+    expect(named(titled).names).toEqual(["name", "size_of_the_file", "born"]);
+  });
+
+  it("only the cells of a row item are named by a header, never the leaves of a list of cards beside it", () => {
+    document.body.innerHTML = `<table><thead><tr><th>Foo</th><th>Bar</th></tr></thead><tbody><tr><td>a</td><td>b</td></tr></tbody></table><div>${Array.from({ length: 3 }, (_, k) => `<div class="card"><span>x${k}</span><b>y${k}</b></div>`).join("")}</div>`;
+    expect(autoFields([...document.querySelectorAll(".card")]).map((f) => f.name)).toEqual(["span", "b"]);
   });
 });

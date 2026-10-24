@@ -21,12 +21,113 @@ function baseName(el: Element): string | null {
   return null;
 }
 
-export function nameFor(el: Element, attr: string, type: FieldType): string {
+/**
+ * header: the text of the column a table cell sits in (columnHeader), which names a leaf nothing else names (itemprop and the
+ * vocabulary classes win) — in place of the type and tag fallbacks: Population, not number; a link in it reads population_url.
+ */
+export function nameFor(el: Element, attr: string, type: FieldType, header: string | null = null): string {
   if (attr.startsWith("data-")) return snake(attr.slice(5));
-  const base = baseName(el);
+  const base = baseName(el) ?? header;
   if (attr === "href") return base && base !== "url" ? `${base}_url` : "url";
-  if (attr === "src") return base ?? "image";
+  if (attr === "src") return base ? (header === base && !base.includes("image") ? `${base}_image` : base) : "image";
   return base ?? TYPE_NAMES[type] ?? snake(el.prefix ? `${el.prefix}_${el.localName}` : el.localName); // media:title is media_title, as in an HTML parse of the feed; title stays the real <title>
+}
+
+/** "Population [1]" → population: footnote marks and accents off, snake case, 40 characters (a long header ends at a word); null without a letter. */
+function headerName(text: string): string | null {
+  const s = snake(norm(text).replace(/\[(?:\d+|[a-z]|note \w+|nb \w+)\]/gi, "").normalize("NFKD").replace(/\p{M}/gu, ""));
+  const cut = s.length > 40 && s[40] !== "_" && s.lastIndexOf("_", 40) > 0 ? s.slice(0, s.lastIndexOf("_", 40)) : s.slice(0, 40);
+  return /[a-z]/.test(cut) ? cut.replace(/_+$/, "") : null;
+}
+
+/** The text of a header cell with a space where a line break or block ends ("% of<br>world" is "% of world", not "% ofworld"). */
+function cellText(cell: Element): string {
+  const c = cell.cloneNode(true) as Element;
+  for (const e of c.querySelectorAll("style,script,noscript")) e.remove();
+  for (const e of c.querySelectorAll("br")) e.replaceWith(" ");
+  for (const e of c.querySelectorAll("p,div,li")) e.append(" ");
+  return norm(c.textContent);
+}
+
+type Grid = { col: Map<Element, number>; header: (string | null)[] };
+const ROWS = ":scope > tr, :scope > thead > tr, :scope > tbody > tr, :scope > tfoot > tr";
+const cellsOf = (row: Element) => [...row.children].filter((c) => c.localName === "td" || c.localName === "th");
+const span = (cell: Element, attr: string) => Math.min(100, Math.max(1, Number(cell.getAttribute(attr)) || 1)); // rowspan=0 (to the end of the group) counts as one: only the header rows below matter
+
+/**
+ * Where every cell of a table starts (the columns a colspan takes and a rowspan from the row above holds are skipped, as in the HTML
+ * table model) and the name of each column: the cells of the thead, else of the leading rows that are all th. A two-level header
+ * names a column by its lowest row, by the upper one where the lower has no letter (a rowspan cell is in every row it spans).
+ */
+function gridOf(table: Element): Grid {
+  const rows = [...table.querySelectorAll(ROWS)];
+  const thead = table.querySelector(":scope > thead");
+  // a row of one cell that spans the table is its title (an infobox's name, "Built-in Functions"), not the name of any column
+  const title = (r: Element) => {
+    const cells = cellsOf(r);
+    return cells.length === 1 && span(cells[0], "colspan") > 1;
+  };
+  const head = new Set(thead ? rows.filter((r) => r.parentElement === thead && !title(r)) : []);
+  if (!thead)
+    for (const r of rows) {
+      const cells = cellsOf(r);
+      if (!cells.length || cells.some((c) => c.localName !== "th")) break;
+      if (!title(r)) head.add(r);
+    }
+  const col = new Map<Element, number>();
+  const text = new Map<Element, string[]>(); // header row → the text above each column
+  const pending: number[] = []; // per column: the rows below a rowspan that still hold it
+  let group: Element | null = null;
+  rows.forEach((row, ri) => {
+    if (row.parentElement !== group) {
+      group = row.parentElement;
+      pending.length = 0;
+    }
+    const taken = pending.map((n) => n > 0);
+    const set: [number, number][] = [];
+    let c = 0;
+    for (const cell of cellsOf(row)) {
+      while (taken[c]) c++;
+      col.set(cell, c);
+      const cs = span(cell, "colspan");
+      const rs = span(cell, "rowspan");
+      const t = head.has(row) ? cellText(cell) : "";
+      for (let j = 0; j < cs; j++, c++) {
+        taken[c] = true;
+        set.push([c, rs - 1]);
+        for (let k = 0; t && k < rs; k++) {
+          const below = rows[ri + k];
+          if (below && head.has(below) && below.parentElement === group) (text.get(below) ?? text.set(below, []).get(below)!)[c] = t;
+        }
+      }
+    }
+    for (let j = 0; j < pending.length; j++) pending[j] = Math.max(0, pending[j] - 1);
+    for (const [j, left] of set) pending[j] = Math.max(pending[j] ?? 0, left);
+  });
+  const headRows = rows.filter((r) => head.has(r));
+  const width = Math.max(0, ...[...col.values()].map((c) => c + 1));
+  const header = Array.from({ length: width }, (_, c) => {
+    for (let i = headRows.length - 1; i >= 0; i--) {
+      const name = headerName(text.get(headRows[i])?.[c] ?? "");
+      if (name) return name;
+    }
+    return null;
+  });
+  return { col, header };
+}
+
+/**
+ * The header of the table column that el, a leaf of the row `item`, sits in (snake case); null when item is not a table row, el is
+ * not in one of its cells, or the column has no header with a letter. grids: the tables read so far (each is read once).
+ */
+export function columnHeader(el: Element, item: Element, grids: WeakMap<Element, Grid> = new WeakMap()): string | null {
+  if (item.localName !== "tr") return null;
+  const cell = el.closest("td,th");
+  const table = item.closest("table");
+  if (!cell || cell.parentElement !== item || !table) return null;
+  const grid = grids.get(table) ?? grids.set(table, gridOf(table)).get(table)!;
+  const c = grid.col.get(cell);
+  return c === undefined ? null : (grid.header[c] ?? null);
 }
 
 // per set and name: the next suffix to try — the sets only grow, so every one below it is taken (a name asked for 20,000 times costs 20,000 steps, not 200 million)
@@ -227,12 +328,13 @@ export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: Rar
   }
 
   const used = new Set<string>();
+  const grids = new WeakMap<Element, Grid>();
   const describe = (key: string) => {
     const ls = hits.get(key)!;
     const attr = ls[0].attr === "text" ? untruncated(ls) : ls[0].attr;
     const rel = key.slice(0, key.lastIndexOf("|"));
     const type: FieldType = attr === "src" ? "image" : attr === "href" ? "link" : columnType(ls.map((l) => readValue(l.el, attr)));
-    return { name: unique(nameFor(ls[0].el, attr, type), used), rel, attr, type };
+    return { name: unique(nameFor(ls[0].el, attr, type, columnHeader(ls[0].el, ls[0].item, grids)), used), rel, attr, type };
   };
   const fields: Field[] = [];
   for (const key of order) {
