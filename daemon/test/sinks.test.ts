@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sinkDef } from "../src/config";
 import { deliver, deliverAll, slug, toImagesDir, toPostgres, toSheets, type SinkTarget } from "../src/sinks";
 
@@ -57,6 +57,26 @@ describe("file sinks", () => {
     writeFileSync(victim, "");
     symlinkSync(victim, join(t.exportsDir, "evil.db"));
     await expect(deliver({ type: "sqlite" }, { ...t, base: "evil" })).rejects.toThrow(/regular file/);
+  });
+
+  it("a run whose columns were renamed is no problem for the sinks that hold whole rows: each keeps its own keys, nothing is blanked", async () => {
+    const t = { ...target(), rows: [{ number: "1", td: "x" }] };
+    const renamed = { ...t, runId: "run-2", rows: [{ population: "1", location: "x" }] };
+    // sqlite: the row is one JSON text, whatever its keys
+    const file = await deliver({ type: "sqlite" }, t);
+    await deliver({ type: "sqlite" }, renamed);
+    const db = new DatabaseSync(file);
+    expect(db.prepare("SELECT run_id, data FROM rows ORDER BY run_id").all()).toEqual([
+      { run_id: "run-1", data: '{"number":"1","td":"x"}' },
+      { run_id: "run-2", data: '{"population":"1","location":"x"}' },
+    ]);
+    db.close();
+    // csv: every delivery is a new file with the run's own header, an existing file is never extended (it would fail, not mix)
+    const a = await deliver({ type: "csv" }, t);
+    await new Promise((r) => setTimeout(r, 5)); // the file name carries the time
+    const b = await deliver({ type: "csv" }, renamed);
+    expect(readFileSync(a, "utf8")).toContain("number,td");
+    expect(readFileSync(b, "utf8")).toContain("population,location");
   });
 
   it("slug keeps file names plain", () => {
@@ -124,11 +144,10 @@ describe("sheets sink", () => {
     expect(err).toBe("service account file is not valid JSON");
   });
 
-  it("signs a service-account JWT, writes the header once and appends rows in the sheet's column order", async () => {
+  /** a fake Google: token endpoint + values get / put (header cells) / append; `header` is the sheet's first row */
+  async function fakeSheets(header: string[] = []) {
     const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    let header: string[] = [];
-    const appended: string[][][] = [];
-    // a fake Google: token endpoint + values get/append
+    const state = { header, appended: [] as string[][][], headerWrites: [] as { range: string; values: string[][] }[] };
     const fake = createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (c: Buffer) => chunks.push(c));
@@ -137,18 +156,24 @@ describe("sheets sink", () => {
         const path = decodeURIComponent(new URL(req.url ?? "/", "http://x").pathname);
         res.setHeader("content-type", "application/json");
         if (path === "/token") {
-          const [h, c, s] = (new URLSearchParams(body).get("assertion") ?? "").split(".");
-          const signed = createVerify("RSA-SHA256").update(`${h}.${c}`).verify(publicKey, Buffer.from(s, "base64url"));
+          const [h, c, sig] = (new URLSearchParams(body).get("assertion") ?? "").split(".");
+          const signed = createVerify("RSA-SHA256").update(`${h}.${c}`).verify(publicKey, Buffer.from(sig, "base64url"));
           const claims = JSON.parse(Buffer.from(c, "base64url").toString("utf8"));
           if (!signed || claims.iss !== "bot@p.iam.gserviceaccount.com" || claims.scope !== "https://www.googleapis.com/auth/spreadsheets") return void res.writeHead(401).end("{}");
           return void res.end(JSON.stringify({ access_token: "tok" }));
         }
         if (req.headers.authorization !== "Bearer tok") return void res.writeHead(401).end("{}");
-        if (path === "/v4/spreadsheets/sheet_id_123/values/Data!1:1") return void res.end(JSON.stringify(header.length ? { values: [header] } : {}));
+        if (path === "/v4/spreadsheets/sheet_id_123/values/Data!1:1") return void res.end(JSON.stringify(state.header.length ? { values: [state.header] } : {}));
+        if (req.method === "PUT" && path.startsWith("/v4/spreadsheets/sheet_id_123/values/Data!") && path.endsWith("1")) {
+          const values = JSON.parse(body).values as string[][];
+          state.headerWrites.push({ range: path.slice(path.lastIndexOf("!") + 1), values });
+          state.header = [...state.header, ...values[0]]; // cells to the right of the header: nothing is renamed or removed
+          return void res.end("{}");
+        }
         if (path === "/v4/spreadsheets/sheet_id_123/values/Data!A1:append") {
           const values = JSON.parse(body).values as string[][];
-          if (!header.length) header = values[0];
-          appended.push(values);
+          if (!state.header.length) state.header = values[0];
+          state.appended.push(values);
           return void res.end("{}");
         }
         res.writeHead(404).end("{}");
@@ -158,13 +183,54 @@ describe("sheets sink", () => {
     const api = `http://127.0.0.1:${(fake.address() as AddressInfo).port}`;
     const keyFile = join(mkdtempSync(join(tmpdir(), "s61-sa-")), "sa.json");
     writeFileSync(keyFile, JSON.stringify({ client_email: "bot@p.iam.gserviceaccount.com", private_key: privateKey.export({ type: "pkcs8", format: "pem" }), token_uri: `${api}/token` }));
-    const def = { serviceAccountFile: keyFile, spreadsheetId: "sheet_id_123", sheet: "Data" };
+    return { api, state, def: { serviceAccountFile: keyFile, spreadsheetId: "sheet_id_123", sheet: "Data" }, close: () => new Promise<void>((r) => fake.close(() => r())) };
+  }
+
+  it("signs a service-account JWT, writes the header once, appends a later run's new columns to it and its rows by the merged header", async () => {
+    const f = await fakeSheets();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      expect(await toSheets(def, { ...target(), rows: [{ a: "1", b: "=2" }] }, api)).toBe("1 rows → sheet Data");
-      await toSheets(def, { ...target(), rows: [{ b: "3", a: "4", c: "new" }] }, api);
-      expect(appended).toEqual([[["a", "b"], ["1", "=2"]], [["4", "3"]]]);
+      expect(await toSheets(f.def, { ...target(), rows: [{ a: "1", b: "=2" }] }, f.api)).toBe("1 rows → sheet Data");
+      expect(log).not.toHaveBeenCalled();
+      // the next run has the columns in another order and one more: c is appended to the header, never dropped
+      expect(await toSheets(f.def, { ...target(), rows: [{ b: "3", a: "4", c: "new" }] }, f.api)).toBe("1 rows → sheet Data (columns added to the header: c)");
+      expect(f.state.appended).toEqual([[["a", "b"], ["1", "=2"]], [["4", "3", "new"]]]);
+      expect(f.state.headerWrites).toEqual([{ range: "C1", values: [["c"]] }]);
+      expect(f.state.header).toEqual(["a", "b", "c"]);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls[0][0]).toMatch(/sheet Data.*added.*\bc\b/);
     } finally {
-      await new Promise<void>((r) => fake.close(() => r()));
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("columns a run renamed are added next to the old ones: nothing is renamed, deleted or written blank into the wrong column", async () => {
+    const old = ["number", "td", "number_2", "date"]; // a saved auto recipe's first runs
+    const f = await fakeSheets(old);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const msg = await toSheets(f.def, { ...target(), rows: [{ population: "1,429", location: "India", of_world: "17.8%", date: "1 Jul 2023" }] }, f.api);
+      expect(msg).toBe("1 rows → sheet Data (columns added to the header: population, location, of_world)");
+      expect(f.state.header).toEqual([...old, "population", "location", "of_world"]);
+      expect(f.state.appended).toEqual([[["", "", "", "1 Jul 2023", "1,429", "India", "17.8%"]]]); // old columns blank for this run, the shared one kept
+      expect(f.state.headerWrites).toEqual([{ range: "E1", values: [["population", "location", "of_world"]] }]);
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("the header cells are addressed in A1 letters past Z (a 26-column header → AA1)", async () => {
+    const wide = Array.from({ length: 26 }, (_, i) => `c${i}`);
+    const f = await fakeSheets(wide);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await toSheets(f.def, { ...target(), rows: [{ c0: "x", extra: "y" }] }, f.api);
+      expect(f.state.headerWrites).toEqual([{ range: "AA1", values: [["extra"]] }]);
+    } finally {
+      log.mockRestore();
+      await f.close();
     }
   });
 });

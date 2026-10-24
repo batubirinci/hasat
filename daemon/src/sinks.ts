@@ -219,7 +219,16 @@ async function sheetsToken(sa: ServiceAccount): Promise<string> {
   return body.access_token;
 }
 
-/** Appends rows to a sheet (Sheets REST values:append, RAW: nothing is evaluated as a formula); the header row is written when the sheet is empty. */
+/** The A1 letters of a 1-based column: 1 → A, 26 → Z, 27 → AA. */
+const columnName = (n: number): string => (n > 26 ? columnName(Math.floor((n - 1) / 26)) : "") + String.fromCharCode(65 + ((n - 1) % 26));
+
+/**
+ * Appends rows to a sheet (Sheets REST values:append, RAW: nothing is evaluated as a formula). The header row is written when the sheet
+ * is empty; on a later run the columns this run has that the header lacks are added to its right (a renamed column is a new one: the
+ * old cell and its values stay, never renamed or deleted), and every row is written by the merged header. The log and the answer say
+ * which columns were added.
+ * ponytail: two runs delivered at the same moment may both add the same column; the header is read once per delivery.
+ */
 export async function toSheets(def: { serviceAccountFile: string; spreadsheetId: string; sheet: string }, t: SinkTarget, api = "https://sheets.googleapis.com"): Promise<string> {
   const text = readFileSync(def.serviceAccountFile, "utf8");
   let sa: ServiceAccount;
@@ -234,8 +243,20 @@ export async function toSheets(def: { serviceAccountFile: string; spreadsheetId:
   if (!got.ok) throw new Error(`reading the header row failed: HTTP ${got.status}`);
   let header = ((await got.json()) as { values?: string[][] }).values?.[0] ?? [];
   const values: (string | number | boolean)[][] = []; // RAW: a number cell stays a number in the sheet
-  // ponytail: later runs follow the sheet's existing header and drop new columns — merge headers if schemas drift
-  if (!header.length) values.push((header = [...new Set(t.rows.flatMap((r) => Object.keys(r)))]));
+  const columns = [...new Set(t.rows.flatMap((r) => Object.keys(r)))];
+  let added: string[] = [];
+  if (!header.length) values.push((header = columns));
+  else if ((added = columns.filter((c) => !header.includes(c))).length) {
+    const put = await fetch(`${range(`${columnName(header.length + 1)}1`)}?valueInputOption=RAW`, {
+      method: "PUT",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ values: [added] }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!put.ok) throw new Error(`adding columns to the header failed: HTTP ${put.status}`);
+    header = [...header, ...added];
+    console.error(`hasat: sheet ${def.sheet}: added to the header ${added.join(", ")} (columns of this run that it lacked)`);
+  }
   for (const r of t.rows) values.push(header.map((c) => r[c] ?? ""));
   for (let i = 0; i < values.length; i += BATCH) {
     const r = await fetch(`${range("A1")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
@@ -246,5 +267,5 @@ export async function toSheets(def: { serviceAccountFile: string; spreadsheetId:
     });
     if (!r.ok) throw new Error(`append failed: HTTP ${r.status}`);
   }
-  return `${t.rows.length} rows → sheet ${def.sheet}`;
+  return `${t.rows.length} rows → sheet ${def.sheet}${added.length ? ` (columns added to the header: ${added.join(", ")})` : ""}`;
 }
