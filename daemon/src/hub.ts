@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Candidate, Instance, RemoteJob, RemoteStatus, Row, ToDaemon, ToExtension } from "@hasat/shared";
+import { MAX_CONCURRENT_RUNS, type Candidate, type Instance, type RemoteJob, type RemoteStatus, type Row, type ToDaemon, type ToExtension } from "@hasat/shared";
 
 /** The subset of a ws WebSocket the hub needs (lets tests use a fake). */
 export type Sock = { send(data: string): void; close(code?: number, reason?: string): void; on(event: string, cb: (...args: any[]) => void): unknown };
@@ -7,10 +7,15 @@ export type RunEvent =
   | { type: "rows"; startIdx: number; rows: Row[] }
   | { type: "progress"; done: number; total?: number; message?: string }
   | { type: "done"; status: RemoteStatus; error?: string };
-export type HubConn = { id: string; kind: Instance; sock: Sock; runs: Set<string> };
+/** runs = the runs the browser has been sent (at most MAX_CONCURRENT_RUNS); queue = the ones waiting for a slot, oldest first. */
+export type HubConn = { id: string; kind: Instance; sock: Sock; runs: Set<string>; queue: { runId: string; job: RemoteJob; timer: NodeJS.Timeout }[] };
 type WithoutReqId<T> = T extends unknown ? Omit<T, "reqId"> : never;
 /** A request to an extension (detect, capture, cookies); the hub adds the reqId. */
 export type Req = WithoutReqId<Extract<ToExtension, { reqId: string }>>;
+
+const QUEUE_TIMEOUT_MS = 10 * 60_000;
+const DISCONNECTED = "browser extension disconnected";
+const ahead = (n: number): RunEvent => ({ type: "progress", done: 0, message: `queued: ${n} run(s) ahead` });
 
 export function createHub() {
   const conns = new Map<string, HubConn>();
@@ -19,6 +24,36 @@ export function createHub() {
   const waiters: { kind: Instance; resolve: (c: HubConn) => void }[] = [];
   const send = (c: HubConn, m: ToExtension) => c.sock.send(JSON.stringify(m));
   const pick = (kind: Instance) => [...conns.values()].find((c) => c.kind === kind);
+  /** Ends a run for its listener. A failing listener (store write) is logged, not thrown: the other runs of a closing connection must still end, and a timer must not crash the daemon. */
+  const end = (runId: string, e: Extract<RunEvent, { type: "done" }>) => {
+    const on = listeners.get(runId);
+    listeners.delete(runId);
+    try {
+      on?.(e);
+    } catch (err) {
+      console.error(`hasat: the end of run ${runId} was not recorded: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  const start = (conn: HubConn, runId: string, job: RemoteJob) => {
+    conn.runs.add(runId);
+    send(conn, { type: "run", runId, job });
+  };
+  /** Takes a run out of the queue (and its timer); false when it is not queued. */
+  function unqueue(conn: HubConn, runId: string): boolean {
+    const i = conn.queue.findIndex((q) => q.runId === runId);
+    if (i >= 0) clearTimeout(conn.queue.splice(i, 1)[0].timer);
+    return i >= 0;
+  }
+  /** Starts queued runs while a slot is free; those still waiting hear how many runs are ahead of them. */
+  function pump(conn: HubConn) {
+    while (conn.queue.length && conn.runs.size < MAX_CONCURRENT_RUNS) {
+      const q = conn.queue.shift()!;
+      clearTimeout(q.timer);
+      listeners.get(q.runId)?.({ type: "progress", done: 0 }); // no longer queued
+      start(conn, q.runId, q.job);
+    }
+    conn.queue.forEach((q, i) => listeners.get(q.runId)?.(ahead(conn.runs.size + i)));
+  }
 
   /** Never throws: a bad frame or a failing listener (store write) must not take the daemon down. */
   function onMessage(conn: HubConn, raw: unknown) {
@@ -44,10 +79,14 @@ export function createHub() {
     if (m.type === "rows" || m.type === "progress" || m.type === "done") {
       if (!conn.runs.has(m.runId)) return; // only the connection that owns the run may report on it
       const { runId, ...event } = m;
-      listeners.get(runId)?.(event as RunEvent);
-      if (m.type === "done") {
-        conn.runs.delete(runId);
-        listeners.delete(runId);
+      try {
+        listeners.get(runId)?.(event as RunEvent);
+      } finally {
+        if (m.type === "done") {
+          conn.runs.delete(runId);
+          listeners.delete(runId);
+          pump(conn); // a failing listener must not keep the slot
+        }
       }
     }
   }
@@ -68,7 +107,7 @@ export function createHub() {
   return {
     /** mac = the daemon's handshake proof, sent in the welcome. */
     attach(sock: Sock, kind: Instance, mac: string): HubConn {
-      const conn: HubConn = { id: randomUUID(), kind, sock, runs: new Set() };
+      const conn: HubConn = { id: randomUUID(), kind, sock, runs: new Set(), queue: [] };
       conns.set(conn.id, conn);
       sock.on("message", (raw: unknown) => onMessage(conn, raw));
       sock.on("close", () => {
@@ -77,13 +116,14 @@ export function createHub() {
           if (p.conn === conn.id) {
             clearTimeout(p.timer);
             pending.delete(id);
-            p.reject(new Error("browser extension disconnected"));
+            p.reject(new Error(DISCONNECTED));
           }
-        for (const runId of conn.runs) {
-          listeners.get(runId)?.({ type: "done", status: "failed", error: "browser extension disconnected" });
-          listeners.delete(runId);
-        }
+        for (const runId of conn.runs) end(runId, { type: "done", status: "failed", error: DISCONNECTED });
         conn.runs.clear();
+        for (const q of conn.queue.splice(0)) {
+          clearTimeout(q.timer);
+          end(q.runId, { type: "done", status: "failed", error: DISCONNECTED });
+        }
       });
       send(conn, { type: "welcome", instanceId: conn.id, mac });
       for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i].kind === kind) waiters.splice(i, 1)[0].resolve(conn);
@@ -113,13 +153,28 @@ export function createHub() {
     request,
     /** respectRobots false: the user takes responsibility (the extension follows robots.txt otherwise) */
     detect: (conn: HubConn, url: string, respectRobots?: false, timeoutMs = 60000) => request<Candidate[]>(conn, { type: "detect", url, ...(respectRobots === false ? { respectRobots } : {}) }, timeoutMs),
+    /** Starts the run, or queues it when the connection already has MAX_CONCURRENT_RUNS (the extension would refuse it as busy). */
     run(conn: HubConn, runId: string, job: RemoteJob, on: (e: RunEvent) => void) {
-      conn.runs.add(runId);
       listeners.set(runId, on);
-      send(conn, { type: "run", runId, job });
+      if (conn.runs.size < MAX_CONCURRENT_RUNS) return start(conn, runId, job);
+      const timer = setTimeout(() => {
+        if (!unqueue(conn, runId)) return;
+        end(runId, { type: "done", status: "failed", error: "queued for 10 minutes — the browser stayed busy" });
+        pump(conn);
+      }, QUEUE_TIMEOUT_MS);
+      timer.unref();
+      on(ahead(conn.runs.size + conn.queue.length));
+      conn.queue.push({ runId, job, timer });
     },
+    /** A started run is cancelled by its browser (which then ends it); a queued one ends here, cancelled. */
     cancel(runId: string) {
-      for (const c of conns.values()) if (c.runs.has(runId)) send(c, { type: "cancel", runId });
+      for (const c of conns.values()) {
+        if (c.runs.has(runId)) send(c, { type: "cancel", runId });
+        else if (unqueue(c, runId)) {
+          end(runId, { type: "done", status: "cancelled" });
+          pump(c);
+        }
+      }
     },
   };
 }

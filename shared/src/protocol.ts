@@ -7,6 +7,8 @@ import type { RecipeList } from "./recipe";
 /** Derived from the "key" in extension/static/manifest.json; the daemon accepts WebSocket connections only from this origin. */
 export const EXTENSION_ID = "mmighnkhdbjchimcjjmadacfbkdkehlo";
 export const DEFAULT_PORT = 7878;
+/** Runs one browser connection takes at once: the daemon's hub queues the rest, the extension answers one past it "busy". */
+export const MAX_CONCURRENT_RUNS = 3;
 /** Chrome native messaging host (`hasat install-native`): hands the extension the daemon token and port. */
 export const NATIVE_HOST = "io.hasat.daemon";
 

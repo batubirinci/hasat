@@ -73,6 +73,109 @@ describe("hub", () => {
     expect(hub.busy("headless")).toBe(false);
   });
 
+  describe("a run past MAX_CONCURRENT_RUNS waits in a queue", () => {
+    const setup = (n = 5) => {
+      const hub = createHub();
+      const s = new FakeSock();
+      const c = hub.attach(s, "headless", "m");
+      const got: Record<string, RunEvent[]> = {};
+      const ids = Array.from({ length: n }, (_, i) => `r${i + 1}`);
+      for (const id of ids) hub.run(c, id, job, (e) => (got[id] ??= []).push(e));
+      const sent = () => s.sent.filter((m) => m.type === "run").map((m) => m.runId);
+      const done = (runId: string) => s.reply({ type: "done", runId, status: "completed" });
+      return { hub, s, c, got, sent, done };
+    };
+    const ahead = (n: number): RunEvent => ({ type: "progress", done: 0, message: `queued: ${n} run(s) ahead` });
+
+    it("sends the first 3, tells the others how many runs are ahead, and starts the next as a slot frees", () => {
+      const { got, sent, done, s } = setup();
+      expect(sent()).toEqual(["r1", "r2", "r3"]);
+      expect(got.r4).toEqual([ahead(3)]);
+      expect(got.r5).toEqual([ahead(4)]);
+      s.reply({ type: "done", runId: "r5", status: "failed" }); // the browser knows nothing of a queued run
+      expect(got.r5).toEqual([ahead(4)]);
+      done("r2");
+      expect(sent()).toEqual(["r1", "r2", "r3", "r4"]);
+      expect(got.r4.at(-1)).toEqual({ type: "progress", done: 0 }); // started: the queued message is gone
+      expect(got.r5.at(-1)).toEqual(ahead(3));
+      s.reply({ type: "rows", runId: "r4", startIdx: 0, rows: [{ x: "1" }] });
+      expect(got.r4.at(-1)).toEqual({ type: "rows", startIdx: 0, rows: [{ x: "1" }] });
+      done("r1");
+      expect(sent().at(-1)).toBe("r5");
+      done("r3");
+      expect(sent()).toHaveLength(5);
+    });
+
+    it("frees the slot even when the listener of a done throws", () => {
+      const hub = createHub();
+      const s = new FakeSock();
+      const c = hub.attach(s, "headless", "m");
+      const ended: string[] = [];
+      for (const id of ["r1", "r2", "r3"])
+        hub.run(c, id, job, (e) => {
+          if (e.type === "done") ended.push(id);
+          throw new Error("db closed");
+        });
+      hub.run(c, "r4", job, (e) => e.type === "done" && ended.push("r4"));
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      s.reply({ type: "done", runId: "r1", status: "completed" });
+      expect(s.sent.filter((m) => m.type === "run")).toHaveLength(4);
+      expect(hub.busy("headless")).toBe(true);
+      s.close(); // a closing connection ends every run, though the listener of the first one throws
+      expect(ended).toEqual(expect.arrayContaining(["r1", "r2", "r3", "r4"]));
+      expect(err).toHaveBeenCalled();
+      err.mockRestore();
+    });
+
+    it("cancel of a queued run removes it: done cancelled, nothing sent to the browser, never started", () => {
+      const { hub, got, sent, done, s } = setup();
+      const before = s.sent.length;
+      hub.cancel("r4");
+      expect(got.r4.at(-1)).toEqual({ type: "done", status: "cancelled" });
+      expect(s.sent).toHaveLength(before);
+      expect(got.r5.at(-1)).toEqual(ahead(3)); // r5 moved up
+      done("r1");
+      expect(sent()).toEqual(["r1", "r2", "r3", "r5"]);
+      hub.cancel("r2"); // a started run is cancelled by the browser, as before
+      expect(s.sent.at(-1)).toEqual({ type: "cancel", runId: "r2" });
+    });
+
+    it("a closed connection fails its queued runs like its running ones", () => {
+      vi.useFakeTimers();
+      try {
+        const { got, s } = setup();
+        s.close();
+        const failed: RunEvent = { type: "done", status: "failed", error: "browser extension disconnected" };
+        for (const id of ["r1", "r3", "r4", "r5"]) expect(got[id].at(-1)).toEqual(failed);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a run queued for 10 minutes fails, naming the wait; a run started in time keeps no timer", () => {
+      vi.useFakeTimers();
+      try {
+        const { got, sent, done, c, hub } = setup();
+        vi.advanceTimersByTime(9 * 60_000);
+        done("r1"); // r4 starts in time
+        expect(sent().at(-1)).toBe("r4");
+        vi.advanceTimersByTime(60_000 - 1);
+        expect(got.r4.at(-1)).toEqual({ type: "progress", done: 0 });
+        vi.advanceTimersByTime(1);
+        expect(got.r4.at(-1)).toEqual({ type: "progress", done: 0 }); // started: no timer left
+        expect(got.r5.at(-1)).toEqual({ type: "done", status: "failed", error: "queued for 10 minutes — the browser stayed busy" });
+        done("r2");
+        expect(sent()).toEqual(["r1", "r2", "r3", "r4"]); // r5 is gone, not started
+        expect(c.queue).toEqual([]);
+        expect(hub.busy("headless")).toBe(true);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("survives garbage frames and a throwing run listener", () => {
     const hub = createHub();
     const s = new FakeSock();

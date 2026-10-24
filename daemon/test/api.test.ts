@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +27,7 @@ import {
   type Deps,
   defaultCleaning,
 } from "../src/api";
-import type { Hub, HubConn, RunEvent } from "../src/hub";
+import { createHub, type Hub, type HubConn, type RunEvent } from "../src/hub";
 import { detectArgs, scrapeArgs } from "../src/schemas";
 import { openStore } from "../src/store";
 
@@ -124,6 +125,37 @@ describe("scrape", () => {
     expect(r.status).toBe("running");
     await new Promise((res) => setTimeout(res, 400));
     expect(await getRun(d, { run_id: r.run_id, offset: 1, limit: 1 })).toMatchObject({ status: "completed", row_count: 3, rows: [{ a: "2" }], next_offset: 2 });
+  });
+
+  it("a 4th run on a busy browser waits in the hub's queue: running with progress queued, then completes", async () => {
+    const hub = createHub();
+    const sent: { type: string; runId?: string }[] = [];
+    const sock = Object.assign(new EventEmitter(), { send: (d: string) => sent.push(JSON.parse(d)), close() {} });
+    const conn = hub.attach(sock, "headless", "m");
+    const d = { ...deps([]), hub, instance: async () => conn };
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) ids.push((await scrape(d, { url: `https://a.test/${i}`, wait_seconds: 0 })).run_id);
+    expect(sent.filter((m) => m.type === "run").map((m) => m.runId)).toEqual(ids.slice(0, 3));
+    expect(await getRun(d, { run_id: ids[3] })).toMatchObject({ status: "running", progress: { done: 0, message: "queued: 3 run(s) ahead" } });
+    expect(listRuns(d, {}).runs.find((r) => r.run_id === ids[3])?.progress?.message).toBe("queued: 3 run(s) ahead");
+    const reply = (runId: string, m: object) => sock.emit("message", Buffer.from(JSON.stringify({ runId, ...m })));
+    reply(ids[0], { type: "done", status: "completed" });
+    expect(sent.filter((m) => m.type === "run").map((m) => m.runId)).toEqual(ids);
+    const waiting = getRun(d, { run_id: ids[3], wait_seconds: 10 });
+    reply(ids[3], { type: "rows", startIdx: 0, rows: [{ a: "1" }] });
+    reply(ids[3], { type: "done", status: "completed" });
+    expect(await waiting).toMatchObject({ status: "completed", row_count: 1 });
+  });
+
+  it("cancel_run of a queued run ends it cancelled at once", async () => {
+    const hub = createHub();
+    const sock = Object.assign(new EventEmitter(), { send: () => {}, close() {} });
+    const conn = hub.attach(sock, "headless", "m");
+    const d = { ...deps([]), hub, instance: async () => conn };
+    for (let i = 0; i < 3; i++) await scrape(d, { url: `https://a.test/${i}`, wait_seconds: 0 });
+    const queued = (await scrape(d, { url: "https://a.test/q", wait_seconds: 0 })).run_id;
+    cancelRun(d, { run_id: queued });
+    expect(await getRun(d, { run_id: queued })).toMatchObject({ status: "cancelled", row_count: 0 });
   });
 
   it("a list run that finishes empty hints at detect_lists", async () => {
