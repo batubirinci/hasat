@@ -16,6 +16,7 @@ import { unblockPage } from "../core/unblock";
 import { waitForContent } from "../core/wait";
 import type { ContentMsg, PickCancelled, Picked, PickKind } from "../messages";
 import { clickableOf, startPick } from "./picker";
+import { sniffPlainXml } from "./pageinfo";
 import { probePage } from "./probe";
 
 declare global {
@@ -80,7 +81,8 @@ async function extractPage(steps: DetailsStep[]): Promise<{ row: Row; pageWords?
 /** The document's HTTP status (Chrome >= 109; absent for pages served from cache without one) and URL after redirects. */
 function pageInfo(): PageInfo {
   const nav = performance.getEntriesByType("navigation")[0] as (PerformanceNavigationTiming & { responseStatus?: number }) | undefined;
-  return { httpStatus: nav?.responseStatus || undefined, finalUrl: location.href, contentType: document.contentType, title: document.title, embedded: embeddedHint(document) };
+  const sniffed = sniffPlainXml(document);
+  return { httpStatus: nav?.responseStatus || undefined, finalUrl: location.href, contentType: document.contentType, ...(sniffed ? { sniffed } : {}), title: document.title, embedded: embeddedHint(document) };
 }
 
 async function handle(m: ContentMsg): Promise<unknown> {

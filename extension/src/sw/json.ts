@@ -1,4 +1,4 @@
-import { getPath, isObj, itemRow, parseFilter, structuredKind, type PathField, type RemoteJob, type Row } from "@hasat/shared";
+import { getPath, isObj, itemRow, parseFilter, structuredKind, XML_START, type PathField, type RemoteJob, type Row } from "@hasat/shared";
 import { parseCsv } from "../core/csv";
 import { findItemsPath } from "../core/netapi";
 import { jitter, pool, sleep } from "../core/pool";
@@ -63,7 +63,6 @@ export function jsonRows(body: unknown, spec: { itemsPath?: string; fields?: Pat
 // service worker), so it is capped at 25 MB: a download that size needs a streaming reader. A JSON body keeps no cap.
 const MAX_TEXT = 25e6;
 const tooLarge = (bytes: number) => ({ unsupported: `response too large (${Math.round(bytes / 1e6)} MB) for json mode — the limit is ${MAX_TEXT / 1e6} MB` });
-const XML_START = /^[\s\uFEFF]*<(?:\?xml|rss|feed|rdf:RDF)\b/;
 const XML_ENCODING = /^[\s\uFEFF]*<\?xml[^>]*?\sencoding\s*=\s*["']([^"']+)["']/i;
 /** An HTML or SVG document, after its prolog (XML declaration, comments, a DOCTYPE that is not HTML's), or a binary file: not data, even served as text/plain or with an <?xml prolog. */
 const isPage = (head: string) =>

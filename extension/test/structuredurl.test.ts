@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_OPTIONS, structuredNote, type Row } from "@hasat/shared";
+import { DEFAULT_OPTIONS, DEFAULT_TEXT, structuredNote, type Row } from "@hasat/shared";
 
 vi.mock("../src/core/pool", async (orig) => ({ ...(await orig<typeof import("../src/core/pool")>()), sleep: async (ms: number) => void vi.advanceTimersByTime(ms) }));
 vi.mock("../src/sw/robots", () => ({
@@ -23,6 +23,7 @@ let current = ""; // what the one tab shows
 let gone = new Set<number>();
 let nextId = 4;
 let pageType = "text/html"; // the content type the page in the tab says it is
+let pageSniffed: "XML" | undefined; // what its text says it is, when the browser shows it as plain text
 let headers: { type?: string; status?: number } | "fails" | "hangs" = { type: "text/csv" };
 let probes: { url: string; init: RequestInit }[] = [];
 beforeEach(() => {
@@ -32,6 +33,7 @@ beforeEach(() => {
   nextId = 4;
   headers = { type: "text/csv" };
   pageType = "text/html";
+  pageSniffed = undefined;
   probes = [];
   vi.stubGlobal("fetch", async (u: string, init: RequestInit = {}) => {
     probes.push({ url: u, init });
@@ -57,7 +59,7 @@ vi.stubGlobal("chrome", {
       if (!isDownload(p.url)) current = p.url;
     },
     remove: async () => {},
-    sendMessage: async (_id: number, m: { cmd: string }) => (m.cmd === "pageInfo" ? { httpStatus: 200, finalUrl: current, contentType: pageType } : m.cmd === "extractPage" ? { row: { title: "T" }, pageWords: 50 } : m.cmd === "images" ? { images: [{ url: "https://s.test/a.png", width: 10, height: 10, alt: "", source: "img" }] } : {}),
+    sendMessage: async (_id: number, m: { cmd: string }) => (m.cmd === "pageInfo" ? { httpStatus: 200, finalUrl: current, contentType: pageType, ...(pageSniffed ? { sniffed: pageSniffed } : {}) } : m.cmd === "extractPage" ? { row: { title: "T" }, pageWords: 50 } : m.cmd === "images" ? { images: [{ url: "https://s.test/a.png", width: 10, height: 10, alt: "", source: "img" }] } : m.cmd === "contacts" ? { emails: [], social: {}, links: [] } : {}),
   },
   scripting: { executeScript: async () => [] },
   storage: { session: { set: async () => {}, remove: async () => {} }, local: { get: async () => ({}) } },
@@ -159,6 +161,36 @@ describe("a URL Chrome downloads (a CSV) says what it is, not 'No tab with id'",
     const i: Row[] = [];
     await runImages({ mode: "images", urls: ["https://s.test/f.csv"], options: O, respectRobots: true }, emit(i), signal());
     expect(i[0]).toMatchObject({ _url: "https://s.test/f.csv", _error: csv });
+  });
+
+  it("every feed type in text mode, and contacts: the pointer, at the level where the lane reads the page (the stubbed content script says the type)", async () => {
+    const text = async (urls: string[]) => {
+      const rows: Row[] = [];
+      await runDetails({ kind: "details", title: "", url: urls[0], urls, steps: [{ kind: "text", options: { ...DEFAULT_TEXT } }], options: O, clean: false, respectRobots: true }, emit(rows), signal());
+      return rows;
+    };
+    for (const type of ["application/rss+xml", "application/atom+xml; charset=utf-8", "application/xml", "text/xml", "text/xml; charset=utf-8"]) {
+      pageType = type;
+      const [row] = await text(["https://s.test/feed"]);
+      expect(row, type).toMatchObject({ _status: "unsupported_format", _error: expect.stringMatching(/^this URL returns XML \(.+\) — use scrape mode json$/) });
+      const c: Row[] = [];
+      await runContacts({ mode: "contacts", urls: ["https://s.test/feed"], contacts: { ...DEFAULT_CONTACTS, maxDepth: 0 }, options: O, respectRobots: true }, emit(c), signal());
+      expect(c[0], type).toMatchObject({ _status: "unsupported_format" });
+    }
+    // Hacker News: text/plain, the text is the feed
+    pageType = "text/plain";
+    pageSniffed = "XML";
+    const [hn] = await text(["https://news.ycombinator.com/rss"]);
+    expect(hn).toMatchObject({ _status: "unsupported_format", _error: "this URL returns XML (the browser shows it as text/plain) — use scrape mode json" });
+    const c: Row[] = [];
+    await runContacts({ mode: "contacts", urls: ["https://news.ycombinator.com/rss"], contacts: { ...DEFAULT_CONTACTS, maxDepth: 0 }, options: O, respectRobots: true }, emit(c), signal());
+    expect(c[0]).toMatchObject({ _status: "unsupported_format" });
+    const i: Row[] = [];
+    await runImages({ mode: "images", urls: ["https://news.ycombinator.com/rss"], options: O, respectRobots: true }, emit(i), signal());
+    expect(i[0]).toMatchObject({ _error: "this URL returns XML (the browser shows it as text/plain) — use scrape mode json" });
+    // plain text that is not a feed is read as before
+    pageSniffed = undefined;
+    expect((await text(["https://s.test/notes.txt"]))[0]).not.toHaveProperty("_error");
   });
 
   it("images: a JSON, CSV or XML document shown as a page is named, not read as a page with no images", async () => {

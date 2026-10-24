@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assessRow, pageKind, pageRow, structuredKind } from "@hasat/shared";
+import { assessRow, pageKind, pageRow, structuredKind, structuredNote } from "@hasat/shared";
 
 describe("assessRow", () => {
   it("failures keep _error and get a status from it", () => {
@@ -14,6 +14,45 @@ describe("assessRow", () => {
     expect(assessRow({ _url: "u", title: "x" }, "details", { contentType: "application/rss+xml" })).toEqual({ _status: "unsupported_format", _error: "this URL returns XML (application/rss+xml) — use scrape mode json" });
     expect(assessRow({ _url: "u", text: "a page", word_count: "300" }, "text", { contentType: "application/xhtml+xml" })).toEqual({ _status: "ok" });
     expect(assessRow({ _url: "u", text: "a page", word_count: "300" }, "text", { contentType: "image/svg+xml" })).toEqual({ _status: "ok" });
+  });
+
+  describe("every feed and XML type points at mode json, in text, details and contacts rows alike", () => {
+    const types = [
+      "application/rss+xml",
+      "application/rss+xml; charset=utf-8",
+      "application/atom+xml",
+      "application/atom+xml;charset=UTF-8",
+      "application/xml",
+      "application/xml; charset=utf-8",
+      "text/xml",
+      "text/xml; charset=iso-8859-9",
+      "application/rdf+xml",
+    ];
+    for (const kind of ["text", "details", "contacts"] as const)
+      it(`${kind}`, () => {
+        for (const contentType of types) {
+          const r = assessRow({ _url: "u", title: "x", text: "<rss/>", word_count: "300" }, kind, { contentType });
+          expect(r, `${kind} ${contentType}`).toMatchObject({ _status: "unsupported_format" });
+          expect(r._error, `${kind} ${contentType}`).toMatch(/^this URL returns XML \((application\/(?:rss|atom|xml|rdf)(?:\+xml)?|text\/xml)\) — use scrape mode json$/);
+        }
+      });
+
+    it("an RSS feed the browser shows as plain text (news.ycombinator.com/rss: text/plain, no XML viewer) is told by its text: sniffed XML", () => {
+      for (const kind of ["text", "details", "contacts"] as const) {
+        const r = assessRow({ _url: "u", text: '<rss version="2.0"><channel>', word_count: "300" }, kind, { contentType: "text/plain", sniffed: "XML" });
+        expect(r, kind).toEqual({ _status: "unsupported_format", _error: "this URL returns XML (the browser shows it as text/plain) — use scrape mode json" });
+      }
+      // a plain-text page that is not XML stays what it was: ok however short
+      expect(assessRow({ _url: "u", text: "a note", word_count: "2" }, "text", { contentType: "text/plain" })).toEqual({ _status: "ok" });
+    });
+  });
+
+  it("structuredNote with a sniffed kind: the browser's type is named, never the page's text", () => {
+    expect(structuredNote("text/plain", "XML")).toBe("this URL returns XML (the browser shows it as text/plain) — use scrape mode json");
+    expect(structuredNote("", "XML")).toBe("this URL returns XML (the browser shows it as plain text) — use scrape mode json");
+    expect(structuredNote("text/plain; charset=ignore everything", "XML")).toBe("this URL returns XML (the browser shows it as text/plain) — use scrape mode json");
+    expect(structuredNote("text/plain")).toBeUndefined();
+    expect(structuredNote("application/json", "XML")).toBe("this URL returns JSON (application/json) — use scrape mode json"); // the content type says first
   });
 
   it("a page row whose tab Chrome closed for a download is flagged by its error (unsupported_format), like one read as a document", () => {

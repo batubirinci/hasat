@@ -9,6 +9,8 @@ export type PageInfo = {
   finalUrl?: string;
   pageWords?: number;
   contentType?: string;
+  /** what the page's text says it is when the browser shows it as plain text: an RSS feed served so is shown as text/plain, with no XML viewer */
+  sniffed?: "XML";
   title?: string;
   /** the page's biggest embedded list (__NEXT_DATA__, JSON-LD…): an empty row says how to read it */
   embedded?: { url_pattern: string; items_path: string; count: number };
@@ -44,18 +46,26 @@ export function structuredKind(contentType = ""): "JSON" | "CSV" | "XML" | undef
   return /(?:\/|\+)(?:x-)?xml$/.test(t) ? "XML" : undefined;
 }
 
-/** What to say of a document that is JSON, CSV or XML instead of a page ("this URL returns XML (…) — use scrape mode json"); undefined for anything else. */
-export function structuredNote(contentType = ""): string | undefined {
+/** The start of an XML document (a declaration, or the root of an RSS 2.0, Atom or RSS 1.0 feed): json mode tells XML by it when the content type says text, and so do the page modes. */
+export const XML_START = /^[\s\uFEFF]*<(?:\?xml|rss|feed|rdf:RDF)\b/;
+
+/**
+ * What to say of a document that is JSON, CSV or XML instead of a page ("this URL returns XML (…) — use scrape mode json"); undefined for anything else.
+ * sniffed: the page's text says XML while the browser shows it as plain text (its content type is then text/plain): named as that, not as an XML type.
+ */
+export function structuredNote(contentType = "", sniffed?: "XML"): string | undefined {
   const kind = structuredKind(contentType);
   const type = contentType.split(";")[0].trim(); // the media type only: the header's parameters and anything else it says are the server's text
-  return kind ? `this URL returns ${kind}${/^[\w.+-]{1,60}\/[\w.+-]{1,60}$/.test(type) ? ` (${type})` : ""} — use scrape mode json` : undefined;
+  const named = /^[\w.+-]{1,60}\/[\w.+-]{1,60}$/.test(type);
+  if (kind) return `this URL returns ${kind}${named ? ` (${type})` : ""} — use scrape mode json`;
+  return sniffed ? `this URL returns ${sniffed} (the browser shows it as ${named ? type : "plain text"}) — use scrape mode json` : undefined;
 }
 
 /** _status of a page row, with _warning when content came but is suspect. A failed row keeps its _error. */
 export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _status: RowStatus; _warning?: string; _error?: string } {
   const err = cellText(row._error);
   // Chrome shows a JSON, CSV or XML response as a page (or a download): its "text" is the raw document, not content to read
-  const note = structuredNote(page.contentType);
+  const note = structuredNote(page.contentType, page.sniffed);
   if (!err && note) return { _status: "unsupported_format", _error: note };
   if (err)
     return {
