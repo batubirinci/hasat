@@ -47,20 +47,36 @@ export const SOCIAL: Record<SocialPlatform, RegExp> = {
   tiktok: /^https?:\/\/(?:www\.)?tiktok\.com\/@[^/?#]+/i,
   github: /^https?:\/\/(?:www\.)?github\.com\/(?!(?:login|features|about|sponsors|orgs)(?:[/?#]|$))[a-z0-9-]+(?=[/?#]|$)/i,
   pinterest: /^https?:\/\/(?:[a-z]{2,3}\.)?pinterest\.[a-z.]+\/(?!(?:pin)(?:[/?#]|$))[^/?#]+(?=\/?(?:[?#]|$))/i,
+  bluesky: /^https?:\/\/(?:www\.)?bsky\.app\/profile\/[^/?#]+/i,
+  // by host: any instance can serve /@user, so a name must be a known instance or (MASTODON_HINTED) the link must say so
+  mastodon: /^https?:\/\/(?:www\.)?(?:mastodon\.[a-z0-9.-]+|mstdn\.[a-z0-9.-]+|social\.[a-z0-9.-]+|[a-z0-9-]+\.social|fosstodon\.org|hachyderm\.io|infosec\.exchange|mas\.to|masto\.ai|universeodon\.com|toot\.community)\/@[\w.-]+(?:@[\w.-]+)?/i,
 };
+// a /@user link on another host is Mastodon when it carries rel="me" or its text / label / alt says Mastodon; sites with their own /@ profiles are not
+const MASTODON_HINTED = /^https?:\/\/(?!(?:www\.)?(?:medium|tiktok|youtube|threads|substack)\.)[a-z0-9.-]+\/@[\w.-]+(?:@[\w.-]+)?/i;
+const mastodonHint = (a: Element) => /\bme\b/i.test(a.getAttribute("rel") ?? "") || /mastodon|fosstodon/i.test([a.textContent, a.getAttribute("aria-label"), a.getAttribute("title"), ...[...a.querySelectorAll("img[alt]")].map((i) => i.getAttribute("alt"))].join(" "));
 
-/** Links of the enabled platforms (plus custom {name, pattern} columns): column → profile URLs. */
-export function socialLinks(hrefs: string[], o: Pick<ContactsOptions, "platforms" | "customPatterns">): Record<string, string[]> {
-  const res: [string, RegExp][] = [
-    ...(o.platforms ?? SOCIAL_PLATFORMS).map((p): [string, RegExp] => [p, SOCIAL[p]]),
-    ...(o.customPatterns ?? []).map((c): [string, RegExp] => [c.name, new RegExp(c.pattern, "i")]),
+/**
+ * Links of the given platforms (plus custom {name, pattern} columns): column → profile URLs. A platform's match is its profile
+ * part of the link (a repo link is its owner's profile); a custom pattern only picks links and the column holds each whole link.
+ * hinted = links that said they are Mastodon (see mastodonHint), whatever their host.
+ */
+export function socialLinks(hrefs: string[], o: Pick<ContactsOptions, "platforms" | "customPatterns">, hinted: Set<string> = new Set()): Record<string, string[]> {
+  const res: [string, (h: string) => string | undefined][] = [
+    ...(o.platforms ?? SOCIAL_PLATFORMS).map((p): [string, (h: string) => string | undefined] => [
+      p,
+      (h) => (SOCIAL[p].exec(h) ?? (p === "mastodon" && hinted.has(h) ? MASTODON_HINTED.exec(h) : null))?.[0],
+    ]),
+    ...(o.customPatterns ?? []).map((c): [string, (h: string) => string | undefined] => {
+      const re = new RegExp(c.pattern, "i");
+      return [c.name, (h) => (re.test(h) ? h : undefined)];
+    }),
   ];
   const out: Record<string, string[]> = {};
-  for (const [name, re] of res) {
+  for (const [name, hit] of res) {
     const found = new Set<string>();
     for (const h of hrefs) {
-      const m = re.exec(h);
-      if (m) found.add(m[0].replace(/\/$/, ""));
+      const m = hit(h);
+      if (m) found.add(m.replace(/\/$/, ""));
     }
     out[name] = [...found];
   }
@@ -82,7 +98,8 @@ export type PageContacts = PageEmails & { links: string[] };
 
 /** One page: its emails (text + mailto:), its social links and every http(s) link (for the sub-page scan). */
 export function pageContacts(doc: Document, o: ContactsOptions): PageContacts {
-  const links = [...doc.querySelectorAll("a[href]")].map((a) => (a as HTMLAnchorElement).href).filter((h) => /^https?:/i.test(h));
+  const anchors = [...doc.querySelectorAll<HTMLAnchorElement>("a[href]")].filter((a) => /^https?:/i.test(a.href));
+  const links = anchors.map((a) => a.href);
   const mailto = [...doc.querySelectorAll('a[href^="mailto:" i]')].map((a) => {
     try {
       return decodeURIComponent(a.getAttribute("href")!.slice(7).split("?")[0]);
@@ -92,7 +109,8 @@ export function pageContacts(doc: Document, o: ContactsOptions): PageContacts {
   });
   return {
     emails: o.emails ? pageEmails(doc.body ?? doc.documentElement, mailto, o.domainFilters) : [],
-    social: o.social ? socialLinks(links, o) : {},
+    // social switches the built-in platforms; custom patterns run whenever they are given
+    social: socialLinks(links, { platforms: o.social ? o.platforms : [], customPatterns: o.customPatterns }, new Set(anchors.filter(mastodonHint).map((a) => a.href))),
     links,
   };
 }
@@ -128,9 +146,8 @@ export function subPages(links: string[], start: string, o: ContactsOptions, see
 export function contactsRow(url: string, pages: PageEmails[], o: ContactsOptions): Row {
   const row: Row = { _url: url };
   if (o.emails) row.emails = [...new Set(pages.flatMap((p) => p.emails))].join("; ");
-  if (o.social)
-    for (const name of [...(o.platforms ?? SOCIAL_PLATFORMS), ...(o.customPatterns ?? []).map((c) => c.name)])
-      row[name] = [...new Set(pages.flatMap((p) => p.social[name] ?? []))].join("; ");
+  for (const name of [...(o.social ? (o.platforms ?? SOCIAL_PLATFORMS) : []), ...(o.customPatterns ?? []).map((c) => c.name)])
+    row[name] = [...new Set(pages.flatMap((p) => p.social[name] ?? []))].join("; ");
   row.pages_scanned = String(pages.length);
   return row;
 }

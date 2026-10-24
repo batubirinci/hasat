@@ -35,7 +35,7 @@ describe("findEmails", () => {
 });
 
 describe("socialLinks", () => {
-  it("keeps profile links of the 8 platforms, never share / intent links", () => {
+  it("keeps profile links of the 10 platforms, never share / intent links", () => {
     const hrefs = [
       "https://www.linkedin.com/company/acme/",
       "https://twitter.com/intent/tweet?text=x",
@@ -49,6 +49,8 @@ describe("socialLinks", () => {
       "https://github.com/acme",
       "https://github.com/login",
       "https://www.pinterest.com/acme/",
+      "https://bsky.app/profile/acme.bsky.social/post/3k",
+      "https://fosstodon.org/@acme/1123",
     ];
     expect(socialLinks(hrefs, {})).toEqual({
       linkedin: ["https://www.linkedin.com/company/acme"],
@@ -59,6 +61,53 @@ describe("socialLinks", () => {
       tiktok: ["https://www.tiktok.com/@acme"],
       github: ["https://github.com/acme"],
       pinterest: ["https://www.pinterest.com/acme"],
+      bluesky: ["https://bsky.app/profile/acme.bsky.social"],
+      mastodon: ["https://fosstodon.org/@acme"],
+    });
+  });
+
+  it("bluesky: bsky.app profiles only", () => {
+    expect(socialLinks(["https://bsky.app/profile/iscdotorg.bsky.social", "https://bsky.app/", "https://bsky.app/search?q=x", "https://bsky.app/profile/did:plc:abc123/"], { platforms: ["bluesky"] })).toEqual({
+      bluesky: ["https://bsky.app/profile/iscdotorg.bsky.social", "https://bsky.app/profile/did:plc:abc123"],
+    });
+  });
+
+  it("mastodon by host: known instances, never a plain /@user link elsewhere", () => {
+    const hosts = ["fosstodon.org", "mastodon.social", "mastodon.online", "hachyderm.io", "infosec.exchange", "mstdn.social", "techhub.social", "floss.social", "social.rust-lang.org", "social.coop"];
+    const got = socialLinks([...hosts.map((h) => `https://${h}/@acme`), "https://example.com/@acme", "https://medium.com/@acme", "https://www.youtube.com/@acme", "https://fosstodon.org/about", "https://fosstodon.org/@"], { platforms: ["mastodon"] });
+    expect(got.mastodon).toEqual(hosts.map((h) => `https://${h}/@acme`));
+    expect(socialLinks(["https://mastodon.social/@acme@fosstodon.org"], { platforms: ["mastodon"] }).mastodon).toEqual(["https://mastodon.social/@acme@fosstodon.org"]);
+  });
+
+  it("mastodon on any host when the link says so: rel=\"me\" or Mastodon in its text, label or alt", () => {
+    const doc = parse(`<body>
+      <a rel="me" href="https://example.com/@me">me</a>
+      <a rel="noopener me" href="https://masto.example.net/@two">two</a>
+      <a href="https://toot.example.org/@three">Follow us on Mastodon</a>
+      <a href="https://toot.example.org/@four" aria-label="Mastodon"><svg></svg></a>
+      <a href="https://toot.example.org/@five"><img alt="Fosstodon" src="/m.png"></a>
+      <a href="https://example.com/@plain">plain</a>
+      <a rel="me" href="https://medium.com/@blog">blog</a>
+      <a rel="me" href="https://example.com/about">about</a>
+    </body>`);
+    expect(pageContacts(doc, { ...DEFAULT_CONTACTS, platforms: ["mastodon"] }).social).toEqual({
+      mastodon: ["https://example.com/@me", "https://masto.example.net/@two", "https://toot.example.org/@three", "https://toot.example.org/@four", "https://toot.example.org/@five"],
+    });
+  });
+
+  it("the ISC footer: a Fosstodon link is found with the default platforms", () => {
+    const doc = parse(`<body><footer><a href="https://www.facebook.com/iscdotorg">Facebook</a><a href="https://fosstodon.org/@iscdotorg">Follow us on Fosstodon</a><a href="https://bsky.app/profile/isc.org">Bluesky</a></footer></body>`);
+    const { social } = pageContacts(doc, DEFAULT_CONTACTS);
+    expect(social.mastodon).toEqual(["https://fosstodon.org/@iscdotorg"]);
+    expect(social.bluesky).toEqual(["https://bsky.app/profile/isc.org"]);
+    expect(contactsRow("https://isc.test", [{ emails: [], social }], DEFAULT_CONTACTS)).toMatchObject({ mastodon: "https://fosstodon.org/@iscdotorg", bluesky: "https://bsky.app/profile/isc.org" });
+  });
+
+  it("a custom pattern picks the link and the column holds the whole link, not the pattern's match", () => {
+    const hrefs = ["https://bsky.app/profile/iscdotorg.bsky.social", "https://social.rust-lang.org/@rust/?ref=x", "https://other.test/"];
+    expect(socialLinks(hrefs, { platforms: [], customPatterns: [{ name: "bsky", pattern: "^https://bsky\\.app" }, { name: "rust", pattern: "^https://social\\.rust-lang\\.org/@" }] })).toEqual({
+      bsky: ["https://bsky.app/profile/iscdotorg.bsky.social"],
+      rust: ["https://social.rust-lang.org/@rust/?ref=x"],
     });
   });
 
@@ -91,6 +140,15 @@ describe("pageContacts / subPages / contactsRow", () => {
     expect(subPages(links, "https://shop.test/", o, seen, skip)).toEqual(["https://www.shop.test/contact", "https://shop.test/a"]);
     expect(subPages(links, "https://shop.test/", o, seen, skip)).toEqual([]);
     expect(subPages(links, "https://shop.test/", { ...DEFAULT_CONTACTS, stayOnDomain: false }, new Set(), skip)).toContain("https://other.test/x");
+  });
+
+  it("custom patterns run with social: false (and with emails: false); the built-in platforms do not", () => {
+    const doc = parse(`<body><a href="https://x.com/shop">x</a><a href="https://newsletter.test/shop/issue-3">news</a><p>a@b.test</p></body>`);
+    const o = { ...DEFAULT_CONTACTS, emails: false, social: false, customPatterns: [{ name: "news", pattern: "newsletter\\.test" }] };
+    const r = pageContacts(doc, o);
+    expect(r).toMatchObject({ emails: [], social: { news: ["https://newsletter.test/shop/issue-3"] } });
+    expect(Object.keys(r.social)).toEqual(["news"]);
+    expect(contactsRow("https://s.test", [r], o)).toEqual({ _url: "https://s.test", news: "https://newsletter.test/shop/issue-3", pages_scanned: "1" });
   });
 
   it("one row per start URL", () => {

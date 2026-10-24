@@ -110,7 +110,7 @@ export const contactsOptions = z
   .object({
     emails: z.boolean().default(true),
     social: z.boolean().default(true),
-    platforms: z.array(z.enum(SOCIAL_PLATFORMS)).min(1).optional().describe("default all: linkedin, twitter (x.com too), facebook, instagram, youtube, tiktok, github, pinterest"),
+    platforms: z.array(z.enum(SOCIAL_PLATFORMS)).min(1).optional().describe("default all: linkedin, twitter (x.com too), facebook, instagram, youtube, tiktok, github, pinterest, bluesky (bsky.app/profile links), mastodon (/@user links on known instances such as fosstodon.org, mastodon.social, hachyderm.io, or links marked rel=\"me\" or named Mastodon)"),
     customPatterns: z
       .array(
         z.object({
@@ -123,7 +123,7 @@ export const contactsOptions = z
       )
       .max(20)
       .optional()
-      .describe('extra columns {name, pattern}: the links matching a regex, e.g. {name: "mastodon", pattern: "^https://mastodon\\.social/@"}'),
+      .describe('extra columns {name, pattern}: the links matching a regex, e.g. {name: "threads", pattern: "^https://(?:www\\.)?threads\\.net/@"}'),
     maxDepth: z.number().int().min(0).max(3).default(1).describe("sub-page link hops from each url (0 = the url only)"),
     maxLinksPerPage: z.number().int().min(1).max(50).default(10).describe("sub-pages opened per page (contact/about-like first)"),
     stayOnDomain: z.boolean().default(true),
