@@ -30,7 +30,8 @@ function pageOf(seed: number): string {
   const chance = (p: number) => r() < p;
   const table = chance(0.5);
   const tag = table ? "tr" : "div";
-  const kinds: Kind[] = Array.from({ length: 1 + pick(4) }, (_, j) => ({ cls: chance(0.25) ? "" : `k${chance(0.2) ? 0 : j}`, cells: 1 + pick(3), link: chance(0.6) }));
+  // the rows after a head are often a note (one cell of text: no list of its own) and sometimes as rich as the head (peers)
+  const kinds: Kind[] = Array.from({ length: 1 + pick(4) }, (_, j) => (j > 0 && chance(0.5) ? { cls: chance(0.25) ? "" : `k${j}`, cells: 1, link: false } : { cls: chance(0.25) ? "" : `k${chance(0.2) ? 0 : j}`, cells: 1 + pick(3), link: chance(0.6) }));
   const row = (cls: string, cells: number, link: boolean, who: string, id: number | null) => {
     const cell = (c: number) => {
       const text = `${who} part ${c} with a few words`;
@@ -72,33 +73,101 @@ const marks = (row: Row) =>
   );
 const hop = (l: ReturnType<typeof detectLists>[number]) => l.list.fields.some((f) => /^\+\d/.test(f.selector?.candidates[0].value ?? ""));
 
+/** the three layouts the third review found: peers that alternate, an ad slot after every record, a header row before every record */
+function peersPage(seed: number): string {
+  const r = rng(seed * 104729 + 7);
+  const pick = (n: number) => Math.floor(r() * n);
+  const n = 3 + pick(6);
+  const variant = seed % 6;
+  const link = (id: number) => `<a href="/r/${id}">R${id}-z peer</a>`;
+  const row = (id: number) => {
+    const odd = id % 2 === 0;
+    switch (variant) {
+      case 0:
+        return odd ? `<tr class="odd"><td>${link(id)}</td><td>R${id}-p $${id}</td><td></td></tr>` : `<tr class="even"><td>${link(id)}</td><td>R${id}-p $${id}</td></tr>`;
+      case 1:
+        return `<tr><td class="${odd ? "odd" : "even"}">${link(id)}</td><td class="${odd ? "odd" : "even"}">R${id}-p $${id}</td></tr>`;
+      case 2:
+        return odd ? `<tr class="odd"><td>${link(id)}</td><td>R${id}-p $${id}</td></tr>` : `<tr class="even"><th>R${id}-n #</th><td>${link(id)}</td></tr>`;
+      case 3:
+        return odd ? `<tr class="a"><td class="expander">R${id}-e +</td><td>${link(id)}</td><td>R${id}-p $${id}</td></tr>` : `<tr class="b"><td>${link(id)}</td><td>R${id}-p $${id}</td></tr>`;
+      case 4:
+        return odd ? `<tr class="l"><td><img src="/r/${id}/p.png"></td><td>${link(id)}</td></tr>` : `<tr class="r"><td>${link(id)}</td><td><img src="/r/${id}/p.png"></td></tr>`;
+      default:
+        return odd ? `<tr class="sent"><td>${link(id)}</td><td>R${id}-m you</td><td>R${id}-m read</td></tr>` : `<tr class="received"><td>R${id}-m them</td><td>${link(id)}</td></tr>`;
+    }
+  };
+  return `<table><tbody>${Array.from({ length: 2 * n }, (_, id) => row(id)).join("")}</tbody></table>`;
+}
+
+function slotsPage(seed: number): string {
+  const r = rng(seed * 15485863 + 3);
+  const n = 3 + Math.floor(r() * 6);
+  const everyOther = seed % 3 === 0;
+  const card = (id: number) =>
+    `<div class="card"><a href="/r/${id}"><img src="/r/${id}/c.png">R${id}-c name</a><b>R${id}-c $${id}</b></div>` + (everyOther && id % 2 ? "" : `<div class="slot"><a href="/ad/${id}"><img src="/ad${id}.png">X sponsored ${id}</a></div>`);
+  return `<div class="grid">${Array.from({ length: n }, (_, id) => card(id)).join("")}</div>`;
+}
+
+function headersPage(seed: number): string {
+  const r = rng(seed * 32452843 + 11);
+  const n = 3 + Math.floor(r() * 6);
+  const rec = (id: number) => `<tr class="h"><th>X Name</th><th>X Value</th></tr><tr class="d"><td><a href="/r/${id}">R${id}-d name</a></td><td>R${id}-d ${id}</td></tr>`;
+  return `<table><tbody>${Array.from({ length: n }, (_, id) => rec(id)).join("")}</tbody></table>`;
+}
+
 afterEach(() => setRowGroups(true));
 
-describe("rows grouped into records: a seeded fuzz", () => {
-  it("500 pages: no more lists that read another record's or a foreign row with the grouping than without it", () => {
-    let grouped = 0;
-    let plain = 0;
-    let groupLists = 0;
-    let groupPages = 0;
-    const worse: number[] = [];
-    for (let seed = 0; seed < 500; seed++) {
-      document.body.innerHTML = pageOf(seed);
-      const bad = (on: boolean) => {
-        setRowGroups(on);
-        const lists = detectLists(document);
-        return { n: lists.filter((l) => extractList(document, l.list).some((r) => marks(r).size > 1)).length, hops: lists.filter(hop).length };
-      };
-      const off = bad(false);
-      const on = bad(true);
-      plain += off.n;
-      grouped += on.n;
-      groupLists += on.hops;
-      if (on.hops) groupPages++;
-      if (on.n > off.n) worse.push(seed);
-    }
-    console.log(`fuzz: lists that read another record's or a foreign row — plain ${plain}, grouped ${grouped}; group lists ${groupLists} on ${groupPages} pages; pages where grouping was worse: ${worse.length}`);
-    expect(worse).toEqual([]);
-    expect(grouped).toBeLessThanOrEqual(plain);
-    expect(groupPages).toBeGreaterThan(20); // the fuzz does produce groups, it is not vacuous
+/** plain / grouped counts of the lists that read wrongly, and on how many pages the grouping gave a list, over `pages` pages */
+function compare(page: (seed: number) => string, pages: number) {
+  const out = { plain: 0, grouped: 0, groupLists: 0, groupPages: 0, worse: [] as number[] };
+  for (let seed = 0; seed < pages; seed++) {
+    document.body.innerHTML = page(seed);
+    const read = (on: boolean) => {
+      setRowGroups(on);
+      const lists = detectLists(document);
+      return { n: lists.filter((l) => extractList(document, l.list).some((r) => marks(r).size > 1)).length, hops: lists.filter(hop).length };
+    };
+    const off = read(false);
+    const on = read(true);
+    out.plain += off.n;
+    out.grouped += on.n;
+    out.groupLists += on.hops;
+    if (on.hops) out.groupPages++;
+    if (on.n > off.n) out.worse.push(seed);
+  }
+  return out;
+}
+const report = (name: string, c: ReturnType<typeof compare>, pages: number) =>
+  console.log(`fuzz ${name}: ${pages} pages, lists that read another record's or a foreign row — plain ${c.plain}, grouped ${c.grouped}; group lists ${c.groupLists} on ${c.groupPages} pages; pages where grouping was worse: ${c.worse.length}`);
+
+describe("rows grouped into records: seeded fuzz, group on against group off", () => {
+  it("500 standard pages: no more lists that read another record's or a foreign row with the grouping than without it", () => {
+    const c = compare(pageOf, 500);
+    report("standard", c, 500);
+    expect(c.worse).toEqual([]);
+    expect(c.grouped).toBeLessThanOrEqual(c.plain);
+    expect(c.groupPages).toBeGreaterThan(20); // the fuzz does produce groups, it is not vacuous
+  });
+
+  it("peers that alternate between two designs (zebra rows, image swaps, chat bubbles…): never one row of two records", () => {
+    const c = compare(peersPage, 180);
+    report("peers", c, 180);
+    expect(c.worse).toEqual([]);
+    expect(c.grouped).toBeLessThanOrEqual(c.plain);
+  });
+
+  it("an ad slot after every record: never a column of every row", () => {
+    const c = compare(slotsPage, 120);
+    report("ad slots", c, 120);
+    expect(c.worse).toEqual([]);
+    expect(c.grouped).toBeLessThanOrEqual(c.plain);
+  });
+
+  it("a header row before every record: never the head, never data under its labels", () => {
+    const c = compare(headersPage, 120);
+    report("repeated headers", c, 120);
+    expect(c.worse).toEqual([]);
+    expect(c.grouped).toBeLessThanOrEqual(c.plain);
   });
 });

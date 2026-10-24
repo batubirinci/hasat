@@ -126,7 +126,13 @@ export function selectorSetFor(el: Element, opts: { button?: boolean } = {}): Se
  */
 export const hopOf = (css: string): { hop: number; sig?: string; css: string } | null => {
   const m = /^\+(\d+)(?:\(([^()\s]+)\))?\s+(\S[\s\S]*)$/.exec(css);
-  return m ? { hop: Number(m[1]), ...(m[2] ? { sig: m[2] } : {}), css: m[3] } : null;
+  return m ? { hop: Number(m[1]), ...(m[2] ? { sig: m[2] } : {}), css: m[3].trim() } : null;
+};
+
+/** A signature as a selector reads it: the tag in lower case, the classes in order (a hand-written +1(TR.b.a) is +1(tr.a.b)). */
+const normSig = (sig: string) => {
+  const [tag, ...classes] = sig.split(".");
+  return [tag.toLowerCase(), ...classes.sort()].join(".");
 };
 
 /**
@@ -146,12 +152,13 @@ export function queryAll(root: Document | Element, c: SelectorCandidate): Elemen
       if (!h) return [...root.querySelectorAll(c.value)];
       if (root.nodeType !== 1) return []; // a hop starts from an item
       let row = root as Element;
+      if (h.hop === 0 && h.sig !== undefined && normSig(signature(row)) !== normSig(h.sig)) return []; // no hop, but the kind it names
       for (let i = 1; i <= h.hop; i++) {
         const next = row.nextElementSibling;
         if (!next) return [];
         // on the way (and at the Nth row when no kind is given) a row of the item's own kind is the next record: what this record lacks
         // reads empty; the Nth row must be the kind the field was found on, or it is empty too
-        if (i < h.hop || h.sig === undefined ? sameKind(next, root as Element) : signature(next) !== h.sig) return [];
+        if (i < h.hop || h.sig === undefined ? sameKind(next, root as Element) : normSig(signature(next)) !== normSig(h.sig)) return [];
         row = next;
       }
       return h.css === ":scope" ? [row] : [...row.querySelectorAll(h.css)];

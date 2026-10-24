@@ -241,7 +241,10 @@ function untruncated(ls: Leaf[]): string {
 function leaves(item: Element, hop = 0): Leaf[] {
   const out: Leaf[] = [];
   const at = hop ? `+${hop}(${signature(item)}) ` : ""; // the row the css starts at, and the kind of row it is
-  for (const el of [item, ...item.querySelectorAll("*")]) {
+  // a row after a head (a big detail table in an accordion) is read for its first MAX_HOP_ELEMENTS elements only: finding the css of
+  // every one of them was most of the cost of detecting a page of 20 orders
+  const els = hop ? [item, ...item.querySelectorAll("*")].slice(0, MAX_HOP_ELEMENTS) : [item, ...item.querySelectorAll("*")];
+  for (const el of els) {
     if (el.closest(SKIP)) continue;
     const rel = el === item ? (hop ? ":scope" : "") : relSelector(el, item);
     const add = (attr: string) => out.push({ key: `${at}${rel}|${attr}`, el, attr, item, hop });
@@ -253,6 +256,10 @@ function leaves(item: Element, hop = 0): Leaf[] {
   }
   return out;
 }
+
+/** The elements of a row after a group's head that are read, and the columns such a row can give. */
+const MAX_HOP_ELEMENTS = 120;
+const MAX_HOP_FIELDS = 30;
 
 /** Past the last member of a repeated series that has 20% of the items, this many more are kept (a 200-item run in one item stays 5). */
 const SERIES_EXTRA = 5;
@@ -309,9 +316,8 @@ const under = (root: Element, path: number[]) => path.reduce<Element | undefined
  * columns do not hold. A series member's css names its element's classes (a.tag:nth-of-type(5)): where another kind of element
  * sits at that position it reads empty, never the neighbour.
  */
-export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: RareField[]; rareMore: number } {
-  const sample = items.slice(0, 50);
-  const span = rowGroupSpan(items); // the items are heads of a group: the rows after each are columns too
+export function autoFieldsReport(items: Element[], span = rowGroupSpan(items)): { fields: Field[]; rare: RareField[]; rareMore: number } {
+  const sample = items.slice(0, 50); // span: the items are heads of a group when it is above 1 — the rows after each are columns too
   const order: string[] = [];
   const hits = new Map<string, Leaf[]>();
   const keyOf = new Map<Element, Leaf[]>(); // elements are unique across items
@@ -327,7 +333,15 @@ export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: Rar
   }
   const minHits = Math.max(1, Math.ceil(sample.length * 0.2));
   const kept = new Map<string, number>(); // key → members past the last one that has minHits
-  for (const key of order) if (hits.get(key)!.length >= minHits) kept.set(key, 0);
+  const hopKept = new Map<number, number>(); // the columns each row after the head gives
+  const room = (key: string) => {
+    const hop = hits.get(key)![0].hop;
+    if (!hop) return true;
+    if ((hopKept.get(hop) ?? 0) >= MAX_HOP_FIELDS) return false;
+    hopKept.set(hop, (hopKept.get(hop) ?? 0) + 1);
+    return true;
+  };
+  for (const key of order) if (hits.get(key)!.length >= minHits && room(key)) kept.set(key, 0);
 
   const prevOf = prevIndex();
   type Series = { first: Leaf; anc: Element; before: string[] };
@@ -390,7 +404,7 @@ export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: Rar
     for (const key of order) {
       if (kept.has(key)) continue;
       const at = series(key)?.before.map((p) => kept.get(p)).find((n) => n !== undefined && n < SERIES_EXTRA);
-      if (at === undefined || !seriesCss(key)) continue;
+      if (at === undefined || !seriesCss(key) || !room(key)) continue;
       kept.set(key, at + 1);
       grew = true;
     }
@@ -535,6 +549,7 @@ export function checkCss(fields: Field[], mode: "list" | "details" = "list"): vo
     for (const c of f.selector?.candidates ?? []) {
       if (c.type !== "css") continue;
       const h = hopOf(c.value);
+      if (h && h.hop < 1) throw new Error(`invalid css for field ${f.name}: ${c.value}`); // +0 starts at no other row: write the css without it
       if (h && mode === "details") throw new Error(`\`+N css\` reads following sibling rows of a list item: it works in list mode only (field ${f.name}: ${c.value})`);
       try {
         probe.querySelector(h ? (h.css === ":scope" ? "*" : h.css) : c.value);

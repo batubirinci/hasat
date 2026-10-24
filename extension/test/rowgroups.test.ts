@@ -85,7 +85,7 @@ describe("rowGroupSpan", () => {
   });
 
   it("is 1 when the period is not fixed, the followers are not the same rows, or the items are not siblings", () => {
-    const two = (k: number) => row("head", [`<a href="/${k}">h${k}</a>`, `<b>x</b>`]) + row("note", [`<i>note ${k}</i>`]);
+    const two = (k: number) => row("head", [`<a href="/${k}">h${k}</a>`, `<b>x</b>`]) + `<tr class="note"><td colspan="2"><i>note ${k}</i></td></tr>`;
     expect(rowGroupSpan(heads(two(0) + two(1) + two(2) + two(3), "tr.head"))).toBe(2); // control
     expect(rowGroupSpan(heads(two(0) + two(1) + row("", ["stray", "row"]) + two(2) + two(3), "tr.head"))).toBe(1); // one gap of 3
     expect(rowGroupSpan(heads(two(0) + two(1) + two(2) + row("head", ["<a>h</a>", "<b>x</b>"]) + row("other", ["<i>o</i>"]), "tr.head"))).toBe(1); // another follower
@@ -231,11 +231,11 @@ describe("row groups: what they must not take, and what they must read the same"
   });
 
   it("an accordion table (a summary row and its detail row) stays a group, so does a leading spacer row with no content", () => {
-    const accordion = (lead: string) => table(lead + Array.from({ length: 6 }, (_, k) => tr("summary", `<a href="/o/${k}">Order ${k}</a>`, `<b>$${k}</b>`, `<i>shipped</i>`) + tr("detail", `<span class="note">Note for order ${k}: leave at the door</span>`)).join(""));
+    const accordion = (lead: string) => table(lead + Array.from({ length: 6 }, (_, k) => tr("summary", `<a href="/o/${k}">Order ${k}</a>`, `<b>$${k}</b>`, `<i>shipped</i>`) + `<tr class="detail"><td colspan="3"><span class="note">Note for order ${k}: leave at the door</span></td></tr>`).join(""));
     document.body.innerHTML = accordion("");
     expect(detectLists(document)[0]).toMatchObject({ count: 6, list: { item: "tr.summary" } });
     expect(hops(detectLists(document)[0].list).length).toBeGreaterThan(0);
-    document.body.innerHTML = accordion(tr("detail"));
+    document.body.innerHTML = accordion(`<tr class="detail"></tr>`);
     expect(rowGroupSpan([...document.querySelectorAll("tr.summary")])).toBe(2); // an empty detail row ahead is a spacer
   });
 
@@ -262,14 +262,14 @@ describe("row groups: what they must not take, and what they must read the same"
   });
 
   it("a last record longer than the others would lose rows: no group, while one that ends on time is", () => {
-    const rec = (k: number) => `<h2><a href="/s/${k}">Section ${k}</a></h2><p>Intro of section ${k} with <em>some</em> words</p><ul><li><a href="/i/${k}">Item</a> and <b>more</b></li><li>Another item</li></ul>`;
+    const rec = (k: number) => `<h2><a href="/s/${k}">Section ${k}</a></h2><p>Intro of section ${k}, in words</p><div class="meta">Meta line ${k}, text only</div>`;
     const heads = (extra: string) => {
       document.body.innerHTML = `<div>${[0, 1, 2].map(rec).join("")}${extra}</div>`;
       return [...document.querySelectorAll("h2")];
     };
     expect(rowGroupSpan(heads(""))).toBe(3);
     expect(rowGroupSpan(heads(`<footer>Colophon</footer>`))).toBe(3); // another kind after the last record is not its row
-    expect(rowGroupSpan(heads(`<p>One more paragraph of the last section</p>`))).toBe(1); // a follower kind goes on past the span
+    expect(rowGroupSpan(heads(`<p>One more paragraph of the last section</p>`))).toBe(1); // a follower's kind goes on past the span
   });
 
   it("an article of 27 paragraphs and 3 blockquotes keeps its paragraph list, a blockquote with the paragraphs after it is no record", () => {
@@ -487,5 +487,147 @@ describe("a hop names the row it was detected on: +N(sig) css", () => {
     const css = list.fields.map((f) => f.selector?.candidates[0].value ?? "").filter((c) => c.startsWith("+"));
     expect(css.length).toBeGreaterThan(5);
     expect(css.every((c) => /^\+1\(tr\) /.test(c))).toBe(true); // the points row is a bare tr; the spacer holds nothing
+  });
+});
+
+
+describe("row groups: peers, ad slots and repeated headers are no followers (the third review)", () => {
+  const hasHop = (l: { list: { fields: { selector: { candidates: { value: string }[] } | null }[] } }) => l.list.fields.some((f) => /^\+\d/.test(f.selector?.candidates[0].value ?? ""));
+  /** a row that holds the cells of two items: its values mention two different "Item N" / "Card N" / "Name N" */
+  const two = (r: Row) => new Set(Object.values(r).map((v) => /(?:Item|Card|Name|Sponsored|Msg) (\d+)/.exec(String(v))?.[1]).filter((x) => x !== undefined)).size > 1;
+  const bad = (lists: ReturnType<typeof detectLists>) => lists.filter((l) => extractList(document, l.list).some(two));
+  const tbl = (rows: string) => `<table><tbody>${rows}</tbody></table>`;
+
+  it("H1: rows that alternate between two designs are two lists of their own, never one row of two records", () => {
+    const variants: Record<string, (k: number) => string> = {
+      "tr.odd / tr.even": (k) => (k % 2 ? `<tr class="even"><td><a href="/i/${k}">Item ${k}</a></td><td>$${k}</td></tr>` : `<tr class="odd"><td><a href="/i/${k}">Item ${k}</a></td><td>$${k}</td><td></td></tr>`),
+      "td classes odd / even": (k) => `<tr><td class="${k % 2 ? "even" : "odd"}"><a href="/i/${k}">Item ${k}</a></td><td class="${k % 2 ? "even" : "odd"}">$${k}</td></tr>`,
+      "even rows led by th": (k) => (k % 2 ? `<tr class="even"><th>#${k}</th><td><a href="/i/${k}">Item ${k}</a></td></tr>` : `<tr class="odd"><td><a href="/i/${k}">Item ${k}</a></td><td>$${k}</td></tr>`),
+      "an extra td.expander": (k) => (k % 2 ? `<tr class="b"><td><a href="/i/${k}">Item ${k}</a></td><td>$${k}</td></tr>` : `<tr class="a"><td class="expander">+</td><td><a href="/i/${k}">Item ${k}</a></td><td>$${k}</td></tr>`),
+      "image left / right": (k) => (k % 2 ? `<tr class="r"><td><a href="/i/${k}">Item ${k}</a></td><td><img src="/p${k}.png"></td></tr>` : `<tr class="l"><td><img src="/p${k}.png"></td><td><a href="/i/${k}">Item ${k}</a></td></tr>`),
+      "chat bubbles": (k) => (k % 2 ? `<tr class="received"><td><b>them</b></td><td><a href="/m/${k}">Msg ${k}</a></td></tr>` : `<tr class="sent"><td><a href="/m/${k}">Msg ${k}</a></td><td><i>you</i></td><td>read</td></tr>`),
+    };
+    for (const [name, row] of Object.entries(variants)) {
+      document.body.innerHTML = tbl(Array.from({ length: 6 }, (_, k) => row(k)).join(""));
+      const lists = detectLists(document);
+      expect(bad(lists), name).toEqual([]);
+      expect(lists.some(hasHop), name).toBe(false);
+      expect(lists.length, name).toBeGreaterThanOrEqual(1); // the rows stay lists: of their own design, or one plain list of all
+    }
+  });
+
+  it("H2: an ad slot after every record is not a column of every row", () => {
+    const card = (k: number) => `<div class="card"><a href="/c/${k}"><img src="/c${k}.png">Card ${k} name</a><b>$${k}</b></div><div class="slot"><a href="/ad/${k}"><img src="/ad${k}.png">Sponsored ${k}</a></div>`;
+    document.body.innerHTML = `<div class="grid">${Array.from({ length: 3 }, (_, k) => card(k)).join("")}</div>`;
+    const lists = detectLists(document);
+    expect(lists.some(hasHop)).toBe(false);
+    const cards = lists.find((l) => l.list.item === "div.card")!;
+    expect(extractList(document, cards.list).every((r) => !Object.values(r).some((v) => /Sponsored/.test(String(v))))).toBe(true);
+  });
+
+  it("H3: a header row before every record is not the head: the data rows are the list", () => {
+    const rec = (k: number) => `<tr class="h"><th>Name</th><th>Value</th></tr><tr class="d"><td><a href="/n/${k}">Name ${k}</a></td><td>${k}</td></tr>`;
+    document.body.innerHTML = tbl(Array.from({ length: 4 }, (_, k) => rec(k)).join(""));
+    const lists = detectLists(document);
+    expect(lists.some(hasHop)).toBe(false);
+    const d = lists.find((l) => l.list.item === "tr.d")!;
+    expect(d.list.fields.map((f) => f.name)).toEqual(["name", "name_url", "value"]);
+  });
+
+  it("the veto: a follower that is a list of its own (3 rich items, none a head, as many as the heads) is no follower", () => {
+    const rec = (k: number) => `<div class="a"><a href="/a/${k}">Item ${k}</a> <b>x</b></div><div class="b"><a href="/b/${k}">Item ${k}</a> <i>y</i></div>`;
+    document.body.innerHTML = `<main>${Array.from({ length: 4 }, (_, k) => rec(k)).join("")}</main>`;
+    expect(rowGroupSpan([...document.querySelectorAll("div.a")])).toBe(1);
+    // a follower that is no list of its own: text only (not rich), a single colspan cell (the accordion), or every row of a bare tag
+    document.body.innerHTML = `<main>${Array.from({ length: 4 }, (_, k) => `<div class="a"><a href="/a/${k}">Item ${k}</a> <b>x</b></div><p class="note">Note ${k}, in a few words</p>`).join("")}</main>`;
+    expect(rowGroupSpan([...document.querySelectorAll("div.a")])).toBe(2);
+    document.body.innerHTML = tbl(Array.from({ length: 4 }, (_, k) => `<tr class="res"><td><a href="/r/${k}">Result ${k}</a></td><td><b>$${k}</b></td></tr><tr class="snip"><td colspan="2"><em>Snippet</em> of result <span>${k}</span></td></tr>`).join(""));
+    expect(rowGroupSpan([...document.querySelectorAll("tr.res")])).toBe(2);
+    document.body.innerHTML = hn(30); // the points row is a bare tr, which matches every row, the heads too; the spacers are empty
+    expect(rowGroupSpan([...document.querySelectorAll("tr.athing")])).toBe(3);
+  });
+
+  it("H4: one periodic section does not take the stories of another with it: the group must be every match of its item", () => {
+    const stories = (from: number, n: number) => Array.from({ length: n }, (_, k) => story(from + k)).join("");
+    // two stories in the first table (too few to be a list of their own) and six in the second: the six alone are periodic, but they
+    // are not every story of the page, so the merged plain list of rows (which has all eight) is the answer
+    document.body.innerHTML = `<main><table class="a"><tbody>${stories(0, 2)}</tbody></table><table class="b"><tbody>${stories(10, 6)}</tbody></table></main>`;
+    const lists = detectLists(document);
+    expect(lists.some(hasHop)).toBe(false);
+    const merged = lists.find((l) => l.list.item === "tr" && l.list.deep)!;
+    expect(merged.count).toBe(24); // 8 stories of 3 rows
+    // alone, the same six stories are a group
+    document.body.innerHTML = `<main><table class="b"><tbody>${stories(10, 6)}</tbody></table></main>`;
+    expect(detectLists(document)[0]).toMatchObject({ count: 6, list: { item: "tr.athing.submission" } });
+  });
+
+  it("H5: every head has the same shape of row at each offset: a pager that is built unlike the note rows is not a missing note", () => {
+    const rec = (k: number, note: boolean) => `<tr class="rec"><td><a href="/r/${k}">Rec ${k}</a></td><td>$${k}</td></tr>${note ? `<tr><td class="note"><span>Note ${k}</span></td></tr>` : ""}`;
+    const pager = `<tr><td colspan="2"><span class="note">Page 1 of 9 - next</span></td></tr>`;
+    document.body.innerHTML = tbl(rec(0, true) + rec(1, true) + rec(2, true) + rec(3, false) + pager);
+    expect(rowGroupSpan([...document.querySelectorAll("tr.rec")])).toBe(1);
+    document.body.innerHTML = tbl(rec(0, true) + rec(1, true) + rec(2, true) + rec(3, true) + pager);
+    expect(rowGroupSpan([...document.querySelectorAll("tr.rec")])).toBe(2); // exact: the pager is past the last record
+  });
+
+  it("H6: empty follower rows (dividers, spacers) cover nothing: the list does not outrank a list of its own size", () => {
+    const item = (k: number) => `<li class="item"><a href="/i/${k}">Entry number ${k} of the list</a> <b>and a word</b></li><li class="divider"></li>`;
+    const card = (k: number) => `<div class="card"><a href="/c/${k}">Card number ${k} with more words in the title</a> <b>and a price tag</b></div>`;
+    document.body.innerHTML = `<main><ul>${Array.from({ length: 11 }, (_, k) => item(k)).join("")}</ul><div class="cards">${Array.from({ length: 11 }, (_, k) => card(k)).join("")}</div></main>`;
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ count: 11, list: { item: "div.card" } });
+    expect(lists.find((l) => l.list.item === "li.item")).toBeTruthy();
+    // and Hacker News still wins its overlap with the plain list of every row
+    document.body.innerHTML = hn(30);
+    expect(detectLists(document)[0]).toMatchObject({ count: 30, list: { item: "tr.athing.submission" } });
+  });
+
+  it("a follower row gives 30 fields at most, however big its detail is", () => {
+    const detail = (k: number) => `<tr class="detail"><td colspan="3"><table class="lines"><tbody>${Array.from({ length: 40 }, (_, r) => `<tr><td>L${k}-${r}</td><td><a href="/l/${r}">Line ${r}</a></td><td class="q${r % 7}"><b>${r}</b></td></tr>`).join("")}</tbody></table></td></tr>`;
+    document.body.innerHTML = tbl(Array.from({ length: 6 }, (_, k) => `<tr class="order"><td><a href="/o/${k}">Order ${k}</a></td><td><b>$${k}</b></td><td>shipped</td></tr>${detail(k)}`).join(""));
+    const first = detectLists(document, 8).find((l) => l.list.item === "tr.order")!;
+    expect(first).toMatchObject({ count: 6 });
+    const hops = first.list.fields.filter((f) => /^\+1/.test(f.selector?.candidates[0].value ?? ""));
+    expect(hops.length).toBeGreaterThan(0);
+    expect(hops.length).toBeLessThanOrEqual(30);
+  });
+
+  it("autoFieldsReport takes the span it is given: 1 reads the heads alone", () => {
+    document.body.innerHTML = hn(12);
+    const heads = [...document.querySelectorAll("tr.athing")];
+    expect(autoFieldsReport(heads, 1).fields.some((f) => /^\+/.test(f.selector?.candidates[0].value ?? ""))).toBe(false);
+    expect(autoFieldsReport(heads, 3).fields.some((f) => /^\+1/.test(f.selector?.candidates[0].value ?? ""))).toBe(true);
+    expect(autoFieldsReport(heads).fields.some((f) => /^\+1/.test(f.selector?.candidates[0].value ?? ""))).toBe(true); // derived when not given
+  });
+});
+
+describe("a hand-written hop (the third review)", () => {
+  const page = `<table><tbody><tr id="a" class="head"><td>Head</td></tr><tr id="b" class="zeta alpha"><td class="y">Y of b</td></tr><tr id="c"><td class="y">Y of c</td></tr></tbody></table>`;
+  const at = () => {
+    document.body.innerHTML = page;
+    return document.getElementById("a")!;
+  };
+
+  it("a signature is compared as a selector is: class order and tag case do not matter", () => {
+    const a = at();
+    const read = (css: string) => extractRow(a, cssFields([{ name: "x", css }]))["x"];
+    expect(read("+1(tr.zeta.alpha) .y")).toBe("Y of b");
+    expect(read("+1(tr.alpha.zeta) .y")).toBe("Y of b");
+    expect(read("+1(TR.alpha.zeta) .y")).toBe("Y of b");
+    expect(read("+1(tr.alpha) .y")).toBe(""); // another kind
+    expect(read("+2(tr) .y")).toBe("Y of c");
+  });
+
+  it("a space after the css does not change it, in checkCss and in the query alike", () => {
+    const a = at();
+    expect(hopOf("+1 :scope ")).toEqual({ hop: 1, css: ":scope" });
+    expect(hopOf("+1(tr) .y \n")).toEqual({ hop: 1, sig: "tr", css: ".y" });
+    expect(queryAll(a, { type: "css", value: "+1 :scope " })).toEqual([document.getElementById("b")]);
+    expect(() => checkCss(cssFields([{ name: "x", css: "+1 :scope " }]))).not.toThrow();
+  });
+
+  it("+0 is no hop: checkCss refuses it, whatever signature it names", () => {
+    expect(() => checkCss(cssFields([{ name: "x", css: "+0 .y" }]))).toThrow("invalid css for field x: +0 .y");
+    expect(() => checkCss(cssFields([{ name: "x", css: "+0(tr) .y" }]))).toThrow("invalid css for field x: +0(tr) .y");
   });
 });

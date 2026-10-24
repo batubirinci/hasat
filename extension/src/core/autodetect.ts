@@ -1,5 +1,5 @@
 import type { RareField, RecipeList, Row, SelectorSet } from "@hasat/shared";
-import { deepItemsOf, groupRows, isRich, itemsOf, levelAt, rowGroupSpan, type ListPick } from "./detect";
+import { deepItemsOf, groupRows, hasContent, isRich, itemsOf, levelAt, rowGroupSpan, type ListPick } from "./detect";
 import { norm } from "./dom";
 import { extractRow, type ConcreteList } from "./extract";
 import { autoFields, autoFieldsReport, cellsOf, tableRows } from "./fields";
@@ -14,8 +14,8 @@ const SKIP_ZONES = "nav,header,footer,aside,select,[role=navigation],[role=menu]
 /** members: the elements of each record (one, or the rows of a group) */
 const avgText = (members: Element[][]) => members.reduce((n, m) => n + Math.min(m.reduce((t, e) => t + norm(e.textContent).length, 0), 300), 0) / members.length;
 
-/** rows: for a row group (rowGroupSpan), every row of it — the items are its heads. */
-type Found = ListPick & { deep?: boolean; score: number; demoted?: boolean; rows?: Element[][] };
+/** rows, span: for a row group (rowGroupSpan), every row of it and the period — the items are its heads. */
+type Found = ListPick & { deep?: boolean; score: number; demoted?: boolean; rows?: Element[][]; span?: number };
 
 /**
  * One item signature in several containers (10 shelves × 8 products) is one list: its items are the deep matches under the
@@ -148,20 +148,23 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
   }
   if (skipped) console.warn(`hasat: detectLists skipped ${skipped} candidate(s) whose selector the page makes invalid`);
   // rows that make one record (HN: a story is three rows) are one list, headed by the first row. It competes with the plain list of
-  // the same rows under the overlap rule below, by score: it counts every row of its records, as that list does, on the text of the
-  // whole record — so a real group wins (more text per record) and a look-alike that rowGroupSpan let through loses to a bigger list.
-  // Only a pick that stays a single list is a group: heads merged across parents (below) are read as heads, and the plain list competes.
-  const groups = new Map<ListPick, Element[][]>();
+  // the same rows under the overlap rule below, by score: both count the rows that hold something (a spacer covers nothing) on the
+  // text of the whole record — so a real group wins (more text per record) and a look-alike that rowGroupSpan let through loses to
+  // a bigger list. Only a pick that stays a single list is a group (heads merged across parents are read as heads, and the plain
+  // list competes), and only when its heads are every match of its item on the page: the periodic part of a page must not take the
+  // records of the rest with it. rowGroupSpan runs once per pick, and the chosen ones are read with that span.
+  const body = doc.body ?? doc.documentElement;
+  const groups = new Map<ListPick, { span: number; rows: Element[][] }>();
   for (const p of picks) {
     const span = rowGroupSpan(p.items);
-    if (span > 1) groups.set(p, p.items.map((i) => groupRows(i, span)));
+    if (span > 1 && body.querySelectorAll(p.item).length === p.items.length) groups.set(p, { span, rows: p.items.map((i) => groupRows(i, span)) });
   }
   const found: Found[] = merge(picks).map((p) => {
-    const rows = groups.get(p);
-    const members = rows ?? p.items.map((i) => [i]);
+    const g = groups.get(p);
+    const members = g?.rows ?? p.items.map((i) => [i]);
     const media = members.filter((m) => m.some((e) => e.querySelector("a[href],img"))).length / members.length;
-    const covered = members.reduce((n, m) => n + m.length, 0); // the rows: of a plain list its items
-    return { ...p, ...(rows ? { rows } : {}), score: covered * Math.log2(2 + avgText(members)) * (0.5 + media) };
+    const covered = members.reduce((n, m) => n + m.filter(hasContent).length, 0); // the rows that hold something
+    return { ...p, ...(g ? g : {}), score: covered * Math.log2(2 + avgText(members)) * (0.5 + media) };
   });
   demoteNested(found);
   found.sort((a, b) => b.score - a.score);
@@ -182,7 +185,7 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
     if (table) chosen[max - 1] = table;
   }
   return chosen.map((p) => {
-    const { fields, rare, rareMore } = autoFieldsReport(p.items);
+    const { fields, rare, rareMore } = autoFieldsReport(p.items, p.span ?? 1);
     const list: ConcreteList = { container: selectorSetFor(p.container), item: p.item, fields, auto: true, ...(p.deep ? { deep: true } : {}) };
     return { list, count: p.items.length, sample: p.items.slice(0, 3).map((i) => extractRow(i, fields)), rare, rareMore };
   });
