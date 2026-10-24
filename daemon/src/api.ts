@@ -948,12 +948,20 @@ export function diffRuns(d: Deps, raw: unknown) {
   // a misspelt key would otherwise diff as "nothing changed"
   if (all.length && !all.some((x) => x[key])) throw new Error(`no row has column "${key}"; columns: ${[...new Set(all.flatMap((x) => Object.keys(x)))].join(", ")}`);
   const r = diffRows(rowsA, rowsB, key);
-  const lists = [r.added, r.removed, r.changed];
   const b = budgetOf(a);
   const cells = b.cellChars ?? BUDGET.cellChars;
   // max_cell_chars not given and both runs are contacts runs: their data columns stay whole, as in get_run
   const keep = b.cellChars === undefined && summary(d, A).mode === "contacts" && summary(d, B).mode === "contacts" ? keepData : undefined;
-  const cut = (v: Cell, column: string) => (typeof v === "string" && !keep?.(column) ? cutCell(v, cells) : v);
+  const lists = { added: r.added.slice(0, a.limit), removed: r.removed.slice(0, a.limit), changed: r.changed.slice(0, a.limit) };
+  /** The lists' first n entries with their cells cut to `chars` (default: as asked; the columns keep accepts stay whole): always cut from the whole values. */
+  const shown = (n: { added: number; removed: number; changed: number }, chars = cells, whole: ((column: string) => boolean) | null | undefined = keep) => {
+    const cut = (v: Cell, column: string) => (typeof v === "string" && !whole?.(column) ? cutCell(v, chars) : v);
+    return {
+      added: lists.added.slice(0, n.added).map((x) => cutRow(x, chars, undefined, whole ?? undefined)),
+      removed: lists.removed.slice(0, n.removed).map((x) => cutRow(x, chars, undefined, whole ?? undefined)),
+      changed: lists.changed.slice(0, n.changed).map((c) => ({ key: c.key, changes: Object.fromEntries(Object.entries(c.changes).map(([k, v]) => [k, { from: cut(v.from, k), to: cut(v.to, k) }])) })),
+    };
+  };
   const res = {
     run_a: runA,
     run_b: runB,
@@ -961,12 +969,17 @@ export function diffRuns(d: Deps, raw: unknown) {
     counts: { added: r.added.length, removed: r.removed.length, changed: r.changed.length, unkeyed: r.unkeyed },
     columns_added: r.columns.added.length ? r.columns.added : undefined,
     columns_removed: r.columns.removed.length ? r.columns.removed : undefined,
-    added: r.added.slice(0, a.limit).map((x) => cutRow(x, cells, undefined, keep)),
-    removed: r.removed.slice(0, a.limit).map((x) => cutRow(x, cells, undefined, keep)),
-    changed: r.changed.slice(0, a.limit).map((c) => ({ key: c.key, changes: Object.fromEntries(Object.entries(c.changes).map(([k, v]) => [k, { from: cut(v.from, k), to: cut(v.to, k) }])) })),
-    truncated: lists.some((l) => l.length > a.limit) || undefined,
+    ...shown({ added: Infinity, removed: Infinity, changed: Infinity }),
+    truncated: [r.added, r.removed, r.changed].some((l) => l.length > a.limit) || undefined,
+    row_cut: undefined as true | undefined,
   };
-  if (Object.values(fit(res, ["added", "removed", "changed"], b.responseChars)).some(Boolean)) res.truncated = true;
+  // each list keeps at least its first entry: a row that alone is over the budget is cut shorter (row_cut, as get_run does), not dropped
+  if (Object.values(fit(res, ["added", "removed", "changed"], b.responseChars, 1)).some(Boolean)) res.truncated = true;
+  for (const chars of [50, 10]) {
+    if (!b.responseChars || JSON.stringify(res).length <= b.responseChars) break;
+    Object.assign(res, shown({ added: res.added.length, removed: res.removed.length, changed: res.changed.length }, chars, null)); // null: every column is cut now, the whole ones too
+    res.row_cut = true;
+  }
   return res;
 }
 

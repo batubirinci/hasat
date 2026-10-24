@@ -1901,6 +1901,30 @@ describe("contacts: the default cut leaves the emails and social cells whole", (
     expect(String(diffRuns(d2, { recipe_id: r2.id }).changed[0].changes.emails.to)).toContain("…(+");
   });
 
+  it("diff_runs: a contacts row whose one cell is over the whole response budget is cut shorter (row_cut), not dropped from the answer", async () => {
+    const huge = Array.from({ length: 1500 }, (_, i) => `person${i}@company.example`).join("; "); // about 36,000 characters in one cell
+    const events: RunEvent[] = [{ type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/", emails: "a@a.test" }, { _url: "https://old.test/", emails: huge }] }, { type: "done", status: "completed" }];
+    const d = deps(events);
+    const { recipe } = saveRecipe(d, { name: "c", mode: "contacts", start: { urls: ["https://a.test/"] }, key: "_url" });
+    await runRecipe(d, { id: recipe.id });
+    events[0] = { type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/", emails: huge }, { _url: "https://new.test/", emails: huge, linkedin: "l".repeat(400) }] };
+    await runRecipe(d, { id: recipe.id });
+    const r = diffRuns(d, { recipe_id: recipe.id });
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_000);
+    expect(r.counts).toMatchObject({ added: 1, removed: 1, changed: 1 });
+    expect(r.added).toHaveLength(1);
+    expect(r.removed).toHaveLength(1);
+    expect(r.changed).toHaveLength(1);
+    expect(r).toMatchObject({ row_cut: true, truncated: undefined });
+    expect(String(r.added[0].emails)).toMatch(/^person0@company\.example.*…\(\+\d+\)$/); // cut with the count of what was left out, from the whole value
+    expect(String(r.added[0].emails).length).toBeLessThan(200);
+    expect(String(r.changed[0].changes.emails.to)).toContain("…(+");
+    // a budget of 0 or an ample one leaves the whole cells and no row_cut
+    const whole = diffRuns(d, { recipe_id: recipe.id, max_response_chars: 0 });
+    expect(whole.row_cut).toBeUndefined();
+    expect(whole.added[0].emails).toBe(huge);
+  });
+
   it("diff_runs: a contacts run against a run of another mode cuts at 200 — the rule needs both runs to be contacts runs", async () => {
     const long = Array.from({ length: 40 }, (_, i) => `person${i}@company.example`).join("; ");
     const events: RunEvent[] = [{ type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/", emails: long }] }, { type: "done", status: "completed" }];

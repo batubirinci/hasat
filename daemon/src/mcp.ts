@@ -146,7 +146,7 @@ export function buildServer(cfg: Config, { progressMs = 10_000, callTimeoutMs = 
 
   server.tool(
     "diff_runs",
-    "Compare two runs by a key column: added and removed rows, and changed rows with field-level from → to; a column only one run has is listed once in columns_added / columns_removed instead of as a change of every row. Pass recipe_id for its last two completed runs, or run_a (older) and run_b; key defaults to the recipe's key. _fetched_at, _warning and _duplicate_of are ignored. Lists are cut at limit (default 100) and to fit ~24,000 characters (truncated: true), long values to 200 characters (max_cell_chars 0 / max_response_chars 0 for all of it; between two contacts runs the emails and social columns stay whole unless max_cell_chars is given); counts are complete.",
+    "Compare two runs by a key column: added and removed rows, and changed rows with field-level from → to; a column only one run has is listed once in columns_added / columns_removed instead of as a change of every row. Pass recipe_id for its last two completed runs, or run_a (older) and run_b; key defaults to the recipe's key. _fetched_at, _warning and _duplicate_of are ignored. Lists are cut at limit (default 100) and to fit ~24,000 characters (truncated: true); a row that alone is over the budget is cut shorter, never dropped (row_cut: true), long values to 200 characters (max_cell_chars 0 / max_response_chars 0 for all of it; between two contacts runs the emails and social columns stay whole unless max_cell_chars is given); counts are complete.",
     diffShape,
     (a) => call("diff_runs", a),
   );
