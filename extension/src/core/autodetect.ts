@@ -23,10 +23,18 @@ type Found = ListPick & { deep?: boolean; score: number; demoted?: boolean; rows
  * "div" signature whose matches nest), otherwise the parts stay separate.
  */
 function merge(picks: ListPick[]): (ListPick & { deep?: boolean })[] {
+  // the cells of a grid are merged within their table only: a page-wide deep query for "td" would take in the cells of every other
+  // table between them, and fail (hence flood the answer with one-row lists) where the tables sit inside the cells of a layout table
+  const tables = new Map<Element, number>();
+  const keyOf = (p: ListPick) => {
+    const table = p.items[0].localName === "td" ? p.container.closest("table") : null;
+    return table ? `${p.item}\0${tables.get(table) ?? tables.set(table, tables.size).get(table)}` : p.item;
+  };
   const groups = new Map<string, ListPick[]>();
-  for (const p of picks) groups.set(p.item, [...(groups.get(p.item) ?? []), p]);
+  for (const p of picks) groups.set(keyOf(p), [...(groups.get(keyOf(p)) ?? []), p]);
   const out: (ListPick & { deep?: boolean })[] = [];
-  for (const [item, parts] of groups) {
+  for (const parts of groups.values()) {
+    const item = parts[0].item;
     if (parts.length < 2) {
       out.push(...parts);
       continue;
@@ -69,9 +77,10 @@ function demoteNested(found: Found[]): void {
 }
 
 /**
- * A table without any header whose rows hold several cells of one kind (the index of links on docs.python.org: 14 rows of 5, each
- * cell a link around code) is a grid of records: each cell is an item, the row only wraps them. Any th (a header, a row header) or
- * a thead makes the table one of rows, as do cells of different kinds (name | price | image) and fewer than 3 rows.
+ * A table without any header whose rows hold several cells of one kind that are links or images (the index of links on
+ * docs.python.org: 14 rows of 5, each cell a link around code) is a grid of records: each cell is an item, the row only wraps them.
+ * Any th (a header, a row header) or a thead makes the table one of rows, as do cells of different kinds (name | price | image),
+ * cells of plain text (a Docs export, td > p > span, is a table of rows whatever wraps its text) and fewer than 3 rows.
  */
 function isCellGrid(table: Element): boolean {
   if (table.querySelector(":scope > thead")) return false;
@@ -79,19 +88,21 @@ function isCellGrid(table: Element): boolean {
   const kinds = new Map<string, number>();
   let wide = 0;
   let cells = 0;
+  let linked = 0;
   for (const row of rows) {
     const cs = cellsOf(row);
     if (cs.some((c) => c.localName === "th")) return false;
     if (cs.length >= 2) wide++;
     for (const c of cs) {
-      if (!norm(c.textContent)) continue;
+      if (!norm(c.textContent) && !c.querySelector("img")) continue; // an empty cell
       const kind = c.firstElementChild ? signature(c.firstElementChild) : "";
       kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
       cells++;
+      if (c.querySelector("a[href],img")) linked++;
     }
   }
   const [kind, n] = [...kinds].sort((a, b) => b[1] - a[1])[0] ?? ["", 0];
-  return rows.length >= 3 && wide >= Math.max(3, rows.length * 0.8) && kind !== "" && n >= cells * 0.9;
+  return rows.length >= 3 && wide >= Math.max(3, rows.length * 0.8) && kind !== "" && n >= cells * 0.9 && linked >= cells * 0.9;
 }
 
 /** Items that sit inside a table: the rows of one, its cells, or what the cells hold (the lines of a line block). */

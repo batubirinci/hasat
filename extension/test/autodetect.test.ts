@@ -145,6 +145,38 @@ describe("detectLists: tables are candidates (docs.python.org's built-in functio
     expect(detectLists(document, 5).every((l) => l.list.item !== "td")).toBe(true);
   });
 
+  it("cells that hold plain text in a shared wrapper (a Docs export: td > p > span) are no grid: the rows stay first", () => {
+    const row = (k: number) => `<tr><td><p><span>Quarter ${k} of the financial year</span></p></td><td><p><span>Revenue was ${k * 3} million</span></p></td><td><p><span>Owner: person ${k}</span></p></td></tr>`;
+    document.body.innerHTML = `<main><table><tbody>${Array.from({ length: 8 }, (_, k) => row(k)).join("")}</tbody></table></main>`;
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ count: 8, list: { item: "tr" } });
+    expect(lists.every((l) => l.list.item !== "td")).toBe(true);
+  });
+
+  it("a grid of linked images is a grid too (cells of one kind that are links or images, text or not)", () => {
+    const row = (r: number) => `<tr>${[0, 1, 2, 3].map((c) => `<td><a href="/photo/${r * 4 + c}"><img src="/p${r * 4 + c}.png" alt="Photo ${r * 4 + c}"></a></td>`).join("")}</tr>`;
+    document.body.innerHTML = `<main><table><tbody>${Array.from({ length: 5 }, (_, r) => row(r)).join("")}</tbody></table>${defs(80)}</main>`;
+    expect(detectLists(document).find((l) => l.list.item === "td")).toMatchObject({ count: 20 });
+  });
+
+  it("a data table between two grids is no cell of theirs: each grid is its own list", () => {
+    const data = `<table class="data"><tbody>${Array.from({ length: 6 }, (_, k) => `<tr><td><b>Name ${k}</b></td><td><i>${k * 11} people</i></td><td><span>2024-0${k + 1}-01</span></td></tr>`).join("")}</tbody></table>`;
+    document.body.innerHTML = `<main>${grid()}${data}${grid().replace("docutils", "second")}${defs()}</main>`;
+    const cells = detectLists(document, 8).filter((l) => l.list.item === "td");
+    expect(cells.map((l) => l.count)).toEqual([66, 66]); // one list per grid, not 132 + the data table's 18
+    for (const l of cells) expect(extractList(document, l.list).every((r) => String(r.span).startsWith("f"))).toBe(true);
+  });
+
+  it("two grids in the cells of a layout table are two cell lists, not a flood of one-row lists", () => {
+    const small = (tag: string) => `<table class="${tag}"><tbody>${Array.from({ length: 4 }, (_, r) => `<tr>${[0, 1, 2, 3].map((c) => `<td><a href="#${tag}${r * 4 + c}"><code><span>${tag}${r * 4 + c}()</span></code></a></td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    document.body.innerHTML = `<main><table class="layout"><tbody><tr><td>${small("left")}</td><td>${small("right")}</td></tr></tbody></table>${defs(60)}</main>`;
+    const lists = detectLists(document, 8);
+    const cells = lists.filter((l) => l.list.item === "td");
+    expect(cells.map((l) => l.count).sort()).toEqual([16, 16]);
+    expect(cells.every((l) => l.list.deep)).toBe(true);
+    expect(lists.filter((l) => l.list.item === "td" && l.count <= 4)).toEqual([]);
+  });
+
   it("cells of different kinds, a header (th, a row header, a thead of td) or too few rows make no grid", () => {
     const link = (k: number) => `<td><a href="/p/${k}"><b>Item ${k}</b></a></td>`;
     const text = (k: number) => `<td><span>$${k}</span><i>y</i></td>`;
