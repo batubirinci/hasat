@@ -1,8 +1,8 @@
 import { cellText, flatten, getPath, isObj, itemRow, parseFilter, type Endpoint, type PathField, type Row } from "@hasat/shared";
 import { MAX_BODY } from "./nethook";
 
-/** A JSON response recorded on a page by the MAIN-world hook; skipped = a response it did not keep (no body). */
-export type NetRecord = { url: string; method: string; status: number; body: unknown; skipped?: "too_large" | "not_json"; bytes?: number; content_type?: string };
+/** A JSON response recorded on a page by the MAIN-world hook; skipped = a response it did not keep (no body); jsonLike (too_large only) = its body starts with { or [, undefined when that could not be seen. */
+export type NetRecord = { url: string; method: string; status: number; body: unknown; skipped?: "too_large" | "not_json"; bytes?: number; content_type?: string; jsonLike?: boolean };
 
 const ID = /^(\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
@@ -89,7 +89,7 @@ export function apiEmptyReason(recs: NetRecord[], api: { urlPattern: string; ite
 /** The relay's check on a posted hook record (the page can post anything): a JSON object or array of ≤ 1 MB, else null. */
 export function netRecord(d: unknown): NetRecord | null {
   if (isObj(d) && (d.skipped === "too_large" || d.skipped === "not_json"))
-    return { url: String(d.url), method: String(d.method), status: Number(d.status), body: undefined, skipped: d.skipped, bytes: Number(d.bytes) || 0, content_type: String(d.content_type ?? "") };
+    return { url: String(d.url), method: String(d.method), status: Number(d.status), body: undefined, skipped: d.skipped, bytes: Number(d.bytes) || 0, content_type: String(d.content_type ?? ""), ...(typeof d.json_like === "boolean" ? { jsonLike: d.json_like } : {}) };
   if (!isObj(d) || !d.body || typeof d.body !== "object") return null;
   try {
     if (JSON.stringify(d.body).length > MAX_BODY) return null;

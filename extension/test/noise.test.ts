@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { couldBeJson, isNoise } from "@hasat/shared";
+import { couldBeJson, isNoise, leftBehind } from "@hasat/shared";
 
 describe("isNoise", () => {
   it("sign-in, analytics, flags and newsletter calls — on their own hosts or proxied by the site — but not content", () => {
@@ -100,6 +100,26 @@ describe("couldBeJson", () => {
       ["https://s.test/doc.pdf", ""],
       ["https://s.test/a.wasm", ""],
       ["https://s.test/export.bin", "application/octet-stream"],
+      // the second line: what a content sniff could not settle
+      ["https://s.test/a", "model/gltf-binary"],
+      ["https://s.test/a", "model/vnd.usdz+zip"],
+      ["https://s.test/a", "application/vnd.apple.mpegurl"],
+      ["https://s.test/a", "audio/mpegurl"],
+      ["https://s.test/a", "application/x-mpegURL"],
+      ["https://s.test/a", "application/dash+xml"],
+      ["https://s.test/a", "application/vnd.mapbox-vector-tile"],
+      ["https://s.test/a", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+      ["https://s.test/a", "text/event-stream"],
+      ["https://s.test/seg/42.m4s", "application/octet-stream"],
+      ["https://s.test/live/index.m3u8", ""],
+      ["https://s.test/manifest.mpd", ""],
+      ["https://s.test/m/robot.glb", "application/octet-stream"],
+      ["https://s.test/m/robot.gltf", ""],
+      ["https://s.test/tiles/3/4/5.pbf", ""],
+      ["https://s.test/tiles/3/4/5.mvt", "application/octet-stream"],
+      ["https://s.test/data/t.parquet", "application/octet-stream"],
+      ["https://s.test/data/t.xlsx", ""],
+      ["https://s.test/stream/seg1.ts", "application/octet-stream"],
     ] as const)
       expect(couldBeJson(url, type), `${url} ${type}`).toBe(false);
   });
@@ -125,5 +145,24 @@ describe("couldBeJson", () => {
       ["https://s.test/api/png/list", "application/json"], // a path word is not a file extension
     ] as const)
       expect(couldBeJson(url, type), `${url} ${type}`).toBe(true);
+  });
+});
+
+describe("leftBehind: the first byte of a big response decides when it could be read, couldBeJson when not", () => {
+  it("a body that starts like JSON counts whatever its content type says (a >1 MB JSON served as text/html or text/javascript)", () => {
+    for (const type of ["text/html", "text/javascript", "application/octet-stream", "image/png", ""]) expect(leftBehind({ url: "https://s.test/api/feed", content_type: type, jsonLike: true }), type).toBe(true);
+    expect(leftBehind({ url: "https://s.test/big.mp4", content_type: "video/mp4", jsonLike: true })).toBe(true);
+  });
+
+  it("a body that starts like anything else never counts, whatever its URL and content type say (a signed CDN blob, an extensionless segment)", () => {
+    for (const type of ["application/octet-stream", "binary/octet-stream", "", "application/json", "text/plain"]) expect(leftBehind({ url: "https://cdn.test/signed/9f8e7d?sig=abc", content_type: type, jsonLike: false }), type).toBe(false);
+    expect(leftBehind({ url: "https://s.test/data.json", content_type: "application/json", jsonLike: false })).toBe(false);
+  });
+
+  it("a body that could not be read falls back on the URL and the content type: the pinned real case (an image/png on an extensionless URL) is still not content", () => {
+    expect(leftBehind({ url: "https://huggingface.test/cdn/banner", content_type: "image/png" })).toBe(false);
+    expect(leftBehind({ url: "https://s3.test/data/dump", content_type: "application/octet-stream" })).toBe(true);
+    expect(leftBehind({ url: "https://s.test/api/feed", content_type: "application/json" })).toBe(true);
+    expect(leftBehind({ url: "https://s.test/seg/1.m4s", content_type: "application/octet-stream" })).toBe(false);
   });
 });

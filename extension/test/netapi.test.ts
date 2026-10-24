@@ -194,4 +194,12 @@ describe("netapi", () => {
     for (const body of ["str", 1, null, { a: "x".repeat(1_000_001) }]) expect(netRecord({ url: "u", method: "GET", status: 200, body })).toBeNull();
     expect(netRecord(null)).toBeNull();
   });
+
+  it("netRecord: a too_large stub keeps json_like as jsonLike when it is a boolean, and nothing else", () => {
+    const stub = { url: "https://s.test/b", method: "GET", status: 200, skipped: "too_large", bytes: 2_000_000, content_type: "text/html" };
+    expect(netRecord({ ...stub, json_like: true })).toMatchObject({ skipped: "too_large", jsonLike: true, content_type: "text/html" });
+    expect(netRecord({ ...stub, json_like: false })).toMatchObject({ jsonLike: false });
+    expect(netRecord(stub)).not.toHaveProperty("jsonLike");
+    expect(netRecord({ ...stub, json_like: "yes" })).not.toHaveProperty("jsonLike"); // the page can post anything
+  });
 });

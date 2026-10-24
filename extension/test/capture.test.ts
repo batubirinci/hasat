@@ -127,6 +127,19 @@ describe("capture", () => {
     expect(skipped).toMatchObject({ too_large: 2, not_json: 0, largest: "https://hf.test/api/models" });
   });
 
+  it("captureRemote: a big response counts by its first byte when it was read — an unlisted binary does not, a JSON served as text/html does", async () => {
+    const stub = (url: string, content_type: string, bytes: number, jsonLike?: boolean): NetRecord => ({ url, method: "GET", status: 200, body: undefined, skipped: "too_large", bytes, content_type, ...(jsonLike === undefined ? {} : { jsonLike }) });
+    extra = [
+      stub("https://cdn.test/signed/9f8e7d?sig=abc", "application/octet-stream", 9_000_000, false), // an extensionless signed blob
+      stub("https://cdn.test/seg/12.m4s", "application/octet-stream", 8_000_000), // unread: the extension says no
+      stub("https://s.test/api/feed", "text/html", 1_200_000, true), // a JSON served as text/html
+      stub("https://s.test/api/more", "text/javascript", 1_100_000, true),
+      stub("https://s.test/api/odd", "application/json", 1_050_000, false), // says JSON, starts like a page: not content
+    ];
+    const { skipped } = await captureRemote("https://shop.test/spa", [{ type: "scroll" }]);
+    expect(skipped).toMatchObject({ too_large: 2, largest: "https://s.test/api/feed" });
+  });
+
   it("captureRemote: when only media was too big, nothing was left behind", async () => {
     extra = [{ url: "https://hf.test/cdn/banner", method: "GET", status: 200, body: undefined, skipped: "too_large", bytes: 1_300_000, content_type: "image/png" }];
     const { skipped } = await captureRemote("https://shop.test/spa", [{ type: "scroll" }]);

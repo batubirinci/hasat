@@ -39,16 +39,17 @@ export function isNoise(urlPattern: string, itemShape?: Record<string, string>, 
   return !!u && (/^clerk\./i.test(u.hostname) || CONSENT_HOST.test(u.hostname) || PATHS.test(u.pathname));
 }
 
-// what is never JSON by its content type: media, documents, archives, wasm, pages, scripts, styles, protobuf (not octet-stream: S3 and GCS serve a JSON file as one)
-const NOT_JSON_TYPE = /^(?:image|font|video|audio)\/|^text\/(?:html|css|javascript)\b|^application\/(?:pdf|zip|x-zip[\w-]*|gzip|x-gzip|x-tar|x-7z-compressed|vnd\.rar|wasm|(?:x-)?javascript|ecmascript|x-ecmascript|(?:x-|vnd\.google\.)?protobuf)\b/i;
-const MEDIA_EXT = /\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|woff2?|ttf|otf|eot|pdf|zip|gz|tar|rar|7z|wasm|bin)$/i;
+// What is never JSON by its content type — the second line, after the body's first byte (nethook's jsonLike) when that could be read: media, models, playlists, documents, archives,
+// wasm, pages, scripts, styles, protobuf, vector tiles, event streams (not octet-stream: S3 and GCS serve a JSON file as one)
+const NOT_JSON_TYPE = /^(?:image|font|video|audio|model)\/|^text\/(?:html|css|javascript|event-stream)\b|^application\/(?:pdf|zip|x-zip[\w-]*|gzip|x-gzip|x-tar|x-7z-compressed|vnd\.rar|wasm|(?:x-)?javascript|ecmascript|x-ecmascript|(?:x-|vnd\.google\.)?protobuf|vnd\.mapbox-vector-tile|dash\+xml|vnd\.openxmlformats[\w.-]*|(?:vnd\.apple\.|x-)?mpegurl)\b|mpegurl$/i;
+const MEDIA_EXT = /\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|mp4|webm|mov|m4v|m4s|ts|mp3|wav|ogg|m4a|m3u8|mpd|woff2?|ttf|otf|eot|pdf|zip|gz|tar|rar|7z|wasm|bin|glb|gltf|pbf|mvt|parquet|xlsx?)$/i;
 const JSON_EXT = /\.(?:json|geojson|jsonl|ndjson)$/i;
 
 /**
- * Could this response be JSON? A JSON content type says yes (before any file name), as does a .json file. Otherwise an image, font, video,
- * audio, PDF, archive, wasm, page, script, style or protobuf content type says no, and so does a media file extension — a big one is not "the
- * page's content, too big to keep". A binary download (application/octet-stream, or no type) whose URL has no media extension could be: S3 and GCS
- * serve a JSON file that way.
+ * Could this response be JSON, judging by its content type and URL (the fallback when its first bytes could not be read)? A JSON content type
+ * says yes (before any file name), as does a .json file. Otherwise a media, model, playlist, document, archive, wasm, page, script, style, protobuf,
+ * vector-tile or event-stream content type says no, and so does a media or data-file extension — a big one is not "the page's content, too big to
+ * keep". A binary download (application/octet-stream, or no type) whose URL has no such extension could be: S3 and GCS serve a JSON file that way.
  */
 export function couldBeJson(url: string, contentType = ""): boolean {
   let path = "";
@@ -60,3 +61,9 @@ export function couldBeJson(url: string, contentType = ""): boolean {
   if (/json/i.test(contentType) || JSON_EXT.test(path)) return true;
   return !NOT_JSON_TYPE.test(contentType.trim()) && !MEDIA_EXT.test(path);
 }
+
+/**
+ * Does capture_api count a response it did not keep (over 1 MB) as page content left behind? When its first byte could be read, that decides: only a
+ * body starting with { or [ (jsonLike true) counts, never one that starts like anything else (false); when it could not be read (undefined), couldBeJson says.
+ */
+export const leftBehind = (r: { url: string; content_type?: string; jsonLike?: boolean }): boolean => (r.jsonLike === undefined ? couldBeJson(r.url, r.content_type) : r.jsonLike);
