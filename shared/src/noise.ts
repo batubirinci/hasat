@@ -39,13 +39,16 @@ export function isNoise(urlPattern: string, itemShape?: Record<string, string>, 
   return !!u && (/^clerk\./i.test(u.hostname) || CONSENT_HOST.test(u.hostname) || PATHS.test(u.pathname));
 }
 
-const BINARY_TYPE = /^(?:image|font|video|audio)\/|^(?:application|binary)\/(?:octet-stream|pdf|zip|x-zip[\w-]*|gzip|x-gzip|x-tar|x-7z-compressed|vnd\.rar|wasm)\b/i;
+// what is never JSON by its content type: media, documents, archives, wasm, pages, scripts, styles, protobuf (not octet-stream: S3 and GCS serve a JSON file as one)
+const NOT_JSON_TYPE = /^(?:image|font|video|audio)\/|^text\/(?:html|css|javascript)\b|^application\/(?:pdf|zip|x-zip[\w-]*|gzip|x-gzip|x-tar|x-7z-compressed|vnd\.rar|wasm|(?:x-)?javascript|ecmascript|x-ecmascript|(?:x-|vnd\.google\.)?protobuf)\b/i;
 const MEDIA_EXT = /\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|woff2?|ttf|otf|eot|pdf|zip|gz|tar|rar|7z|wasm|bin)$/i;
 const JSON_EXT = /\.(?:json|geojson|jsonl|ndjson)$/i;
 
 /**
- * Could this response be JSON? An image, font, video, audio, PDF, archive, wasm or binary download is not, by its content type or its
- * file extension — a big one is not "the page's content, too big to keep". A .json file served as a binary download (S3) still could be.
+ * Could this response be JSON? A JSON content type says yes (before any file name), as does a .json file. Otherwise an image, font, video,
+ * audio, PDF, archive, wasm, page, script, style or protobuf content type says no, and so does a media file extension — a big one is not "the
+ * page's content, too big to keep". A binary download (application/octet-stream, or no type) whose URL has no media extension could be: S3 and GCS
+ * serve a JSON file that way.
  */
 export function couldBeJson(url: string, contentType = ""): boolean {
   let path = "";
@@ -54,6 +57,6 @@ export function couldBeJson(url: string, contentType = ""): boolean {
   } catch {
     // not a URL: judged by its content type alone
   }
-  if (JSON_EXT.test(path)) return true;
-  return !BINARY_TYPE.test(contentType.trim()) && !MEDIA_EXT.test(path);
+  if (/json/i.test(contentType) || JSON_EXT.test(path)) return true;
+  return !NOT_JSON_TYPE.test(contentType.trim()) && !MEDIA_EXT.test(path);
 }

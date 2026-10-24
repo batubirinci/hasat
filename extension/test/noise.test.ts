@@ -76,36 +76,52 @@ describe("isNoise", () => {
 });
 
 describe("couldBeJson", () => {
-  it("images, fonts, video, audio, binaries, PDFs, archives and wasm are never the content a too-big response might hold — by content type or by file extension", () => {
+  it("images, fonts, video, audio, PDFs, archives, wasm, pages, scripts, styles and protobuf are never the content a too-big response might hold — by content type or by file extension", () => {
     for (const [url, type] of [
       ["https://hf.test/x", "image/png"],
       ["https://hf.test/x", "Image/WEBP"],
       ["https://s.test/f", "font/woff2"],
       ["https://s.test/v", "video/mp4"],
       ["https://s.test/a", "audio/mpeg"],
-      ["https://s.test/x", "application/octet-stream"],
       ["https://s.test/x", "application/pdf"],
       ["https://s.test/x", "application/zip"],
       ["https://s.test/x", "application/x-gzip"],
       ["https://s.test/x", "application/wasm"],
+      ["https://s.test/x", "text/html; charset=utf-8"],
+      ["https://s.test/x", "text/javascript"],
+      ["https://s.test/x", "application/javascript"],
+      ["https://s.test/x", "application/x-javascript"],
+      ["https://s.test/x", "text/css"],
+      ["https://s.test/x", "application/x-protobuf"],
+      ["https://s.test/x", "application/protobuf"],
       ["https://s.test/pic.PNG?size=large", ""],
       ["https://s.test/a/b.mp4", "text/plain"],
       ["https://s.test/font.woff2", ""],
       ["https://s.test/doc.pdf", ""],
       ["https://s.test/a.wasm", ""],
+      ["https://s.test/export.bin", "application/octet-stream"],
     ] as const)
       expect(couldBeJson(url, type), `${url} ${type}`).toBe(false);
   });
 
-  it("JSON, text, no content type and a JSON file served as a binary download could be JSON", () => {
+  it("a JSON content type wins over a media-looking file name (report.pdf, chart.png, export.bin served as application/json)", () => {
+    for (const url of ["https://s.test/api/report.pdf", "https://s.test/chart.png?x=1", "https://s.test/export.bin"]) {
+      expect(couldBeJson(url, "application/json"), url).toBe(true);
+      expect(couldBeJson(url, "application/ld+json; charset=utf-8"), url).toBe(true);
+    }
+  });
+
+  it("JSON, text, no content type, and a binary download with no media extension (S3, GCS: the default type of a JSON file) could be JSON", () => {
     for (const [url, type] of [
       ["https://s.test/api/feed", "application/json"],
       ["https://s.test/api/feed", "application/json; charset=utf-8"],
       ["https://s.test/api/feed", "text/plain;charset=UTF-8"],
       ["https://s.test/api/feed", ""],
-      ["https://s.test/api/feed", "text/html"],
-      ["https://s3.test/data/models.json", "application/octet-stream"], // S3 and friends
+      ["https://s3.test/data/models.json", "application/octet-stream"],
       ["https://s3.test/data/rows.ndjson?x=1", "binary/octet-stream"],
+      ["https://s3.test/data/dump", "application/octet-stream"],
+      ["https://s3.test/data/dump", "binary/octet-stream"],
+      ["https://storage.test/bucket/object", ""],
       ["https://s.test/api/png/list", "application/json"], // a path word is not a file extension
     ] as const)
       expect(couldBeJson(url, type), `${url} ${type}`).toBe(true);
