@@ -7,7 +7,7 @@ description: Extract data from websites with the Hasat MCP tools — lists acros
 
 Hasat is a local scraper: a Chrome extension does the extraction, a daemon on `127.0.0.1:7878` keeps runs in SQLite, and its MCP tools are how you drive it. Hasat itself sends data only to the sites being scraped, the sinks the user configured, and — if the user turned on the captcha solver — the page's origin + path and the captcha sitekey to their solver provider. Rows you read (`get_run`, `scrape`) go to your model provider like any tool output; for sensitive data, `export_run` to a file instead of reading rows.
 
-If the tools are missing, tell the user to set it up (see the repository README): Node ≥ 22.13, then `npm install && npm run setup` in the Hasat folder (it builds, installs Chromium, registers the MCP server for every project, copies this skill and pairs Chrome), or by hand `npm install && npm run build`, `npx playwright install chromium`, `claude mcp add -s user hasat -- node /absolute/path/to/hasat/daemon/dist/cli.mjs mcp` (`-s user` = every project; the path must be absolute). Either way, restart Claude Code.
+If the tools are missing, tell the user to set it up (see the repository README): Node ≥ 22.13, then `npm install && npm run setup` in the Hasat folder (it builds, registers the MCP server for every project, copies this skill, pairs Chrome and installs Chromium), or by hand `npm install && npm run build`, `npx playwright install chromium`, `claude mcp add -s user hasat -- node /absolute/path/to/hasat/daemon/dist/cli.mjs mcp` (`-s user` = every project; the path must be absolute). Either way, restart Claude Code.
 
 ## Pick the first tool
 

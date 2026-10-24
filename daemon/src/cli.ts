@@ -3,11 +3,11 @@ import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig, type Config } from "./config";
+import { env, loadConfig, type Config } from "./config";
 import { startDaemon } from "./daemon";
 import { runMcp } from "./mcp";
 import { installNative, removeLegacyNative, runNativeHost, stableNodePath, uninstallNative } from "./native";
-import { setup } from "./setup";
+import { registrationEnv, setup } from "./setup";
 
 const cmd = process.argv[2];
 let cfg: Config;
@@ -53,23 +53,24 @@ if (cmd === "daemon") {
 } else if (cmd === "setup") {
   // the built cli (<repo>/daemon/dist/cli.mjs): the repo is two folders up
   const cliPath = fileURLToPath(import.meta.url);
-  const o = { platform: process.platform, homeDir: homedir(), scraperHome: cfg.home, port: cfg.port, nodePath: stableNodePath(process.execPath), cliPath };
   try {
-    const lines = await setup({
+    const o = { platform: process.platform, homeDir: homedir(), scraperHome: cfg.home, port: cfg.port, nodePath: stableNodePath(process.execPath), cliPath };
+    const { lines, ok } = await setup({
       repo: resolve(dirname(cliPath), "../.."),
       homeDir: o.homeDir,
       hasatHome: cfg.home,
       nodePath: o.nodePath,
       cliPath,
-      env: process.env,
+      env: registrationEnv(cfg, env),
       run: (c, args) => {
         const r = spawnSync(c, args, { encoding: "utf8" });
-        return { missing: (r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT", status: r.status };
+        return { missing: (r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT", status: r.status, stderr: r.stderr };
       },
       installNative: () => [...installNative(o), ...removeLegacyNative(o).map((f) => `removed ${f} (the old scraper61 host)`)],
       now: () => new Date(),
     });
-    for (const l of lines) console.log(l);
+    for (const l of lines) console.log(l); // setup() never throws: every step's outcome is here, even a failed one
+    if (!ok) process.exitCode = 1;
   } catch (e) {
     console.error(`hasat: ${e instanceof Error ? e.message : String(e)}`);
     process.exit(1);

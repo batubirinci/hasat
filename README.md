@@ -12,14 +12,14 @@ Needs Node ≥ 22.13. The [Claude Code](https://claude.com/claude-code) CLI is o
 npm install && npm run setup
 ```
 
-`npm run setup` builds Hasat, downloads Playwright's Chromium (for headless mode) and runs `node daemon/dist/cli.mjs setup`, which:
+`npm run setup` builds Hasat, runs `node daemon/dist/cli.mjs setup` and then downloads Playwright's Chromium (for headless mode, about 150 MB; the registration below does not wait for it). Setup:
 
 - registers the MCP server with `claude mcp add -s user hasat -- …`; `-s user` makes it global (every project), where the default scope would register it for the current project only (a `hasat` you registered that way earlier: `claude mcp remove hasat` in that project);
-- copies [`skill/`](skill) to `~/.claude/skills/hasat` (a copy you changed is moved to `~/.hasat/skill-backup-<time>` first, never overwritten);
+- copies [`skill/`](skill) to `~/.claude/skills/hasat` (a copy that differs from the new one is kept in `~/.hasat/skill-backup-<time>` first, never overwritten);
 - installs the native messaging host, so Chrome pairs with the daemon by itself (macOS/Linux; elsewhere see "Use from AI agents (MCP)");
 - prints the one step nobody can automate.
 
-That step: Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `extension/dist`. Then restart Claude Code. Run `npm run setup` again after a `git pull`; it replaces the registration, the skill and the host. It never stops a running daemon: after an upgrade run `node daemon/dist/cli.mjs stop`, the next tool call starts the new one.
+That step: Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `extension/dist`. Then restart Claude Code. Each step reports its own failure and the rest still runs; the exit code is non-zero when the registration or the skill failed. Run `npm run setup` again after a `git pull`, after moving the folder or after upgrading Node (the node path is pinned); it replaces the registration, the skill and the host. A `HASAT_HOME` / `HASAT_PORT` you set is registered as an absolute path / port. On Linux, Chromium may need system libraries: `npx playwright install-deps chromium`. It never stops a running daemon: after an upgrade run `node daemon/dist/cli.mjs stop`, the next tool call starts the new one.
 
 ## Coming from scraper61
 
