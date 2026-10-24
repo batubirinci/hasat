@@ -50,7 +50,7 @@ export const recipeObject = z.object({
       method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]).describe("auto: follows a rel=next link, an aria-label next or a control whose text is Next / Next page / Load more / Show more (arrows and punctuation around it are ignored), else scrolls; navigate and click_button need next or nextCss"),
       next: selectorSet.optional(),
       nextCss: z.string().min(1).optional(),
-      maxPages: z.number().int().positive().optional(),
+      maxPages: z.number().int().positive().optional().describe("the most pages to read; pagination also stops when a page comes back that was already read (a Next that wraps to page 1)"),
       delays: z.object({ navigationMs: ms, pageLoadMs: ms, contentLoadMs: ms }).partial().optional(),
     })
     .optional(),
@@ -69,7 +69,7 @@ export const recipeObject = z.object({
     .object({ itemsPath: jsonPath.optional(), urlTemplate: z.string().min(1).optional(), fields: pathFields.optional(), filter: itemFilter.optional(), retries: z.number().int().min(0).max(5).optional() })
     .strict()
     .optional()
-    .describe("json mode (reads JSON, CSV and XML): itemsPath (an array gives its objects, an object is one row, $ makes the whole response object one row and fields are then paths relative to it, $.feed.entry the entries of an Atom feed; default: the largest array of objects, else the response object), urlTemplate with {column} slots filled from urlsFrom's rows, retries (default 2)"),
+    .describe("json mode (reads JSON, CSV and XML): itemsPath (an array gives its objects, an object is one row, $ makes the whole response object one row and fields are then paths relative to it, $.feed.entry the entries of an Atom feed; default: the items of a feed - $.rss.channel.item, then $.feed.entry, then $.rdf:RDF.item, one item is one row - else the largest array of objects, else the response object), urlTemplate with {column} slots filled from urlsFrom's rows, retries (default 2)"),
   urlsFrom: z
     .object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), column: z.string().min(1).optional() })
     .strict()
@@ -87,7 +87,7 @@ export const recipeObject = z.object({
     .max(10)
     .optional()
     .describe("like scrape's join, from these recipes' last completed runs at every run (schedule them earlier; only a mode join recipe waits for one still running, in other recipes the run fails)"),
-  contacts: contactsOptions.optional().describe("contacts mode options"),
+  contacts: contactsOptions.optional().describe("contacts mode options; a custom pattern must not be named like a built-in column (a platform, emails, pages_scanned): import_recipe renames it <name>_custom with a warning, a recipe stored with such a name runs with the renamed column"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
   options: z

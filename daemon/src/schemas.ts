@@ -128,7 +128,7 @@ export const contactsOptions = z
   .object({
     emails: z.boolean().default(true),
     social: z.boolean().default(true).describe("false turns the platforms off; customPatterns still run"),
-    platforms: z.array(z.enum(SOCIAL_PLATFORMS)).min(1).optional().describe("default all: linkedin, twitter (x.com too), facebook, instagram, youtube, tiktok, github, pinterest, bluesky (bsky.app/profile links), mastodon (/@user links on known instances such as fosstodon.org, mastodon.social, hachyderm.io, or links marked rel=\"me\" or named Mastodon)"),
+    platforms: z.array(z.enum(SOCIAL_PLATFORMS)).min(1).optional().describe("default all: linkedin, twitter (x.com too), facebook, instagram, youtube, tiktok, github, pinterest, bluesky (bsky.app/profile links), mastodon (/@user links on known instances such as fosstodon.org, mastodon.social, hachyderm.io, or links marked rel=\"me\" or named Mastodon; not on sites with their own /@ profiles: Medium, YouTube, TikTok, Threads, Substack, Flipboard, Odysee, Hashnode, Observable, HackMD, Steemit, subdomains included)"),
     customPatterns: z
       .array(
         z.object({
@@ -141,7 +141,7 @@ export const contactsOptions = z
       )
       .max(20)
       .optional()
-      .describe('extra columns {name, pattern}: the links matching a regex, each column holds the whole matching link (they run even with social false), e.g. {name: "threads", pattern: "^https://(?:www\\.)?threads\\.net/@"}'),
+      .describe('extra columns {name, pattern}: the links matching a regex, each column holds the whole matching link as it is, where the built-in columns keep only the profile part (they run even with social false; a name must not be emails, pages_scanned or a platform), e.g. {name: "threads", pattern: "^https://(?:www\\.)?threads\\.net/@"}'),
     maxDepth: z.number().int().min(0).max(3).default(1).describe("sub-page link hops from each url (0 = the url only)"),
     maxLinksPerPage: z.number().int().min(1).max(50).default(10).describe("sub-pages opened per page (contact/about-like first)"),
     stayOnDomain: z.boolean().default(true),
@@ -183,7 +183,7 @@ export const scrapeShape = {
     .object({
       method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]).describe('auto: follows a rel=next link, an aria-label next or a control whose text is Next / Next page / Load more / Show more (arrows and punctuation around it are ignored), else scrolls; navigate and click_button need next_css'),
       next_css: z.string().optional().describe("CSS of the next/load-more control (navigate, click_button)"),
-      max_pages: z.number().int().positive().optional(),
+      max_pages: z.number().int().positive().optional().describe("the most pages to read; pagination also stops when a page comes back that was already read (a Next that wraps to page 1)"),
     })
     .optional(),
   actions: z.array(z.enum(["json_ld", "page_metadata", "phone"])).optional().describe("details mode extractors (default json_ld when no fields)"),
@@ -193,7 +193,7 @@ export const scrapeShape = {
     .describe("api mode: url_pattern and items_path of an endpoint from capture_api; fields / filter pick columns and items"),
   json: z
     .object({
-      items_path: jsonPath.optional().describe('where the rows are in each response: an array gives its objects, an object is ONE row — "$" makes the whole response object one row (fields paths are then relative to it), "$.message" a nested object, "$[1]" the rows of a [meta, rows] body, "$.data" a list in it, "$.feed.entry" the entries of an Atom feed (default: the largest array of objects, else the response object)'),
+      items_path: jsonPath.optional().describe('where the rows are in each response: an array gives its objects, an object is ONE row — "$" makes the whole response object one row (fields paths are then relative to it), "$.message" a nested object, "$[1]" the rows of a [meta, rows] body, "$.data" a list in it, "$.feed.entry" the entries of an Atom feed (default: the items of a feed — $.rss.channel.item, then $.feed.entry, then $.rdf:RDF.item, one item is one row — else the largest array of objects, else the response object)'),
       url_template: z
         .string()
         .min(1)
