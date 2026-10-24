@@ -205,3 +205,14 @@ Her faz kendi commit'leriyle; planlar bu sırayla, bir önceki fazın bıraktı�
 - **`mode: "join"` beklemesi 30 dakikayla sınırlı:** Daha uzun bir fan-out'u beklemek için ajan join'i sonra çağırır. Sınır şemada değil, sabit.
 - **`pick` yalnızca tek kolon:** "en yüksek zekâ, eşitlikte en yeni" gibi çok kolonlu bir seçim yok. Gerekirse sonra `pick: [{max}, {max}]` dizisine genişler.
 - **`values_note` atlanan yanıtın değeri içerip içermediğini bilmiyor:** Yalnızca "olabilir" diyor; kesin kapsamı ajan `skipped.next_call` ile görür.
+
+## 10. Sekiz fazdan sonra: persona turları
+
+Faz 8'in ardından 9 soruluk ve 100 soruluk (10 persona × 10 gerçek site) gerçek site turları yapıldı; ayrıntı ve her maddenin durumu `daemon/eval/results/2026-10-24-personas-100.md` içinde. Spec'in dışında eklenenler (hepsi bağımsız gözden geçirmeden geçti):
+
+- **Veri okuma:** `json` modu tek nesneyi tek satır okur (`items_path "$"`), CSV/TSV ve XML/RSS/Atom okur; XML/CSV/JSON belgeleri `detect_lists`, list, text, details, contacts, images ve `capture_api` tarafından `mode json`'a yönlendirilir.
+- **Çalıştırma:** hub'da bağlantı başına FIFO sıra (`MAX_CONCURRENT_RUNS = 3`), `timeout_seconds` ve zaman aşımında tek otomatik yeniden deneme, `robots.txt` ulaşılamazsa 3 deneme ve 60 sn hafıza, headless Chromium "Headless" içermeyen UA ve `en-US` dil ile açılır, `hasat setup` tek komut kurulum.
+- **Sayfalama ve alanlar:** `auto` sayfalama "Next →" izler ve tekrar eden sayfada durur, benzer satırlar birleştirilmez; `autoFields` seyrek yaprakları sessizce düşürmez (seri uzantısı, sonraki sayfalarda sütun büyümesi, `fields_rare`, `fields_add`); tablo sütunları başlık adıyla, tablo adayları sıralamada korunur, çok satırlı kayıtlar (`+N css`) tek aday.
+- **Dürüst kararlar:** `capture_api` çerez onayı yanıtlarını gizler, büyük yanıtı ilk baytına göre sayar, `page_blocked` ve `window_cut` bildirir; contacts hücreleri bütün kalır; MCP ilerleme bildirimleri uzun `detect_lists`/`capture_api` çağrılarında gider.
+- **Teslimat:** Sheets sink başlıkta olmayan sütunları sağa ekler; kayıtlı `auto` tariflerin sütun adları adlandırma iyileşince değişebilir.
+- **Bilinçli olarak yapılmayanlar:** sonraki sayfada ilk kez görünen (büyüyen seri dışındaki) yaprak sütun olmaz; python docs işlev tablosu ve arXiv `dl` için özel bir kural yok.
