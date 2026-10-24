@@ -112,7 +112,7 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
   }
   return chosen.map((p) => {
     const { fields, rare, rareMore } = autoFieldsReport(p.items);
-    const list: ConcreteList = { container: selectorSetFor(p.container), item: p.item, fields, ...(p.deep ? { deep: true } : {}) };
+    const list: ConcreteList = { container: selectorSetFor(p.container), item: p.item, fields, auto: true, ...(p.deep ? { deep: true } : {}) };
     return { list, count: p.items.length, sample: p.items.slice(0, 3).map((i) => extractRow(i, fields)), rare, rareMore };
   });
 }
@@ -163,5 +163,5 @@ export function concreteList(doc: Document, l: RecipeList): ConcreteList | null 
   if (!item) return null;
   const items = l.deep ? deepItemsOf(container, item) : itemsOf(container, item);
   if (!items.length) return null;
-  return { container: l.container, item, fields: l.fields === "auto" ? autoFields(items) : l.fields, ...(l.deep ? { deep: true } : {}) };
+  return { container: l.container, item, fields: l.fields === "auto" ? autoFields(items) : l.fields, ...(l.fields === "auto" ? { auto: true as const } : {}), ...(l.deep ? { deep: true } : {}) };
 }

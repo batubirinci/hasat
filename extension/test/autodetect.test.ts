@@ -185,3 +185,14 @@ describe("concreteList", () => {
     expect(concreteList(document, { container: set("div.grid"), item: "li.x", fields })).toBeNull();
   });
 });
+
+describe("the lists whose fields were detected are marked auto (their columns may grow while a run reads on)", () => {
+  it("detectLists and a recipe's auto fields are; fields that were given are not", () => {
+    document.body.innerHTML = `<div class="container" id="c">${cards(12)}</div>`;
+    const detected = detectLists(document)[0];
+    expect(detected.list.auto).toBe(true);
+    const container = detected.list.container;
+    expect(concreteList(document, { container, item: "div.card", fields: "auto" })?.auto).toBe(true);
+    expect(concreteList(document, { container, item: "div.card", fields: detected.list.fields })?.auto).toBeUndefined();
+  });
+});

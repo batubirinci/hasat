@@ -10,7 +10,9 @@ export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Pr
   const policy = await unblockerPolicy(job.unblocker);
   const read = async () => {
     await clearBlockers(job.tabId, policy, signal); // before every page: a banner may come with the next one
-    return (await send<{ rows: Row[] }>(job.tabId, { cmd: "extractList", list: job.list })).rows;
+    const r = await send<{ rows: Row[]; fields?: Field[]; grown?: number }>(job.tabId, { cmd: "extractList", list: job.list });
+    if (r.fields) job.list = { ...job.list, fields: r.fields, grown: r.grown }; // an automatic list grew (a series went on): the next page reads those columns too
+    return r.rows;
   };
   return paginate(job.tabId, job.pagination, job.options, read, emit, signal, job.respectRobots ?? false, linked(job.list.fields));
 }

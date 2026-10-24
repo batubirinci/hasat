@@ -196,6 +196,20 @@ describe("scrape", () => {
     expect(await scrape(d, { url: "https://a.test" })).toMatchObject({ status: "completed", row_count: 2, columns: ["a"], rows: [{ a: "1" }, { a: "2" }] });
   });
 
+  it("rows of later pages may have columns the earlier ones lack (a series that goes on, tag_6): columns, rows and the export keep them", async () => {
+    const d = deps([
+      { type: "rows", startIdx: 0, rows: [{ a: "1", tag: "x" }, { a: "2", tag: "y" }] },
+      { type: "rows", startIdx: 2, rows: [{ a: "3", tag: "z", tag_6: "love" }, { a: "4", tag: "w" }] },
+      { type: "done", status: "completed" },
+    ]);
+    const r = await scrape(d, { url: "https://a.test" });
+    expect(r).toMatchObject({ status: "completed", row_count: 4, columns: ["a", "tag", "tag_6"] });
+    expect(r.rows![2]).toMatchObject({ a: "3", tag_6: "love" });
+    expect(r.rows![0].tag_6 ?? "").toBe("");
+    const out = (await exportRun(d, { run_id: r.run_id, format: "csv", path: "tags.csv" })) as { path: string };
+    expect(readFileSync(out.path, "utf8").replace(/^\uFEFF/, "").split("\r\n")[0]).toBe("a,tag,tag_6");
+  });
+
   it("a failure after some rows is partial and keeps the error", async () => {
     const d = deps([{ type: "rows", startIdx: 0, rows: [{ a: "1" }] }, { type: "done", status: "failed", error: "boom" }]);
     expect(await scrape(d, { url: "https://a.test" })).toMatchObject({ status: "partial", row_count: 1, error: "boom" });

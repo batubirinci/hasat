@@ -1,6 +1,6 @@
 import type { CssField, Field, FieldType, RareField } from "@hasat/shared";
 import { norm, readValue } from "./dom";
-import { nthCss, relSelector, selectorSetFor, signature, stableClasses } from "./selectors";
+import { nthCss, relSelector, resolve, selectorSetFor, signature, stableClasses } from "./selectors";
 import { columnType, valueType } from "./valuetype";
 
 const VOCAB = ["price", "title", "name", "rating", "review", "reviews", "description", "date", "time", "author", "category", "brand", "image", "link", "url", "sku", "stock", "discount", "address", "phone", "email", "location", "company", "tag", "status", "count", "id"];
@@ -233,6 +233,56 @@ export function autoFieldsReport(items: Element[]): { fields: Field[]; rare: Rar
 }
 
 export const autoFields = (items: Element[]): Field[] => autoFieldsReport(items).fields;
+
+/** The most fields a run adds while it reads on (growFields), and the most members of one series it adds in a read. */
+const MAX_GROWN = 10;
+
+/**
+ * An automatic list reads on past its first page, where a series may go on: a quote with a sixth tag when the columns end at tag_5.
+ * For each item, a following sibling with the signature (a class too) of a member some field reads, that no field reads yet,
+ * becomes a member and gets the fields of the member before it, named on (tag_6, tag_url_6) and with the class-naming css of a series
+ * column. At most SERIES_EXTRA members beyond the last known one per series, and MAX_GROWN fields in all, `grown` carrying the count
+ * from read to read. Returns the fields as they were when nothing continued.
+ * ponytail: members that are siblings only; a series wrapped per member (ul > li > a.tag) is found on the first page, not grown here.
+ */
+export function growFields(items: Element[], fields: Field[], grown = 0): { fields: Field[]; grown: number } {
+  const cur = [...fields];
+  const used = new Set(cur.map((f) => f.name));
+  let n = grown;
+  for (const item of items) {
+    if (n >= MAX_GROWN) break;
+    const at = new Map<Element, Field[]>(); // what each field reads in this item
+    for (const f of cur) {
+      const el = f.selector ? resolve(item, f.selector) : item;
+      if (el && el !== item) at.set(el, [...(at.get(el) ?? []), f]);
+    }
+    const walked = new Set<Element>();
+    for (const start of [...at.keys()]) {
+      if (walked.has(start) || !hasClass(start)) continue;
+      const sig = signature(start);
+      let before = at.get(start)!; // the fields of the member before
+      let steps = 0;
+      for (let s = start.nextElementSibling; s && n < MAX_GROWN; s = s.nextElementSibling) {
+        if (signature(s) !== sig) continue;
+        walked.add(s);
+        if (at.has(s)) {
+          before = at.get(s)!;
+          steps = 0;
+        } else if (++steps > SERIES_EXTRA || n + before.length > MAX_GROWN) break;
+        else {
+          const css = nthCss(s, item, [s]);
+          if (item.querySelector(css) !== s) break;
+          const added = before.map((f) => ({ name: unique(nameFor(s, f.attr, f.type), used), selector: { candidates: [{ type: "css" as const, value: css }] }, attr: f.attr, type: f.type }));
+          cur.push(...added);
+          at.set(s, added);
+          before = added;
+          n += added.length;
+        }
+      }
+    }
+  }
+  return { fields: cur, grown: n };
+}
 
 // leaf values vary in length between detail pages, so a recorded byteSize would reject the right candidate
 const leafSet = (el: Element) => {
