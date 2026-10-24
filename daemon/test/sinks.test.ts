@@ -150,9 +150,10 @@ describe("sheets sink", () => {
    * starts with 26 columns. `slow`: the header read waits (two deliveries then overlap); `clobber`: another writer takes the cell of
    * the first header put; `noGrow`: batchUpdate is refused.
    */
-  async function fakeSheets(header: string[] = [], opts: { slow?: number; clobber?: boolean; noGrow?: boolean } = {}) {
+  async function fakeSheets(header: string[] = [], opts: { slow?: number; clobber?: boolean; noGrow?: boolean; sheet?: string; rival?: boolean; columnCount?: number } = {}) {
     const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    const state = { header, columnCount: 26, grows: [] as number[], appended: [] as string[][][], headerWrites: [] as { range: string; values: string[][] }[], clobbered: false };
+    const sheet = opts.sheet ?? "Data";
+    const state = { header, columnCount: opts.columnCount ?? 26, grows: [] as number[], appended: [] as string[][][], headerWrites: [] as { range: string; values: string[][] }[], clobbered: false, ranges: [] as string[], rivaled: false };
     const colIndex = (letters: string) => [...letters].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
     const fake = createServer((req, res) => {
       const chunks: Buffer[] = [];
@@ -169,7 +170,13 @@ describe("sheets sink", () => {
           return void res.end(JSON.stringify({ access_token: "tok" }));
         }
         if (req.headers.authorization !== "Bearer tok") return void res.writeHead(401).end("{}");
-        if (path === "/v4/spreadsheets/sheet_id_123") return void res.end(JSON.stringify({ sheets: [{ properties: { sheetId: 7, title: "Data", gridProperties: { columnCount: state.columnCount } } }] }));
+        if (path === "/v4/spreadsheets/sheet_id_123") {
+          if (opts.rival && !state.rivaled) {
+            state.rivaled = true;
+            state.header = [...state.header, "rival"]; // another writer adds a column while this delivery gets its sheet ready
+          }
+          return void res.end(JSON.stringify({ sheets: [{ properties: { sheetId: 7, title: sheet, gridProperties: { columnCount: state.columnCount } } }] }));
+        }
         if (path === "/v4/spreadsheets/sheet_id_123:batchUpdate") {
           const r = (JSON.parse(body).requests as { appendDimension: { sheetId: number; dimension: string; length: number } }[])[0].appendDimension;
           if (opts.noGrow || r.sheetId !== 7 || r.dimension !== "COLUMNS") return void res.writeHead(400).end("{}");
@@ -177,29 +184,37 @@ describe("sheets sink", () => {
           state.grows.push(r.length);
           return void res.end("{}");
         }
-        if (path === "/v4/spreadsheets/sheet_id_123/values/Data!1:1") {
-          const answer = JSON.stringify(state.header.length ? { values: [state.header] } : {});
-          return void (opts.slow ? setTimeout(() => res.end(answer), opts.slow) : res.end(answer));
-        }
-        const put = /^\/v4\/spreadsheets\/sheet_id_123\/values\/Data!([A-Z]+)1$/.exec(path);
-        if (req.method === "PUT" && put) {
-          let values = JSON.parse(body).values as string[][];
-          const start = colIndex(put[1]);
-          if (start + values[0].length - 1 > state.columnCount) return void res.writeHead(400).end(JSON.stringify({ error: { message: "Range exceeds grid limits" } }));
-          if (opts.clobber && !state.clobbered) {
-            state.clobbered = true;
-            values = [["taken_by_another"]]; // another process won the cell
+        const values = /^\/v4\/spreadsheets\/sheet_id_123\/values\/(.*)$/.exec(path);
+        if (values) {
+          // like the real API, a name that is not quoted when it needs to be is a range it cannot parse: the sink always quotes
+          const a1 = /^'((?:[^']|'')*)'!(.+)$/.exec(values[1]);
+          state.ranges.push(values[1]);
+          if (!a1 || a1[1].replace(/''/g, "'") !== sheet) return void res.writeHead(400).end(JSON.stringify({ error: { message: "Unable to parse range" } }));
+          const cells = a1[2];
+          if (cells === "1:1") {
+            const answer = JSON.stringify(state.header.length ? { values: [state.header] } : {});
+            return void (opts.slow ? setTimeout(() => res.end(answer), opts.slow) : res.end(answer));
           }
-          state.headerWrites.push({ range: put[1] + "1", values });
-          state.header = [...state.header.slice(0, start - 1), ...values[0]];
-          return void res.end("{}");
-        }
-        if (path === "/v4/spreadsheets/sheet_id_123/values/Data!A1:append") {
-          const values = JSON.parse(body).values as string[][];
-          if (!state.header.length) state.header = values[0];
-          state.columnCount = Math.max(state.columnCount, ...values.map((v) => v.length)); // append grows the grid
-          state.appended.push(values);
-          return void res.end("{}");
+          const put = /^([A-Z]+)1$/.exec(cells);
+          if (req.method === "PUT" && put) {
+            let given = JSON.parse(body).values as string[][];
+            const start = colIndex(put[1]);
+            if (start + given[0].length - 1 > state.columnCount) return void res.writeHead(400).end(JSON.stringify({ error: { message: "Range exceeds grid limits" } }));
+            if (opts.clobber && !state.clobbered) {
+              state.clobbered = true;
+              given = [["taken_by_another"]]; // another process won the cell
+            }
+            state.headerWrites.push({ range: put[1] + "1", values: given });
+            state.header = [...state.header.slice(0, start - 1), ...given[0]];
+            return void res.end("{}");
+          }
+          if (cells === "A1:append") {
+            const given = JSON.parse(body).values as string[][];
+            if (!state.header.length) state.header = given[0];
+            state.columnCount = Math.max(state.columnCount, ...given.map((v) => v.length)); // append grows the grid
+            state.appended.push(given);
+            return void res.end("{}");
+          }
         }
         res.writeHead(404).end("{}");
       });
@@ -208,7 +223,7 @@ describe("sheets sink", () => {
     const api = `http://127.0.0.1:${(fake.address() as AddressInfo).port}`;
     const keyFile = join(mkdtempSync(join(tmpdir(), "s61-sa-")), "sa.json");
     writeFileSync(keyFile, JSON.stringify({ client_email: "bot@p.iam.gserviceaccount.com", private_key: privateKey.export({ type: "pkcs8", format: "pem" }), token_uri: `${api}/token` }));
-    return { api, state, def: { serviceAccountFile: keyFile, spreadsheetId: "sheet_id_123", sheet: "Data" }, close: () => new Promise<void>((r) => fake.close(() => r())) };
+    return { api, state, def: { serviceAccountFile: keyFile, spreadsheetId: "sheet_id_123", sheet }, close: () => new Promise<void>((r) => fake.close(() => r())) };
   }
   const quiet = () => vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -304,6 +319,73 @@ describe("sheets sink", () => {
       expect(f.state.header).toEqual(["id", "taken_by_another", "alpha"]);
       expect(f.state.appended).toEqual([[["1", "", "a"]]]); // alpha in alpha's column, the other writer's column blank
       expect(msg).toBe("1 rows → sheet Data (columns added to the header: alpha)");
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("the sheet's name is always quoted in a range: spaces, quotes, digits only, A1, !", async () => {
+    for (const sheet of ["Data", "Q3 'Draft'", "2024", "Q1", "A1", "Sales!2024", "it's"]) {
+      const f = await fakeSheets(["id"], { sheet });
+      const log = quiet();
+      try {
+        const msg = await toSheets(f.def, { ...target(), rows: [{ id: "1", extra: "e" }] }, f.api);
+        expect(msg, sheet).toBe(`1 rows → sheet ${sheet} (columns added to the header: extra)`);
+        const quoted = `'${sheet.replace(/'/g, "''")}'!`;
+        expect(f.state.ranges.length, sheet).toBeGreaterThanOrEqual(4); // header read, read before the write, the write, the read back, the append
+        expect(f.state.ranges.every((r) => r.startsWith(quoted)), `${sheet}: ${f.state.ranges.join(" | ")}`).toBe(true);
+        expect(f.state.headerWrites, sheet).toEqual([{ range: "B1", values: [["extra"]] }]);
+        expect(f.state.appended, sheet).toEqual([[["1", "e"]]]);
+      } finally {
+        log.mockRestore();
+        await f.close();
+      }
+    }
+  });
+
+  it("the header is read again right before the write: a column another writer added meanwhile is merged, not written over", async () => {
+    const f = await fakeSheets(["id"], { rival: true });
+    const log = quiet();
+    try {
+      const msg = await toSheets(f.def, { ...target(), rows: [{ id: "1", alpha: "a" }] }, f.api);
+      expect(f.state.header).toEqual(["id", "rival", "alpha"]);
+      expect(f.state.headerWrites).toEqual([{ range: "C1", values: [["alpha"]] }]); // one write, in the next free cell
+      expect(f.state.appended).toEqual([[["1", "", "a"]]]);
+      expect(msg).toBe("1 rows → sheet Data (columns added to the header: alpha)");
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("a name that is twice in the header gets the value in its first column only, the later one stays blank", async () => {
+    const f = await fakeSheets(["a", "", "a", "c"]);
+    const log = quiet();
+    try {
+      await toSheets(f.def, { ...target(), rows: [{ a: "1", c: "3" }] }, f.api);
+      expect(f.state.appended).toEqual([[["1", "", "", "3"]]]);
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("past the 18,278 columns of a Google sheet the answer says so, and the rows are delivered by the header it has", async () => {
+    const full = Array.from({ length: 18_278 }, (_, i) => `c${i}`);
+    const f = await fakeSheets(full, { columnCount: 18_278 });
+    const log = quiet();
+    try {
+      const msg = await toSheets(f.def, { ...target(), rows: [{ c0: "x", extra: "y" }] }, f.api);
+      expect(msg).toBe("1 rows → sheet Data (columns not written, the header could not take them: extra (a Google sheet has 18,278 columns at most, ZZZ))");
+      expect(f.state.grows).toEqual([]);
+      expect(f.state.headerWrites).toEqual([]);
+      expect(f.state.appended[0][0]).toHaveLength(18_278);
+      // an empty sheet and a run with more columns than that: an error that names the cap, not a bare HTTP 400
+      const empty = await fakeSheets([]);
+      const wide = Object.fromEntries(Array.from({ length: 18_279 }, (_, i) => [`k${i}`, "v"]));
+      await expect(toSheets(empty.def, { ...target(), rows: [wide] }, empty.api)).rejects.toThrow("the run has 18279 columns, a Google sheet has 18,278 columns at most, ZZZ");
+      await empty.close();
     } finally {
       log.mockRestore();
       await f.close();
