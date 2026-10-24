@@ -13,7 +13,7 @@ import { JSON_OPTIONS, recipeSchema, recipeToJob } from "./recipe";
 import { deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
-import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
+import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, renameReservedPatterns, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { RunRecord, Store } from "./store";
 
 type Browser = "auto" | "chrome" | "headless";
@@ -543,13 +543,26 @@ export function cancelRun(d: Deps, raw: unknown) {
 
 /** Creates or replaces (same id) a recipe. */
 export function saveRecipe(d: Deps, raw: unknown) {
+  // a custom contacts pattern named like a platform (a recipe from before bluesky and mastodon) is renamed, not refused: get_recipe → save_recipe works
+  const renamed: string[] = [];
+  const c = (raw as { contacts?: unknown } | null)?.contacts;
+  if (c && typeof c === "object") {
+    const r = renameReservedPatterns(c);
+    if (r.renamed.length) {
+      raw = { ...(raw as object), contacts: r.contacts };
+      renamed.push(...r.renamed);
+    }
+  }
   const p = recipeSchema.parse(raw);
   const recipe = { ...p, id: p.id ?? `rcp_${randomUUID()}` } as Recipe;
   d.store.saveRecipe(recipe);
   d.scheduler?.sync(recipe.id, recipe);
-  const warnings = (recipe.sinks ?? [])
-    .filter((s): s is string => typeof s === "string" && !namedSink(d.cfg.sinks, s))
-    .map((s) => `sink "${s}" is not defined (edit ~/.hasat/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)`); // config.json is read at start
+  const warnings = [
+    ...renamed.map((n) => `contacts custom pattern "${n}" renamed to "${n}_custom": "${n}" is a built-in column`),
+    ...(recipe.sinks ?? [])
+      .filter((s): s is string => typeof s === "string" && !namedSink(d.cfg.sinks, s))
+      .map((s) => `sink "${s}" is not defined (edit ~/.hasat/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)`), // config.json is read at start
+  ];
   return { recipe, warnings };
 }
 

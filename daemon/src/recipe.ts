@@ -1,7 +1,7 @@
 import { Cron } from "croner";
 import { z } from "zod";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@hasat/shared";
-import { aggregateSpec, contactsOptions, field as cssField, httpUrl, itemFilter, joinOptions, jsonPath, pathFields, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
+import { aggregateSpec, contactsOptions, field as cssField, httpUrl, itemFilter, joinOptions, jsonPath, pathFields, renameReservedPatterns, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
 import { capped, jsonRequests, urlValues } from "./urls";
 import type { Row } from "@hasat/shared";
 
@@ -186,7 +186,7 @@ function jobOf(r: Recipe, urls?: string[], source?: Row[]): RemoteJob {
     return { mode: "details", urls: u, fields: r.fields, actions, steps: r.details?.steps, options: r.options };
   }
   if (r.mode === "text") return { mode: "details", urls: u, actions: [], steps: [{ kind: "text", options: r.text ?? DEFAULT_TEXT }], options: r.options };
-  if (r.mode === "contacts") return { mode: "contacts", urls: u, contacts: r.contacts ?? DEFAULT_CONTACTS, options: r.options };
+  if (r.mode === "contacts") return { mode: "contacts", urls: u, contacts: r.contacts ? renameReservedPatterns(r.contacts).contacts : DEFAULT_CONTACTS, options: r.options }; // an old stored recipe may name a pattern like a platform
   if (r.mode === "images") return { mode: "images", urls: u, options: r.options };
   if (u.length !== 1) throw new Error(`${r.mode} recipes run on one url (got ${u.length})`);
   if (r.mode === "shopify") return { mode: "shopify", url: u[0], shopify: r.shopify ?? DEFAULT_SHOPIFY, options: r.options };

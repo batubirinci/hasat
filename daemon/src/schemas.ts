@@ -105,6 +105,24 @@ export const domain = z.string().regex(/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i, "a domai
 // the columns a contacts row always has (extension core/contacts.ts contactsRow): a custom pattern must not overwrite them
 const CONTACTS_COLUMNS = new Set<string>(["emails", "pages_scanned", ...SOCIAL_PLATFORMS]);
 
+/**
+ * A custom pattern named like a built-in column gets "_custom" after its name, so it never overwrites that column. For recipes: one
+ * saved before bluesky and mastodon became platforms may carry such a name (stored recipes are not re-validated), and a copy of it
+ * must still save. scrape's own input keeps the strict check (contactsOptions). renamed = the old names.
+ */
+export function renameReservedPatterns<C extends object>(contacts: C): { contacts: C; renamed: string[] } {
+  const list = (contacts as { customPatterns?: unknown }).customPatterns;
+  if (!Array.isArray(list)) return { contacts, renamed: [] };
+  const renamed: string[] = [];
+  const customPatterns = list.map((p) => {
+    const name = (p as { name?: unknown } | null)?.name;
+    if (typeof name !== "string" || !CONTACTS_COLUMNS.has(name)) return p;
+    renamed.push(name);
+    return { ...p, name: `${name}_custom` };
+  });
+  return renamed.length ? { contacts: { ...contacts, customPatterns }, renamed } : { contacts, renamed };
+}
+
 // Phase-4 option objects use the recipe's own (camelCase) names in scrape too, so they copy into save_recipe as is.
 export const contactsOptions = z
   .object({
