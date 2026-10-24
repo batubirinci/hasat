@@ -4,6 +4,23 @@ Open-source (MIT), local-first web scraper: a Chrome extension, a local daemon w
 
 No account, no limits, no telemetry. Runs started in the side panel are stored in your browser's IndexedDB; runs started over MCP or from recipes are stored in `~/.hasat` (SQLite).
 
+## Install
+
+Needs Node ≥ 22.13. The [Claude Code](https://claude.com/claude-code) CLI is optional: without it, setup prints the one command to run yourself.
+
+```bash
+npm install && npm run setup
+```
+
+`npm run setup` builds Hasat, downloads Playwright's Chromium (for headless mode) and runs `node daemon/dist/cli.mjs setup`, which:
+
+- registers the MCP server with `claude mcp add -s user hasat -- …`; `-s user` makes it global (every project), where the default scope would register it for the current project only (a `hasat` you registered that way earlier: `claude mcp remove hasat` in that project);
+- copies [`skill/`](skill) to `~/.claude/skills/hasat` (a copy you changed is moved to `~/.hasat/skill-backup-<time>` first, never overwritten);
+- installs the native messaging host, so Chrome pairs with the daemon by itself (macOS/Linux; elsewhere see "Use from AI agents (MCP)");
+- prints the one step nobody can automate.
+
+That step: Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `extension/dist`. Then restart Claude Code. Run `npm run setup` again after a `git pull`; it replaces the registration, the skill and the host. It never stops a running daemon: after an upgrade run `node daemon/dist/cli.mjs stop`, the next tool call starts the new one.
+
 ## Coming from scraper61
 
 Hasat is the new name of scraper61. Your data moves by itself: the first `node daemon/dist/cli.mjs …` command (the MCP server included) renames `~/.scraper61` to `~/.hasat` and `scraper61.db` to `hasat.db` in it. A home set with `HASAT_HOME` (or the old `SCRAPER61_HOME`) is used as is and never moved — except `SCRAPER61_HOME=~/.scraper61`, the old default, which moves like the default (drop it from your MCP config). If `~/.hasat` already holds data, nothing moves and every command warns until you merge the two by hand. The extension keeps its ID, so the side panel's runs, settings and pairing stay. Once, in this folder:
@@ -13,7 +30,7 @@ node daemon/dist/cli.mjs stop        # with the old build still in place: stop a
 git pull && npm install && npm run build
 node daemon/dist/cli.mjs stop        # again, with the new build: in case one was still running (same token, so it stops the old daemon too)
 claude mcp remove scraper61
-claude mcp add hasat -- node /absolute/path/to/hasat/daemon/dist/cli.mjs mcp
+claude mcp add -s user hasat -- node /absolute/path/to/hasat/daemon/dist/cli.mjs mcp
 rm -rf ~/.claude/skills/scraper61 && mkdir -p ~/.claude/skills && cp -R skill ~/.claude/skills/hasat
 node daemon/dist/cli.mjs install-native   # registers io.hasat.daemon and removes our old io.scraper61.daemon (macOS/Linux)
 ```
@@ -42,6 +59,8 @@ Cells keep their JSON type: api and json runs give numbers, booleans and null as
 api and json runs changed shape again: an object keyed by ids (`{"<provider uuid>": 81.5, …}`) stays one JSON text cell instead of a column per id, and a value an item lacks is `null`, not `""`. A json URL that answers no items (`{"data": []}`, or a filter that keeps none) is now a row with `_status: empty` and a `_warning`, so a fan-out's row count grows by those URLs. `max_items` in json mode counts rows (a big response is cut), and `max_urls` takes the first N URLs. Answers list at most 100 columns (fewer on a small `max_response_chars`; `columns_more`), and `columns` no longer depends on `preview_rows`. A json recipe saved from now on defaults to `concurrency` 4 and `delayMs` 250 like `scrape`; recipes saved before keep the 3 and 1000 they were saved with.
 
 ## Build & load
+
+`npm run setup` (see Install) does all of this and more; by hand:
 
 ```bash
 npm install
@@ -73,7 +92,7 @@ Chrome → `chrome://extensions` → Developer mode → **Load unpacked** → `e
 ```bash
 npm run build
 npx playwright install chromium        # once, for headless mode
-claude mcp add hasat -- node /absolute/path/to/hasat/daemon/dist/cli.mjs mcp
+claude mcp add -s user hasat -- node /absolute/path/to/hasat/daemon/dist/cli.mjs mcp
 ```
 
 Tools:
@@ -81,7 +100,7 @@ Tools:
 - **discovery:** `capture_api`, `discover_urls`
 - **recipes:** `save_recipe`, `list_recipes`, `get_recipe`, `run_recipe`, `delete_recipe`, `import_recipe`, `diff_runs`
 
-The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
+`-s user` registers it for every project (the default, local scope, only for the current one). The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
 
 - **headless:** works out of the box (Chromium with the extension, launched by the daemon).
 - **your Chrome** (logged-in sites): run `node daemon/dist/cli.mjs install-native` once (macOS/Linux; it registers a native messaging host for Chrome, Chromium, Brave and Edge), then reload the Hasat extension — it pairs by itself. It pins the node and cli paths and the daemon's home and port, so run it with the same `HASAT_HOME` / `HASAT_PORT` your daemon / MCP config uses, and again after moving the folder or upgrading Node. On Windows or a browser profile in another folder, paste the token from `node daemon/dist/cli.mjs token` in the Hasat masası → Bağlantılar (Connections) instead. Then `browser: "chrome"` (or `"auto"`, which prefers it). `node daemon/dist/cli.mjs uninstall-native` removes the host.
@@ -93,7 +112,7 @@ The MCP server starts the daemon (`127.0.0.1:7878`) when needed.
 
 ## Agent skill
 
-[`skill/SKILL.md`](skill/SKILL.md) tells an agent which Hasat tool to call first, how to handle long runs and large results, recipes and sinks, blockers, and common errors. Install it for Claude Code (run in the Hasat folder; it replaces an older copy):
+[`skill/SKILL.md`](skill/SKILL.md) tells an agent which Hasat tool to call first, how to handle long runs and large results, recipes and sinks, blockers, and common errors. `npm run setup` installs it for Claude Code; by hand (run in the Hasat folder; it replaces an older copy):
 
 ```bash
 mkdir -p ~/.claude/skills && rm -rf ~/.claude/skills/hasat && cp -R skill ~/.claude/skills/hasat
