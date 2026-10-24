@@ -54,6 +54,12 @@ describe("assessRow", () => {
     expect(assessRow({ _url: "u", name: "Laptop" }, "details")).toEqual({ _status: "ok" });
   });
 
+  it("maps: a place without a name is empty; without rating or reviews it is ok; a captcha is blocked", () => {
+    expect(assessRow({ _url: "u", name: "", rating: "", review_count: "" }, "maps")).toMatchObject({ _status: "empty", _warning: expect.stringMatching(/one at a time/) });
+    expect(assessRow({ _url: "u", name: "New Cafe", rating: "", review_count: "" }, "maps")).toEqual({ _status: "ok" });
+    expect(assessRow({ _url: "u", _error: "blocked:recaptcha_v2" }, "maps")).toEqual({ _status: "blocked" });
+  });
+
   it("contacts: no emails is a valid result", () => {
     expect(assessRow({ _url: "u", emails: "" }, "contacts")).toEqual({ _status: "ok" });
   });
@@ -79,7 +85,7 @@ describe("pageRow", () => {
 describe("pageKind", () => {
   it("text step → text, Maps → none, anything else → details", () => {
     expect(pageKind([{ kind: "text", options: { cleanText: true, removeAds: true, removeNavigation: true, includeMetadata: true } }])).toBe("text");
-    expect(pageKind([{ kind: "action", action: "google_maps" }])).toBeNull();
+    expect(pageKind([{ kind: "action", action: "google_maps" }])).toBe("maps");
     expect(pageKind([{ kind: "action", action: "json_ld" }])).toBe("details");
   });
 });

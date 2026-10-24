@@ -626,7 +626,7 @@ describe("shopify and maps over MCP (headless)", () => {
   it("maps: scrolls the results feed to its end and extracts every place (a static look-alike — live Google Maps is not tested)", async () => {
     const r = await call("scrape", { mode: "maps", url: `${base}/maps/search/cafes`, browser: "headless", wait_seconds: 120 });
     expect(r).toMatchObject({ status: "completed", row_count: 5 });
-    expect(r.rows[0]).toMatchObject({ name: "Cafe 1", rating: "4.1", review_count: "110", category: "Coffee shop", address: "Street 1, Berlin", latitude: "52.51", longitude: "13.41", phone: "+493012341", website: "https://cafe1.test/" });
+    expect(r.rows[0]).toMatchObject({ name: "Cafe 1", rating: 4.1, review_count: 110, category: "Coffee shop", address: "Street 1, Berlin", latitude: "52.51", longitude: "13.41", phone: "+493012341", website: "https://cafe1.test/" });
   });
 });
 

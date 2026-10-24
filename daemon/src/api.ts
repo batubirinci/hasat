@@ -37,6 +37,9 @@ const HINTS: Record<string, string> = {
   json: "No rows — json.filter kept no item, or the responses held no array of objects at json.items_path",
   maps: "No places — pass a Google Maps search of a category word at a map position (https://www.google.com/maps/search/restaurants/@41.9981,21.4254,13z); a place name alone (/maps/search/Skopje/) or ?api=1&query= finds none",
 };
+const MAPS_BLOCKED = "Google showed a captcha — Maps searches too close together? Hasat runs them one at a time; wait a few minutes, then run the blocked ones again";
+/** The hint of a run with no rows: the mode's way to rows; with an error, only a blocked Maps search gets one (the error says the rest). */
+const emptyHint = (mode: string, error: string | null) => (!error ? HINTS[mode] : mode === "maps" && error.startsWith("blocked:") ? MAPS_BLOCKED : undefined);
 /** Modes with fixed columns (Shopify's import template, image and contact columns): cleaning would drop or reorder them. */
 const FIXED_COLUMNS = new Set(["contacts", "images", "text", "shopify", "maps"]);
 /**
@@ -114,7 +117,7 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
 }
 
 /** Modes that visit pages: only their rows carry _status / _error of ours (images: page failures are _error rows). */
-const PAGE_MODES = new Set(["details", "text", "contacts", "images"]);
+const PAGE_MODES = new Set(["details", "text", "contacts", "images", "maps"]);
 /** json: a failed URL is a row with _status / _error; its other rows are items (no _status). */
 const FAILABLE = new Set([...PAGE_MODES, "json"]);
 
@@ -173,21 +176,50 @@ function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, erro
 
 type Started = { runId: string; done: Promise<void> };
 
+/**
+ * Maps searches go one at a time (per store: one daemon): seven at once got five blocked by Google's captcha.
+ * ponytail: one queue for every Maps run, whatever the browser; a per-browser queue if headless and Chrome runs must overlap
+ */
+const mapsTail = new WeakMap<object, Promise<void>>();
+/** Maps runs waiting their turn: cancel_run ends them before they start. */
+const queued = new Map<string, () => void>();
+const QUEUED = "queued — Maps searches run one at a time; this one starts when the one before it ends";
+
 /** Creates the run and streams its rows into SQLite. done resolves once the run has ended and `after` (sinks, cleanup) has run. */
 function startRun(d: Deps, conn: HubConn, job: RemoteJob, spec: object, o: RunOpts = {}): Started {
   const runId = randomUUID();
+  const mode = (spec as RunSpec).mode ?? "list";
   d.store.createRun(runId, conn.kind, JSON.stringify(spec), o.recipeId ?? null);
-  const ended = new Promise<void>((resolve) =>
+  const end = (resolve: () => void, status: RemoteStatus, error?: string) => {
+    finish(d, runId, mode, status, error, o);
+    progress.delete(runId);
+    resolve();
+  };
+  const launch = (resolve: () => void) =>
     d.hub.run(conn, runId, job, (e) => {
       if (e.type === "rows") d.store.addRows(runId, e.startIdx, e.rows);
       else if (e.type === "progress") progress.set(runId, { done: e.done, total: e.total, message: e.message });
-      else {
-        finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o);
-        progress.delete(runId);
-        resolve();
-      }
-    }),
-  );
+      else end(resolve, e.status, e.error);
+    });
+  let ended: Promise<void>;
+  if (job.mode !== "maps") ended = new Promise<void>(launch);
+  else {
+    const before = mapsTail.get(d.store) ?? Promise.resolve();
+    progress.set(runId, { done: 0, message: QUEUED });
+    ended = new Promise<void>((resolve) => {
+      queued.set(runId, () => end(resolve, "cancelled"));
+      void before.then(() => {
+        if (!queued.delete(runId)) return; // cancelled while it waited
+        // the browser can go while a run waits (headless closes when idle): a run sent to it would never end
+        if (!d.hub.list().some((c) => c.id === conn.id)) end(resolve, "failed", "browser extension disconnected while the run waited its turn");
+        else {
+          progress.delete(runId); // its turn: "queued" no more, the browser's progress follows
+          launch(resolve);
+        }
+      });
+    });
+    mapsTail.set(d.store, before.then(() => ended)); // a cancelled run ends at once: the next still waits for the one before it
+  }
   const after = o.after;
   return { runId, done: after ? ended.then(() => after(runId)).catch((e) => console.error(`hasat: after run ${runId}: ${errorText(e)}`)) : ended };
 }
@@ -271,7 +303,9 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   if (!r) throw new Error(`unknown run_id ${runId}`);
   const s = summary(d, r);
   const all = d.store.columns(runId);
-  const columns = b.responseChars ? all.slice(0, MAX_COLUMNS) : all;
+  // Maps' image URLs are long and alike: an agent's answer leaves them out, export_run (and the masa) has them
+  const hidden: string[] = b.responseChars && s.mode === "maps" ? all.filter((c) => c === "images") : [];
+  const columns = b.responseChars ? all.filter((c) => !hidden.includes(c)).slice(0, MAX_COLUMNS) : all;
   const shown = new Set(columns);
   const only = (row: Row): Row => (columns.length < all.length ? Object.fromEntries(Object.entries(row).filter(([k]) => shown.has(k))) : row);
   const raws: Row[] = [];
@@ -311,7 +345,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
           .filter(Boolean)
           .join("; ")
       : undefined;
-  const columnsMore = all.length - columns.length || undefined;
+  const columnsMore = all.length - hidden.length - columns.length || undefined;
   const v = {
     ...s,
     browser: r.browser,
@@ -319,6 +353,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     sink_errors: r.sink_errors ? (JSON.parse(r.sink_errors) as string[]) : undefined,
     columns,
     columns_more: columnsMore,
+    hidden_columns: hidden.length ? hidden : undefined,
     column_types: columnTypes(d, runId, shown),
     rows,
     next_offset: offset + rows.length < s.row_count ? offset + rows.length : null,
@@ -330,11 +365,11 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     join: r.join_stats ? (JSON.parse(r.join_stats) as (JoinCounts & { run_id: string })[]) : undefined,
     shape_groups: shapes?.groups,
     hint: empty
-      ? HINTS[s.mode]
+      ? emptyHint(s.mode, r.error)
       : failedUrls
         ? failedUrls
         : notOk
-        ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns`
+        ? `${notOk} of ${pages} pages did not come out fully (partial, empty or failed) — see quality and the _warning / _error columns${s.mode === "maps" && quality.blocked ? `; ${MAPS_BLOCKED}` : ""}`
         : columnsMore
           ? `${columnsMore} more columns not shown (rows show the first ${MAX_COLUMNS}) — ${s.mode === "api" || s.mode === "json" ? `${s.mode}.fields picks the ones you need; ` : ""}export_run writes all`
           : shapeHint,
@@ -413,9 +448,12 @@ export function listRuns(d: Deps, raw: unknown) {
 /** Asks the browser running it to stop; the run ends as cancelled (rows so far are kept). */
 export function cancelRun(d: Deps, raw: unknown) {
   const a = runIdArgs.parse(raw);
-  const v = view(d, a.run_id, 0, 10);
-  if (v.status === "running") d.hub.cancel(a.run_id);
-  return v;
+  const wait = queued.get(a.run_id);
+  if (wait) {
+    queued.delete(a.run_id);
+    wait();
+  } else if (d.store.getRun(a.run_id)?.status === "running") d.hub.cancel(a.run_id);
+  return view(d, a.run_id, 0, 10);
 }
 
 /** Creates or replaces (same id) a recipe. */

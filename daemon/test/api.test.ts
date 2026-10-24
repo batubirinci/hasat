@@ -43,6 +43,7 @@ function deps(events: RunEvent[], delayMs = 0, hubExtra: object = {}): Deps {
     detect: async () => [],
     cancel: (id: string) => cancelled.push(id),
     pick: () => undefined,
+    list: () => [{ id: "c1" }],
     ...hubExtra,
   } as unknown as Hub;
   return { cfg: { home, port: 0, token: "t", extensionDir: "" }, store, hub, instance: async () => conn };
@@ -885,6 +886,65 @@ describe("shopify and maps", () => {
 
   it("an empty maps run hints at the search URL", async () => {
     expect((await scrape(deps([{ type: "done", status: "completed" }]), { mode: "maps", url: "https://www.google.com/maps" })).hint).toMatch(/maps\/search/);
+  });
+
+  const MAPS = { mode: "maps", url: "https://www.google.com/maps/search/parks/@41.99,21.42,13z" } as const;
+  it("a maps search blocked by a captcha hints at the pace, not at the URL", async () => {
+    const r = await scrape(deps([{ type: "done", status: "failed", error: "blocked:recaptcha_v2" }]), MAPS);
+    expect(r).toMatchObject({ status: "failed", error: "blocked:recaptcha_v2", hint: expect.stringMatching(/captcha.*one at a time/) });
+    expect((await scrape(deps([{ type: "done", status: "failed", error: "boom" }]), MAPS)).hint).toBeUndefined();
+  });
+
+  it("maps place rows count in quality: blocked and empty places are not completed silently", async () => {
+    const rows: Row[] = [{ _url: "a", name: "Park", _status: "ok" }, { _url: "b", name: "", _status: "empty", _warning: "w" }, { _url: "c", _error: "blocked:recaptcha_v2", _status: "blocked" }];
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), MAPS);
+    expect(r).toMatchObject({ status: "completed", quality: { ok: 1, empty: 1, blocked: 1 }, hint: expect.stringMatching(/^2 of 3 pages.*captcha/) });
+    const blocked: Row[] = [{ _url: "c", _error: "blocked:recaptcha_v2", _status: "blocked" }];
+    expect(await scrape(deps([{ type: "rows", startIdx: 0, rows: blocked }, { type: "done", status: "completed" }]), MAPS)).toMatchObject({ status: "failed", error: "blocked:recaptcha_v2" });
+  });
+
+  it("maps runs go one at a time: the next starts when the one before ends; a waiting one can be cancelled", async () => {
+    const started: string[] = [];
+    const on: ((e: RunEvent) => void)[] = [];
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+    const d = deps([], 0, { run: (_c: HubConn, id: string, _j: RemoteJob, cb: (e: RunEvent) => void) => void (started.push(id), on.push(cb)) });
+    const a = await scrape(d, { ...MAPS, wait_seconds: 0 });
+    const b = await scrape(d, { ...MAPS, wait_seconds: 0 });
+    const c = await scrape(d, { ...MAPS, wait_seconds: 0 });
+    await tick();
+    expect(started).toEqual([a.run_id]);
+    expect(getRun(d, { run_id: a.run_id }).progress).toBeUndefined(); // started: no longer "queued"
+    expect(c).toMatchObject({ status: "running", progress: { message: expect.stringMatching(/^queued/) } });
+    expect(cancelRun(d, { run_id: b.run_id })).toMatchObject({ status: "cancelled" });
+    await tick();
+    expect(started).toEqual([a.run_id]); // c still waits for a, not for the cancelled b
+    on[0]({ type: "done", status: "completed" });
+    await tick();
+    expect(started).toEqual([a.run_id, c.run_id]);
+    await scrape(d, { mode: "text", urls: ["https://a.test/x"], wait_seconds: 0 });
+    expect(started).toHaveLength(3); // other modes never wait
+  });
+
+  it("an agent's view of a maps run leaves out the image URLs; export and the masa keep them", async () => {
+    const rows: Row[] = [{ _url: "a", name: "Park", images: "https://lh3.googleusercontent.com/x=w64; https://lh3.googleusercontent.com/y=w64", _status: "ok" }];
+    const d = deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, MAPS);
+    expect(r).toMatchObject({ columns: ["_url", "name", "_status"], hidden_columns: ["images"] });
+    expect(r.rows[0]).not.toHaveProperty("images");
+    expect(r.columns_more).toBeUndefined();
+    expect(getRun(d, { run_id: r.run_id, max_response_chars: 0 }).rows[0]).toHaveProperty("images");
+  });
+
+  it("a maps run whose browser left while it waited fails instead of waiting forever", async () => {
+    const on: ((e: RunEvent) => void)[] = [];
+    let alive = true;
+    const d = deps([], 0, { run: (_c: HubConn, _id: string, _j: RemoteJob, cb: (e: RunEvent) => void) => void on.push(cb), list: () => (alive ? [{ id: "c1" }] : []) });
+    await scrape(d, { ...MAPS, wait_seconds: 0 });
+    const b = await scrape(d, { ...MAPS, wait_seconds: 0 });
+    alive = false;
+    on[0]({ type: "done", status: "completed" });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(getRun(d, { run_id: b.run_id })).toMatchObject({ status: "failed", error: expect.stringMatching(/disconnected while the run waited/) });
   });
 });
 

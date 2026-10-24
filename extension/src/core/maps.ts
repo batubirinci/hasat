@@ -51,17 +51,21 @@ export function mapsFeed(doc: Document): { links: string[]; end: boolean; feed: 
 }
 
 const text = (doc: Document, sel: string) => norm(doc.querySelector(sel)?.textContent);
+/** "4,6" or "4.6" → 4.6 and "1234" → 1234, so a run sorts and Excel sums them; "" when the page shows none. */
+const num = (t: string) => (t && Number.isFinite(Number(t.replace(",", "."))) ? Number(t.replace(",", ".")) : "");
+/** Maps' own key of a place (0x…:0x…), in the feed's link and the place page's URL alike: the same place found by two searches. */
+export const mapsId = (href: string) => /!1s(0x[0-9a-f]+:0x[0-9a-f]+)/i.exec(href)?.[1] ?? "";
 const label = (el: Element | null) => norm(el?.getAttribute("aria-label")?.replace(/^[^:]{1,20}:\s*/, "") || el?.textContent); // "Address: …" → "…"
 
-/** A place page (action google_maps): name, rating, review_count, category, address, coordinates, phone, website, hours, image URLs. */
+/** A place page (action google_maps): name, rating and review_count (numbers), category, address, coordinates, phone, website, hours, image URLs, maps_id. */
 export function mapsPlace(doc: Document, href = doc.location?.href ?? ""): Row {
   const phone = doc.querySelector(MAPS.phone)?.getAttribute("data-item-id")?.slice("phone:tel:".length) ?? "";
   const hours = doc.querySelector(MAPS.hours);
   const { lat, lng } = coordinates(href);
   return {
     name: text(doc, MAPS.name),
-    rating: text(doc, MAPS.rating),
-    review_count: ([...doc.querySelectorAll(MAPS.reviews)].map((s) => norm(s.textContent)).find((t) => /^\([\d.,\s]+\)$/.test(t)) ?? "").replace(/\D/g, ""),
+    rating: num(text(doc, MAPS.rating)),
+    review_count: num(([...doc.querySelectorAll(MAPS.reviews)].map((s) => norm(s.textContent)).find((t) => /^\([\d.,\s]+\)$/.test(t)) ?? "").replace(/\D/g, "")),
     category: text(doc, MAPS.category),
     address: label(doc.querySelector(MAPS.address)),
     latitude: lat,
@@ -71,5 +75,6 @@ export function mapsPlace(doc: Document, href = doc.location?.href ?? ""): Row {
     hours: hours?.tagName === "TABLE" ? [...hours.querySelectorAll("tr")].map((r) => [...r.querySelectorAll("td, th")].map((c) => norm(c.textContent)).join(" ")).join("; ") : norm(hours?.getAttribute("aria-label")),
     images: [...new Set([...doc.querySelectorAll(MAPS.images)].map((i) => (i as HTMLImageElement).src).filter((s) => /^https?:/.test(s)))].slice(0, 5).join("; "),
     place_url: href,
+    maps_id: mapsId(href),
   };
 }

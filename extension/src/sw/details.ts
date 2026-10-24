@@ -7,7 +7,7 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
 
 /**
  * One background tab per worker; a failed URL becomes a row with _error instead of failing the run. Rows of details and
- * text runs are stamped with _status, _http_status, _final_url and _fetched_at (Maps place rows are not).
+ * text runs (and Maps place rows) are stamped with _status, _http_status, _final_url and _fetched_at.
  */
 export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSignal): Promise<void> {
   const respect = await respectsRobots(job.respectRobots);
@@ -38,7 +38,7 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
           await tabs.reset(w); // whatever the error was, a closed tab must be recreated for the next URL in this lane
           row = { _url: url, _error: e instanceof Error ? e.message : String(e) };
         }
-        await emit.rows([kind ? pageRow(row, kind, { ...page, pageWords }, new Date().toISOString()) : row], i);
+        await emit.rows([pageRow(row, kind, { ...page, pageWords }, new Date().toISOString())], i);
         emit.progress(++done, job.urls.length, url);
         if (!signal.aborted) await sleep(jitter(Math.min(o.delayMs, 10000), o.jitterPct));
       },

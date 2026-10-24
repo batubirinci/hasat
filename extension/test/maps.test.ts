@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPTIONS, type Row } from "@hasat/shared";
-import { coordinates, isMapsUrl, mapsFeed, mapsPlace } from "../src/core/maps";
+import { coordinates, isMapsUrl, mapsFeed, mapsId, mapsPlace } from "../src/core/maps";
 import { runDetails } from "../src/sw/details";
-import { runMaps } from "../src/sw/maps";
+import { NO_FEED, runMaps } from "../src/sw/maps";
 
 // robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch
 vi.mock("../src/sw/robots", () => ({
@@ -23,6 +23,13 @@ describe("Google Maps", () => {
     expect(coordinates("https://www.google.com/maps")).toEqual({ lat: "", lng: "" });
   });
 
+  it("mapsId: the same place in the feed's link and on its page", () => {
+    const id = "0x13541519b4e6cbc1:0xfc9ca1f4b30574e8";
+    expect(mapsId(`https://www.google.com/maps/place/Le+Petit+Chef/data=!4m7!3m6!1s${id}!8m2!3d41.99!4d21.43!19sChIJwcvm`)).toBe(id);
+    expect(mapsId(`https://www.google.com/maps/place/Le+Petit+Chef/@41.99,21.43,17z/data=!3m1!4b1!4m6!3m5!1s${id}!8m2`)).toBe(id);
+    expect(mapsId("https://www.google.com/maps/search/cafes/")).toBe("");
+  });
+
   it("isMapsUrl: https google.<tld> (or www.) /maps only", () => {
     for (const u of ["https://www.google.com/maps/search/cafe", "https://google.de/maps/place/X", "https://www.google.co.uk/maps", "https://www.google.com.tr/maps/@1,2,3z"]) expect(isMapsUrl(u), u).toBe(true);
     for (const u of ["https://www.google.com.evil.io/maps/", "https://google.evil.io/maps/", "https://evilgoogle.com/maps/", "http://www.google.com/maps/", "https://www.google.com/mapsx", "https://www.google.com/search?q=/maps/", "chrome://google.com/maps/", "not a url", ""]) expect(isMapsUrl(u), u).toBe(false);
@@ -39,7 +46,7 @@ describe("Google Maps", () => {
 
   it("a place page", () => {
     const doc = parse(`<body><h1 class="DUwDvf">Café Blau</h1>
-      <div class="F7nice"><span><span aria-hidden="true">4.6</span></span><span><span>(1,234)</span></span></div>
+      <div class="F7nice"><span><span aria-hidden="true">4,6</span></span><span><span>(1,234)</span></span></div>
       <button class="DkEaL">Coffee shop</button>
       <button data-item-id="address" aria-label="Address: Torstraße 1, 10119 Berlin">Torstraße 1</button>
       <a data-item-id="authority" href="https://blau.test/">blau.test</a>
@@ -48,8 +55,8 @@ describe("Google Maps", () => {
       <button jsaction="pane.heroHeaderImage.click"><img src="https://lh5.googleusercontent.com/p/abc=w400"></button></body>`);
     expect(mapsPlace(doc, "https://www.google.com/maps/place/Cafe+Blau/data=!3d52.53!4d13.4")).toEqual({
       name: "Café Blau",
-      rating: "4.6",
-      review_count: "1234",
+      rating: 4.6,
+      review_count: 1234,
       category: "Coffee shop",
       address: "Torstraße 1, 10119 Berlin",
       latitude: "52.53",
@@ -59,7 +66,9 @@ describe("Google Maps", () => {
       hours: "Monday, 8 AM to 6 PM; Tuesday, 8 AM to 6 PM",
       images: "https://lh5.googleusercontent.com/p/abc=w400",
       place_url: "https://www.google.com/maps/place/Cafe+Blau/data=!3d52.53!4d13.4",
+      maps_id: "",
     });
+    expect(mapsPlace(parse("<body><h1>New</h1></body>"), "u")).toMatchObject({ rating: "", review_count: "" });
   });
 
   it("hours table: cells of a row are separated, rows joined by semicolons", () => {
@@ -160,6 +169,16 @@ describe("runMaps", () => {
     expect(await maps(search, { tabId: 5 })).toEqual([place(1)]);
     expect(opened).toEqual([place(1)]);
     expect(removed).not.toContain(5);
+  });
+
+  it("a search with no results list fails saying which URL works, after waiting for the feed to render; closes its tab", async () => {
+    feed = () => ({ links: [], end: true, feed: false });
+    await expect(maps(`${G}/maps/search/Skopje/`)).rejects.toThrow(NO_FEED);
+    expect(scrolls).toBe(5);
+    expect(opened).toEqual([`${G}/maps/search/Skopje/`]);
+    expect(removed).toEqual([feedTab]);
+    feed = (n) => (n < 2 ? { links: [], end: true, feed: false } : { links: [place(1)], end: true });
+    expect(await maps(search)).toEqual([place(1)]);
   });
 
   it("a place URL: extracted alone, unless the user's tab shows a results feed beside it", async () => {

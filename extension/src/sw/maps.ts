@@ -8,6 +8,9 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
 
 const MAX_SCROLLS = 200; // a feed that keeps loading without Maps' end marker
 const MAX_PLACES = 500; // without maxItems
+const FEED_LOOKS = 5; // Maps renders the results feed after the page loads: looks (pageLoadMs apart) before the search has none
+export const NO_FEED =
+  "this Maps search shows no results list (it opened one place, or nothing) — search a category at a map position, e.g. https://www.google.com/maps/search/restaurants/@41.9981,21.4254,13z";
 
 /**
  * mode "maps": a Google Maps search. Its results feed is scrolled until Maps says the list ended, three scrolls add no
@@ -42,12 +45,18 @@ export async function runMaps(job: Extract<RemoteJob, { mode: "maps" }>, emit: E
       };
       await inject(t);
       await clearBlockers(t, await unblockerPolicy(job.unblocker), signal);
-      for (let idle = 0, scrolls = 0; idle < 3 && scrolls < MAX_SCROLLS && places.size < max && !signal.aborted; scrolls++) {
+      for (let idle = 0, scrolls = 0, looks = 0; idle < 3 && scrolls < MAX_SCROLLS && places.size < max && !signal.aborted; scrolls++) {
         const before = places.size;
         const r = await send<{ links: string[]; end: boolean; feed: boolean }>(t, { cmd: "mapsFeed" });
         if (isPlace && !r.feed) {
           places.add(job.url); // the user's tab shows one place
           break;
+        }
+        if (!r.feed) {
+          // a city name alone opens the city's card, not a list: say so instead of a run of 0 places
+          if (++looks >= FEED_LOOKS) throw new Error(NO_FEED);
+          await sleep(DEFAULT_DELAYS.pageLoadMs);
+          continue;
         }
         for (const l of r.links) if (places.size < max && keep(l)) places.add(l);
         emit.progress(0, undefined, `${places.size} places found`);

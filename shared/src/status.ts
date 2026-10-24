@@ -1,7 +1,7 @@
 import { cellText } from "./cell";
 import type { DetailsStep, Row } from "./index";
 
-/** What came out of one visited page (modes details, text, contacts). */
+/** What came out of one visited page (modes details, text, contacts, maps). */
 export type RowStatus = "ok" | "partial" | "empty" | "http_error" | "blocked" | "robots_disallowed" | "unsupported_format" | "error";
 /** What the content script saw of the page besides its row. */
 export type PageInfo = {
@@ -12,15 +12,15 @@ export type PageInfo = {
   /** the page's biggest embedded list (__NEXT_DATA__, JSON-LD…): an empty row says how to read it */
   embedded?: { url_pattern: string; items_path: string; count: number };
 };
-export type PageKind = "text" | "details" | "contacts";
+export type PageKind = "text" | "details" | "contacts" | "maps";
 
 // ponytail: heuristic thresholds from one research session (a 27-word article); tune them on real pages
 export const THIN_WORDS = 100;
 const muchMore = (main: number, page: number) => page >= 3 * main + 200;
 
-/** Maps place rows keep their fixed columns (null); a text step makes a text row; anything else is a details row. */
-export function pageKind(steps: DetailsStep[]): PageKind | null {
-  if (steps.some((s) => s.kind === "action" && s.action === "google_maps")) return null;
+/** A Maps place step makes a maps row; a text step a text row; anything else is a details row. */
+export function pageKind(steps: DetailsStep[]): PageKind {
+  if (steps.some((s) => s.kind === "action" && s.action === "google_maps")) return "maps";
   return steps.some((s) => s.kind === "text") ? "text" : "details";
 }
 
@@ -51,6 +51,9 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
         : "the page shows little text (paywall, consent wall or content loaded later?)",
     };
   }
+  // ponytail: a place without a name is the only sure sign; a new place without rating or reviews is still ok
+  if (kind === "maps" && !cellText(row.name).trim())
+    return { _status: "empty", _warning: "the place page showed no name — it did not load, or Google showed a captcha: run Maps searches one at a time" };
   if (kind === "details" && !Object.entries(row).some(([k, v]) => !k.startsWith("_") && cellText(v).trim()))
     return { _status: "empty", _warning: `nothing found on the page — try actions json_ld, page_metadata, phone, or CSS fields${embeddedTip(page)}` };
   return { _status: "ok" };
