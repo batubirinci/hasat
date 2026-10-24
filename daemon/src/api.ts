@@ -478,7 +478,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
 /** Why a detect answer needs a word: the page answered an error (its lists may be its menu), or there is no list and the page is a block page or a JSON / CSV / XML document. */
 function detectHint(page: PageFacts, found: number, browser: Instance): string | undefined {
   if (pageBlocked(page)) return found ? `the lists found may belong to the error page, not the content: ${blockedAdvice(page, browser)}` : `no list: ${blockedAdvice(page, browser)}`;
-  const note = structuredNote(page.contentType);
+  const note = structuredNote(page.contentType, page.sniffed);
   return note && !found ? `no list: ${note}` : undefined;
 }
 

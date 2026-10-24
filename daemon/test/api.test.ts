@@ -1742,6 +1742,9 @@ describe("a page that answered an error is not taken for an empty one", () => {
       const r = await detectLists(detect({ candidates: [], page: { status: 200, title: "", contentType } }), { url: "https://a.test/feed" });
       expect(r.hint, contentType).toBe(`no list: this URL returns ${kind} (${contentType}) — use scrape mode json`);
     }
+    const hn = await detectLists(detect({ candidates: [], page: { status: 200, title: "", contentType: "text/plain", sniffed: "XML" } }), { url: "https://news.ycombinator.com/rss" });
+    expect(hn.hint).toBe("no list: this URL returns XML (the browser shows it as text/plain) — use scrape mode json");
+    expect(hn.candidates).toEqual([]);
     // an error status wins over the content type
     expect((await detectLists(detect({ candidates: [], page: { status: 403, contentType: "application/json" } }), { url: "https://a.test/x.json" })).hint).toContain("HTTP 403");
   });

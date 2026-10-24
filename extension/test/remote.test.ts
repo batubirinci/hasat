@@ -23,7 +23,7 @@ const session: Record<string, unknown> = {};
 const sent: { cmd: string; container?: string }[] = [];
 let resolved: unknown = null; // the content script's answer to resolveList
 let shown: { lists: unknown[] } = { lists }; // what detectLists finds
-let facts: { httpStatus?: number; title?: string; contentType?: string } = { httpStatus: 200, title: "Shop" }; // what the page was
+let facts: { httpStatus?: number; title?: string; contentType?: string; sniffed?: "XML" } = { httpStatus: 200, title: "Shop" }; // what the page was
 const answer = (cmd: string) => (cmd === "detectLists" ? shown : cmd === "resolveList" ? { list: resolved } : cmd === "pageInfo" ? facts : { next: null });
 let hung = ""; // a content-script command that never answers
 const tabs = { create: vi.fn(async () => ({ id: 7 })), get: async () => ({ status: "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), m.cmd === hung ? new Promise(() => {}) : answer(m.cmd)) };
@@ -114,27 +114,56 @@ describe("runRemote / detectRemote", () => {
     expect(Array.isArray(await detectRemote("https://a.test"))).toBe(true);
   });
 
-  it("no list on a JSON, CSV or XML document: detect says which, from its content type; a feed with items needs no hint", async () => {
-    shown = { lists: [] };
-    for (const contentType of ["application/json", "text/csv", "application/rss+xml", "application/atom+xml", "text/xml"]) {
-      facts = { httpStatus: 200, title: "", contentType };
-      expect(await detectRemote("https://a.test"), contentType).toEqual({ candidates: [], page: { status: 200, title: "", contentType } });
-    }
-    facts = { httpStatus: 200, title: "Shop", contentType: "text/html" };
-    expect(await detectRemote("https://a.test")).toEqual([]);
-    shown = { lists }; // an RSS feed whose items were found: the candidates, as always
-    facts = { httpStatus: 200, title: "", contentType: "application/rss+xml" };
-    expect(Array.isArray(await detectRemote("https://a.test"))).toBe(true);
+  describe("a JSON, CSV or XML document is no list page: detect answers its note and no candidates, whatever the DOM looks like", () => {
+    const note = { candidates: [] as Candidate[] };
+    it("candidates are discarded — the lines of Chrome's XML viewer (div.line x334) are not data — and the lists are not even looked for", async () => {
+      shown = { lists }; // what detectLists finds in the viewer's DOM
+      for (const contentType of ["text/xml", "application/xml", "application/rss+xml", "application/atom+xml", "application/rss+xml; charset=utf-8", "application/json", "text/csv"]) {
+        sent.length = 0;
+        facts = { httpStatus: 200, title: "", contentType };
+        expect(await detectRemote("https://a.test"), contentType).toEqual({ ...note, page: { status: 200, title: "", contentType } });
+        expect(sent.map((m) => m.cmd), contentType).not.toContain("detectLists");
+      }
+    });
+
+    it("an RSS feed the browser shows as plain text (news.ycombinator.com/rss): sniffed XML, no candidates, no junk", async () => {
+      shown = { lists: [] };
+      facts = { httpStatus: 200, title: "", contentType: "text/plain", sniffed: "XML" } as typeof facts;
+      expect(await detectRemote("https://a.test")).toEqual({ ...note, page: { status: 200, title: "", contentType: "text/plain", sniffed: "XML" } });
+    });
+
+    it("healthy pages stay byte-identical: html and plain text, with and without lists, an unknown status; the page's status is asked first", async () => {
+      for (const f of [{ httpStatus: 200, title: "Shop", contentType: "text/html" }, { httpStatus: 200, title: "Notes", contentType: "text/plain" }, { title: "Shop" }, {}] as (typeof facts)[]) {
+        facts = f;
+        sent.length = 0;
+        shown = { lists };
+        const withLists = await detectRemote("https://a.test");
+        expect(Array.isArray(withLists)).toBe(true);
+        expect((withLists as Candidate[]).map((c) => c.item)).toEqual(["div.a", "li.b"]);
+        expect(sent[0].cmd).toBe("pageInfo");
+        shown = { lists: [] };
+        expect(await detectRemote("https://a.test")).toEqual([]);
+      }
+    });
   });
 
-  it("list mode on a JSON, CSV or XML document with no list in it points at scrape mode json", async () => {
-    shown = { lists: [] };
-    for (const [contentType, kind] of [["application/json", "JSON"], ["text/csv", "CSV"], ["application/rss+xml", "XML"], ["text/xml", "XML"]]) {
-      facts = { httpStatus: 200, contentType };
-      await expect(run(job({ item: "li.x" })), contentType).rejects.toThrow(`this URL returns ${kind} (${contentType}) — use scrape mode json`);
+  it("list mode on a JSON, CSV or XML document points at scrape mode json — also when the viewer's DOM has lists, which are not data", async () => {
+    for (const lists_ of [[], lists]) {
+      shown = { lists: lists_ };
+      for (const [contentType, kind] of [["application/json", "JSON"], ["text/csv", "CSV"], ["application/rss+xml", "XML"], ["text/xml", "XML"], ["application/xml", "XML"]]) {
+        facts = { httpStatus: 200, contentType };
+        await expect(run(job({ item: "li.x" })), contentType).rejects.toThrow(`this URL returns ${kind} (${contentType}) — use scrape mode json`);
+      }
+      facts = { httpStatus: 200, contentType: "text/plain", sniffed: "XML" } as typeof facts;
+      await expect(run(job({ item: "li.x" }))).rejects.toThrow("this URL returns XML (the browser shows it as text/plain) — use scrape mode json");
     }
+    expect(runList).not.toHaveBeenCalled();
+    shown = { lists: [] };
     facts = { httpStatus: 200, contentType: "text/html" };
     await expect(run(job({ item: "li.x" }))).rejects.toThrow("list li.x not found on page; call detect_lists again");
+    shown = { lists };
+    await run(job({ item: "li.b" })); // a healthy page with lists: as always
+    expect(runList).toHaveBeenCalledTimes(1);
   });
 
   it("picks the list by item, falls back to the index without one, and errors when the item is gone", async () => {
@@ -170,7 +199,7 @@ describe("runRemote / detectRemote", () => {
     resolved = { container: { candidates: [{ type: "css", value: "#r" }] }, item: "li.r", fields: [] };
     const next = { candidates: [{ type: "xpath" as const, value: "//a[.='›']" }], byteSize: 40 };
     await run(job({ list: { container: { candidates: [{ type: "css", value: "#r" }] }, fields: "auto" }, pagination: { method: "navigate", next, delays: { pageLoadMs: 5 } } }));
-    expect(sent.map((m) => m.cmd)).toEqual(["resolveList"]);
+    expect(sent.map((m) => m.cmd)).toEqual(["pageInfo", "resolveList"]); // what the document is, then its list: nothing detected
     expect(runList.mock.calls[0][0]).toMatchObject({ list: { item: "li.r" }, pagination: { method: "navigate", next, delays: { pageLoadMs: 5 } } });
   });
 

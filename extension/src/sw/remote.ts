@@ -1,4 +1,4 @@
-import { pageBlocked, structuredKind, structuredNote, type Candidate, type DetailsStep, type DetectReply, type PageInfo, type RemoteJob, type SelectorSet, type ToDaemon } from "@hasat/shared";
+import { pageBlocked, structuredNote, type Candidate, type DetailsStep, type DetectReply, type PageInfo, type RemoteJob, type SelectorSet, type ToDaemon } from "@hasat/shared";
 import type { DetectedList } from "../core/autodetect";
 import type { ConcreteList } from "../core/extract";
 import { cssFields, unique } from "../core/fields";
@@ -39,19 +39,25 @@ export async function detectRemote(url: string, respectRobots = true, timeoutMs 
   assertHttp(url);
   await assertRobots(url, respectRobots);
   return withTab(url, timeoutMs, async (tabId) => {
+    // what the document is, first: a JSON, CSV or XML document is no list page — the lines of Chrome's XML viewer would be "lists" — so its
+    // answer is no candidates and the note, and the lists are not even looked for
+    const page = await send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch(() => ({}) as PageInfo);
+    const facts = { status: page.httpStatus, title: page.title, contentType: page.contentType, ...(page.sniffed ? { sniffed: page.sniffed } : {}) };
+    if (structuredNote(page.contentType, page.sniffed)) return { candidates: [], page: facts };
     const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" }, 30_000); // bounded: the daemon waits for the whole answer (DETECT_WORK_MS)
     const candidates = lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample, ...(l.rare.length ? { fields_rare: l.rare } : {}), ...(l.rareMore ? { fields_rare_more: l.rareMore } : {}) }));
-    // a document that answered an error comes with its status and title even when lists were found (a nav menu is not the content); with none,
-    // also a block page and a JSON / CSV / XML document: the daemon says so instead of leaving the agent with an empty answer
-    const page = await send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch(() => ({}) as PageInfo);
-    const facts = { status: page.httpStatus, title: page.title, contentType: page.contentType };
-    const note = (page.httpStatus ?? 0) >= 400 || (!candidates.length && (pageBlocked(facts) || structuredKind(page.contentType)));
+    // a document that answered an error comes with its status and title even when lists were found (a nav menu is not the content); with none, also a block page
+    const note = (page.httpStatus ?? 0) >= 400 || (!candidates.length && pageBlocked(facts));
     return note ? { candidates, page: facts } : candidates;
   });
 }
 
 /** The job's list on the open page: a recipe's list as is, else the detected candidate (by item signature, then index). */
 async function listFor(tabId: number, job: Extract<RemoteJob, { mode: "list" }>): Promise<ConcreteList> {
+  // a JSON, CSV or XML document is no list page, whatever its DOM holds (the lines of Chrome's XML viewer would be read as rows)
+  const doc = await send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch(() => ({}) as PageInfo);
+  const kind = structuredNote(doc.contentType, doc.sniffed);
+  if (kind) throw new Error(`${job.url}: ${kind}`);
   if (job.list) {
     const { list } = await send<{ list: ConcreteList | null }>(tabId, { cmd: "resolveList", list: job.list });
     if (!list) throw new Error(`the recipe's list was not found on ${job.url} — the page changed; pick the list again`);
@@ -63,8 +69,6 @@ async function listFor(tabId: number, job: Extract<RemoteJob, { mode: "list" }>)
   const found = job.item === undefined ? byIndex : byIndex?.list.item === job.item ? byIndex : lists.find((l) => l.list.item === job.item);
   if (!found) {
     const page = await pageInfo(tabId);
-    const note = structuredNote(page.contentType);
-    if (note) throw new Error(`${job.url}: ${note}`); // not a page with a list
     const e = page.embedded;
     if (e && !lists.length)
       throw new Error(`no list in ${job.url}'s HTML, but the page embeds one (${e.count} items): scrape mode api with this url and api {url_pattern: "${e.url_pattern}", items_path: "${e.items_path}"}`);
