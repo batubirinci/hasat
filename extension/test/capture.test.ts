@@ -17,6 +17,7 @@ let redirect: string | null = null; // where the first navigation ends up
 const removedTabs: number[] = [];
 let loading = false; // after a reload, the next tabs.get sees it loading
 let same: { id: number }[] | null = null; // every page answers with these items
+let facts: { httpStatus?: number; title?: string } | "gone" = {}; // what the content script says of the document
 const page = (n: number) => ({ url: `https://shop.test/api/items?page=${n}`, method: "GET", status: 200, body: { data: { items: same ?? [{ id: n * 10 + 1 }, { id: n * 10 + 2 }] } } });
 const registered: chrome.scripting.RegisteredContentScript[] = [];
 const unregistered: string[][] = [];
@@ -45,6 +46,10 @@ vi.stubGlobal("chrome", {
     remove: async (id: number) => void removedTabs.push(id),
     sendMessage: async (_id: number, m: { cmd: string }) => {
       if (m.cmd === "scrollBottom") recordNet(TAB, page(next++));
+      if (m.cmd === "pageInfo") {
+        if (facts === "gone") throw new Error("Could not establish connection");
+        return facts;
+      }
       return m.cmd === "findNext" ? { next: null } : { ok: true };
     },
   },
@@ -60,6 +65,7 @@ describe("capture", () => {
     registered.length = 0;
     unregistered.length = 0;
     removedTabs.length = 0;
+    facts = {};
   });
 
   it("runApi: rows from the matching responses, paged by scrolling; the hook is registered for the host only while it runs", async () => {
@@ -96,6 +102,19 @@ describe("capture", () => {
     const { endpoints: eps, skipped } = await captureRemote("https://shop.test/spa", [{ type: "scroll" }]);
     expect(eps).toEqual([expect.objectContaining({ url_pattern: "https://shop.test/api/items", count: 2, items_path: "$.data.items", item_count: 2 })]);
     expect(skipped).toEqual({ too_large: 0, not_json: 0, largest: undefined });
+  });
+
+  it("captureRemote says how the document answered (page_status) and its title, so a block page is not taken for content", async () => {
+    facts = { httpStatus: 403, title: "Access Denied" };
+    expect(await captureRemote("https://shop.test/spa", [])).toMatchObject({ page_status: 403, page_title: "Access Denied" });
+    facts = { httpStatus: 200 };
+    const ok = await captureRemote("https://shop.test/spa", []);
+    expect(ok.page_status).toBe(200);
+    expect("page_title" in ok).toBe(false);
+    facts = "gone"; // a page that navigated away: no status, the capture still answers
+    const gone = await captureRemote("https://shop.test/spa", []);
+    expect("page_status" in gone).toBe(false);
+    expect(gone.endpoints).toHaveLength(1);
   });
 
   it("a redirect to another host: hooks that host too and reloads once", async () => {

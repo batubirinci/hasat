@@ -1582,3 +1582,43 @@ describe("timeout_seconds: how long a page may take to load", () => {
     expect(jobs.at(-1)).toMatchObject({ options: { timeoutMs: 30_000 } });
   });
 });
+
+describe("a page that answered an error is not taken for an empty one", () => {
+  const blocked = { candidates: [], page: { status: 403, title: "Access Denied" } };
+  const detect = (reply: unknown, kind: "chrome" | "headless" = "headless") => {
+    const d = deps([], 0, { detect: async () => reply });
+    d.instance = async () => ({ id: "c1", kind } as HubConn);
+    return d;
+  };
+
+  it("detect_lists: no list on a 403 page: a hint naming the status and the way out", async () => {
+    const r = await detectLists(detect(blocked), { url: "https://a.test/x" });
+    expect(r.candidates).toEqual([]);
+    expect(r.hint).toContain('HTTP 403 (titled "Access Denied")');
+    expect(r.hint).toContain('browser "chrome"');
+    expect(r.hint).toContain("_http_status");
+    expect(r.hint).toContain("respect_robots");
+  });
+
+  it("detect_lists: the same page read in the user's Chrome says to look at it there; a 404 and a 5xx have their own advice", async () => {
+    expect((await detectLists(detect(blocked, "chrome"), { url: "https://a.test/x" })).hint).toContain("already the user's own Chrome");
+    expect((await detectLists(detect({ candidates: [], page: { status: 404 } }), { url: "https://a.test/x" })).hint).toContain("does not exist");
+    expect((await detectLists(detect({ candidates: [], page: { status: 500 } }), { url: "https://a.test/x" })).hint).toContain("try again later");
+  });
+
+  it("detect_lists: healthy pages answer as before — no hint, with or without candidates, from an extension that answers an array", async () => {
+    expect(await detectLists(detect([]), { url: "https://a.test/x" })).toEqual({ url: "https://a.test/x", browser: "headless", candidates: [] });
+    const c = { index: 0, item: "li.a", container: "ul", count: 5, fields: ["t"], sample: [{ t: "x" }] };
+    expect(await detectLists(detect([c]), { url: "https://a.test/x" })).toEqual({ url: "https://a.test/x", browser: "headless", candidates: [c] });
+    expect(await detectLists(detect({ candidates: [c] }), { url: "https://a.test/x" })).toMatchObject({ candidates: [c] });
+  });
+
+  it("capture_api: a document that answered 403 is page_blocked, not content_in_dom", async () => {
+    const asked = { page_words: 400, skipped: { too_large: 0, not_json: 0 }, endpoints: [] as unknown[] };
+    const d = deps([], 0, { request: async () => ({ ...asked, page_status: 403, page_title: "Access Denied" }) });
+    const r = await captureApi(d, { url: "https://a.test/x.json" });
+    expect(r).toMatchObject({ verdict: "page_blocked", suggestion: expect.stringContaining("HTTP 403") });
+    const ok = deps([], 0, { request: async () => ({ ...asked, page_status: 200 }) });
+    expect((await captureApi(ok, { url: "https://a.test/x" })).verdict).toBe("content_in_dom");
+  });
+});

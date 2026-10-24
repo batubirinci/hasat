@@ -1,6 +1,6 @@
 import type { DetailsAction, DetailsStep, PaginationDelays, PaginationMethod, Row, RunOptions, SelectorSet } from "./index";
 import type { PathField } from "./jsonpath";
-import type { Skipped } from "./verdict";
+import type { PageFacts, Skipped } from "./verdict";
 import type { ContactsOptions, ShopifyOptions, UnblockerPolicy } from "./modes";
 import type { RecipeList } from "./recipe";
 
@@ -82,7 +82,12 @@ export type Endpoint = {
   values_from?: { param: string; url_pattern: string; items_path: string; path: string; distinct?: number; alternatives?: { url_pattern: string; items_path: string; path: string; distinct: number }[] };
 };
 /** What the extension answers a capture: endpoints (embedded data as "embedded:…" patterns), the page's word count, the responses not kept, links to the site's API docs. */
-export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped; public_api_hints?: string[] };
+export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped; public_api_hints?: string[]; page_status?: number; page_title?: string };
+/**
+ * What the extension answers a detect: the candidates, as a plain array — except a page with none that answered an error or is a
+ * block page, which answers its status and title too (detect_lists then says why there is no list).
+ */
+export type DetectReply = Candidate[] | { candidates: Candidate[]; page: PageFacts };
 /** A cookie of the user's Chrome handed to one headless run (use_session); the daemon keeps it in memory only. */
 export type SessionCookie = { name: string; value: string; domain: string; path: string; secure: boolean; httpOnly: boolean; sameSite: "no_restriction" | "lax" | "strict" | "unspecified" };
 

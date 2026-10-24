@@ -9,6 +9,7 @@ export type PageInfo = {
   finalUrl?: string;
   pageWords?: number;
   contentType?: string;
+  title?: string;
   /** the page's biggest embedded list (__NEXT_DATA__, JSON-LD…): an empty row says how to read it */
   embedded?: { url_pattern: string; items_path: string; count: number };
 };

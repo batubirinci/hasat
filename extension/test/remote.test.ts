@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_OPTIONS, type DetailsStep, type RemoteJob } from "@hasat/shared";
+import { DEFAULT_OPTIONS, type Candidate, type DetailsStep, type RemoteJob } from "@hasat/shared";
 
 const runList = vi.fn(async (..._a: unknown[]) => {});
 vi.mock("../src/sw/list", () => ({ runList: (...a: unknown[]) => runList(...a) }));
@@ -22,7 +22,9 @@ const lists = [
 const session: Record<string, unknown> = {};
 const sent: { cmd: string; container?: string }[] = [];
 let resolved: unknown = null; // the content script's answer to resolveList
-const answer = (cmd: string) => (cmd === "detectLists" ? { lists } : cmd === "resolveList" ? { list: resolved } : { next: null });
+let shown: { lists: unknown[] } = { lists }; // what detectLists finds
+let facts: { httpStatus?: number; title?: string } = { httpStatus: 200, title: "Shop" }; // what the page was
+const answer = (cmd: string) => (cmd === "detectLists" ? shown : cmd === "resolveList" ? { list: resolved } : cmd === "pageInfo" ? facts : { next: null });
 const tabs = { create: vi.fn(async () => ({ id: 7 })), get: async () => ({ status: "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), answer(m.cmd)) };
 vi.stubGlobal("chrome", {
   tabs,
@@ -39,18 +41,37 @@ describe("runRemote / detectRemote", () => {
     runDetails.mockClear();
     tabs.create.mockClear();
     sent.length = 0;
+    shown = { lists };
+    facts = { httpStatus: 200, title: "Shop" };
   });
 
   it("candidates carry the item signature and the container css", async () => {
-    expect((await detectRemote("https://a.test"))[1]).toMatchObject({ index: 1, item: "li.b", container: "#b", count: 4 });
+    expect(((await detectRemote("https://a.test")) as Candidate[])[1]).toMatchObject({ index: 1, item: "li.b", container: "#b", count: 4 });
   });
 
   it("candidates carry the leaves the fields left out as fields_rare, and only when there are some", async () => {
-    const [a, b] = await detectRemote("https://a.test");
+    const [a, b] = (await detectRemote("https://a.test")) as Candidate[];
     expect(b.fields_rare).toEqual([{ name: "span_2", css: "span.badge", items: 1 }]);
     expect(b.fields_rare_more).toBe(7); // the leaves the extension found beyond the ones it names
     expect("fields_rare" in a).toBe(false);
     expect("fields_rare_more" in a).toBe(false);
+  });
+
+  it("no list on a page that answered an error: the answer carries the page's status and title; on a healthy page it stays an empty array", async () => {
+    shown = { lists: [] };
+    facts = { httpStatus: 403, title: "Access Denied" };
+    expect(await detectRemote("https://a.test")).toEqual({ candidates: [], page: { status: 403, title: "Access Denied" } });
+    facts = { httpStatus: 200, title: "Just a moment..." }; // a block page's title with no status to doubt it
+    expect(await detectRemote("https://a.test")).toEqual({ candidates: [], page: { status: 200, title: "Just a moment..." } });
+    facts = { httpStatus: 200, title: "Shop" };
+    expect(await detectRemote("https://a.test")).toEqual([]);
+    facts = { title: "Shop" }; // a page served from cache has no status
+    expect(await detectRemote("https://a.test")).toEqual([]);
+    shown = { lists }; // candidates found on an error page: the answer as before
+    facts = { httpStatus: 404, title: "Not found" };
+    expect(Array.isArray(await detectRemote("https://a.test"))).toBe(true);
+    shown = { lists };
+    facts = { httpStatus: 200, title: "Shop" };
   });
 
   it("picks the list by item, falls back to the index without one, and errors when the item is gone", async () => {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { captureVerdict, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
+import { blockedAdvice, captureVerdict, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
@@ -469,7 +469,10 @@ export async function detectLists(d: Deps, raw: unknown) {
   const a = detectArgs.parse(raw);
   const conn = await d.instance(a.browser ?? "auto");
   const rares: { rare: RareField[]; more: number }[] = [];
-  const candidates = (await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined, loadMs(a))).map(({ fields_rare = [], fields_rare_more = 0, ...c }) => {
+  const reply = await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined, loadMs(a));
+  // a page with no list that answered an error (or is a block page) comes with its status: the empty answer then says why
+  const blocked = Array.isArray(reply) ? undefined : reply.page;
+  const candidates = (Array.isArray(reply) ? reply : reply.candidates).map(({ fields_rare = [], fields_rare_more = 0, ...c }) => {
     const fields = c.fields.slice(0, MAX_FIELDS);
     const shown = new Set(fields);
     const more = c.fields.length - fields.length;
@@ -478,7 +481,7 @@ export async function detectLists(d: Deps, raw: unknown) {
     rares.push({ rare, more: fields_rare_more + fields_rare.length - rare.length });
     return { ...c, fields, ...(more ? { fields_more: more } : {}), sample } as Omit<Candidate, "fields_rare" | "fields_rare_more"> & { fields_more?: number; fields_rare?: RareField[]; fields_rare_more?: number };
   });
-  const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined };
+  const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined, hint: blocked && !candidates.length ? `no list: ${blockedAdvice(blocked, conn.kind)}` : undefined };
   res.candidates_more = fit(res, ["candidates"], BUDGET.responseChars, 1).candidates || undefined;
   res.candidates.forEach((c, i) => {
     const { rare, more } = rares[i];
@@ -839,7 +842,7 @@ export async function captureApi(d: Deps, raw: unknown) {
   const res = {
     url: a.url,
     browser: conn.kind,
-    ...(a.endpoint ? {} : captureVerdict({ endpoints: site, embedded, page_words: got.page_words, skipped: got.skipped })),
+    ...(a.endpoint ? {} : captureVerdict({ endpoints: site, embedded, page_words: got.page_words, skipped: got.skipped, page_status: got.page_status, page_title: got.page_title, browser: conn.kind })),
     endpoints: shown.map(view),
     embedded: pick(embedded).map(view),
     endpoints_more: undefined as number | undefined,

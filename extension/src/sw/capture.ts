@@ -4,7 +4,7 @@ import { sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { paginate } from "./list";
 import { cssSet, pagingFor } from "./paging";
-import { assertHttp, closeTab, inject, navigateTo, openTab, send, waitLoaded } from "./tabs";
+import { assertHttp, closeTab, inject, navigateTo, openTab, pageInfo, send, waitLoaded } from "./tabs";
 import { assertRobots, respectsRobots } from "./robots";
 import { clearBlockers, unblockerPolicy } from "./unblock";
 
@@ -82,6 +82,7 @@ export async function captureRemote(url: string, actions: CaptureAction[], budge
     const timeUp = new Promise<void>((r) => (timer = setTimeout(r, Math.max(0, end - Date.now()))));
     await Promise.race([replay(tabId, actions, end), timeUp]).finally(() => clearTimeout(timer));
     const page = await pageOf(tabId);
+    const doc = await pageInfo(tabId).catch(() => undefined); // how the document answered; none when it navigated away
     const recs = take();
     const big = recs.filter((r) => r.skipped === "too_large").sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0));
     return {
@@ -89,6 +90,8 @@ export async function captureRemote(url: string, actions: CaptureAction[], budge
       page_words: page?.text.match(/\p{L}+/gu)?.length ?? 0,
       skipped: { too_large: big.length, not_json: recs.filter((r) => r.skipped === "not_json").length, largest: big[0]?.url },
       public_api_hints: page ? apiHints(page.links, page.url || url) : [],
+      ...(doc?.httpStatus ? { page_status: doc.httpStatus } : {}),
+      ...(doc?.title ? { page_title: doc.title } : {}),
     };
   });
 }

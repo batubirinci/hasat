@@ -33,3 +33,41 @@ describe("captureVerdict", () => {
     expect(captureVerdict({ endpoints: [], embedded: [], page_words: 20, skipped: none })).toMatchObject({ verdict: "no_content_seen", suggestion: expect.stringMatching(/scroll|click|wait/) });
   });
 });
+
+describe("captureVerdict: a page that answered an error", () => {
+  const none = { too_large: 0, not_json: 0 };
+  const blocked = (o: { page_status?: number; page_title?: string; page_words?: number; browser?: "chrome" | "headless" }) =>
+    captureVerdict({ endpoints: [], embedded: [], page_words: 400, skipped: none, ...o });
+
+  it("page_blocked: the document answered 403 (SEC's block page said content_in_dom), before content_in_dom and no_content_seen", () => {
+    const v = blocked({ page_status: 403, page_title: "Access Denied" });
+    expect(v.verdict).toBe("page_blocked");
+    expect(v.suggestion).toContain('HTTP 403 (titled "Access Denied")');
+    expect(v.suggestion).toContain('browser "chrome"');
+    expect(blocked({ page_status: 403, page_words: 3 }).verdict).toBe("page_blocked");
+    expect(blocked({ page_status: 200 }).verdict).toBe("content_in_dom"); // healthy pages: as before
+    expect(blocked({}).verdict).toBe("content_in_dom");
+    expect(blocked({ page_status: 200, page_title: "Quarterly report", page_words: 5 }).verdict).toBe("no_content_seen");
+  });
+
+  it("a known block page's title is enough when the status is unknown", () => {
+    for (const t of ["Access Denied", "Just a moment...", "Attention Required! | Cloudflare", "You have been blocked"]) expect(blocked({ page_title: t }).verdict, t).toBe("page_blocked");
+    expect(blocked({ page_title: "Attention required in the kitchen: a chef's guide" }).verdict).toBe("content_in_dom");
+  });
+
+  it("the way out depends on who answered: a refusal asks for the user's Chrome (or a look in it, when it was Chrome), a 404 a better URL, a 5xx a later try", () => {
+    expect(blocked({ page_status: 429 }).suggestion).toContain('browser "chrome"');
+    expect(blocked({ page_status: 403, browser: "chrome" }).suggestion).not.toContain('Try browser "chrome"');
+    expect(blocked({ page_status: 403, browser: "chrome" }).suggestion).toContain("already the user's own Chrome");
+    expect(blocked({ page_status: 404 }).suggestion).toContain("does not exist");
+    expect(blocked({ page_status: 502 }).suggestion).toContain("try again later");
+    expect(blocked({ page_status: 403 }).suggestion).toContain("_http_status");
+  });
+
+  it("content still wins: an endpoint or embedded data with content, even on a page that answered 404 (a SPA's catch-all)", () => {
+    const list = ep({ item_count: 12 });
+    expect(captureVerdict({ endpoints: [list], embedded: [], page_words: 400, skipped: none, page_status: 404 }).verdict).toBe("api_has_content");
+    expect(captureVerdict({ endpoints: [], embedded: [ep({ url_pattern: "embedded:next_data", item_count: 12 })], page_words: 400, skipped: none, page_status: 404 }).verdict).toBe("embedded_has_content");
+  });
+});
+

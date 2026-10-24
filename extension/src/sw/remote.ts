@@ -1,4 +1,4 @@
-import type { Candidate, DetailsStep, RemoteJob, SelectorSet, ToDaemon } from "@hasat/shared";
+import { pageBlocked, type Candidate, type DetailsStep, type DetectReply, type PageInfo, type RemoteJob, type SelectorSet, type ToDaemon } from "@hasat/shared";
 import type { DetectedList } from "../core/autodetect";
 import type { ConcreteList } from "../core/extract";
 import { cssFields, unique } from "../core/fields";
@@ -31,12 +31,17 @@ async function withTab<T>(url: string, timeoutMs: number, fn: (tabId: number) =>
   }
 }
 
-export async function detectRemote(url: string, respectRobots = true, timeoutMs = 30000): Promise<Candidate[]> {
+export async function detectRemote(url: string, respectRobots = true, timeoutMs = 30000): Promise<DetectReply> {
   assertHttp(url);
   await assertRobots(url, respectRobots);
   return withTab(url, timeoutMs, async (tabId) => {
     const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" });
-    return lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample, ...(l.rare.length ? { fields_rare: l.rare } : {}), ...(l.rareMore ? { fields_rare_more: l.rareMore } : {}) }));
+    const candidates = lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample, ...(l.rare.length ? { fields_rare: l.rare } : {}), ...(l.rareMore ? { fields_rare_more: l.rareMore } : {}) }));
+    if (candidates.length) return candidates;
+    // no list: on an error page or a block page the daemon says so instead of leaving the agent with an empty answer
+    const page = await pageInfo(tabId).catch(() => ({}) as PageInfo);
+    const facts = { status: page.httpStatus, title: page.title };
+    return pageBlocked(facts) ? { candidates, page: facts } : candidates;
   });
 }
 
