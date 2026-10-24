@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPTIONS, type Row } from "@hasat/shared";
-import { captureRemote, recordNet, runApi } from "../src/sw/capture";
+import { captureRemote, MIN_SETTLE_MS, recordNet, runApi } from "../src/sw/capture";
 import type { NetRecord } from "../src/core/netapi";
 
 // robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch
@@ -171,21 +171,54 @@ describe("capture", () => {
 
   it("captureRemote stops the actions at its time budget, then unhooks and closes the tab", async () => {
     const t = Date.now();
-    const { endpoints: eps } = await captureRemote("https://shop.test/spa", [{ type: "wait", ms: 10000 }, { type: "wait", ms: 10000 }], 100);
+    const r = await captureRemote("https://shop.test/spa", [{ type: "wait", ms: 10000 }, { type: "wait", ms: 10000 }], 100, true, undefined, 0);
     expect(Date.now() - t).toBeLessThan(1000);
-    expect(eps).toEqual([expect.objectContaining({ count: 1 })]);
+    expect(r.endpoints).toEqual([expect.objectContaining({ count: 1 })]);
+    expect(r.window_cut).toBe(true); // the actions did not finish: the answer says so
     expect(removedTabs).toEqual([TAB]);
     expect(unregistered).toEqual([registered.map((s) => s.id)]);
   });
 
-  it("the action budget runs from the start of the call: a slow robots.txt check uses it up, it is not given on top", async () => {
-    robotsMs = 700; // longer than the budget
-    const t = Date.now();
-    const { endpoints: eps } = await captureRemote("https://shop.test/spa", [{ type: "wait", ms: 10000 }], 500);
-    const ms = Date.now() - t;
-    expect(ms).toBeGreaterThanOrEqual(700);
-    expect(ms).toBeLessThan(1100); // not 700 + 500 (nor the 1.5 s the first replay step sleeps)
-    expect(eps).toEqual([expect.objectContaining({ count: 1 })]);
+  describe("the action budget runs from the start of the call, with a floor after the last load", () => {
+    it("the floor is the replay's 1.5 s settle plus 5 s", () => {
+      expect(MIN_SETTLE_MS).toBe(1500 + 5000);
+    });
+
+    it("a slow robots.txt check that used the budget up leaves the page its settle: actions given the floor run, the rest is cut and the answer says so", async () => {
+      robotsMs = 700; // longer than the 500 ms budget
+      extra = [{ url: "https://shop.test/api/more", method: "GET", status: 200, body: { data: { items: [{ id: 7 }, { id: 8 }] } } }];
+      const t = Date.now();
+      const r = await captureRemote("https://shop.test/spa", [{ type: "scroll" }], 500, true, undefined, 2000);
+      const ms = Date.now() - t;
+      expect(ms).toBeGreaterThanOrEqual(700 + 1500); // robots.txt, then at least the settle after the load
+      expect(ms).toBeLessThan(700 + 2000 + 600); // not the budget on top of it
+      expect(r.endpoints.map((e) => e.url_pattern)).toContain("https://shop.test/api/more"); // the scroll ran inside the floor window
+      expect(r.window_cut).toBe(true); // the window ended before the actions did
+    });
+
+    it("no actions: the settle still happens when the budget was used up, and nothing was cut", async () => {
+      robotsMs = 700;
+      const t = Date.now();
+      const r = await captureRemote("https://shop.test/spa", [], 500, true, undefined, 2000);
+      expect(Date.now() - t).toBeGreaterThanOrEqual(700 + 1500);
+      expect(r.endpoints).toEqual([expect.objectContaining({ count: 1 })]);
+      expect("window_cut" in r).toBe(false);
+    });
+
+    it("an ample budget: every action runs and nothing is cut", async () => {
+      const r = await captureRemote("https://shop.test/spa", [{ type: "scroll" }], 60_000, true, undefined, 0);
+      expect("window_cut" in r).toBe(false);
+    });
+
+    it("a cross-host redirect's second load is inside the same window: the floor counts from the last load", async () => {
+      redirect = "https://www.shop.test/spa";
+      robotsMs = 700;
+      const t = Date.now();
+      const r = await captureRemote("https://shop.test/spa", [{ type: "wait", ms: 10000 }], 500, true, undefined, 2000);
+      expect(Date.now() - t).toBeGreaterThanOrEqual(700 + 1500);
+      expect(chrome.tabs.reload).toHaveBeenCalled();
+      expect(r.window_cut).toBe(true);
+    });
   });
 
   it("refuses non-http(s) pages before registering anything", async () => {

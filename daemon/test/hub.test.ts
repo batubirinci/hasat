@@ -68,8 +68,8 @@ describe("hub", () => {
     });
 
     it("the daemon's figures: capture adds its 90 s action window to the probe and the load, never under today's 120 s", () => {
-      expect(captureTimeoutMs()).toBe(170_000);
-      expect(captureTimeoutMs(120_000)).toBe(260_000);
+      expect(captureTimeoutMs()).toBe(200_000); // 50 s + two loads of 30 s (a cross-host redirect loads again) + 90 s
+      expect(captureTimeoutMs(120_000)).toBe(330_000); // 50 + 240 + 90 = 380, capped: HUB_WAIT_CAP_MS
       expect(captureTimeoutMs(0)).toBeGreaterThanOrEqual(140_000);
       expect(detectTimeoutMs(0)).toBeGreaterThanOrEqual(90_000);
       expect(ROBOTS_WORST_MS).toBe(50_000);

@@ -10,6 +10,8 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
 
 const MAX_RECORDS = 200;
 const PREFIX = "s61net-";
+/** After the last load a capture always gets this long: the replay's own settle (the first requests land after load) and 5 s more, whatever the robots.txt check and the loads cost. */
+export const MIN_SETTLE_MS = DEFAULT_DELAYS.pageLoadMs + 5000;
 const CAPTURE_MS = CAPTURE_WINDOW_MS; // the actions stop this long after the call started: the daemon's request timeout adds the robots.txt probe and the page load (captureTimeoutMs)
 const buffers = new Map<number, NetRecord[]>();
 
@@ -71,16 +73,19 @@ export async function withCapture<T>(url: string, timeoutMs: number, fn: (tabId:
 
 /**
  * capture_api: load the page, replay the actions, summarise the JSON endpoints it called. The actions are capped at budgetMs from the start of
- * the call (the robots.txt check and the page load count in it): past it the remaining actions are dropped and what was recorded so far is summarised.
+ * the call (the robots.txt check and the page loads count in it) but never end sooner than minSettleMs after the last load: past that the
+ * remaining actions are dropped and what was recorded so far is summarised, and the answer says window_cut.
  */
-export async function captureRemote(url: string, actions: CaptureAction[], budgetMs = CAPTURE_MS, respectRobots = true, timeoutMs?: number): Promise<CaptureResult> {
+export async function captureRemote(url: string, actions: CaptureAction[], budgetMs = CAPTURE_MS, respectRobots = true, timeoutMs?: number, minSettleMs = MIN_SETTLE_MS): Promise<CaptureResult> {
   assertHttp(url);
   const end = Date.now() + budgetMs; // from the start of the call: the robots.txt check and the page load use the budget up, they are not given on top
   await assertRobots(url, respectRobots);
   return withCapture(url, timeoutMs ?? Math.min(30000, budgetMs), async (tabId, take) => {
+    // the window ends with the budget, but not before the floor after this (the last) load: a slow check and slow loads must not leave the page no time to be seen
+    const stop = Math.max(end, Date.now() + minSettleMs);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeUp = new Promise<void>((r) => (timer = setTimeout(r, Math.max(0, end - Date.now()))));
-    await Promise.race([replay(tabId, actions, end), timeUp]).finally(() => clearTimeout(timer));
+    const timeUp = new Promise<false>((r) => (timer = setTimeout(() => r(false), Math.max(0, stop - Date.now()))));
+    const complete = await Promise.race([replay(tabId, actions, stop), timeUp]).finally(() => clearTimeout(timer));
     const page = await pageOf(tabId);
     const doc = await send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch(() => undefined); // how the document answered; none when it navigated away
     const recs = take();
@@ -93,6 +98,7 @@ export async function captureRemote(url: string, actions: CaptureAction[], budge
       public_api_hints: page ? apiHints(page.links, page.url || url) : [],
       ...(doc?.httpStatus ? { page_status: doc.httpStatus } : {}),
       ...(doc?.title ? { page_title: doc.title } : {}),
+      ...(complete ? {} : { window_cut: true as const }),
     };
   });
 }
@@ -122,10 +128,11 @@ async function pageOf(tabId: number): Promise<{ url: string; text: string; links
   }
 }
 
-async function replay(tabId: number, actions: CaptureAction[], end: number): Promise<void> {
+/** Runs the actions until `end`; whether every one of them ran. */
+async function replay(tabId: number, actions: CaptureAction[], end: number): Promise<boolean> {
   await sleep(DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
   for (const a of actions) {
-    if (Date.now() >= end) return; // the budget ran out: the tab is closed already
+    if (Date.now() >= end) return false; // the window ran out: the tab is closed already
     if (a.type === "wait") await sleep(Math.min(a.ms, 10000));
     else {
       await inject(tabId); // a click may have navigated
@@ -134,6 +141,7 @@ async function replay(tabId: number, actions: CaptureAction[], end: number): Pro
     }
     await sleep(DEFAULT_DELAYS.contentLoadMs);
   }
+  return true;
 }
 
 /** mode "api": the items of the page's JSON responses that match api.urlPattern, paged like a list (scroll / click / navigate). */

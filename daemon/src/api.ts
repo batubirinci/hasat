@@ -841,6 +841,8 @@ function endpointSummary(e: Endpoint, page: string, shared = false) {
 }
 
 const isEmbedded = (e: Endpoint) => e.url_pattern.startsWith("embedded:");
+/** Why a capture's actions did not all run: they share a 90 s window with the robots.txt check and the page loads. */
+const WINDOW_CUT = "window_cut: the actions did not all run in the capture's window (90 s from the start of the call, the robots.txt check and the page loads included) — pass fewer actions, or none; a slow page is what uses it up (timeout_seconds sets how long one load may take, not the window)";
 /** The response capture_api could not keep (over 1 MB), read directly and small first. */
 const skippedCall = (url?: string) => (url ? { tool: "scrape", args: { mode: "json", url, max_items: 20 } } : undefined);
 
@@ -883,7 +885,8 @@ export async function captureApi(d: Deps, raw: unknown) {
     page_words: got.page_words || undefined,
     public_api_hints: got.public_api_hints?.length ? got.public_api_hints : undefined, // links to the site's API docs on the page: nothing was fetched
     robots: a.respect_robots === false ? "not checked (respect_robots: false)" : "allowed", // a disallowed page is an error
-    hint: a.endpoint && !found ? `no endpoint ${a.endpoint} on this load; it called: ${all.map((e) => e.url_pattern).join(", ") || "nothing"}` : undefined,
+    window_cut: got.window_cut ? (true as const) : undefined,
+    hint: [a.endpoint && !found ? `no endpoint ${a.endpoint} on this load; it called: ${all.map((e) => e.url_pattern).join(", ") || "nothing"}` : "", got.window_cut ? WINDOW_CUT : ""].filter(Boolean).join("; ") || undefined,
   };
   const more = Object.values(fit(res, ["endpoints", "embedded"], BUDGET.responseChars)).reduce((x, y) => x + y, 0);
   if (more) res.endpoints_more = more;

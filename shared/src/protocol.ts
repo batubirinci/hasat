@@ -15,10 +15,14 @@ export const ROBOTS_WORST_MS = 50_000;
 export const CAPTURE_WINDOW_MS = 90_000;
 /** What detect_lists still does once the page is loaded: finding the lists (at most 30 s) and reading the page's status (5 s), with slack. */
 export const DETECT_WORK_MS = 40_000;
-/** How long the daemon waits for the extension's answer to detect: the probe, the page load (loadMs, default 30 s), the work; never under 60 s. */
-export const detectTimeoutMs = (loadMs = 30_000) => Math.max(60_000, ROBOTS_WORST_MS + loadMs + DETECT_WORK_MS);
-/** …to capture: the probe, the page load, the action window; never under 120 s. */
-export const captureTimeoutMs = (loadMs = 30_000) => Math.max(120_000, ROBOTS_WORST_MS + loadMs + CAPTURE_WINDOW_MS);
+/** The longest the daemon's hub waits for the extension's answer to a detect or a capture, whatever timeout_seconds is. */
+export const HUB_WAIT_CAP_MS = 330_000;
+/** What mcp.ts lets its call to the daemon take: more than any hub wait, so undici's own 300 s headers timeout is not the silent ceiling. */
+export const DAEMON_CALL_TIMEOUT_MS = 360_000;
+/** How long the daemon waits for the extension's answer to detect: the probe, the page load (loadMs, default 30 s), the work; at least 60 s, at most HUB_WAIT_CAP_MS. */
+export const detectTimeoutMs = (loadMs = 30_000) => Math.min(HUB_WAIT_CAP_MS, Math.max(60_000, ROBOTS_WORST_MS + loadMs + DETECT_WORK_MS));
+/** …to capture: the probe, the page load and the reload after a redirect to another host, the action window; at least 120 s, at most HUB_WAIT_CAP_MS. */
+export const captureTimeoutMs = (loadMs = 30_000) => Math.min(HUB_WAIT_CAP_MS, Math.max(120_000, ROBOTS_WORST_MS + 2 * loadMs + CAPTURE_WINDOW_MS));
 /** Chrome native messaging host (`hasat install-native`): hands the extension the daemon token and port. */
 export const NATIVE_HOST = "io.hasat.daemon";
 
@@ -91,8 +95,8 @@ export type Endpoint = {
    */
   values_from?: { param: string; url_pattern: string; items_path: string; path: string; distinct?: number; alternatives?: { url_pattern: string; items_path: string; path: string; distinct: number }[] };
 };
-/** What the extension answers a capture: endpoints (embedded data as "embedded:…" patterns), the page's word count, the responses not kept, links to the site's API docs. */
-export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped; public_api_hints?: string[]; page_status?: number; page_title?: string };
+/** What the extension answers a capture: endpoints (embedded data as "embedded:…" patterns), the page's word count, the responses not kept, links to the site's API docs; window_cut = the actions did not all run in the time the capture had (the robots.txt check and the page loads used it). */
+export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped; public_api_hints?: string[]; page_status?: number; page_title?: string; window_cut?: true };
 /**
  * What the extension answers a detect: the candidates, as a plain array — except a page with none that answered an error or is a
  * block page, which answers its status and title too (detect_lists then says why there is no list).

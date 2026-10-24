@@ -1661,9 +1661,9 @@ describe("timeout_seconds: how long a page may take to load", () => {
     const d = deps([], 0, { request: async (_c: HubConn, m: Record<string, unknown>, ms?: number) => (asked.push({ m, ms }), []) });
     await captureApi(d, { url: "https://a.test/spa" });
     await captureApi(d, { url: "https://a.test/spa", timeout_seconds: 120 });
-    expect(asked[0]).toEqual({ m: { type: "capture", url: "https://a.test/spa", actions: [] }, ms: 170_000 }); // the robots.txt probe, a 30 s load, the 90 s of actions
+    expect(asked[0]).toEqual({ m: { type: "capture", url: "https://a.test/spa", actions: [] }, ms: 200_000 }); // the robots.txt probe, two loads of 30 s (a redirect to another host loads again), the 90 s of actions
     expect(asked[1].m).toMatchObject({ type: "capture", timeoutMs: 120_000 });
-    expect(asked[1].ms).toBe(260_000); // 50 s + 120 s + 90 s
+    expect(asked[1].ms).toBe(330_000); // 50 s + 2 × 120 s + 90 s, capped at what the hub waits for at most
   });
 
   it("discover_urls crawl: the crawl's page loads wait that long", async () => {
@@ -1672,6 +1672,22 @@ describe("timeout_seconds: how long a page may take to load", () => {
     expect(jobs.at(-1)).toMatchObject({ mode: "crawl", options: { timeoutMs: 60_000, delayMs: 500 } });
     await discoverUrls(d, { url: "https://a.test/", source: "crawl" });
     expect(jobs.at(-1)).toMatchObject({ options: { timeoutMs: 30_000 } });
+  });
+});
+
+describe("capture_api: a window that was cut says so", () => {
+  const base = { endpoints: [] as unknown[], page_words: 400, skipped: { too_large: 0, not_json: 0 } };
+  it("window_cut and a hint saying what to do: fewer actions, a slow load is what eats the window", async () => {
+    const r = await captureApi(deps([], 0, { request: async () => ({ ...base, window_cut: true }) }), { url: "https://a.test/x" });
+    expect(r.window_cut).toBe(true);
+    expect(r.hint).toContain("fewer actions");
+    expect(r.hint).toContain("timeout_seconds");
+    const ok = await captureApi(deps([], 0, { request: async () => base }), { url: "https://a.test/x" });
+    expect(ok.window_cut).toBeUndefined();
+    expect(ok.hint).toBeUndefined();
+    const withHint = await captureApi(deps([], 0, { request: async () => ({ ...base, window_cut: true }) }), { url: "https://a.test/x", endpoint: "https://a.test/api/zzz" });
+    expect(withHint.hint).toContain("no endpoint https://a.test/api/zzz on this load"); // the other hint stays
+    expect(withHint.hint).toContain("fewer actions");
   });
 });
 
