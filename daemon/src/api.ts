@@ -85,6 +85,15 @@ export function toRemoteJob(a: ScrapeArgs, source?: Row[]): RemoteJob {
   return a.respect_robots === false ? { ...job, respectRobots: false } : job; // the extension follows robots.txt unless told not to
 }
 
+/** What max_items left out of a one-row-per-URL run: the run's spec keeps it, its hint says it. */
+type UrlsSkipped = { max_items: number; of: number };
+/** details, text and contacts give one row per URL: max_items keeps the first that many URLs (scrape and recipes alike). */
+function firstUrls(job: RemoteJob): { job: RemoteJob; skipped?: UrlsSkipped } {
+  const max = job.options.maxItems;
+  if ((job.mode !== "details" && job.mode !== "contacts") || !max || job.urls.length <= max) return { job };
+  return { job: { ...job, urls: job.urls.slice(0, max) }, skipped: { max_items: max, of: job.urls.length } };
+}
+
 function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
   if (a.fields_add?.length && a.mode !== "list") throw new Error(`fields_add adds columns to the auto fields of a list run: it needs mode "list" (mode ${a.mode} has none) — use fields`);
   const options = {
@@ -383,7 +392,7 @@ async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Bud
   return view(d, s.runId, 0, rows, b);
 }
 
-type RunSpec = { mode?: string; url?: string; urls?: string[]; recipe?: string; scheduled?: boolean; respect_robots?: boolean; picked?: boolean; aggregate?: unknown; api?: { fields?: unknown[] }; json?: { fields?: unknown[] } };
+type RunSpec = { mode?: string; url?: string; urls?: string[]; urls_skipped?: UrlsSkipped; recipe?: string; scheduled?: boolean; respect_robots?: boolean; picked?: boolean; aggregate?: unknown; api?: { fields?: unknown[] }; json?: { fields?: unknown[] } };
 /** The run's columns were picked by path (api / json fields): its rows have no item shapes of their own, only empty cells. */
 const picked = (spec: RunSpec) => !!(spec.picked || spec.aggregate || spec.api?.fields?.length || spec.json?.fields?.length);
 
@@ -485,6 +494,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     ?.map((j, i) => (j.picked === "first" ? `join[${i}]: ${j.duplicate_keys} extra rows of repeated keys — the first row of each key was taken; pick {max: "<column>"} or {min: "<column>"} chooses one` : ""))
     .filter(Boolean)
     .join("; ");
+  const skip = spec.urls_skipped;
+  const skippedHint = skip && `max_items ${skip.max_items}: visited the first ${skip.max_items} of ${skip.of} URLs, ${skip.of - skip.max_items} skipped — raise or drop max_items to visit them`;
   const changed = r.columns_changed ? (JSON.parse(r.columns_changed) as ColumnsChanged) : undefined;
   const sheets = changed && r.recipe_id && d.store.getRecipe(r.recipe_id)?.sinks?.some((s) => (typeof s === "string" ? namedSink(d.cfg.sinks, s)?.type : s.type) === "sheets");
   const changedHint =
@@ -533,7 +544,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
       join: joins,
       shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
-      hint: empty ? HINTS[s.mode] : [changedHint, firstTaken, rest].filter(Boolean).join("; ") || undefined,
+      hint: empty ? HINTS[s.mode] : [skippedHint, changedHint, firstTaken, rest].filter(Boolean).join("; ") || undefined,
     };
   };
   let n = MAX_COLUMNS;
@@ -671,12 +682,13 @@ export async function scrape(d: Deps, given: unknown) {
     return waitView(d, startJoin(d, p, { ...a, base: { run_id: p.base } }), a.wait_seconds, a.preview_rows, budgetOf(a));
   }
   if (a.base) throw new Error('base is for mode "join" (a table from runs, no pages)');
-  const job = toRemoteJob(a, a.urls_from ? sourceRows(d, a.urls_from) : undefined);
+  const { job, skipped } = firstUrls(toRemoteJob(a, a.urls_from ? sourceRows(d, a.urls_from) : undefined));
   const combine = combineOf(d, a.aggregate, a.join);
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
-  const v = await waitView(d, await startWithSession(d, conn, job, a, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
+  const spec = skipped ? { ...a, urls_skipped: skipped } : a;
+  const v = await waitView(d, await startWithSession(d, conn, job, spec, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
   return { ...v, warnings: warnings.length ? warnings : undefined };
 }
 
@@ -818,12 +830,12 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
     const plan = { base: sourceRun(d, { recipe_id: r.base!.recipeId }, true), combine: combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, recipe_id: recipeId })), true)! };
     return startJoin(d, plan, { mode: "join", base: { run_id: plan.base }, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}) }, { recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) });
   }
-  const job = recipeToJob(r, o.urls, r.urlsFrom && !o.urls ? sourceRows(d, { recipe_id: r.urlsFrom.recipeId }) : undefined, o.respectRobots);
+  const { job, skipped } = firstUrls(recipeToJob(r, o.urls, r.urlsFrom && !o.urls ? sourceRows(d, { recipe_id: r.urlsFrom.recipeId }) : undefined, o.respectRobots));
   const combine = combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, recipe_id: recipeId })));
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...(job.respectRobots === false ? { respect_robots: false } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
+  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...(job.respectRobots === false ? { respect_robots: false } : {}), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
   return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r) && !o.urls, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
