@@ -2,7 +2,7 @@ import type { CleanOptions } from "./clean";
 import type { PathField } from "./jsonpath";
 import type { DetailsStep, Field, RunOptions, SelectorSet } from "./index";
 import type { ContactsOptions, ShopifyOptions, TextOptions, UnblockerPolicy } from "./modes";
-import type { CssField, RemotePagination } from "./protocol";
+import type { CssField, ImagesOptions, RemotePagination } from "./protocol";
 
 /** A list in a recipe. item omitted (legacy import) = the container's most common child signature; fields "auto" = detected on the page at run time. */
 export type RecipeList = { container: SelectorSet; item?: string; fields: Field[] | "auto"; deep?: boolean };
@@ -53,6 +53,8 @@ export type Recipe = {
   contacts?: ContactsOptions;
   shopify?: ShopifyOptions;
   text?: TextOptions;
+  /** images mode: which images (all when absent) */
+  images?: ImagesOptions;
   options: RunOptions;
   cleaning?: Partial<CleanOptions> | false;
   unblocker?: Partial<UnblockerPolicy>;

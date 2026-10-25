@@ -2,16 +2,21 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_OPTIONS, type Endpoint } from "@hasat/shared";
-import { captureApi, toRemoteJob, type Deps } from "../src/api";
-import type { Hub, HubConn } from "../src/hub";
+import { DEFAULT_OPTIONS, type Endpoint, type RemoteJob } from "@hasat/shared";
+import { captureApi, runRecipe, saveRecipe, toRemoteJob, type Deps } from "../src/api";
+import type { Hub, HubConn, RunEvent } from "../src/hub";
 import { scrapeArgs } from "../src/schemas";
 import { openStore } from "../src/store";
 
-/** Deps whose extension answers every request with reply. */
-function deps(reply: unknown): Deps {
+/** Deps whose extension answers every request with reply; a run's job goes to jobs and the run ends at once. */
+const jobs: RemoteJob[] = [];
+function deps(reply?: unknown): Deps {
   const home = mkdtempSync(join(tmpdir(), "drib-"));
-  const hub = { request: async () => reply, pick: () => undefined, list: () => [{ id: "c1" }] } as unknown as Hub;
+  const run = (_c: HubConn, _id: string, job: RemoteJob, on: (e: RunEvent) => void) => {
+    jobs.push(job);
+    setTimeout(() => on({ type: "done", status: "completed" } as RunEvent), 0);
+  };
+  const hub = { request: async () => reply, run, cancel: () => {}, pick: () => undefined, list: () => [{ id: "c1" }] } as unknown as Hub;
   return { cfg: { home, port: 0, token: "t", extensionDir: "" }, store: openStore(join(home, "t.db")), hub, instance: async () => ({ id: "c1", kind: "headless" }) as HubConn };
 }
 const ep = (o: Partial<Endpoint>): Endpoint => ({ url_pattern: "https://dribbble.com/x", method: "GET", count: 1, status: 200, items_path: "$", item_count: 0, item_shape: {}, sample: [], ...o });
@@ -55,5 +60,20 @@ describe("images options", () => {
     });
     expect(toRemoteJob(scrapeArgs.parse({ mode: "images", urls }))).toStrictEqual({ mode: "images", urls, options: DEFAULT_OPTIONS });
     for (const images of [{ exclude: ["face"] }, { min_width: 0 }, { exclude: [] }, { largest: true }]) expect(() => scrapeArgs.parse({ mode: "images", urls, images }), JSON.stringify(images)).toThrow();
+  });
+});
+
+describe("images options in a recipe", () => {
+  it("save_recipe keeps them and run_recipe runs with them; the scrape spelling (min_width) is refused, not dropped", async () => {
+    const d = deps();
+    const images = { minWidth: 800, largestOnly: true, exclude: ["avatar", "icon"] };
+    const { recipe } = saveRecipe(d, { name: "Shots", mode: "images", start: { urls: ["https://dribbble.com/search/football-dashboard"] }, images }) as { recipe: { id: string; images?: unknown } };
+    expect(recipe.images).toEqual(images);
+    await runRecipe(d, { id: recipe.id, wait_seconds: 5 });
+    expect(jobs.at(-1)).toMatchObject({ mode: "images", urls: ["https://dribbble.com/search/football-dashboard"], images });
+    expect(() => saveRecipe(d, { name: "Shots", mode: "images", start: { urls: ["https://dribbble.com/search/x"] }, images: { min_width: 800 } })).toThrow(/min_width|unrecognized/i);
+    const plain = saveRecipe(d, { name: "All", mode: "images", start: { urls: ["https://dribbble.com/search/x"] } }) as { recipe: { id: string } };
+    await runRecipe(d, { id: plain.recipe.id, wait_seconds: 5 });
+    expect(jobs.at(-1)).toStrictEqual({ mode: "images", urls: ["https://dribbble.com/search/x"], options: expect.anything() });
   });
 });
