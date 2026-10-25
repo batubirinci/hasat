@@ -1,4 +1,4 @@
-import { cellText, contentRank, flatten, getPath, isObj, itemRow, parseFilter, type Endpoint, type PathField, type Row } from "@hasat/shared";
+import { cellText, flatten, getPath, isObj, itemRow, parseFilter, type Endpoint, type PathField, type Row } from "@hasat/shared";
 import { MAX_BODY } from "./nethook";
 
 /** A JSON response recorded on a page by the MAIN-world hook; skipped = a response it did not keep (no body); jsonLike (too_large only) = its body starts with { or [, undefined when that could not be seen. */
@@ -21,7 +21,10 @@ export function pathTemplate(url: string): string {
 export const urlMatches = (url: string, pattern: string) => pathTemplate(url) === pattern || url.includes(pattern);
 
 const isElement = (v: unknown): boolean => Array.isArray(v) && v[0] === "$";
-/** The nodes of a JSON-LD @graph: objects that all have a @type, of two types or more (a list of one type is itself the list). */
+/**
+ * The nodes of a JSON-LD @graph (the array under that key): objects that all have a @type, of two types or more (a graph of one type is
+ * itself the list). Never another array of @type-tagged objects: an XML feed's type attributes and a Hydra collection's members are items.
+ */
 const graphNodes = (v: unknown[]): v is Record<string, unknown>[] => v.length > 1 && v.every((x) => isObj(x) && x["@type"] !== undefined) && new Set(v.map((x) => JSON.stringify((x as Record<string, unknown>)["@type"]))).size > 1;
 /** A @graph node by its @type when no other node has it (a node added before it does not move it), else by its index. */
 const nodeSeg = (v: Record<string, unknown>[], i: number) => {
@@ -40,7 +43,7 @@ export function findItemsPath(body: unknown): string | null {
       const n = v.filter(isObj).length;
       if (n > best.n && n >= v.length / 2) Object.assign(best, { path, n });
       else if (n < v.length / 2 && depth < 5 && (isElement(v) || v.every(isElement))) v.forEach((x, i) => (isObj(x) || Array.isArray(x)) && walk(x, `${path}[${i}]`, depth + 1));
-      if (depth < 5 && graphNodes(v)) v.forEach((x, i) => walk(x, path + nodeSeg(v, i), depth + 1));
+      if (depth < 5 && path.endsWith(".@graph") && graphNodes(v)) v.forEach((x, i) => walk(x, path + nodeSeg(v, i), depth + 1));
     } else if (isObj(v) && depth < 5) for (const [k, x] of Object.entries(v)) if (!k.includes(".")) walk(x, `${path}.${k}`, depth + 1);
   };
   walk(body, "$", 0);
@@ -165,6 +168,8 @@ const textMatch = (words: string[], body: unknown) => {
   const text = textOf(body);
   return Math.round((words.filter((w) => text.includes(w)).length / words.length) * 100) / 100;
 };
+// ponytail: a hand-weighted rank — text the page shows first, then a list of ≥ 3 items, then the item count
+const rank = (e: Endpoint) => (e.page_text_match ?? 0) + (e.item_count >= 3 ? 0.5 : 0) + Math.min(e.item_count, 1000) / 10_000;
 
 type List = { e: Endpoint; rows: Row[] };
 /**
@@ -237,5 +242,5 @@ export function summarize(records: NetRecord[], page?: { url: string; text: stri
       const from = valuesFrom(e, lists);
       return from ? { ...e, values_from: from } : e;
     })
-    .sort((a, b) => contentRank(b) - contentRank(a));
+    .sort((a, b) => rank(b) - rank(a));
 }

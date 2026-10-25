@@ -119,6 +119,28 @@ describe("netapi", () => {
     expect(apiRows([rec("embedded:ld_json/0", ld, "EMBED")], { urlPattern: "embedded:ld_json/0", itemsPath: path, fields: [{ name: "url", path: "$.item.url" }] })).toHaveLength(48);
   });
 
+  it("findItemsPath goes into typed nodes under @graph only: an XML feed whose type attributes became @type, a Hydra collection stay lists", () => {
+    const link = (n: number) => Array.from({ length: n }, (_, i) => ({ "@type": "boardgamecategory", "@id": String(1000 + i), "@value": `Category ${i}` }));
+    const bgg = { items: { "@termsofuse": "https://boardgamegeek.com/xmlapi/termsofuse", item: [{ "@type": "boardgame", "@id": "13", name: { "@type": "primary", "@value": "Catan" }, link: link(30) }, { "@type": "boardgameexpansion", "@id": "926", link: link(3) }] } };
+    expect(findItemsPath(bgg)).toBe("$.items.item");
+    const offers = Array.from({ length: 5 }, (_, i) => ({ "@id": `/offers/${i}`, "@type": "Offer", price: i }));
+    const hydra = { "@context": "/contexts/Product", "@id": "/products", "@type": "hydra:Collection", "hydra:member": [{ "@id": "/products/1", "@type": "Product", offers }, { "@id": "/offers/9", "@type": "Offer" }], "hydra:totalItems": 2 };
+    expect(findItemsPath(hydra)).toBe("$.hydra:member");
+    expect(findItemsPath([{ "@type": "Organization", contactPoint: items(4) }, { "@type": "WebSite" }])).toBe("$"); // a top-level array of JSON-LD nodes is no @graph
+  });
+
+  it("summarize keeps its order: a list of items before a single object that matches the page a little more (/api/me)", () => {
+    const words = Array.from({ length: 100 }, (_, i) => `w${String.fromCharCode(97 + Math.floor(i / 26))}${String.fromCharCode(97 + (i % 26))}xx`);
+    const eps = summarize(
+      [rec("https://s.test/api/me", { name: words.slice(0, 31).join(" ") }), rec("https://s.test/api/products", { data: Array.from({ length: 100 }, (_, i) => ({ id: i, name: words.slice(31, 60).join(" ") })) })],
+      { url: "https://s.test/shop", text: words.join(" ") },
+    );
+    expect(eps.map((e) => [e.url_pattern, e.item_count, e.page_text_match])).toEqual([
+      ["https://s.test/api/products", 100, 0.29],
+      ["https://s.test/api/me", 0, 0.31],
+    ]);
+  });
+
   it("summarize groups by method + pattern, most items first", () => {
     const eps = summarize([
       rec("https://s.test/api/me", { name: "x" }),
