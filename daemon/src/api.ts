@@ -125,7 +125,7 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
     if (!a.api) throw new Error("api mode needs api {url_pattern, items_path} — call capture_api first");
     return { mode: "api", url: a.url, api: { urlPattern: a.api.url_pattern, itemsPath: a.api.items_path, fields: a.api.fields, filter: a.api.filter }, pagination, options };
   }
-  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add.map(({ items: _, ...f }) => f) } : {}), pagination, options };
+  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add.map(({ items: _, of: __, ...f }) => f) } : {}), pagination, options };
 }
 
 /** Modes that visit pages: only their rows carry _status / _error of ours (images: page failures are _error rows). */

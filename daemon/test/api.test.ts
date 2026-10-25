@@ -219,12 +219,15 @@ describe("toRemoteJob", () => {
     expect(toRemoteJob(a)).toMatchObject({ fieldsAdd: [{ name: "badge", css: "span.badge", attr: "title" }] });
     expect("items" in (toRemoteJob(a) as { fieldsAdd: object[] }).fieldsAdd[0]).toBe(false);
     expect(() => scrapeArgs.parse({ url: "https://a.test", fields_add: [{ ...entry, items: "3" }] })).toThrow();
+    const later = { ...entry, of: 50 }; // a fields_rare_later entry carries the sample size too
+    expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test", fields_add: [later] }))).toMatchObject({ fieldsAdd: [{ name: "badge", css: "span.badge", attr: "title" }] });
+    expect("of" in (toRemoteJob(scrapeArgs.parse({ url: "https://a.test", fields_add: [later] })) as { fieldsAdd: object[] }).fieldsAdd[0]).toBe(false);
     expect(() => scrapeArgs.parse({ url: "https://a.test", fields_add: [{ ...entry, extra: 1 }] }, {})).not.toThrow(); // unknown keys are stripped, as in every field
   });
   it("the JSON schema an MCP client validates fields_add against has items (still not required) beside name, css, attr", () => {
     const schema = zodToJsonSchema(scrapeArgs, { $refStrategy: "none" }) as { properties: { fields_add: { items: { properties: Record<string, unknown>; required: string[]; additionalProperties: boolean } } } };
     const item = schema.properties.fields_add.items;
-    expect(Object.keys(item.properties).sort()).toEqual(["attr", "css", "items", "name"]);
+    expect(Object.keys(item.properties).sort()).toEqual(["attr", "css", "items", "name", "of"]);
     expect(item.required.sort()).toEqual(["css", "name"]);
     expect(item.additionalProperties).toBe(false); // so a rare entry without items room would have been refused
   });

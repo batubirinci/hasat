@@ -3,8 +3,11 @@ import { BLOCKER_CATEGORIES, parseFilter, parsePath, SOCIAL_PLATFORMS, type Bloc
 
 const browser = z.enum(["auto", "chrome", "headless"]).optional().describe('"chrome" = the user\'s Chrome (logged-in sessions), "headless" = background Chromium, "auto" (default) prefers chrome');
 export const field = z.object({ name: z.string().min(1), css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
-/** A fields_rare entry as detect_lists reports it ({name, css, attr?, items}): items is accepted so the entry goes in whole, and ignored. */
-export const fieldAdd = field.extend({ items: z.number().int().optional().describe("as reported by fields_rare; ignored") });
+/** A fields_rare / fields_rare_later entry as reported ({name, css, attr?, items, of?}): items and of are accepted so the entry goes in whole, and ignored. */
+export const fieldAdd = field.extend({
+  items: z.number().int().optional().describe("as reported by fields_rare; ignored"),
+  of: z.number().int().optional().describe("as reported by fields_rare_later; ignored"),
+});
 
 // the extension opens these in the user's browser: never file:, chrome:, javascript:, extension pages…
 export const httpUrl = z
