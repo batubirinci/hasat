@@ -8,14 +8,14 @@ import type { HubConn, RunEvent } from "../src/hub";
 import { openStore } from "../src/store";
 
 /** A daemon whose browser answers a run with rows and a done that carries rareLater. */
-function deps(rows: Row[], rareLater?: unknown): Deps {
+function deps(rows: Row[], rareLater?: unknown, end: object = {}): Deps {
   const home = mkdtempSync(join(tmpdir(), "s61-rl-"));
   const conn = { id: "c1", kind: "headless" } as HubConn;
   const hub = {
     run: (_c: HubConn, _id: string, _job: RemoteJob, on: (e: RunEvent) => void) =>
       setTimeout(() => {
         on({ type: "rows", startIdx: 0, rows });
-        on({ type: "done", status: "completed", ...(rareLater ? { rareLater } : {}) } as RunEvent);
+        on({ type: "done", status: "completed", ...(rareLater ? { rareLater } : {}), ...end } as RunEvent);
       }, 0),
   };
   return { cfg: { home, port: 0, token: "t", extensionDir: "" }, store: openStore(join(home, "t.db")), hub, instance: async () => conn } as unknown as Deps;
@@ -50,5 +50,21 @@ describe("fields_rare_later: the leaves of a list run's later pages that never b
     expect(shown.length).toBeLessThan(10);
     for (const f of shown) expect(later).toContainEqual(f); // whole entries, css as it was
     expect(v.fields_rare_later_more).toBe(10 - shown.length);
+  });
+});
+
+describe("a list run that stopped at a sign-in wall (stopReason login_required)", () => {
+  const WALL = 'pagination stopped at a sign-in wall (login_required): the site shows more only to a signed-in user — use browser: "chrome" or use_session: true (the user\'s own Chrome session) if the user agrees';
+
+  it("scrape and get_run say so in the hint, kept on the run", async () => {
+    const d = deps(rows, undefined, { stopReason: "login_required" });
+    const v = await scrape(d, { url: "https://a.test/list", item: "li" });
+    expect(v.hint).toContain(WALL);
+    expect((await getRun(d, { run_id: v.run_id, limit: 0 })).hint).toContain(WALL);
+  });
+
+  it("none, or one the daemon does not know: no word of it", async () => {
+    expect((await scrape(deps(rows), { url: "https://a.test/list", item: "li" })).hint ?? "").not.toContain("sign-in wall");
+    expect((await scrape(deps(rows, undefined, { stopReason: "<b>x</b>" }), { url: "https://a.test/list", item: "li" })).hint ?? "").not.toContain("sign-in wall");
   });
 });

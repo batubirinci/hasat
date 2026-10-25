@@ -21,7 +21,8 @@ let redirect: string | null = null; // where the first navigation ends up
 const removedTabs: number[] = [];
 let loading = false; // after a reload, the next tabs.get sees it loading
 let same: { id: number }[] | null = null; // every page answers with these items
-let facts: { httpStatus?: number; title?: string } | "gone" = {}; // what the content script says of the document
+let facts: { httpStatus?: number; title?: string; challenge?: "waf_challenge" } | "gone" = {}; // what the content script says of the document
+let looks: unknown[] = []; // what the bot-check looks (unblock, detection only) answer in turn; then none
 let extra: NetRecord[] = []; // also recorded when the page is scrolled
 const page = (n: number) => ({ url: `https://shop.test/api/items?page=${n}`, method: "GET", status: 200, body: { data: { items: same ?? [{ id: n * 10 + 1 }, { id: n * 10 + 2 }] } } });
 const registered: chrome.scripting.RegisteredContentScript[] = [];
@@ -58,6 +59,7 @@ vi.stubGlobal("chrome", {
         if (facts === "gone") throw new Error("Could not establish connection");
         return facts;
       }
+      if (m.cmd === "unblock") return looks.shift() ?? {};
       return m.cmd === "findNext" ? { next: null } : { ok: true };
     },
   },
@@ -76,6 +78,7 @@ describe("capture", () => {
     facts = {};
     extra = [];
     robotsMs = 0;
+    looks = [];
   });
 
   it("runApi: rows from the matching responses, paged by scrolling; the hook is registered for the host only while it runs", async () => {
@@ -158,6 +161,16 @@ describe("capture", () => {
     const gone = await captureRemote("https://shop.test/spa", []);
     expect("page_status" in gone).toBe(false);
     expect(gone.endpoints).toHaveLength(1);
+  });
+
+  it("an AWS WAF challenge is waited for before the page is watched; one that stays says so (page_challenge: the verdict is page_blocked)", async () => {
+    looks = [{ captcha: { category: "waf_challenge" } }];
+    const t = Date.now();
+    await captureRemote("https://shop.test/spa", [], 100, true, 30_000, 0);
+    expect(Date.now() - t).toBeGreaterThanOrEqual(900); // one look at the challenge, a second's wait, then the page
+    expect(looks).toEqual([]);
+    facts = { httpStatus: 202, title: "", challenge: "waf_challenge" };
+    expect(await captureRemote("https://shop.test/spa", [], 100, true, 30_000, 0)).toMatchObject({ page_status: 202, page_challenge: "waf_challenge" });
   });
 
   it("a redirect to another host: hooks that host too and reloads once", async () => {

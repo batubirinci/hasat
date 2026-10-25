@@ -73,9 +73,12 @@ export type RareField = { name: string; css: string; attr?: string; items: numbe
 export type RemoteStatus = "completed" | "failed" | "cancelled";
 /**
  * What a run hands the daemon with its end. A list run's rareLater = the leaves of its later pages that never became columns (≤ 50);
- * grown = the names of the columns it added on later pages (an automatic list grows by design: no change of the recipe's columns).
+ * grown = the names of the columns it added on later pages (an automatic list grows by design: no change of the recipe's columns); stopReason =
+ * why its pagination ended (StopReason), when the page says.
  */
-export type RunEnd = { rareLater?: RareField[]; grown?: string[] };
+export type RunEnd = { rareLater?: RareField[]; grown?: string[]; stopReason?: StopReason };
+/** Why a list's pagination ended early: login_required = the list ran out at a sign-in wall (the site shows more only to a signed-in user). */
+export type StopReason = "login_required";
 /** capture_api: page interactions before the endpoints are summarised. */
 export type CaptureAction = { type: "scroll" } | { type: "click"; css: string } | { type: "wait"; ms: number };
 /** One JSON endpoint a page called (capture_api). url_pattern = origin + path with numeric/uuid segments as :id, no query. */
@@ -108,7 +111,7 @@ export type Endpoint = {
   values_from?: { param: string; url_pattern: string; items_path: string; path: string; distinct?: number; alternatives?: { url_pattern: string; items_path: string; path: string; distinct: number }[] };
 };
 /** What the extension answers a capture: endpoints (embedded data as "embedded:…" patterns), the page's word count, the responses not kept, links to the site's API docs; window_cut = the actions did not all run in the time the capture had (the robots.txt check and the page loads used it). */
-export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped; public_api_hints?: string[]; page_status?: number; page_title?: string; window_cut?: true };
+export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped; public_api_hints?: string[]; page_status?: number; page_title?: string; page_challenge?: "waf_challenge"; window_cut?: true };
 /**
  * What the extension answers a detect: the candidates, as a plain array — except a page with none that answered an error or is a
  * block page, which answers its status and title too (detect_lists then says why there is no list).

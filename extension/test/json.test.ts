@@ -393,3 +393,15 @@ describe("runJson: charset, delimiter, size ceiling, nesting, what is not data",
     }
   });
 });
+
+describe("an AWS WAF challenge instead of the data (HTTP 202, x-amzn-waf-action: challenge)", () => {
+  it("is a blocked row that names the bot check and the way through, not a page to read with mode text", async () => {
+    const challenge = `<!DOCTYPE html><html><head><title></title><script src="https://x.token.awswaf.com/a/b/c/challenge.js"></script></head><body><div id="challenge-container"></div></body></html>`;
+    vi.stubGlobal("fetch", async () => new Response(challenge, { status: 202, headers: { "content-type": "text/html; charset=UTF-8", "x-amzn-waf-action": "challenge" } }));
+    const [row] = await run(job([{ url: "https://a.test/api/x" }]));
+    expect(row).toMatchObject({ _status: "blocked", _http_status: 202 });
+    expect(row._error).toBe(
+      `blocked:waf_challenge — the site's bot check (AWS WAF) answered instead of the data (HTTP 202); a fetch cannot pass it: open one of the site's pages first (detect_lists or scrape mode text on it, in the same browser) so the browser gets the check's token, then try again, or use browser: "chrome"`,
+    );
+  });
+});

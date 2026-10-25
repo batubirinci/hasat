@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_UNBLOCKER } from "@hasat/shared";
+import { BLOCKER_CATEGORIES, DEFAULT_UNBLOCKER } from "@hasat/shared";
 import { norm } from "../src/core/dom";
-import { detectCaptcha, detectOverlay, unblockPage } from "../src/core/unblock";
+import { detectCaptcha, detectOverlay, signInWall, unblockPage, wafChallenge } from "../src/core/unblock";
 
 const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");
 const visible = () => true; // jsdom has no layout
@@ -109,5 +109,61 @@ describe("detectOverlay / unblockPage", () => {
   it("error categories block; captchas go to the service worker", async () => {
     expect(await unblockPage(parse(`<body>${long}<div role="dialog">Choose your country</div></body>`), { ...fast, country_chooser: "error" }, visible)).toEqual({ blocked: "country_chooser" });
     expect(await unblockPage(parse(`<body><div class="g-recaptcha" data-sitekey="k"></div></body>`), fast, visible)).toEqual({ captcha: { category: "recaptcha_v2", sitekey: "k" } });
+  });
+});
+
+describe("an AWS WAF challenge (Dribbble's first visit: HTTP 202, an empty title, the challenge script, no text)", () => {
+  const waf =
+    `<head><title></title><script>window.awsWafCookieDomainList = ['dribbble.com']; window.gokuProps = {"key":"AQID","iv":"CgAF","context":"0XC5"};</script>` +
+    `<script src="https://043df3d55a9e.947e1d2c.us-east-1.token.awswaf.com/043df3d55a9e/c9933a44d03a/a6adabef7897/challenge.js"></script></head>` +
+    `<body><div id="challenge-container"></div><script>AwsWafIntegration.saveReferrer(); AwsWafIntegration.getToken().then(() => window.location.reload(true));</script>` +
+    `<noscript><h1>JavaScript is disabled</h1>In order to continue, we need to verify that you're not a robot. This requires JavaScript.</noscript></body>`;
+
+  it("is waf_challenge: by the token.awswaf.com / challenge(.compact).js script or the AwsWafIntegration call, on a page with almost no text", () => {
+    expect(detectCaptcha(parse(waf), visible)).toEqual({ category: "waf_challenge" });
+    expect(detectCaptcha(parse(`<body><div id="challenge-container"></div><script src="/0b1c/challenge.compact.js"></script></body>`), visible)).toEqual({ category: "waf_challenge" });
+    expect(detectCaptcha(parse(`<body><script>awsWafIntegration.getToken().then(() => location.reload())</script></body>`), visible)).toEqual({ category: "waf_challenge" });
+    expect(wafChallenge(parse(waf))).toBe(true);
+  });
+
+  it("is not: a real page that loads AWS WAF's SDK (the token refresh), or a short page with no challenge script", () => {
+    expect(detectCaptcha(parse(`<head><script src="https://x.token.awswaf.com/a/b/c/challenge.compact.js"></script></head><body>${long}</body>`), visible)).toBeNull();
+    expect(detectCaptcha(parse(`<body>${long}<script>AwsWafIntegration.getToken()</script></body>`), visible)).toBeNull();
+    expect(detectCaptcha(parse(`<body><p>Hello</p><script src="/js/app.js"></script></body>`), visible)).toBeNull();
+    expect(wafChallenge(parse(`<body>${long}<script src="/challenge.js"></script></body>`))).toBe(false);
+  });
+
+  it("is a category of its own, handled (waited for) by default", () => {
+    expect(BLOCKER_CATEGORIES).toContain("waf_challenge");
+    expect(DEFAULT_UNBLOCKER.waf_challenge).toBe("handle");
+  });
+});
+
+describe("signInWall: where a signed-out visitor's list ends", () => {
+  const grid = `<ol class="grid">${"<li><a href='/s/1'>Shot</a></li>".repeat(5)}</ol>`;
+
+  it("a block that says so (Dribbble's: Sign up to continue), its phrase split over a link too", () => {
+    expect(signInWall(parse(`<body>${grid}<div class="infinite-login-actions"><a class="form-btn" href="/signups/new">Sign up to continue</a></div></body>`), visible)).toBe(true);
+    expect(signInWall(parse(`<body>${grid}<div><a href="/login">Log in</a> to continue</div></body>`), visible)).toBe(true);
+    for (const t of ["Sign in to see more", "Create a free account to continue", "Join to continue", "Join Pinterest to keep browsing", "Log in to see more posts"])
+      expect(signInWall(parse(`<body>${grid}<section><h2>${t}</h2></section></body>`), visible), t).toBe(true);
+  });
+
+  it("a dialog or fixed box with a password field or a sign-in / sign-up link", () => {
+    expect(signInWall(parse(`<body>${grid}<div role="dialog"><h2>Welcome back</h2><input type="email"><input type="password"></div></body>`), visible)).toBe(true);
+    expect(signInWall(parse(`<body>${grid}<div role="dialog"><p>See everything on our site</p><a href="/users/sign_in">Continue</a></div></body>`), visible)).toBe(true);
+  });
+
+  it("not: a site header's Log in link, a newsletter's Sign up for, a sign-in link in the page, a hidden wall", () => {
+    expect(signInWall(parse(`<body><header><a href="/login">Log in</a><a href="/signup">Sign up</a></header>${grid}</body>`), visible)).toBe(false);
+    expect(signInWall(parse(`<body>${grid}<footer><p>Sign up for our newsletter to continue receiving news</p></footer></body>`), visible)).toBe(false);
+    expect(signInWall(parse(`<body>${grid}<p>Already a member? <a href="/login">Log in</a></p></body>`), visible)).toBe(false);
+    expect(signInWall(parse(`<body>${grid}<div role="dialog"><p>We use cookies</p><button>OK</button></div></body>`), visible)).toBe(false);
+    // fixed boxes need computed styles: the live document (a DOMParser one has no window in jsdom)
+    document.body.innerHTML = `<div class="topbar" style="position:fixed;top:0"><a href="/">Home</a><a href="/login">Log in</a></div>${grid}`;
+    expect(signInWall(document, visible)).toBe(false);
+    document.body.innerHTML = `${grid}<div style="position:fixed;top:20%"><h2>Welcome back</h2><input type="password"></div>`;
+    expect(signInWall(document, visible)).toBe(true); // a fixed box with a password field is one
+    expect(signInWall(parse(`<body>${grid}<div><a href="/login">Sign up to continue</a></div></body>`), () => false)).toBe(false);
   });
 });

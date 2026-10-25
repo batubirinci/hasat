@@ -1,13 +1,15 @@
 import type { RareField, RecipeList, Row, SelectorSet } from "@hasat/shared";
 import { deepItemsOf, groupRows, hasContent, isRich, itemsOf, levelAt, rowGroupSpan, type ListPick } from "./detect";
 import { norm } from "./dom";
-import { extractRow, type ConcreteList } from "./extract";
+import { extractRow, locate, type ConcreteList } from "./extract";
 import { autoFields, autoFieldsReport, cellsOf, tableRows } from "./fields";
 import { queryAll, resolve, selectorSetFor, signature, stableClasses, tagOf } from "./selectors";
 
 /** rare: the leaves of the items that the fields left out (fewer than 20% of the items have them), rareMore how many more there are than shown. */
 export type DetectedList = { list: ConcreteList; count: number; sample: Row[]; rare: RareField[]; rareMore: number };
 export type NextButton = { selector: SelectorSet; navigates: boolean };
+/** Where an agent's item points among the detected lists (matchItem): exact = it is that list; container = it selects that list's container. */
+export type ItemMatch = { index: number; exact?: true; container?: true };
 
 // no "form": ASP.NET wraps the whole page in one
 const SKIP_ZONES = "nav,header,footer,aside,select,[role=navigation],[role=menu],[role=menubar],.pagination,script,style,noscript,template,svg";
@@ -416,4 +418,28 @@ export function concreteList(doc: Document, l: RecipeList): ConcreteList | null 
   const items = l.deep ? deepItemsOf(container, item) : itemsOf(container, item);
   if (!items.length) return null;
   return { container: l.container, item, fields: l.fields === "auto" ? autoFields(items) : l.fields, ...(l.fields === "auto" ? { auto: true as const } : {}), ...(l.deep ? { deep: true } : {}) };
+}
+
+/**
+ * Which detected list an agent's item (a css) names: the one whose items it selects exactly in the page (li.shot-thumbnail for
+ * li.js-thumbnail.shot-thumbnail.shot-thumbnail-container, its own signature too) is that list (exact). Else, to name in the error: the
+ * one whose container it selects, else the one with the most items it selects, sits in or holds (the first on a tie). null: it selects
+ * nothing of any list, or nothing at all (a css the page cannot read too).
+ */
+export function matchItem(doc: Document, lists: DetectedList[], item: string): ItemMatch | null {
+  let picked: Set<Element>;
+  try {
+    picked = new Set(doc.querySelectorAll(item));
+  } catch {
+    return null;
+  }
+  if (!picked.size) return null;
+  const found = lists.map((l) => locate(doc, l.list));
+  const exact = found.findIndex((f) => !!f && f.items.length === picked.size && f.items.every((i) => picked.has(i)));
+  if (exact >= 0) return { index: exact, exact: true };
+  const container = found.findIndex((f) => !!f && picked.has(f.container));
+  if (container >= 0) return { index: container, container: true };
+  const near = found.map((f) => f?.items.filter((i) => !!i.closest(item) || !!i.querySelector(item)).length ?? 0);
+  const best = Math.max(0, ...near);
+  return best ? { index: near.indexOf(best) } : null;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { captureVerdict, type Endpoint } from "@hasat/shared";
+import { blockedAdvice, captureVerdict, pageBlocked, wafBlocked, type Endpoint } from "@hasat/shared";
 
 const ep = (o: Partial<Endpoint>): Endpoint => ({ url_pattern: "https://s.test/api/x", method: "GET", count: 1, status: 200, items_path: "$.items", item_count: 0, item_shape: {}, sample: [], ...o });
 
@@ -183,3 +183,24 @@ describe("captureVerdict: a page that answered an error", () => {
   });
 });
 
+
+describe("an AWS WAF challenge that did not pass (the page is still the bot check after the wait)", () => {
+  const none = { too_large: 0, not_json: 0 };
+  const waf = { status: 202, title: "", challenge: "waf_challenge" as const };
+
+  it("is a block page: a 202 with an empty title is none by itself, with the challenge it is; the advice names AWS WAF and the way out", () => {
+    expect(pageBlocked({ status: 202, title: "" })).toBe(false);
+    expect(pageBlocked(waf)).toBe(true);
+    expect(blockedAdvice(waf)).toBe(`the page is still the site's bot check (AWS WAF), not the content: it did not let this browser through — try browser "chrome" (the user's own Chrome, which may already have passed it) or try again later`);
+    expect(blockedAdvice(waf, "chrome")).toContain("this was already the user's own Chrome");
+  });
+
+  it("capture_api's verdict is page_blocked with that advice", () => {
+    expect(captureVerdict({ endpoints: [], embedded: [], page_words: 0, skipped: none, page_status: 202, page_title: "" }).verdict).toBe("no_content_seen");
+    expect(captureVerdict({ endpoints: [], embedded: [], page_words: 0, skipped: none, page_status: 202, page_title: "", page_challenge: "waf_challenge" })).toEqual({ verdict: "page_blocked", suggestion: blockedAdvice(waf) });
+  });
+
+  it("a page's error says how long it was waited for and what to try", () => {
+    expect(wafBlocked(15)).toBe(`blocked:waf_challenge — the site's bot check (AWS WAF) did not let the browser through in 15 s; try browser: "chrome" (your own Chrome, which may already have passed it) or try again later`);
+  });
+});

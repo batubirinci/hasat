@@ -777,6 +777,31 @@ describe("unblocker over MCP (headless)", () => {
   });
 });
 
+describe("bot checks and sign-in walls over MCP (headless)", () => {
+  it("an AWS WAF challenge (202, a script that gets a token and reloads) is waited for: detect_lists finds the list behind it, and li.shot-thumbnail is that list", async () => {
+    const r = await call("detect_lists", { url: `${base}/waf/shots`, browser: "headless" });
+    expect(r.candidates[0]).toMatchObject({ item: "li.js-thumbnail.shot-thumbnail.shot-thumbnail-container", count: 8 });
+    expect(r.hint).toBeUndefined();
+    // another page behind the check (its token is per path here): the list run waits for it too, and a css that selects the same items is the list
+    const s = await call("scrape", { url: `${base}/waf/search`, item: "li.shot-thumbnail", browser: "headless" });
+    expect(s).toMatchObject({ status: "completed", row_count: 8 });
+  });
+
+  it("one that never passes: detect_lists says it is the site's bot check and what to try", async () => {
+    const r = await call("detect_lists", { url: `${base}/waf/stuck`, browser: "headless" });
+    expect(r).toMatchObject({ candidates: [], hint: expect.stringContaining("the page is still the site's bot check (AWS WAF)") });
+    expect(r.hint).toContain('browser "chrome"');
+  });
+
+  it("a list that ends at a sign-up wall: the run says pagination stopped there and how to see more", async () => {
+    const r = await call("scrape", { url: `${base}/wall`, pagination: { method: "auto" }, browser: "headless" });
+    expect(r).toMatchObject({ status: "completed", row_count: 4 });
+    expect(r.hint).toContain("pagination stopped at a sign-in wall (login_required)");
+    const plain = await call("scrape", { url: `${base}/scroll`, pagination: { method: "scroll" }, browser: "headless" }); // a list that simply ends: no word of a wall
+    expect(plain.hint ?? "").not.toContain("sign-in wall");
+  });
+});
+
 describe("captcha solver in the user's Chrome (a fake provider)", () => {
   it("solves through the configured provider and injects the token into the page", async () => {
     // a second Chromium with the extension, paired as the user's "chrome" instance, solver configured in its storage

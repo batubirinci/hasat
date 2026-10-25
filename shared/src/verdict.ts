@@ -1,8 +1,8 @@
 import type { Endpoint, Instance } from "./protocol";
 
 export type Verdict = "api_has_content" | "embedded_has_content" | "page_blocked" | "response_skipped" | "endpoint_error" | "content_in_dom" | "no_content_seen";
-/** What the extension saw of a loaded document: its HTTP status (absent for a page served from cache), title and content type. */
-export type PageFacts = { status?: number; title?: string; contentType?: string; sniffed?: "XML" };
+/** What the extension saw of a loaded document: its HTTP status (absent for a page served from cache), title and content type; challenge = it is still a bot check that should have passed by itself (AWS WAF's). */
+export type PageFacts = { status?: number; title?: string; contentType?: string; sniffed?: "XML"; challenge?: "waf_challenge" };
 /** Responses the page got that capture_api did not keep; largest = the URL of the biggest one over 1 MB. */
 export type Skipped = { too_large: number; not_json: number; largest?: string };
 
@@ -45,7 +45,7 @@ export const blockTitle = (title = ""): { phrase: string; kind: "challenge" | "r
  * that loaded (a 2xx / 3xx status) only a challenge title counts — "Access Denied" is then that page's own title; with no status (a cached page) any does.
  */
 export function pageBlocked(p: PageFacts): boolean {
-  if ((p.status ?? 0) >= 400) return true;
+  if ((p.status ?? 0) >= 400 || p.challenge) return true;
   const b = blockTitle(p.title);
   return !!b && (p.status === undefined || b.kind === "challenge");
 }
@@ -65,6 +65,8 @@ export function blockedAdvice(p: PageFacts, browser?: Instance): string {
       ? "this was already the user's own Chrome: open the page there to see whether it needs a login or a captcha"
       : 'try browser "chrome" (the user\'s own Chrome, which sites usually let in)';
   const status = "scrape mode text or details on the URL reports the status as _http_status; respect_robots is about robots.txt and does not change it";
+  if (p.challenge)
+    return `the page is still the site's bot check (AWS WAF), not the content: it did not let this browser through — ${browser === "chrome" ? "this was already the user's own Chrome: open the page there once (it passes the check) and try again later" : 'try browser "chrome" (the user\'s own Chrome, which may already have passed it) or try again later'}`;
   if (s === 404 || s === 410) return `${was}: the URL does not exist — check it`;
   if (s === 429) return `${was}: the site rate limits this browser — wait (the Retry-After of its answer says how long) and try again, with a larger delay_ms`;
   if (t?.kind === "challenge") return `${was}: a bot-protection challenge, not the content — ${way}. ${status}`;
@@ -72,6 +74,9 @@ export function blockedAdvice(p: PageFacts, browser?: Instance): string {
   if (s === 401 || s === 403 || t) return `${was}: the site refused this browser, so what was read is its error page, not the content — ${way}. ${status}`;
   return `${was}: what was read is an error page, not the content — check the URL; if the site blocks this browser, ${way}. ${status}`;
 }
+/** A page's error when AWS WAF's bot check (it gets a token and reloads the page by itself) was still the page after s seconds. */
+export const wafBlocked = (s: number) =>
+  `blocked:waf_challenge — the site's bot check (AWS WAF) did not let the browser through in ${s} s; try browser: "chrome" (your own Chrome, which may already have passed it) or try again later`;
 const hasContent = (e: Endpoint) => e.item_count >= ITEMS || (e.page_text_match ?? 0) >= MATCH;
 /**
  * How much a response looks like the page's content, for best-first order (capture_api's endpoints and its verdict alike): a list the page
@@ -91,7 +96,7 @@ export const contentRank = (e: Endpoint): number => {
  * content), an endpoint failed (rate limited, 5xx), is in the HTML as text, or did not show at all. endpoints are the site's own (plumbing
  * hidden); endpoints and embedded data compete by contentRank (an endpoint wins a tie).
  */
-export function captureVerdict(o: { endpoints: Endpoint[]; embedded: Endpoint[]; page_words: number; skipped: Skipped; page_status?: number; page_title?: string; browser?: Instance }): { verdict: Verdict; suggestion: string } {
+export function captureVerdict(o: { endpoints: Endpoint[]; embedded: Endpoint[]; page_words: number; skipped: Skipped; page_status?: number; page_title?: string; page_challenge?: "waf_challenge"; browser?: Instance }): { verdict: Verdict; suggestion: string } {
   const big = o.skipped.too_large ? o.skipped.largest : undefined;
   const strong = (e: Endpoint) => hasContent(e) && !(big && (e.page_text_match ?? 0) < WEAK);
   const best = [...o.endpoints, ...o.embedded].filter(strong).sort((a, b) => contentRank(b) - contentRank(a))[0]; // a stable sort: endpoints first on a tie
@@ -110,7 +115,7 @@ export function captureVerdict(o: { endpoints: Endpoint[]; embedded: Endpoint[];
       suggestion: `a response over 1 MB was not kept (${o.skipped.too_large}); the page's content is likely there — run skipped.next_call (scrape mode json with url "${big}", max_items 20)${weak ? `; ${weak.url_pattern} (${weak.item_count} items) matches the page's text only ${weak.page_text_match ?? 0}` : ""}`,
     };
   }
-  const facts = { status: o.page_status, title: o.page_title };
+  const facts = { status: o.page_status, title: o.page_title, challenge: o.page_challenge };
   if (pageBlocked(facts)) return { verdict: "page_blocked", suggestion: blockedAdvice(facts, o.browser) };
   const failing = o.endpoints.find((e) => e.status === 429 || e.status >= 500);
   if (failing)

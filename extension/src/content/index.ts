@@ -1,5 +1,5 @@
 import type { DetailsStep, PageInfo, Row } from "@hasat/shared";
-import { concreteList, detectLists, findNextButton } from "../core/autodetect";
+import { concreteList, detectLists, findNextButton, matchItem } from "../core/autodetect";
 import { findList } from "../core/detect";
 import { pageContacts } from "../core/contacts";
 import { norm } from "../core/dom";
@@ -12,7 +12,7 @@ import { resolve, selectorSetFor } from "../core/selectors";
 import { automaticExtract, pageMetadata, phones } from "../core/structured";
 import { PENDING_EVENT } from "../core/nethook";
 import { mainTextPage } from "../core/text";
-import { unblockPage } from "../core/unblock";
+import { signInWall, unblockPage, wafChallenge } from "../core/unblock";
 import { waitForContent } from "../core/wait";
 import type { ContentMsg, PickCancelled, Picked, PickKind } from "../messages";
 import { clickableOf, startPick } from "./picker";
@@ -78,11 +78,11 @@ async function extractPage(steps: DetailsStep[]): Promise<{ row: Row; pageWords?
   return { row, pageWords };
 }
 
-/** The document's HTTP status (Chrome >= 109; absent for pages served from cache without one) and URL after redirects. */
+/** The document's HTTP status (Chrome >= 109; absent for pages served from cache without one) and URL after redirects; challenge = it is AWS WAF's bot check. */
 function pageInfo(): PageInfo {
   const nav = performance.getEntriesByType("navigation")[0] as (PerformanceNavigationTiming & { responseStatus?: number }) | undefined;
   const sniffed = sniffPlainXml(document);
-  return { httpStatus: nav?.responseStatus || undefined, finalUrl: location.href, contentType: document.contentType, ...(sniffed ? { sniffed } : {}), title: document.title, embedded: embeddedHint(document) };
+  return { httpStatus: nav?.responseStatus || undefined, finalUrl: location.href, contentType: document.contentType, ...(sniffed ? { sniffed } : {}), title: document.title, ...(wafChallenge(document) ? { challenge: "waf_challenge" as const } : {}), embedded: embeddedHint(document) };
 }
 
 async function handle(m: ContentMsg): Promise<unknown> {
@@ -132,9 +132,11 @@ async function handle(m: ContentMsg): Promise<unknown> {
       el.click();
       return { ok: true };
     }
-    case "detectLists":
+    case "detectLists": {
       await waitForContent(document, 8000, 400, 2);
-      return { lists: detectLists(document) };
+      const lists = detectLists(document);
+      return { lists, ...(m.item === undefined ? {} : { match: matchItem(document, lists, m.item) }) };
+    }
     case "findNext": {
       let container: Element | null = null;
       try {
@@ -168,6 +170,8 @@ async function handle(m: ContentMsg): Promise<unknown> {
       return unblockPage(document, m.policy);
     case "probe":
       return probePage(document); // the page as it is now; the panel gives the whole probe 3 s
+    case "signInWall":
+      return { wall: signInWall(document) };
   }
 }
 

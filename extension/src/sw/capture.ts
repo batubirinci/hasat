@@ -1,4 +1,4 @@
-import { CAPTURE_WINDOW_MS, DEFAULT_DELAYS, leftBehind, type CaptureAction, type CaptureResult, type PageInfo, type RemoteJob } from "@hasat/shared";
+import { CAPTURE_WINDOW_MS, DEFAULT_DELAYS, leftBehind, type CaptureAction, type CaptureResult, type PageInfo, type RemoteJob, type RunEnd } from "@hasat/shared";
 import { apiEmptyReason, apiHints, apiRows, summarize, type NetRecord } from "../core/netapi";
 import { sleep } from "../core/pool";
 import type { Emit } from "../jobs";
@@ -6,7 +6,7 @@ import { paginate } from "./list";
 import { cssSet, pagingFor } from "./paging";
 import { assertHttp, closeTab, inject, navigateTo, openTab, send, waitLoaded } from "./tabs";
 import { assertRobots, respectsRobots } from "./robots";
-import { clearBlockers, unblockerPolicy } from "./unblock";
+import { CHALLENGE_MS, clearBlockers, passChallenge, unblockerPolicy } from "./unblock";
 
 const MAX_RECORDS = 200;
 const PREFIX = "s61net-";
@@ -29,7 +29,8 @@ export async function clearStaleCaptures(): Promise<void> {
 
 /**
  * Opens url in a background tab with the fetch/XHR hook registered (MAIN world, document_start) for its host only while
- * fn runs; take() drains the JSON responses recorded so far. A redirect to another host hooks that host too and reloads once.
+ * fn runs; take() drains the JSON responses recorded so far. A redirect to another host hooks that host too and reloads once. A bot check
+ * that passes by itself (AWS WAF's, Cloudflare's "Just a moment") is part of the load: it gets what timeoutMs left, at most CHALLENGE_MS.
  * ponytail: the registration covers every tab on that host for the duration (recordNet ignores the others); a per-tab hook
  * would need the "debugger" permission.
  */
@@ -52,6 +53,7 @@ export async function withCapture<T>(url: string, timeoutMs: number, fn: (tabId:
     tabId = await openTab("about:blank"); // the buffer exists before the page's first request
     const t = tabId;
     buffers.set(t, []);
+    const end = Date.now() + timeoutMs;
     await navigateTo(t, url, timeoutMs);
     const final = (await chrome.tabs.get(t)).url ?? url;
     if (/^https?:/.test(final) && new URL(final).hostname !== host) {
@@ -61,6 +63,7 @@ export async function withCapture<T>(url: string, timeoutMs: number, fn: (tabId:
       await waitLoaded(t, timeoutMs, final);
     }
     await inject(t);
+    await passChallenge(t, Math.min(CHALLENGE_MS, end - Date.now()));
     return await fn(t, () => buffers.get(t)?.splice(0) ?? []);
   } finally {
     if (tabId !== undefined) {
@@ -98,6 +101,7 @@ export async function captureRemote(url: string, actions: CaptureAction[], budge
       public_api_hints: page ? apiHints(page.links, page.url || url) : [],
       ...(doc?.httpStatus ? { page_status: doc.httpStatus } : {}),
       ...(doc?.title ? { page_title: doc.title } : {}),
+      ...(doc?.challenge ? { page_challenge: doc.challenge } : {}), // still AWS WAF's bot check after the wait: the verdict is page_blocked
       ...(complete ? {} : { window_cut: true as const }),
     };
   });
@@ -145,12 +149,12 @@ async function replay(tabId: number, actions: CaptureAction[], end: number): Pro
 }
 
 /** mode "api": the items of the page's JSON responses that match api.urlPattern, paged like a list (scroll / click / navigate). */
-export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emit, signal: AbortSignal): Promise<void> {
+export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emit, signal: AbortSignal): Promise<RunEnd | undefined> {
   const policy = await unblockerPolicy(job.unblocker);
   assertHttp(job.url);
   const respect = await respectsRobots(job.respectRobots);
   await assertRobots(job.url, respect, signal);
-  await withCapture(job.url, job.options.timeoutMs, async (tabId, take) => {
+  return withCapture(job.url, job.options.timeoutMs, async (tabId, take) => {
     await sleep(job.pagination.delays?.pageLoadMs ?? DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
     const pagination = await pagingFor(tabId, job.pagination);
     const seen = new Set<string>(); // embedded data: a scroll re-reads the same document
@@ -178,7 +182,8 @@ export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emi
         return fresh;
       });
     };
-    await paginate(tabId, pagination, job.options, read, counting, signal, respect);
+    const stop = await paginate(tabId, pagination, job.options, read, counting, signal, respect);
     if (!made && !signal.aborted) throw new Error(apiEmptyReason(all, job.api));
+    return stop ? { stopReason: stop } : undefined;
   });
 }

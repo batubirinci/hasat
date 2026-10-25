@@ -42,6 +42,8 @@ const HINTS: Record<string, string> = {
   json: "No rows — json.filter kept no item, or the responses held no array of objects at json.items_path",
   maps: "No places — pass a Google Maps search of a category word at a map position (https://www.google.com/maps/search/restaurants/@41.9981,21.4254,13z); a place name alone (/maps/search/Skopje/) or ?api=1&query= finds none",
 };
+/** A list run whose pagination ran out at a sign-in wall (stopReason login_required, the status word it may become). */
+const LOGIN_WALL = 'pagination stopped at a sign-in wall (login_required): the site shows more only to a signed-in user — use browser: "chrome" or use_session: true (the user\'s own Chrome session) if the user agrees';
 const MAPS_BLOCKED = "Google showed a captcha — Maps searches too close together? Hasat runs them one at a time; wait a few minutes, then run the blocked ones again";
 /** Modes with fixed columns (Shopify's import template, image and contact columns): cleaning would drop or reorder them. */
 const FIXED_COLUMNS = new Set(["contacts", "images", "text", "shopify", "maps"]);
@@ -272,6 +274,7 @@ function startRun(d: Deps, kind: string, exec: Exec, spec: object, o: RunOpts = 
         try {
           const later = rareFields(e.rareLater);
           if (later.length) d.store.setRareLater(runId, later);
+          if (e.stopReason === "login_required") d.store.setStopReason(runId, e.stopReason); // only a reason the daemon knows
           finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o, Array.isArray(e.grown) ? e.grown.filter((g) => typeof g === "string") : undefined);
         } finally {
           progress.delete(runId);
@@ -545,7 +548,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
       join: joins,
       shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
-      hint: empty ? HINTS[s.mode] : [skippedHint, changedHint, firstTaken, rest].filter(Boolean).join("; ") || undefined,
+      hint: empty ? HINTS[s.mode] : [r.stop_reason === "login_required" ? LOGIN_WALL : "", skippedHint, changedHint, firstTaken, rest].filter(Boolean).join("; ") || undefined,
     };
   };
   let n = MAX_COLUMNS;
@@ -1019,7 +1022,7 @@ export async function captureApi(d: Deps, raw: unknown) {
   const res = {
     url: a.url,
     browser: conn.kind,
-    ...(a.endpoint ? {} : captureVerdict({ endpoints: site, embedded, page_words: got.page_words, skipped: got.skipped, page_status: got.page_status, page_title: got.page_title, browser: conn.kind })),
+    ...(a.endpoint ? {} : captureVerdict({ endpoints: site, embedded, page_words: got.page_words, skipped: got.skipped, page_status: got.page_status, page_title: got.page_title, page_challenge: got.page_challenge === "waf_challenge" ? "waf_challenge" : undefined, browser: conn.kind })),
     endpoints: shown.map(view),
     embedded: pick(embedded).map(view),
     endpoints_more: undefined as number | undefined,

@@ -15,7 +15,8 @@ export type ContentMsg =
   | { cmd: "pageInfo" }
   /** the page's embedded data (__NEXT_DATA__, RSC, JSON scripts, JSON-LD) as capture records */
   | { cmd: "embedded" }
-  | { cmd: "detectLists" }
+  /** item: an agent's item css, answered with where it points among the lists (match, matchItem) */
+  | { cmd: "detectLists"; item?: string }
   | { cmd: "findNext"; container?: string }
   | { cmd: "resolveList"; list: RecipeList }
   | { cmd: "links" }
@@ -23,7 +24,9 @@ export type ContentMsg =
   | { cmd: "images" }
   | { cmd: "mapsFeed" }
   | { cmd: "unblock"; policy: UnblockerPolicy }
-  | { cmd: "probe" };
+  | { cmd: "probe" }
+  /** whether the page shows a sign-in wall (asked once a list ran out) */
+  | { cmd: "signInWall" };
 
 /** The panel's "Bu sayfada" probe: Shopify markers in the page, the best detected list (items, next/load-more control present) and the main text's word count. */
 export type PageFacts = { shopify: boolean; list: { count: number; next: boolean } | null; words: number };

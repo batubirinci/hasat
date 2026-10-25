@@ -1,4 +1,4 @@
-import { cellText, DEFAULT_DELAYS, type Field, type PaginationSpec, type Row, type RunOptions } from "@hasat/shared";
+import { cellText, DEFAULT_DELAYS, type Field, type PaginationSpec, type Row, type RunOptions, type StopReason } from "@hasat/shared";
 import type { ListRead } from "../core/extract";
 import { countPending, PENDING_EVENT } from "../core/nethook";
 import { sleep } from "../core/pool";
@@ -18,7 +18,8 @@ export const END_OF_LIST_WAIT_MS = 30_000;
  */
 const SETTLE_MS = 400;
 
-export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Promise<void> {
+/** A list's rows, page after page; why its pagination ended, when the page says (paginate). */
+export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Promise<StopReason | undefined> {
   const policy = await unblockerPolicy(job.unblocker);
   job.list = { ...job.list, token: crypto.randomUUID() }; // the items this run's reads weigh for growth are its own (readList)
   let read1 = false;
@@ -62,9 +63,10 @@ export function linked(fields: Field[]): (r: Row, rows?: Row[]) => boolean {
  * between two pages of keyless rows is therefore emitted twice). A page read before (a Next that wraps around, the last page
  * shown again, an old page still showing) adds nothing and, once nothing else comes, ends the run: that is the brake on a loop.
  * scroll reads are cumulative and never compared as pages. rowKey says what a row is by (default: every cell): a list whose columns grow
- * leaves out the grown ones, so a row read again with more columns is the row it was.
+ * leaves out the grown ones, so a row read again with more columns is the row it was. A list that ran out (no next control, or pages that
+ * add nothing) on a page with a sign-in wall answers login_required: the site shows more only to a signed-in user.
  */
-export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, read: () => Promise<Row[]>, emit: Emit, signal: AbortSignal, respectRobots = false, identified: (r: Row, rows: Row[]) => boolean = () => false, rowKey: (r: Row) => string = (r) => JSON.stringify(r)): Promise<void> {
+export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, read: () => Promise<Row[]>, emit: Emit, signal: AbortSignal, respectRobots = false, identified: (r: Row, rows: Row[]) => boolean = () => false, rowKey: (r: Row) => string = (r) => JSON.stringify(r)): Promise<StopReason | undefined> {
   const d = { ...DEFAULT_DELAYS, ...p.delays };
   const max = o.maxItems ?? Infinity;
   const seen = new Set<string>(); // identified rows, whole rows, for the whole run
@@ -166,6 +168,7 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
   await extract();
   const maxSteps = p.maxPages ?? (p.method === "scroll" ? 50 : 1000);
   let misses = 0;
+  let ranOut = false; // the list ended by itself, not at max_pages, max_items or a stop
   while (p.method !== "none" && page < maxSteps && count < max && !signal.aborted) {
     page++;
     if (p.method === "scroll") {
@@ -178,7 +181,10 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
       const before = (await chrome.tabs.get(tabId)).url;
       // a click that navigates can drop the reply; treat that as a successful click
       const { ok } = await send<{ ok: boolean }>(tabId, { cmd: "click", target: p.next }).catch(() => ({ ok: true }));
-      if (!ok) break; // button gone or disabled → last page
+      if (!ok) {
+        ranOut = true; // button gone or disabled → last page
+        break;
+      }
       if (p.method === "navigate") {
         await sleep(d.navigationMs);
         await waitLoaded(tabId, o.timeoutMs, before);
@@ -188,6 +194,13 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
       } else await sleep(d.contentLoadMs);
     }
     misses = (await (p.method === "scroll" ? extractScrolled() : extractNext())) ? 0 : misses + 1;
-    if (misses >= (p.method === "navigate" ? 1 : 2)) break;
+    if (misses >= (p.method === "navigate" ? 1 : 2)) {
+      ranOut = true;
+      break;
+    }
   }
+  if (!ranOut || signal.aborted) return undefined;
+  await inject(tabId).catch(() => {});
+  const { wall } = await send<{ wall?: boolean }>(tabId, { cmd: "signInWall" }, 5000).catch(() => ({ wall: false }));
+  return wall ? "login_required" : undefined;
 }

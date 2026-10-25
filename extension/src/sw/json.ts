@@ -186,6 +186,14 @@ async function getJson(url: string, retries: number, o: RemoteJob["options"], si
     h.limited = limited ? h.limited + 1 : 0;
     if (h.limited >= BREAKER)
       h.stop ??= `stopped: ${host} kept answering ${r.status} — ${BREAKER} URLs in a row were still rate limited after their retries; try again later, with a lower concurrency or a higher delay_ms`;
+    // AWS WAF's bot check answered (202 / 405): a fetch runs no script, so it never passes; a page of the site opened in the browser gets its token (a cookie)
+    if (r.headers.get("x-amzn-waf-action") === "challenge") {
+      void r.body?.cancel();
+      return {
+        status: r.status,
+        error: `blocked:waf_challenge — the site's bot check (AWS WAF) answered instead of the data (HTTP ${r.status}); a fetch cannot pass it: open one of the site's pages first (detect_lists or scrape mode text on it, in the same browser) so the browser gets the check's token, then try again, or use browser: "chrome"`,
+      };
+    }
     if (!r.ok) return { status: r.status, error: `HTTP ${r.status}${tries()}: ${(await r.text()).slice(0, 200)}` }; // the body often names the missing parameter
     const type = r.headers.get("content-type") ?? "";
     const length = Number(r.headers.get("content-length"));
@@ -244,7 +252,7 @@ export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: E
             ? withWarning(jsonRows(r.body, job.json, base), r.warn)
             : "unsupported" in r
               ? [{ ...base, _status: "unsupported_format", _error: r.unsupported, _http_status: r.status }]
-              : [{ ...base, _status: r.robots ? "robots_disallowed" : r.status ? "http_error" : "error", _error: r.error, ...(r.status ? { _http_status: r.status } : {}) }];
+              : [{ ...base, _status: r.robots ? "robots_disallowed" : r.error.startsWith("blocked:") ? "blocked" : r.status ? "http_error" : "error", _error: r.error, ...(r.status ? { _http_status: r.status } : {}) }];
       }
       ready.set(i, rows); // skipped requests too: later answers must not wait for them
       await flush();

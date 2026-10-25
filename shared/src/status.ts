@@ -12,6 +12,8 @@ export type PageInfo = {
   /** what the page's text says it is when the browser shows it as plain text: an RSS feed served so is shown as text/plain, with no XML viewer */
   sniffed?: "XML";
   title?: string;
+  /** the page is AWS WAF's bot check (its challenge script and almost no text): it passes by itself and reloads into the page */
+  challenge?: "waf_challenge";
   /** the page's biggest embedded list (__NEXT_DATA__, JSON-LD…): an empty row says how to read it */
   embedded?: { url_pattern: string; items_path: string; count: number };
 };

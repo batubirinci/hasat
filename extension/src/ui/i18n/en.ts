@@ -253,6 +253,7 @@ export const en = {
   "blocker.other_popup": "Other popup",
   "blocker.country_chooser": "Country chooser",
   "blocker.cloudflare_turnstile": "Cloudflare Turnstile",
+  "blocker.waf_challenge": "AWS WAF challenge",
   "blocker.recaptcha_v2": "reCAPTCHA v2",
   "blocker.hcaptcha": "hCaptcha",
   "blocker.recaptcha_v3": "reCAPTCHA v3",
