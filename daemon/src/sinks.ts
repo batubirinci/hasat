@@ -258,8 +258,9 @@ function serial<T>(key: string, job: () => Promise<T>): Promise<T> {
  * in its first column only. When the columns cannot be added the rows are delivered by the header the sheet
  * has and the answer and the log name the columns left out. Deliveries to one sheet run one after the other in this process.
  * Another writer (a second Hasat, a person editing row 1) cannot be locked out — the Sheets API has no lock — so row 1 is read once more
- * after the rows are in: a cell that no longer holds the name the rows were written by is named in the log and in a DeliveredWithWarning
- * (the run's sink_errors; the rows are not written again).
+ * after the rows are in: a cell this run wrote by that no longer holds its name, or Hasat's header row of an empty sheet that landed below
+ * another writer's, is named in the log and in a DeliveredWithWarning (the run's sink_errors; the rows are not written again). A read-back
+ * that fails is said in the answer: not checked.
  */
 export function toSheets(def: { serviceAccountFile: string; spreadsheetId: string; sheet: string }, t: SinkTarget, api = "https://sheets.googleapis.com"): Promise<string> {
   return serial(`${def.spreadsheetId}\0${def.sheet}`, () => sheetsDelivery(def, t, api));
@@ -295,6 +296,7 @@ async function sheetsDelivery(def: { serviceAccountFile: string; spreadsheetId: 
   };
 
   let header = await readHeader();
+  const wroteHeader = !header.length; // the sheet was empty: the first row appended is Hasat's header
   const values: (string | number | boolean)[][] = []; // RAW: a number cell stays a number in the sheet
   const columns = [...new Set(t.rows.flatMap((r) => Object.keys(r)))];
   const added: string[] = [];
@@ -331,14 +333,28 @@ async function sheetsDelivery(def: { serviceAccountFile: string; spreadsheetId: 
     }
   // a name that is in the header twice gets the value in its first column only
   for (const r of t.rows) values.push(header.map((c, i) => (header.indexOf(c) === i ? (r[c] ?? "") : "")));
+  let firstRow: number | undefined; // where the first appended row landed (the API's updatedRange)
   for (let i = 0; i < values.length; i += BATCH) {
     const r = await send(`${range("A1")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, "POST", { values: values.slice(i, i + BATCH) });
     if (!r.ok) throw new Error(`append failed: HTTP ${r.status}`);
+    if (!i) firstRow = Number(/![$A-Z]+(\d+)/.exec(((await r.json().catch(() => ({}))) as { updates?: { updatedRange?: string } }).updates?.updatedRange ?? "")?.[1]) || undefined;
   }
-  // row 1 once more, now the rows are in: another writer may have changed it between our read and our write (a read that fails is not checked)
-  const after = values.length ? await readHeader().catch(() => undefined) : undefined;
-  const moved = after ? header.flatMap((c, i) => (after[i] === c ? [] : [`column ${columnName(i + 1)} is now "${after[i] ?? ""}" (Hasat wrote "${c}")`])) : [];
   const notes: string[] = [];
+  // row 1 once more, now the rows are in: another writer may have changed, between our read and our write, a cell this run wrote by (its
+  // first place of a name: a later copy gets no value), or created the header of an empty sheet at the same time as we did
+  let after: string[] | undefined;
+  if (values.length)
+    try {
+      after = await readHeader();
+    } catch (e) {
+      notes.push(`row 1 could not be read back after the write (${e instanceof Error ? e.message : String(e)}): not checked for another writer`);
+    }
+  const wrote = new Set(columns);
+  const changed = after ? header.flatMap((c, i) => (wrote.has(c) && header.indexOf(c) === i && after[i] !== c ? [`column ${columnName(i + 1)} is now "${after[i] ?? ""}" (Hasat wrote "${c}")`] : [])) : [];
+  const moved = [
+    ...(changed.length ? [listed(changed)] : []),
+    ...(wroteHeader && firstRow && firstRow > 1 ? [`another writer created the header at the same time — the header row Hasat appended is row ${firstRow}, a data row now`] : []),
+  ];
   if (added.length) {
     notes.push(`columns added to the header: ${listed(added)}`);
     console.error(`hasat: sheet ${def.sheet}: added to the header ${listed(added)} (columns of this run that it lacked)`);
@@ -348,7 +364,7 @@ async function sheetsDelivery(def: { serviceAccountFile: string; spreadsheetId: 
     console.error(`hasat: sheet ${def.sheet}: ${listed(left.names)} not written (${left.why}); the rows are delivered by the sheet's header`);
   }
   if (moved.length) {
-    const why = `the sheet's header changed while delivering: ${listed(moved)} — the ${t.rows.length} rows just written follow the header Hasat wrote (they are in the sheet: do not deliver them again)`;
+    const why = `the sheet's header changed while delivering: ${moved.join("; ")} — the ${t.rows.length} rows just written follow the header Hasat wrote (they are in the sheet: do not deliver them again)`;
     notes.push(why);
     console.error(`hasat: sheet ${def.sheet}: ${why}`);
   }
