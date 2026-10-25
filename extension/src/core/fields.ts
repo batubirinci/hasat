@@ -211,14 +211,19 @@ export function unique(name: string, used: Set<string>): string {
   return n;
 }
 
+// getAttributeNames and the sibling walk: iterating el.attributes and el.childNodes cost every read of a later page twice what it does
 function dataAttr(el: Element): string | null {
-  for (const a of el.attributes) {
-    if (a.name.startsWith("data-") && a.value.trim() && tokens(a.name.slice(5)).some((t) => VOCAB.includes(t))) return a.name;
+  for (const a of el.getAttributeNames()) {
+    // getAttribute misses a name set with setAttributeNS in another case (data-Price): no value it can read, no leaf
+    if (a.startsWith("data-") && el.getAttribute(a)?.trim() && tokens(a.slice(5)).some((t) => VOCAB.includes(t))) return a;
   }
   return null;
 }
 
-const ownText = (el: Element) => [...el.childNodes].some((n) => n.nodeType === 3 && (n.textContent ?? "").trim() !== "");
+const ownText = (el: Element) => {
+  for (let n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === 3 && (n.textContent ?? "").trim() !== "") return true;
+  return false;
+};
 
 /** item: the element the key's css starts at — the row of the group a leaf is in (hop: its distance from the list item, 0 = the item itself). */
 type Leaf = { key: string; el: Element; attr: string; item: Element; hop: number };
@@ -237,22 +242,21 @@ function untruncated(ls: Leaf[]): string {
   return ls.every(keepsWhole) ? "title" : "text";
 }
 
+/** Whether a column already reads this leaf (growLeaves): those are no candidates, and their css is never built. */
+type Skip = (el: Element, attr: string) => boolean;
+
 /** The leaves of a row; those of the rows after a group's head are keyed `+N(sig) css` (hopOf), the row itself `+N(sig) :scope`. */
-function leaves(item: Element, hop = 0): Leaf[] {
+function leaves(item: Element, hop = 0, skip?: Skip): Leaf[] {
   const out: Leaf[] = [];
   const at = hop ? `+${hop}(${signature(item)}) ` : ""; // the row the css starts at, and the kind of row it is
   // a row after a head (a big detail table in an accordion) is read for its first MAX_HOP_ELEMENTS elements only: finding the css of
   // every one of them was most of the cost of detecting a page of 20 orders
   const els = hop ? [item, ...item.querySelectorAll("*")].slice(0, MAX_HOP_ELEMENTS) : [item, ...item.querySelectorAll("*")];
   for (const el of els) {
-    if (el.closest(SKIP)) continue;
+    const attrs = [dataAttr(el), ownText(el) ? "text" : null, el.tagName === "A" && el.getAttribute("href") ? "href" : null, el.tagName === "IMG" ? "src" : null].filter((a): a is string => a !== null && !skip?.(el, a));
+    if (!attrs.length || el.closest(SKIP)) continue; // closest last: it is the slow test, and most elements are no leaf
     const rel = el === item ? (hop ? ":scope" : "") : relSelector(el, item);
-    const add = (attr: string) => out.push({ key: `${at}${rel}|${attr}`, el, attr, item, hop });
-    const d = dataAttr(el);
-    if (d) add(d);
-    if (ownText(el)) add("text");
-    if (el.tagName === "A" && el.getAttribute("href")) add("href");
-    if (el.tagName === "IMG") add("src");
+    for (const attr of attrs) out.push({ key: `${at}${rel}|${attr}`, el, attr, item, hop });
   }
   return out;
 }
@@ -317,12 +321,27 @@ const under = (root: Element, path: number[]) => path.reduce<Element | undefined
  * sits at that position it reads empty, never the neighbour.
  */
 export function autoFieldsReport(items: Element[], span = rowGroupSpan(items)): { fields: Field[]; rare: RareField[]; rareMore: number } {
+  const { fields, rare, rareMore } = report(items, span);
+  return { fields, rare, rareMore };
+}
+
+/**
+ * A kept key as growLeaves weighs it: its field, its name before it was made unique (growLeaves names only what it adds), its hits,
+ * and the css a column added later reads it by (a series member's names its class).
+ */
+type Kept = { field: Field; base: string; hits: Leaf[]; css: () => string };
+
+/**
+ * autoFieldsReport, and for growLeaves: the leaves `skip` says a column reads left out, names unique against `used` too, a key kept
+ * from minHits items on (default 20% of the sample, at least 1), the kept keys.
+ */
+function report(items: Element[], span: number, opts: { skip?: Skip; used?: Iterable<string>; minHits?: number } = {}): { fields: Field[]; rare: RareField[]; rareMore: number; kept: Kept[] } {
   const sample = items.slice(0, 50); // span: the items are heads of a group when it is above 1 — the rows after each are columns too
   const order: string[] = [];
   const hits = new Map<string, Leaf[]>();
   const keyOf = new Map<Element, Leaf[]>(); // elements are unique across items
   for (const it of sample) {
-    for (const l of groupRows(it, span).flatMap((row, hop) => leaves(row, hop))) {
+    for (const l of groupRows(it, span).flatMap((row, hop) => leaves(row, hop, opts.skip))) {
       if (!hits.has(l.key)) {
         hits.set(l.key, []);
         order.push(l.key);
@@ -331,7 +350,7 @@ export function autoFieldsReport(items: Element[], span = rowGroupSpan(items)): 
       keyOf.set(l.el, [...(keyOf.get(l.el) ?? []), l]);
     }
   }
-  const minHits = Math.max(1, Math.ceil(sample.length * 0.2));
+  const minHits = opts.minHits ?? Math.max(1, Math.ceil(sample.length * 0.2));
   const kept = new Map<string, number>(); // key → members past the last one that has minHits
   const hopKept = new Map<number, number>(); // the columns each row after the head gives
   const room = (key: string) => {
@@ -410,7 +429,7 @@ export function autoFieldsReport(items: Element[], span = rowGroupSpan(items)): 
     }
   }
 
-  const used = new Set<string>();
+  const used = new Set<string>(opts.used);
   const grids = new WeakMap<Element, Grid>();
   /**
    * The header the column's sampled cells are under, when ≥ 90% of them agree on one (a list over several tables, whose columns
@@ -431,14 +450,17 @@ export function autoFieldsReport(items: Element[], span = rowGroupSpan(items)): 
     const attr = ls[0].attr === "text" ? untruncated(ls) : ls[0].attr;
     const rel = key.slice(0, key.lastIndexOf("|"));
     const type: FieldType = attr === "src" ? "image" : attr === "href" ? "link" : columnType(ls.map((l) => readValue(l.el, attr)));
-    return { name: unique(nameFor(ls[0].el, attr, type, agreedHeader(ls, grids)), used), rel, attr, type };
+    const base = nameFor(ls[0].el, attr, type, agreedHeader(ls, grids));
+    return { name: unique(base, used), base, rel, attr, type };
   };
   const fields: Field[] = [];
+  const keptOut: Kept[] = [];
   for (const key of order) {
     if (!kept.has(key)) continue;
-    const { name, rel, attr, type } = describe(key);
+    const { name, base, rel, attr, type } = describe(key);
     const css = kept.get(key)! > 0 ? seriesCss(key) : rel;
     fields.push({ name, selector: css ? { candidates: [{ type: "css", value: css }] } : null, attr, type });
+    keptOut.push({ field: fields.at(-1)!, base, hits: hits.get(key)!, css: () => seriesCss(key) ?? rel });
   }
   // only the 50 most frequent are named (what a name costs grows with the leaves of every item), in first-seen order like the columns
   const left = order.flatMap((key, at) => (kept.has(key) ? [] : [{ key, at, n: hits.get(key)!.length }])).sort((a, b) => b.n - a.n || a.at - b.at);
@@ -448,79 +470,185 @@ export function autoFieldsReport(items: Element[], span = rowGroupSpan(items)): 
     const { name, rel, attr } = named.get(r.key)!;
     return { name, css: seriesCss(r.key) ?? (rel || ":scope"), ...(attr === "text" ? {} : { attr }), items: r.n };
   });
-  return { fields, rare, rareMore: left.length - top.length };
+  return { fields, rare, rareMore: left.length - top.length, kept: keptOut };
 }
 
 export const autoFields = (items: Element[]): Field[] => autoFieldsReport(items).fields;
 
-/** The most fields a run adds while it reads on (growFields). */
-const MAX_GROWN = 10;
+/** A run grows at most MAX_GROWN series fields (growFields) and MAX_GROWN leaf fields (growLeaves), each at most READ_GROWN in a read. */
+const MAX_GROWN = 20;
+const READ_GROWN = 10;
+/** growLeaves weighs a read of MIN_SAMPLE items at least (a page half rendered is no page), and a leaf of MIN_HITS of them at least. */
+const MIN_SAMPLE = 10;
+const MIN_HITS = 3;
+const byPosition = (f: Field) => !!f.selector?.candidates.some((c) => c.type === "css" && c.value.includes(":nth-"));
 
 /**
  * An automatic list reads on past its first page, where a series may go on: a quote with a sixth tag when the columns end at tag_5.
- * For each item, a following sibling with the signature (a class too) of a member an ORIGINAL column reads, that no column reads yet,
- * becomes a member and gets the fields of the member before it, named on (tag_6, tag_url_6) and with the class-naming css of a series
- * column. What an item grows depends on the original columns alone, so reading the same page again grows nothing more: at most
- * SERIES_EXTRA members past the last member an original column reads (the columns grown so far do not move that point), and MAX_GROWN
- * fields in all, `grown` carrying the count from read to read — the last `grown` entries of `fields` are the grown ones.
+ * For each item, a following sibling with the signature (a class too) of a member a column reads — an original column, or one
+ * growLeaves added (author_2 goes on to author_3) — that no column reads yet, becomes a member and gets the fields of the member before
+ * it, named on (tag_6, tag_url_6) and with the class-naming css of a series column. At most SERIES_EXTRA members past the last member
+ * those columns read (the series columns grown so far do not move that point), MAX_GROWN series fields in a run and READ_GROWN in a
+ * read; what a cap leaves out comes in on a later page. `grown` carries the count of all grown fields from read to read (the last
+ * `grown` entries of `fields`), `leaves` the names of those growLeaves added.
  * resolved: what each field read in each item, when the caller has it (nothing is resolved twice). Returns the fields as they were
- * when nothing continued.
- * ponytail: members that are siblings only; a series wrapped per member (ul > li > a.tag) is found on the first page, not grown here;
- * and a series needs a column that reads by position — one member in the columns (every item of page 1 has a single tag) does not grow.
+ * when nothing continued, and `covered`: the members this rule grows, has grown or leaves to a cap — growLeaves leaves them alone.
+ * ponytail: members that are siblings only — a series wrapped per member (ul > li > a.tag) is no series here, growLeaves takes such a
+ * member where 20% of a page have it; and a series needs a column that reads by position.
  */
-export function growFields(items: Element[], fields: Field[], grown = 0, resolved?: (Element | null)[][]): { fields: Field[]; grown: number } {
+export function growFields(items: Element[], fields: Field[], grown = 0, resolved?: (Element | null)[][], leaves: ReadonlySet<string> = new Set()): { fields: Field[]; grown: number; covered: Set<Element> } {
   const original = Math.max(0, fields.length - grown);
+  const covered = new Set<Element>();
+  const early = (f: Field, k: number) => k < original || leaves.has(f.name);
   // a series with columns has one that reads by position (tag_2, tag_3 …): without any, there is nothing to scan for
-  if (!fields.slice(0, original).some((f) => f.selector?.candidates.some((c) => c.type === "css" && c.value.includes(":nth-")))) return { fields, grown };
+  if (!fields.some((f, k) => early(f, k) && byPosition(f))) return { fields, grown, covered };
   const cur = [...fields];
   const used = new Set(cur.map((f) => f.name));
   const sigs = new Map<Element, string>();
   const sigOf = (e: Element) => sigs.get(e) ?? sigs.set(e, signature(e)).get(e)!;
-  let n = grown;
+  const start = grown - leaves.size; // the series fields grown before this read
+  let series = start;
   for (const [i, item] of items.entries()) {
-    if (n >= MAX_GROWN) break;
     const read = resolved?.[i] ?? [];
-    const early = new Map<Element, Field[]>(); // what the original columns read in this item
-    const late = new Map<Element, Field[]>(); // what the columns grown since read
+    const first = new Map<Element, Field[]>(); // what the original columns and the leaf columns read in this item
+    const late = new Map<Element, Field[]>(); // what the series columns grown so far read
     cur.forEach((f, k) => {
       const el = k < read.length ? read[k] : f.selector ? resolve(item, f.selector) : item;
       if (!el || el === item || !item.contains(el)) return; // a column of another row of the group (`+N css`) grows no series
-      const into = k < original ? early : late;
+      const into = early(f, k) ? first : late;
       into.set(el, [...(into.get(el) ?? []), f]);
     });
     const parents = new Set<Element>();
-    for (const el of early.keys()) {
+    for (const el of first.keys()) {
       const p = el.parentElement;
       if (!p || parents.has(p)) continue;
       parents.add(p);
       const groups = new Map<string, Element[]>();
       for (const c of p.children) groups.set(sigOf(c), [...(groups.get(sigOf(c)) ?? []), c]);
       for (const members of groups.values()) {
-        const from = members.findIndex((m) => early.has(m));
+        const from = members.findIndex((m) => first.has(m));
         if (members.length < 2 || from < 0 || !hasClass(members[0])) continue;
-        let before = early.get(members[from])!; // the fields of the member before
+        let before = first.get(members[from])!; // the fields of the member before
         let steps = 0;
+        let full = false;
         for (const s of members.slice(from + 1)) {
-          if (early.has(s)) {
-            before = early.get(s)!;
+          if (first.has(s)) {
+            before = first.get(s)!;
             steps = 0;
           } else if (++steps > SERIES_EXTRA) continue;
-          else if (late.has(s)) before = late.get(s)!;
+          else if (late.has(s)) {
+            covered.add(s);
+            before = late.get(s)!;
+          } else if (full) covered.add(s);
           else {
-            if (n + before.length > MAX_GROWN) break;
             const css = nthCss(s, item, new Map([[s, stableClasses(s)]]));
-            if (item.querySelector(css) !== s) break;
+            if (item.querySelector(css) !== s) break; // no css of its own: neither this member nor the ones after it grow here
+            covered.add(s);
+            if (series + before.length > MAX_GROWN || series - start + before.length > READ_GROWN) {
+              full = true;
+              continue;
+            }
             const added = before.map((f) => ({ name: unique(nameFor(s, f.attr, f.type), used), selector: { candidates: [{ type: "css" as const, value: css }] }, attr: f.attr, type: f.type }));
             cur.push(...added);
             late.set(s, added);
             before = added;
-            n += added.length;
+            series += added.length;
           }
         }
       }
     }
   }
-  return { fields: cur, grown: n };
+  return { fields: cur, grown: grown + series - start, covered };
+}
+
+/**
+ * Whether a key's hits are one leaf: of one kind (signature), or of kinds that share a tag and a class the css names (span.badge over
+ * span.badge.new) — a positional css whose hits are an author link in some items and a tag in others is two leaves, no column.
+ */
+function oneKind(css: string, kinds: string[]): boolean {
+  if (kinds.length === 1) return true;
+  const [tag, ...cls] = kinds[0].split(".");
+  const last = css.slice(css.lastIndexOf(">") + 1);
+  return cls.some((c) => kinds.every((k) => k.split(".")[0] === tag && k.split(".").includes(c)) && new RegExp(`\\.${c}(?![\\w-])`).test(last));
+}
+
+/** A leaf of a later page that is no column, as fields_rare reports one; of = the size of the read its items were counted in. */
+export type LaterRare = RareField & { of: number };
+
+/**
+ * An automatic list reads on past its first page, where a leaf may first show: a sale badge on 30% of page 2's products, a second
+ * author link on 40% of page 3's. A read of MIN_SAMPLE items or more weighs its last 50 as the first page's were (report), what a column
+ * reads left out — `cells`: what each field reads in each item after readList's guards, compared by element and attr, not by css. A
+ * leaf that MIN_HITS items and 20% of the sample have becomes a column, named as on the first page (unique against the run's names; a
+ * leaf left out takes no name), read by the css the first page would give it (a series member's names its class) — but by its position
+ * where that is a bare type (em); `kinds` = the signatures of the elements it was found on (readList reads nothing from an element of
+ * another kind). Not a column:
+ * - a member growFields grows, has grown or leaves to its cap (`covered`);
+ * - a leaf whose css reads anything but it in one of the sampled items (another element where it is missing): into `declined`
+ *   (css, attr and kinds), never added in this run;
+ * - what the caps leave out — READ_GROWN in a read, the most frequent first, and MAX_GROWN leaf fields in a run (`leaves` so far):
+ *   it may come in on a later page.
+ * The item's own leaves only: the rows after a group's head (`+N(sig)` fields) are left as they are. Returns the fields with the new
+ * ones after them, their kinds, and `rare`: this read's leaves that are no column (the kept ones left out, then the rare ones).
+ */
+export function growLeaves(
+  items: Element[],
+  fields: Field[],
+  o: { grown: number; leaves: number; declined: Set<string>; covered: ReadonlySet<Element>; cells: (Element | null)[][] },
+): { fields: Field[]; grown: number; kinds: Record<string, string[]>; rare: LaterRare[] } {
+  const from = Math.max(0, items.length - 50); // the newest items: a scrolled list's read holds every batch so far
+  const sample = items.slice(from);
+  if (sample.length < MIN_SAMPLE) return { fields, grown: o.grown, kinds: {}, rare: [] };
+  const read = new Map<Element, Set<string>>(); // element → the attrs a column reads of it
+  sample.forEach((_, i) =>
+    fields.forEach((f, k) => {
+      const el = o.cells[from + i][k];
+      if (el) (read.get(el) ?? read.set(el, new Set()).get(el)!).add(f.attr === "title" ? "text" : f.attr);
+    }),
+  );
+  const minHits = Math.max(MIN_HITS, Math.ceil(sample.length * 0.2));
+  const r = report(sample, 1, { skip: (el, attr) => read.get(el)?.has(attr) ?? false, used: fields.map((f) => f.name), minHits });
+  /** the css reads the leaf in every item that has it, and nothing (or an empty value) in every other */
+  const reads = (k: Kept, css: string): boolean => {
+    const hit = new Map(k.hits.map((l) => [l.item, l.el]));
+    try {
+      return sample.every((it) => {
+        const e = css ? it.querySelector(css) : it;
+        const h = hit.get(it);
+        return h ? e === h : !e || readValue(e, k.field.attr) === "";
+      });
+    } catch {
+      return false;
+    }
+  };
+  const of = sample.length;
+  const take: { at: number; k: Kept; css: string; kinds: string[] }[] = [];
+  const left: LaterRare[] = [];
+  const ranked = r.kept.map((k, at) => ({ k, at })).sort((a, b) => b.k.hits.length - a.k.hits.length || a.at - b.at);
+  for (const { k, at } of ranked) {
+    // a bare type css (em) reads the first em at any depth — on a later page, one inside the title: such a leaf is read by its position
+    const css = /^[a-zA-Z][\w-]*$/.test(k.css()) ? nthCss(k.hits[0].el, k.hits[0].item) : k.css();
+    const kinds = [...new Set(k.hits.map((l) => signature(l.el)))].sort();
+    const key = `${css}|${k.field.attr}|${kinds.join(",")}`;
+    const room = take.length < READ_GROWN && o.leaves + take.length < MAX_GROWN;
+    if (k.hits.length >= minHits && room && !o.declined.has(key) && !k.hits.some((l) => o.covered.has(l.el))) {
+      if (oneKind(css, kinds) && reads(k, css)) {
+        take.push({ at, k, css, kinds });
+        continue;
+      }
+      o.declined.add(key);
+    }
+    left.push({ name: k.field.name, css: css || ":scope", ...(k.field.attr === "text" ? {} : { attr: k.field.attr }), items: k.hits.length, of });
+  }
+  const used = new Set(fields.map((f) => f.name));
+  take.sort((a, b) => a.at - b.at);
+  const added: Field[] = take.map(({ k, css }) => ({ ...k.field, name: unique(k.base, used), selector: css ? { candidates: [{ type: "css", value: css }] } : null }));
+  return {
+    fields: added.length ? [...fields, ...added] : fields,
+    grown: o.grown + added.length,
+    kinds: Object.fromEntries(added.map((f, i) => [f.name, take[i].kinds])),
+    rare: [...left, ...r.rare.map((x) => ({ ...x, of }))],
+  };
 }
 
 // leaf values vary in length between detail pages, so a recorded byteSize would reject the right candidate

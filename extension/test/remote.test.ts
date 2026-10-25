@@ -175,6 +175,39 @@ describe("runRemote / detectRemote", () => {
     await expect(run(job({ item: "ul.x" }))).rejects.toThrow("list ul.x not found on page; call detect_lists again");
   });
 
+  it("a list run ends with the leaves of later pages that never became columns (job.list.rareLater, left there by runList); none, nothing", async () => {
+    const later = [{ name: "badge", css: "span.sale", items: 3 }];
+    runList.mockImplementationOnce(async (...a: unknown[]) => {
+      const j = a[0] as { list: object };
+      j.list = { ...j.list, rareLater: later }; // what runList does at the end of a run
+    });
+    expect(await run(job({ item: "li.b" }))).toEqual({ grown: [], rareLater: later });
+    expect(await run(job({ item: "li.b" }))).toEqual({ grown: [] }); // a list run always says what it grew, none too: the daemon then knows
+  });
+
+  it("a list run that fails part way (page 3 does not load) carries the same on its error: a partial run keeps them", async () => {
+    const field = (name: string) => ({ name, selector: { candidates: [{ type: "css", value: `.${name}` }] }, attr: "text" });
+    const later = [{ name: "note", css: "span.note", items: 3, of: 50 }];
+    runList.mockImplementationOnce(async (...a: unknown[]) => {
+      const j = a[0] as { list: Record<string, unknown> & { fields: unknown[] } };
+      j.list = { ...j.list, fields: [...j.list.fields, field("badge")], grown: 1, rareLater: later };
+      throw new Error("page load timeout after 30 s");
+    });
+    const e = await run(job({ item: "li.b" })).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect((e as Error).message).toBe("page load timeout after 30 s");
+    expect((e as { runEnd?: unknown }).runEnd).toEqual({ grown: ["badge"], rareLater: later });
+  });
+
+  it("…and the names of the columns it grew on later pages (the last job.list.grown fields), so the daemon compares only the columns it started with", async () => {
+    const field = (name: string) => ({ name, selector: { candidates: [{ type: "css", value: `.${name}` }] }, attr: "text" });
+    runList.mockImplementationOnce(async (...a: unknown[]) => {
+      const j = a[0] as { list: Record<string, unknown> & { fields: unknown[] } };
+      j.list = { ...j.list, fields: [...j.list.fields, field("tag_6"), field("sale")], grown: 2 };
+    });
+    expect(await run(job({ item: "li.b" }))).toEqual({ grown: ["tag_6", "sale"] });
+  });
+
   it("refuses non-http(s) URLs before opening a tab", async () => {
     await expect(detectRemote("file:///etc/passwd")).rejects.toThrow(/http/);
     await expect(run({ mode: "details", urls: ["https://a.test", "chrome://settings"], actions: [], options: DEFAULT_OPTIONS })).rejects.toThrow(/http/);

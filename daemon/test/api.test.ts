@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { zodToJsonSchema } from "zod-to-json-schema";
-import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type Endpoint, type RemoteJob, type Row } from "@hasat/shared";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, siteDown, type Endpoint, type RemoteJob, type Row } from "@hasat/shared";
 import {
   cancelRun,
   captureApi,
@@ -219,12 +219,15 @@ describe("toRemoteJob", () => {
     expect(toRemoteJob(a)).toMatchObject({ fieldsAdd: [{ name: "badge", css: "span.badge", attr: "title" }] });
     expect("items" in (toRemoteJob(a) as { fieldsAdd: object[] }).fieldsAdd[0]).toBe(false);
     expect(() => scrapeArgs.parse({ url: "https://a.test", fields_add: [{ ...entry, items: "3" }] })).toThrow();
+    const later = { ...entry, of: 50 }; // a fields_rare_later entry carries the sample size too
+    expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test", fields_add: [later] }))).toMatchObject({ fieldsAdd: [{ name: "badge", css: "span.badge", attr: "title" }] });
+    expect("of" in (toRemoteJob(scrapeArgs.parse({ url: "https://a.test", fields_add: [later] })) as { fieldsAdd: object[] }).fieldsAdd[0]).toBe(false);
     expect(() => scrapeArgs.parse({ url: "https://a.test", fields_add: [{ ...entry, extra: 1 }] }, {})).not.toThrow(); // unknown keys are stripped, as in every field
   });
   it("the JSON schema an MCP client validates fields_add against has items (still not required) beside name, css, attr", () => {
     const schema = zodToJsonSchema(scrapeArgs, { $refStrategy: "none" }) as { properties: { fields_add: { items: { properties: Record<string, unknown>; required: string[]; additionalProperties: boolean } } } };
     const item = schema.properties.fields_add.items;
-    expect(Object.keys(item.properties).sort()).toEqual(["attr", "css", "items", "name"]);
+    expect(Object.keys(item.properties).sort()).toEqual(["attr", "css", "items", "name", "of"]);
     expect(item.required.sort()).toEqual(["css", "name"]);
     expect(item.additionalProperties).toBe(false); // so a rare entry without items room would have been refused
   });
@@ -1083,6 +1086,22 @@ describe("robots.txt", () => {
     expect(start.robots).toBe("unreachable: robots.txt unreachable (HTTP 500 on 3 tries) — a transient outage, the page itself may be fine; asked again after 60 s");
   });
 
+  it("a host that answered neither robots.txt nor its root: error rows and a failed start page, said so — not robots.txt unreachable, not robots_disallowed", async () => {
+    const gone = siteDown("www.gnu.org", "timed out after 15 s on 3 tries", "https://www.gnu.org/", "timed out after 15 s");
+    const rows: Row[] = [
+      { _url: "u1", _status: "ok", t: "x" },
+      { _url: "u2", _status: "error", _error: gone },
+    ];
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "text", urls: ["https://a.test/1", "https://www.gnu.org/x"] });
+    expect(r.robots).toBe("1 of 2 pages: their site did not answer robots.txt nor its root (it looks down or blocks this network) — their rows have _status error");
+    expect(r.quality).toEqual({ ok: 1, error: 1 });
+    const all = await scrape(deps([{ type: "rows", startIdx: 0, rows: [rows[1]] }, { type: "done", status: "completed" }]), { mode: "text", urls: ["https://www.gnu.org/x"] });
+    expect(all).toMatchObject({ status: "failed", error: gone });
+    const start = await scrape(deps([{ type: "done", status: "failed", error: gone }]), { url: "https://www.gnu.org/philosophy/" });
+    expect(start.robots).toBe("not read: the site did not answer robots.txt nor its root (see error)");
+    expect(start.error).toBe(gone);
+  });
+
   it("a run says what robots.txt did: allowed, how many pages it disallowed, the start page it disallowed, or not checked", async () => {
     const ok = await scrape(deps([{ type: "rows", startIdx: 0, rows: [{ _url: "u1", _status: "ok", t: "x" }] }, { type: "done", status: "completed" }]), { mode: "text", urls: ["https://a.test/1"] });
     expect(ok.robots).toBe("allowed");
@@ -1300,7 +1319,6 @@ describe("contacts, images and text", () => {
     expect(() => toRemoteJob(scrapeArgs.parse({ mode: "contacts" }))).toThrow(/contacts mode needs urls/);
     expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { customPatterns: [{ name: "x", pattern: "(" }] } })).toThrow(/regular expression/);
     expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { maxDepth: 9 } })).toThrow();
-    for (const name of ["emails", "linkedin", "pages_scanned", "bluesky", "mastodon"]) expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { customPatterns: [{ name, pattern: "x" }] } })).toThrow(/reserved/);
     expect(scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { platforms: ["bluesky", "mastodon"] } }).contacts?.platforms).toEqual(["bluesky", "mastodon"]);
     // custom patterns stand alone: social off does not drop them
     expect(toRemoteJob(scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { social: false, customPatterns: [{ name: "news", pattern: "x" }] } }))).toMatchObject({ contacts: { social: false, customPatterns: [{ name: "news", pattern: "x" }] } });

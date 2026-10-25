@@ -76,6 +76,17 @@ describe("hub", () => {
     });
   });
 
+  it("a run's done passes on what the browser sent with it (a list's rareLater)", () => {
+    const hub = createHub();
+    const s = new FakeSock();
+    const c = hub.attach(s, "headless", "m");
+    const got: RunEvent[] = [];
+    hub.run(c, "r1", job, (e) => got.push(e));
+    const rareLater = [{ name: "badge", css: "span.sale", items: 3 }];
+    s.reply({ type: "done", runId: "r1", status: "completed", rareLater });
+    expect(got.at(-1)).toEqual({ type: "done", status: "completed", rareLater });
+  });
+
   it("takes a reply only from the connection the request went to", async () => {
     const hub = createHub();
     const s1 = new FakeSock();

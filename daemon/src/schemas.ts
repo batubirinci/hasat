@@ -3,8 +3,11 @@ import { BLOCKER_CATEGORIES, parseFilter, parsePath, SOCIAL_PLATFORMS, type Bloc
 
 const browser = z.enum(["auto", "chrome", "headless"]).optional().describe('"chrome" = the user\'s Chrome (logged-in sessions), "headless" = background Chromium, "auto" (default) prefers chrome');
 export const field = z.object({ name: z.string().min(1), css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
-/** A fields_rare entry as detect_lists reports it ({name, css, attr?, items}): items is accepted so the entry goes in whole, and ignored. */
-export const fieldAdd = field.extend({ items: z.number().int().optional().describe("as reported by fields_rare; ignored") });
+/** A fields_rare / fields_rare_later entry as reported ({name, css, attr?, items, of?}): items and of are accepted so the entry goes in whole, and ignored. */
+export const fieldAdd = field.extend({
+  items: z.number().int().optional().describe("as reported by fields_rare; ignored"),
+  of: z.number().int().optional().describe("as reported by fields_rare_later; ignored"),
+});
 
 // the extension opens these in the user's browser: never file:, chrome:, javascript:, extension pages…
 export const httpUrl = z
@@ -113,23 +116,52 @@ export const joinOptions = {
 export const domain = z.string().regex(/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i, "a domain like example.com");
 // the columns a contacts row always has (extension core/contacts.ts contactsRow): a custom pattern must not overwrite them
 const CONTACTS_COLUMNS = new Set<string>(["emails", "pages_scanned", ...SOCIAL_PLATFORMS]);
+const MAX_PATTERN_NAME = 31;
 
 /**
- * A custom pattern named like a built-in column gets "_custom" after its name, so it never overwrites that column. For recipes: one
- * saved before bluesky and mastodon became platforms may carry such a name (stored recipes are not re-validated), and a copy of it
- * must still save. scrape's own input keeps the strict check (contactsOptions). renamed = the old names.
+ * A custom pattern named like a built-in column gets "_custom" after its name, so it never overwrites that column: a recipe saved before
+ * bluesky and mastodon became platforms may carry such a name (stored recipes are not re-validated), and an agent may pick one. Not
+ * refused in contactsOptions: the MCP SDK checks that shape before the daemon sees the call. Names end up unique (the extension writes
+ * one column per name: a second pattern of a name would replace the first's links): the names written first keep theirs, a taken one
+ * gets _2, _3… renamed = what changed and why, as a warning.
  */
 export function renameReservedPatterns<C extends object>(contacts: C): { contacts: C; renamed: string[] } {
   const list = (contacts as { customPatterns?: unknown }).customPatterns;
   if (!Array.isArray(list)) return { contacts, renamed: [] };
+  const nameOf = (p: unknown) => (p as { name?: unknown } | null)?.name;
+  const taken = new Set<string>(CONTACTS_COLUMNS);
+  const kept = list.map((p) => {
+    const n = nameOf(p);
+    if (typeof n !== "string" || taken.has(n)) return false;
+    taken.add(n);
+    return true;
+  });
+  /** base, or base_2, base_3… — the first that is free, now taken; base is cut so the name stays a column name (31 characters at most). */
+  const free = (base: string) => {
+    const fit = (suffix = "") => base.slice(0, MAX_PATTERN_NAME - suffix.length) + suffix;
+    let n = fit();
+    for (let k = 2; taken.has(n); k++) n = fit(`_${k}`);
+    taken.add(n);
+    return n;
+  };
   const renamed: string[] = [];
-  const customPatterns = list.map((p) => {
-    const name = (p as { name?: unknown } | null)?.name;
-    if (typeof name !== "string" || !CONTACTS_COLUMNS.has(name)) return p;
-    renamed.push(name);
-    return { ...p, name: `${name}_custom` };
+  const customPatterns = list.map((p, i) => {
+    const n = nameOf(p);
+    if (kept[i] || typeof n !== "string") return p;
+    const builtIn = CONTACTS_COLUMNS.has(n);
+    const to = free(builtIn ? `${n}_custom` : n);
+    const why = builtIn ? `"${n}" is a built-in column${to === `${n}_custom` ? "" : ` and another pattern is named "${n}_custom"`}` : `another pattern is already named "${n}"`;
+    renamed.push(`contacts custom pattern "${n}" renamed to "${to}": ${why}`);
+    return { ...p, name: to };
   });
   return renamed.length ? { contacts: { ...contacts, customPatterns }, renamed } : { contacts, renamed };
+}
+
+/** A contacts call's raw input (save_recipe, import_recipe, scrape) with its patterns renamed as above, and the warnings; other modes are left alone. */
+export function renameReservedIn<T>(raw: T): { raw: T; warnings: string[] } {
+  const o = raw as { mode?: unknown; contacts?: unknown } | null;
+  const r = o?.mode === "contacts" && o.contacts && typeof o.contacts === "object" ? renameReservedPatterns(o.contacts) : undefined;
+  return r?.renamed.length ? { raw: { ...raw, contacts: r.contacts }, warnings: r.renamed } : { raw, warnings: [] };
 }
 
 // Phase-4 option objects use the recipe's own (camelCase) names in scrape too, so they copy into save_recipe as is.
@@ -141,16 +173,13 @@ export const contactsOptions = z
     customPatterns: z
       .array(
         z.object({
-          name: z
-            .string()
-            .regex(/^[a-z][a-z0-9_]{0,30}$/, "a lowercase column name")
-            .refine((n) => !CONTACTS_COLUMNS.has(n), "a reserved column name (emails, pages_scanned or a platform)"),
+          name: z.string().regex(new RegExp(`^[a-z][a-z0-9_]{0,${MAX_PATTERN_NAME - 1}}$`), "a lowercase column name"),
           pattern: z.string().min(1).max(500).refine(isRegex, "must be a valid regular expression"),
         }),
       )
       .max(20)
       .optional()
-      .describe('extra columns {name, pattern}: the links matching a regex, each column holds the whole matching link as it is, where the built-in columns keep only the profile part (they run even with social false; a name must not be emails, pages_scanned or a platform), e.g. {name: "threads", pattern: "^https://(?:www\\.)?threads\\.net/@"}'),
+      .describe('extra columns {name, pattern}: the links matching a regex, each column holds the whole matching link as it is, where the built-in columns keep only the profile part (they run even with social false; a name like a built-in column — emails, pages_scanned or a platform — is renamed <name>_custom, and a name another pattern already has gets _2, _3…, with a warning), e.g. {name: "threads", pattern: "^https://(?:www\\.)?threads\\.net/@"}'),
     maxDepth: z.number().int().min(0).max(3).default(1).describe("sub-page link hops from each url (0 = the url only)"),
     maxLinksPerPage: z.number().int().min(1).max(50).default(10).describe("sub-pages opened per page (contact/about-like first)"),
     stayOnDomain: z.boolean().default(true),
@@ -281,7 +310,7 @@ export const exportShape = {
   run_id: z.string().uuid(),
   format: z.enum(["csv", "json", "jsonl", "xlsx", "images_dir"]).default("csv").describe('"images_dir": download the url column of an images run into a new folder in ~/.hasat/exports/'),
   path: z.string().optional().describe("file NAME only, e.g. laptops.csv — no folders; must end with .<format>; written to ~/.hasat/exports/, never overwrites (default <run_id>.<format>)"),
-  sink: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional().describe("instead of a file: deliver to this sink from ~/.hasat/config.json (retry after sink_errors)"),
+  sink: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional().describe("instead of a file: deliver to this sink from ~/.hasat/config.json (retry after sink_errors — except a sheets entry that says the rows are in the sheet: those were delivered, a retry appends them twice)"),
   template: z.string().min(1).max(200).optional().describe('images_dir: file names, e.g. "{index}-{alt}" — {any column}, {index}, {name} (the URL\'s file name), {host}'),
 };
 export const runIdShape = { run_id: z.string().uuid() };

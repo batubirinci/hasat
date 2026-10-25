@@ -125,6 +125,31 @@ describe("bridge handshake", () => {
     expect(ws.sent.filter((m) => m.type === "done" && m.runId === "y")).toEqual([{ type: "done", runId: "y", status: "failed", error: "boom" }]);
   });
 
+  it("a run's end carries what the run left for the daemon (a list's later rare leaves) in its done message", async () => {
+    const { ws } = await fresh();
+    await ws.recv({ type: "challenge", nonce: "n5" });
+    await ws.recv({ type: "welcome", instanceId: "i", mac: mac("daemon|n5") });
+    const rareLater = [{ name: "badge", css: "span.sale", items: 3 }];
+    runRemote.mockImplementationOnce(async () => ({ rareLater }) as never);
+    await ws.recv({ type: "run", runId: "z", job: {} });
+    expect(ws.sent.filter((m) => m.type === "done" && m.runId === "z")).toEqual([{ type: "done", runId: "z", status: "completed", rareLater }]);
+    runRemote.mockImplementationOnce(async () => undefined as never);
+    await ws.recv({ type: "run", runId: "w", job: {} });
+    expect(ws.sent.filter((m) => m.type === "done" && m.runId === "w")).toEqual([{ type: "done", runId: "w", status: "completed" }]);
+  });
+
+  it("a run that fails part way still sends what it left (grown columns, later rare leaves) with its failed done", async () => {
+    const { ws } = await fresh();
+    await ws.recv({ type: "challenge", nonce: "n6" });
+    await ws.recv({ type: "welcome", instanceId: "i", mac: mac("daemon|n6") });
+    const runEnd = { grown: ["badge"], rareLater: [{ name: "note", css: "span.note", items: 3, of: 50 }] };
+    runRemote.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("page load timeout after 30 s"), { runEnd });
+    });
+    await ws.recv({ type: "run", runId: "p", job: {} });
+    expect(ws.sent.filter((m) => m.type === "done" && m.runId === "p")).toEqual([{ type: "done", runId: "p", status: "failed", error: "page load timeout after 30 s", ...runEnd }]);
+  });
+
   it("answers capture requests with a reply", async () => {
     const { ws } = await fresh();
     await ws.recv({ type: "challenge", nonce: "n3" });

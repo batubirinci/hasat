@@ -121,6 +121,19 @@ describe("the MCP server's long tools", () => {
     await d.close();
   });
 
+  it("save_recipe and scrape pass a contacts custom pattern named like a built-in column on to the daemon (it renames it <name>_custom with a warning)", async () => {
+    const d = await slowDaemon(0);
+    const client = await connect(d.cfg, {});
+    const contacts = { customPatterns: [{ name: "mastodon", pattern: "^https://social\\.example/@" }, { name: "pages_scanned", pattern: "x" }] };
+    const saved = await client.callTool({ name: "save_recipe", arguments: { name: "C", mode: "contacts", start: { urls: ["https://a.test/"] }, contacts } });
+    expect(saved.isError, JSON.stringify(saved.content)).toBeFalsy();
+    const scraped = await client.callTool({ name: "scrape", arguments: { mode: "contacts", urls: ["https://a.test/"], contacts } });
+    expect(scraped.isError, JSON.stringify(scraped.content)).toBeFalsy();
+    expect(d.calls).toEqual(["/api/save_recipe", "/api/scrape"]);
+    await client.close();
+    await d.close();
+  });
+
   it("the call to the daemon has its own explicit timeout, not the 300 s the HTTP client would give", async () => {
     const d = await slowDaemon(400);
     const client = await connect(d.cfg, { callTimeoutMs: 80 });

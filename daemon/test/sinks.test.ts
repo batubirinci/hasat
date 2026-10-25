@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sinkDef } from "../src/config";
-import { deliver, deliverAll, slug, toImagesDir, toPostgres, toSheets, type SinkTarget } from "../src/sinks";
+import { DeliveredWithWarning, deliver, deliverAll, slug, toImagesDir, toPostgres, toSheets, type SinkTarget } from "../src/sinks";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ i: String(i), name: `n${i}` }));
@@ -150,10 +150,10 @@ describe("sheets sink", () => {
    * starts with 26 columns. `slow`: the header read waits (two deliveries then overlap); `clobber`: another writer takes the cell of
    * the first header put; `noGrow`: batchUpdate is refused.
    */
-  async function fakeSheets(header: string[] = [], opts: { slow?: number; clobber?: boolean; noGrow?: boolean; sheet?: string; rival?: boolean; columnCount?: number } = {}) {
+  async function fakeSheets(header: string[] = [], opts: { slow?: number; clobber?: boolean; noGrow?: boolean; sheet?: string; rival?: boolean; columnCount?: number; rewrite?: string[]; rivalFirst?: string[][]; failReadBack?: boolean; rowsBelow?: number } = {}) {
     const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const sheet = opts.sheet ?? "Data";
-    const state = { header, columnCount: opts.columnCount ?? 26, grows: [] as number[], appended: [] as string[][][], headerWrites: [] as { range: string; values: string[][] }[], clobbered: false, ranges: [] as string[], rivaled: false };
+    const state = { header, rows: opts.rowsBelow ?? (header.length ? 1 : 0), columnCount: opts.columnCount ?? 26, grows: [] as number[], appended: [] as string[][][], headerWrites: [] as { range: string; values: string[][] }[], clobbered: false, ranges: [] as string[], rivaled: false };
     const colIndex = (letters: string) => [...letters].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
     const fake = createServer((req, res) => {
       const chunks: Buffer[] = [];
@@ -192,6 +192,7 @@ describe("sheets sink", () => {
           if (!a1 || a1[1].replace(/''/g, "'") !== sheet) return void res.writeHead(400).end(JSON.stringify({ error: { message: "Unable to parse range" } }));
           const cells = a1[2];
           if (cells === "1:1") {
+            if (opts.failReadBack && state.appended.length) return void res.writeHead(500).end("{}");
             const answer = JSON.stringify(state.header.length ? { values: [state.header] } : {});
             return void (opts.slow ? setTimeout(() => res.end(answer), opts.slow) : res.end(answer));
           }
@@ -210,10 +211,18 @@ describe("sheets sink", () => {
           }
           if (cells === "A1:append") {
             const given = JSON.parse(body).values as string[][];
-            if (!state.header.length) state.header = given[0];
+            if (opts.rivalFirst && !state.appended.length) {
+              // another writer that also found the sheet empty appends its header and rows just before ours
+              if (!state.header.length) state.header = opts.rivalFirst[0];
+              state.rows += opts.rivalFirst.length;
+            }
+            if (!state.header.length && !opts.rowsBelow) state.header = given[0]; // rows further down: the append goes after them, row 1 stays empty
             state.columnCount = Math.max(state.columnCount, ...given.map((v) => v.length)); // append grows the grid
             state.appended.push(given);
-            return void res.end("{}");
+            const start = state.rows + 1;
+            state.rows += given.length;
+            if (opts.rewrite) state.header = opts.rewrite; // another writer (a second Hasat, a person) writes row 1 between our append and our read-back
+            return void res.end(JSON.stringify({ updates: { updatedRange: `'${sheet.replace(/'/g, "''")}'!A${start}:Z${state.rows}`, updatedRows: given.length } }));
           }
         }
         res.writeHead(404).end("{}");
@@ -388,6 +397,128 @@ describe("sheets sink", () => {
       await empty.close();
     } finally {
       log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("row 1 rewritten by another writer between the append and the read-back: the answer and the log say which columns moved, and the delivery is an error for the run", async () => {
+    const f = await fakeSheets(["id", "alpha"], { rewrite: ["id", "price", "alpha"] });
+    const log = quiet();
+    try {
+      const why = 'the sheet\'s header changed while delivering: column B is now "price" (Hasat wrote "alpha") — the 2 rows just written follow the header Hasat wrote (they are in the sheet: do not deliver them again)';
+      const t = { ...target(), rows: [{ id: "1", alpha: "a" }, { id: "2", alpha: "b" }] };
+      const e = await toSheets(f.def, t, f.api).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(DeliveredWithWarning); // an Error: deliverAll puts it in the run's sink_errors; export_run answers it as its result
+      expect(e).toBeInstanceOf(Error);
+      expect((e as Error).message).toBe(`2 rows → sheet Data (${why})`);
+      expect(f.state.appended).toEqual([[["1", "a"], ["2", "b"]]]); // written once, by the header Hasat had
+      expect(log.mock.calls.map((c) => String(c[0]))).toEqual([`hasat: sheet Data: ${why}`]);
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("a cell this run never wrote is not its business: another column changed, or the later copy of a name that is twice in the header", async () => {
+    for (const [header, rewrite] of [
+      [["id", "alpha", "other"], ["id", "alpha", "renamed"]],
+      [["id", "alpha", "alpha"], ["id", "alpha", "beta"]],
+    ]) {
+      const f = await fakeSheets(header, { rewrite });
+      try {
+        expect(await toSheets(f.def, { ...target(), rows: [{ id: "1", alpha: "a" }] }, f.api), rewrite.join()).toBe("1 rows → sheet Data");
+      } finally {
+        await f.close();
+      }
+    }
+  });
+
+  it("an empty sheet that another writer gave the same header at the same time: Hasat's header row became a data row, said so", async () => {
+    const f = await fakeSheets([], { rivalFirst: [["id", "alpha"], ["9", "z"]] });
+    const log = quiet();
+    try {
+      const e = await toSheets(f.def, { ...target(), rows: [{ id: "1", alpha: "a" }] }, f.api).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(DeliveredWithWarning);
+      expect((e as Error).message).toBe(
+        "1 rows → sheet Data (the sheet's header changed while delivering: another writer created the header at the same time — the header row Hasat appended is row 3, a data row now — the 1 rows just written follow the header Hasat wrote (they are in the sheet: do not deliver them again))",
+      );
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("…and with another header: both are said", async () => {
+    const f = await fakeSheets([], { rivalFirst: [["name", "url"]] });
+    const log = quiet();
+    try {
+      await expect(toSheets(f.def, { ...target(), rows: [{ id: "1", alpha: "a" }] }, f.api)).rejects.toThrow(
+        'the sheet\'s header changed while delivering: column A is now "name" (Hasat wrote "id"), column B is now "url" (Hasat wrote "alpha"); another writer created the header at the same time — the header row Hasat appended is row 2, a data row now — the 1 rows just written',
+      );
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("a read-back that fails is a warning like a changed header: logged, and on the run (sink_errors) as well as in export_run's answer", async () => {
+    const f = await fakeSheets(["id", "alpha"], { failReadBack: true });
+    const log = quiet();
+    try {
+      const why =
+        "row 1 could not be read back after the write (reading the header row failed: HTTP 500): not checked for another writer — the 1 rows just written follow the header Hasat wrote (they are in the sheet: do not deliver them again)";
+      const e = await toSheets(f.def, { ...target(), rows: [{ id: "1", alpha: "a" }] }, f.api).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(DeliveredWithWarning);
+      expect((e as Error).message).toBe(`1 rows → sheet Data (${why})`);
+      expect(log.mock.calls.map((c) => String(c[0]))).toEqual([`hasat: sheet Data: ${why}`]);
+    } finally {
+      await f.close();
+    }
+    // a recipe's or schedule's delivery (deliverAll, Google's address routed to a fresh fake): the run's sink_errors get it
+    const g = await fakeSheets(["id", "alpha"], { failReadBack: true });
+    const real = globalThis.fetch;
+    const routed = vi.spyOn(globalThis, "fetch").mockImplementation((u, init) => real(String(u).replace("https://sheets.googleapis.com", g.api), init));
+    try {
+      const why =
+        "row 1 could not be read back after the write (reading the header row failed: HTTP 500): not checked for another writer — the 1 rows just written follow the header Hasat wrote (they are in the sheet: do not deliver them again)";
+      expect(await deliverAll({ sheet: { type: "sheets", ...g.def } }, ["sheet"], { ...target(), rows: [{ id: "2", alpha: "b" }] })).toEqual([`sheet: 1 rows → sheet Data (${why})`]);
+    } finally {
+      routed.mockRestore();
+      log.mockRestore();
+      await g.close();
+    }
+  });
+
+  it("where the append landed is read after the LAST ! of the range: a sheet named Data!B2 is no header created twice", async () => {
+    const f = await fakeSheets([], { sheet: "Data!B2" });
+    try {
+      expect(await toSheets(f.def, { ...target(), rows: [{ id: "1" }] }, f.api)).toBe("1 rows → sheet Data!B2");
+      expect(f.state.ranges.some((r) => r.startsWith("'Data!B2'!"))).toBe(true);
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("a sheet whose row 1 is empty but has rows further down: the header row went after them — said as that, not as another writer", async () => {
+    const f = await fakeSheets([], { rowsBelow: 5 });
+    const log = quiet();
+    try {
+      await expect(toSheets(f.def, { ...target(), rows: [{ id: "1" }] }, f.api)).rejects.toThrow(
+        new Error(
+          "1 rows → sheet Data (row 1 was empty but the sheet has rows further down: the header row Hasat appended is row 6, after them, and row 1 is still empty — the 1 rows just written follow the header Hasat wrote (they are in the sheet: do not deliver them again))",
+        ),
+      );
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("a header that only grew to the right after our write is no conflict: the rows still sit under their names", async () => {
+    const f = await fakeSheets(["id", "alpha"], { rewrite: ["id", "alpha", "later"] });
+    try {
+      expect(await toSheets(f.def, { ...target(), rows: [{ id: "1", alpha: "a" }] }, f.api)).toBe("1 rows → sheet Data");
+    } finally {
       await f.close();
     }
   });

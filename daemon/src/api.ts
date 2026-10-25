@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { blockedAdvice, captureTimeoutMs, captureVerdict, pageBlocked, structuredNote, type Instance, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
+import { SITE_DOWN, blockedAdvice, captureTimeoutMs, captureVerdict, pageBlocked, structuredNote, type Instance, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
@@ -10,11 +10,11 @@ import { writeExport } from "./exportfile";
 import type { Hub, HubConn, RunEvent } from "./hub";
 import { importLegacy } from "./legacy";
 import { JSON_OPTIONS, recipeSchema, recipeToJob } from "./recipe";
-import { deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
+import { DeliveredWithWarning, deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
-import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, renameReservedPatterns, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
-import type { RunRecord, Store } from "./store";
+import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
+import type { ColumnsChanged, DataColumns, RunRecord, Store } from "./store";
 
 type Browser = "auto" | "chrome" | "headless";
 export type Deps = {
@@ -125,7 +125,7 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
     if (!a.api) throw new Error("api mode needs api {url_pattern, items_path} — call capture_api first");
     return { mode: "api", url: a.url, api: { urlPattern: a.api.url_pattern, itemsPath: a.api.items_path, fields: a.api.fields, filter: a.api.filter }, pagination, options };
   }
-  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add.map(({ items: _, ...f }) => f) } : {}), pagination, options };
+  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add.map(({ items: _, of: __, ...f }) => f) } : {}), pagination, options };
 }
 
 /** Modes that visit pages: only their rows carry _status / _error of ours (images: page failures are _error rows). */
@@ -175,16 +175,69 @@ function combineRows(d: Deps, runId: string, c: Combine): string | undefined {
   }
 }
 
-type RunOpts = { cleaning?: Partial<CleanOptions> | false; combine?: Combine; recipeId?: string; after?: (runId: string) => Promise<void> };
+/** autoColumns: an automatic list recipe's run, whose columns are compared with the recipe's previous run (noteColumns). */
+type RunOpts = { cleaning?: Partial<CleanOptions> | false; combine?: Combine; recipeId?: string; autoColumns?: boolean; after?: (runId: string) => Promise<void> };
 
-function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, error: string | undefined, o: RunOpts) {
+/**
+ * grown = the columns an automatic list added on later pages (by design), as the browser sent them with the run's end; undefined =
+ * not known (an end without them): such a partial run's columns are not compared.
+ */
+function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, error: string | undefined, o: RunOpts, grown?: string[]) {
   const n = d.store.countRows(runId);
   const allFailed = status !== "cancelled" && FAILABLE.has(mode) ? d.store.allFailed(runId) : undefined; // every page has _error: nothing was extracted
+  // the columns as extracted, before cleaning drops or derives any (an empty column, price_amount) and before aggregate / join; the
+  // ones the list grew on later pages are its design, not a change: only the columns the run started with are compared
+  const data = o.autoColumns && o.recipeId && n ? d.store.columns(runId).filter((c) => !c.startsWith("_") && !grown?.includes(c)) : [];
   if (o.cleaning !== false && n) d.store.replaceRows(runId, clean(d.store.rows(runId), { ...clean.defaults, ...o.cleaning }).rows);
   const combineError = n > 0 && allFailed === undefined && o.combine ? combineRows(d, runId, o.combine) : undefined;
   if (allFailed !== undefined) d.store.finishRun(runId, "failed", allFailed);
   else d.store.finishRun(runId, (status === "failed" && n > 0) || (combineError && status !== "cancelled") ? "partial" : status, [error, combineError].filter(Boolean).join("; ") || null);
+  if (data.length) noteColumns(d, runId, o.recipeId!, { columns: data, grown: grown ?? [] }, grown !== undefined);
 }
+
+/**
+ * An automatic list recipe's run that ended with data columns: they are kept on the run (with the ones it grew), and when it completed (or
+ * is partial and said what it grew) they are compared with the recipe's previous run — the latest completed one of the same start url with
+ * data columns that finished before this one started and started after the recipe's list last changed (an edit is no page change). A
+ * column grown in one of the two runs is no change (a leaf on the first page of one run and on a later page of the other). What it lost or
+ * gained is stored on the run: such a recipe finds its columns again every run, and a page change or a better name must not change them silently.
+ */
+function noteColumns(d: Deps, runId: string, recipeId: string, data: DataColumns, grownKnown: boolean) {
+  const run = d.store.getRun(runId);
+  if (!run || (run.status !== "completed" && run.status !== "partial") || (run.status === "partial" && !grownKnown)) return;
+  d.store.setDataColumns(runId, data);
+  const prev = d.store.previousDataColumns(recipeId, runId, (JSON.parse(run.spec) as RunSpec).url, run.started_at, d.store.recipeListChangedAt(recipeId) ?? 0);
+  if (!prev) return;
+  const seenNow = new Set([...data.columns, ...data.grown]);
+  const seenBefore = new Set([...prev.columns, ...prev.grown]);
+  const added = data.columns.filter((c) => !seenBefore.has(c));
+  const removed = prev.columns.filter((c) => !seenNow.has(c));
+  if (!added.length && !removed.length) return;
+  d.store.setColumnsChanged(runId, {
+    added: added.slice(0, 10),
+    removed: removed.slice(0, 10),
+    ...(added.length > 10 ? { added_more: added.length - 10 } : {}),
+    ...(removed.length > 10 ? { removed_more: removed.length - 10 } : {}),
+  });
+}
+
+/** A list recipe whose columns are found on the page every run (no fields: auto, row groups included) — the one whose columns can change unasked. */
+const autoList = (r: Recipe) => r.mode === "list" && (r.list ? r.list.fields === "auto" : !r.fields?.length);
+
+/** "lost a, b and 3 more, gained c": a ColumnsChanged in words, for the answer's hint and the sinks' log line. */
+const changedWords = (c: ColumnsChanged) =>
+  [
+    c.removed.length ? `lost ${c.removed.join(", ")}${c.removed_more ? ` and ${c.removed_more} more` : ""}` : "",
+    c.added.length ? `gained ${c.added.join(", ")}${c.added_more ? ` and ${c.added_more} more` : ""}` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+/** A list run's rareLater as the browser sent it: well-formed entries only, 50 at most (the extension's own cap). */
+const rareFields = (x: unknown): RareField[] =>
+  (Array.isArray(x) ? x : [])
+    .filter((f): f is RareField => !!f && typeof f.name === "string" && typeof f.css === "string" && typeof f.items === "number" && (f.attr === undefined || typeof f.attr === "string"))
+    .slice(0, 50);
 
 type Started = { runId: string; done: Promise<void> };
 
@@ -208,7 +261,9 @@ function startRun(d: Deps, kind: string, exec: Exec, spec: object, o: RunOpts = 
       else if (e.type === "progress") progress.set(runId, { done: e.done, total: e.total, message: e.message });
       else {
         try {
-          finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o);
+          const later = rareFields(e.rareLater);
+          if (later.length) d.store.setRareLater(runId, later);
+          finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o, Array.isArray(e.grown) ? e.grown.filter((g) => typeof g === "string") : undefined);
         } finally {
           progress.delete(runId);
           resolve();
@@ -334,14 +389,20 @@ const picked = (spec: RunSpec) => !!(spec.picked || spec.aggregate || spec.api?.
 
 /**
  * What robots.txt did to a run: allowed, how many pages it disallowed, how many it could not read (robots.txt unreachable: a transient outage,
- * the pages may be fine — their rows too are _status robots_disallowed), the start page it disallowed or could not read, or not checked.
+ * the pages may be fine — their rows too are _status robots_disallowed), how many were on a host that answered neither robots.txt nor its root (rows _status error),
+ * the start page it disallowed or could not read, or not checked.
  */
-function robotsOf(spec: RunSpec, error: string | null, quality: Record<string, number>, pages: number, unreachable = 0): string | undefined {
+function robotsOf(spec: RunSpec, error: string | null, quality: Record<string, number>, pages: number, u = { robots: 0, site: 0 }): string | undefined {
   if (spec.mode === "join") return undefined; // no page was opened
   if (spec.respect_robots === false) return "not checked (respect_robots: false)";
-  const n = (quality.robots_disallowed ?? 0) - unreachable;
-  const down = `${unreachable} of ${pages} pages: robots.txt unreachable (a transient outage, the pages may be fine; asked again after 60 s) — their rows have _status robots_disallowed too`;
-  if (n > 0 || unreachable) return [n > 0 ? `${n} of ${pages} pages disallowed by robots.txt — their rows have _status robots_disallowed` : "", unreachable ? down : ""].filter(Boolean).join("; ");
+  const n = (quality.robots_disallowed ?? 0) - u.robots;
+  const said = [
+    n > 0 ? `${n} of ${pages} pages disallowed by robots.txt — their rows have _status robots_disallowed` : "",
+    u.robots ? `${u.robots} of ${pages} pages: robots.txt unreachable (a transient outage, the pages may be fine; asked again after 60 s) — their rows have _status robots_disallowed too` : "",
+    u.site ? `${u.site} of ${pages} pages: their site did not answer robots.txt nor its root (it looks down or blocks this network) — their rows have _status error` : "",
+  ].filter(Boolean);
+  if (said.length) return said.join("; ");
+  if (error?.includes(SITE_DOWN)) return "not read: the site did not answer robots.txt nor its root (see error)";
   if (error?.startsWith("robots.txt unreachable")) return `unreachable: ${error.replace(/ — .*$/, "")} — a transient outage, the page itself may be fine; asked again after 60 s`;
   if (error?.startsWith("robots.txt")) return `disallowed: ${error.replace(/^robots\.txt disallows /, "").replace(/ — .*$/, "")}`;
   return "allowed";
@@ -367,6 +428,7 @@ function summary(d: Deps, r: RunRecord) {
     url_count: spec.urls?.length,
     recipe_id: r.recipe_id ?? undefined,
     recipe_name: r.recipe_id ? spec.recipe : undefined,
+    columns_changed: r.columns_changed ? (true as const) : undefined,
   };
 }
 
@@ -423,6 +485,16 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     ?.map((j, i) => (j.picked === "first" ? `join[${i}]: ${j.duplicate_keys} extra rows of repeated keys — the first row of each key was taken; pick {max: "<column>"} or {min: "<column>"} chooses one` : ""))
     .filter(Boolean)
     .join("; ");
+  const changed = r.columns_changed ? (JSON.parse(r.columns_changed) as ColumnsChanged) : undefined;
+  const sheets = changed && r.recipe_id && d.store.getRecipe(r.recipe_id)?.sinks?.some((s) => (typeof s === "string" ? namedSink(d.cfg.sinks, s)?.type : s.type) === "sheets");
+  const changedHint =
+    changed &&
+    `columns changed since the previous completed run of this recipe: ${changedWords(changed)}${r.status === "partial" ? " (this run was partial)" : ""} — check the page or pin fields${sheets ? "; a Sheets sink adds the gained columns to its header, the lost ones stay empty there" : ""}`;
+  // a list run's leaves of later pages that never became columns: like detect_lists' fields_rare, the first 10 whose css is at most 200
+  // characters (a css is never cut: a cut one reads another element), as many of them as the budget leaves; _more counts the rest
+  const later = s.mode === "list" && r.rare_later ? (JSON.parse(r.rare_later) as RareField[]) : [];
+  const laterShown = later.filter((f) => f.css.length <= MAX_RARE_CSS).slice(0, MAX_RARE);
+  let laterN = laterShown.length;
   // Google's captcha met a Maps search (blocked place rows, or the search itself with no rows): the hint is the pace, not the URL
   const blocked = s.mode === "maps" && (quality.blocked || (!s.row_count && r.error?.startsWith("blocked:"))) ? MAPS_BLOCKED : undefined;
   /** The answer without its rows, showing the first n columns; slim: shape groups as key + count, column types as counts. */
@@ -444,6 +516,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       browser: r.browser,
       error: r.error ?? undefined,
       sink_errors: r.sink_errors ? (JSON.parse(r.sink_errors) as string[]) : undefined,
+      columns_changed: changed,
       columns,
       columns_more: columnsMore,
       hidden_columns: hidden.length ? hidden : undefined,
@@ -455,10 +528,12 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       row_cut: undefined as true | undefined,
       cells_cut: undefined as number | undefined,
       quality: pages ? quality : undefined,
-      robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed ? d.store.robotsUnreachable(runId) : 0),
+      fields_rare_later: laterN ? laterShown.slice(0, laterN) : undefined,
+      fields_rare_later_more: later.length - laterN || undefined,
+      robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
       join: joins,
       shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
-      hint: empty ? HINTS[s.mode] : [firstTaken, rest].filter(Boolean).join("; ") || undefined,
+      hint: empty ? HINTS[s.mode] : [changedHint, firstTaken, rest].filter(Boolean).join("; ") || undefined,
     };
   };
   let n = MAX_COLUMNS;
@@ -473,6 +548,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     return JSON.stringify(m).length + one + 300 > b.responseChars; // 300: next_offset, truncated, row_cut, cells_cut and the cells-cut hint
   };
   if (over()) slim = true;
+  while (laterN && over()) laterN--; // the later rare leaves go before the columns do
   while (n > MIN_COLUMNS && over()) n = Math.max(MIN_COLUMNS, n >> 1);
   const v = meta(n, slim);
   const shown = new Set(v.columns);
@@ -587,7 +663,8 @@ function joinPlan(d: Deps, a: ScrapeArgs) {
   return { base: sourceRun(d, a.base, true), combine: combineOf(d, a.aggregate, a.join, true)! };
 }
 
-export async function scrape(d: Deps, raw: unknown) {
+export async function scrape(d: Deps, given: unknown) {
+  const { raw, warnings } = renameReservedIn(given);
   const a = scrapeArgs.parse(raw);
   if (a.mode === "join") {
     const p = joinPlan(d, a);
@@ -599,7 +676,8 @@ export async function scrape(d: Deps, raw: unknown) {
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
-  return waitView(d, await startWithSession(d, conn, job, a, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
+  const v = await waitView(d, await startWithSession(d, conn, job, a, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
+  return { ...v, warnings: warnings.length ? warnings : undefined };
 }
 
 /** A page of a run; wait_seconds first waits for a run this daemon is running to end (one call instead of polling). */
@@ -621,7 +699,10 @@ export async function exportRun(d: Deps, raw: unknown) {
     const def = namedSink(d.cfg.sinks, a.sink);
     if (!def) throw new Error(`no sink named "${a.sink}" in ~/.hasat/config.json`);
     const recipe = run.recipe_id ? d.store.getRecipe(run.recipe_id) : undefined;
-    const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id), spec });
+    const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id), spec }).catch((e: unknown) => {
+      if (e instanceof DeliveredWithWarning) return e.message; // delivered: the answer says what to look at, it is no failure to retry
+      throw e;
+    });
     return { run_id: a.run_id, sink: a.sink, result, rows: rows.length };
   }
   if (a.format === "images_dir") {
@@ -646,23 +727,15 @@ export function cancelRun(d: Deps, raw: unknown) {
 }
 
 /** Creates or replaces (same id) a recipe. */
-export function saveRecipe(d: Deps, raw: unknown) {
+export function saveRecipe(d: Deps, given: unknown) {
   // a custom contacts pattern named like a platform (a recipe from before bluesky and mastodon) is renamed, not refused: get_recipe → save_recipe works
-  const renamed: string[] = [];
-  const c = (raw as { contacts?: unknown } | null)?.contacts;
-  if (c && typeof c === "object") {
-    const r = renameReservedPatterns(c);
-    if (r.renamed.length) {
-      raw = { ...(raw as object), contacts: r.contacts };
-      renamed.push(...r.renamed);
-    }
-  }
+  const { raw, warnings: renamed } = renameReservedIn(given);
   const p = recipeSchema.parse(raw);
   const recipe = { ...p, id: p.id ?? `rcp_${randomUUID()}` } as Recipe;
   d.store.saveRecipe(recipe);
   d.scheduler?.sync(recipe.id, recipe);
   const warnings = [
-    ...renamed.map((n) => `contacts custom pattern "${n}" renamed to "${n}_custom": "${n}" is a built-in column`),
+    ...renamed,
     ...(recipe.sinks ?? [])
       .filter((s): s is string => typeof s === "string" && !namedSink(d.cfg.sinks, s))
       .map((s) => `sink "${s}" is not defined (edit ~/.hasat/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)`), // config.json is read at start
@@ -751,7 +824,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...(job.respectRobots === false ? { respect_robots: false } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
-  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
+  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r) && !o.urls, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
 /** After a recipe run with a result (completed or partial): every sink gets the rows; failures are recorded on the run. */
@@ -760,6 +833,7 @@ async function deliverSinks(d: Deps, runId: string, r: Recipe): Promise<void> {
   if (!r.sinks?.length || !run || (run.status !== "completed" && run.status !== "partial")) return;
   const t = { runId, rows: d.store.rows(runId), exportsDir: join(d.cfg.home, "exports"), base: slug(r.name), spec: JSON.parse(run.spec) as SinkTarget["spec"] };
   d.store.setSinkErrors(runId, await deliverAll(d.cfg.sinks ?? {}, r.sinks, t));
+  if (run.columns_changed) console.error(`hasat: recipe "${r.name}" run ${runId}: columns changed since its previous completed run (${changedWords(JSON.parse(run.columns_changed) as ColumnsChanged)}) — delivered to its sinks as they are`);
 }
 
 /**

@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import type { Recipe, Row } from "@hasat/shared";
+import { SITE_DOWN, type RareField, type Recipe, type Row } from "@hasat/shared";
 
 // loaded via require: Vite 5 (vitest 2) doesn't know node:sqlite and strips the "node:" prefix on a static import
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
@@ -19,7 +19,20 @@ export type RunRecord = {
   sink_errors: string | null;
   /** JSON: per join, the other run_id and its matched / unmatched / duplicate_keys / skipped_columns counts */
   join_stats: string | null;
+  /** JSON ColumnsChanged: an automatic list recipe run's data columns against the recipe's previous completed run's, when they differ */
+  columns_changed: string | null;
+  /** JSON DataColumns of an automatic list recipe run (run_recipe without urls, or its schedule); null when none */
+  data_columns: string | null;
+  /** JSON RareField[]: a list run's leaves of later pages that never became columns (the extension's rareLater); null when none */
+  rare_later: string | null;
 };
+/** columns = the data columns as extracted (not _, before cleaning and derived columns) the run started with; grown = the ones it grew on later pages. */
+export type DataColumns = { columns: string[]; grown: string[] };
+/** Ten names of each at most; the _more counts the rest. */
+export type ColumnsChanged = { added: string[]; removed: string[]; added_more?: number; removed_more?: number };
+
+/** What decides a recipe's columns: mode, start urls, the list (item / candidate, picked list, fields) and its pagination. */
+const listSpec = (r: Recipe) => JSON.stringify([r.mode, r.start?.urls, r.item, r.candidate, r.list, r.fields, r.pagination]);
 
 export function openStore(file: string) {
   const db = new DatabaseSync(file);
@@ -34,6 +47,11 @@ export function openStore(file: string) {
   if (!cols.includes("recipe_id")) db.exec("ALTER TABLE runs ADD COLUMN recipe_id TEXT");
   if (!cols.includes("sink_errors")) db.exec("ALTER TABLE runs ADD COLUMN sink_errors TEXT");
   if (!cols.includes("join_stats")) db.exec("ALTER TABLE runs ADD COLUMN join_stats TEXT");
+  if (!cols.includes("columns_changed")) db.exec("ALTER TABLE runs ADD COLUMN columns_changed TEXT");
+  if (!cols.includes("data_columns")) db.exec("ALTER TABLE runs ADD COLUMN data_columns TEXT");
+  if (!cols.includes("rare_later")) db.exec("ALTER TABLE runs ADD COLUMN rare_later TEXT");
+  // when a recipe's list (mode, start urls, item / candidate, list, fields, pagination) last changed: what columns_changed compares from
+  if (!(db.prepare("PRAGMA table_info(recipes)").all() as { name: string }[]).some((c) => c.name === "list_changed_at")) db.exec("ALTER TABLE recipes ADD COLUMN list_changed_at INTEGER");
   // recipes saved before the rename to Hasat (CASE, not AND: SQLite may evaluate AND terms in any order, and a malformed row throws)
   db.exec(`UPDATE recipes SET data = json_set(data, '$.kind', 'hasat/recipe') WHERE CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END = 'scraper61/recipe'`);
   const insert = db.prepare("INSERT OR REPLACE INTO rows (run_id, idx, data) VALUES (?, ?, ?)");
@@ -133,9 +151,18 @@ export function openStore(file: string) {
     columns(runId: string): string[] {
       return [...placesOf(runId)].sort((a, b) => a[1] - b[1]).map(([k]) => k);
     },
-    /** How many of the run's rows are robots.txt that did not answer (not a page it disallows): the pages may be fine. */
-    robotsUnreachable(runId: string): number {
-      return Number((db.prepare("SELECT count(*) AS n FROM rows WHERE run_id = ? AND json_extract(data, '$._status') = 'robots_disallowed' AND json_extract(data, '$._error') LIKE 'robots.txt unreachable%'").get(runId) as { n: number }).n);
+    /**
+     * How many of the run's rows are robots.txt that did not answer (not a page it disallows: the pages may be fine), and how many a host
+     * that answered neither robots.txt nor its root (rows _status error).
+     */
+    robotsUnreachable(runId: string): { robots: number; site: number } {
+      const r = db
+        .prepare(
+          `SELECT coalesce(sum(json_extract(data, '$._status') = 'robots_disallowed' AND json_extract(data, '$._error') LIKE 'robots.txt unreachable%'), 0) AS robots,
+             coalesce(sum(json_extract(data, '$._status') = 'error' AND instr(json_extract(data, '$._error'), ?) > 0), 0) AS site FROM rows WHERE run_id = ?`,
+        )
+        .get(SITE_DOWN, runId) as { robots: number; site: number };
+      return { robots: Number(r.robots), site: Number(r.site) };
     },
     /** The first row's _error when the run has rows and every one of them failed, else undefined. */
     allFailed(runId: string): string | undefined {
@@ -151,6 +178,27 @@ export function openStore(file: string) {
     },
     setJoinStats(id: string, stats: object[]) {
       db.prepare("UPDATE runs SET join_stats = ? WHERE id = ?").run(JSON.stringify(stats), id);
+    },
+    setColumnsChanged(id: string, c: ColumnsChanged) {
+      db.prepare("UPDATE runs SET columns_changed = ? WHERE id = ?").run(JSON.stringify(c), id);
+    },
+    setRareLater(id: string, rare: RareField[]) {
+      db.prepare("UPDATE runs SET rare_later = ? WHERE id = ?").run(JSON.stringify(rare), id);
+    },
+    setDataColumns(id: string, c: DataColumns) {
+      db.prepare("UPDATE runs SET data_columns = ? WHERE id = ?").run(JSON.stringify(c), id);
+    },
+    /**
+     * The data columns of the recipe's latest completed run on start url `url` that has some, finished by `before` and started at or
+     * after `since` (when the recipe's list last changed), other than runId; undefined when there is none.
+     */
+    previousDataColumns(recipeId: string, runId: string, url: string | undefined, before: number, since: number): DataColumns | undefined {
+      const r = db
+        .prepare(
+          "SELECT data_columns AS c FROM runs WHERE recipe_id = ? AND id != ? AND status = 'completed' AND data_columns IS NOT NULL AND json_extract(spec, '$.url') IS ? AND finished_at <= ? AND started_at >= ? ORDER BY finished_at DESC, rowid DESC LIMIT 1",
+        )
+        .get(recipeId, runId, url ?? null, before, since) as { c: string } | undefined;
+      return r && (JSON.parse(r.c) as DataColumns);
     },
     getRun(id: string): RunRecord | undefined {
       return db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as unknown as RunRecord | undefined;
@@ -170,8 +218,17 @@ export function openStore(file: string) {
       const args = status ? [recipeId, status, limit] : [recipeId, limit];
       return db.prepare(`SELECT * FROM runs WHERE ${where} ORDER BY started_at DESC, rowid DESC LIMIT ?`).all(...args) as unknown as RunRecord[];
     },
+    /** A save that changes the list (listSpec) moves list_changed_at; a new name, a schedule, sinks or the same recipe again do not. */
     saveRecipe(r: Recipe) {
-      db.prepare("INSERT OR REPLACE INTO recipes (id, data, updated_at) VALUES (?, ?, ?)").run(r.id, JSON.stringify(r), Date.now());
+      const now = Date.now();
+      const old = db.prepare("SELECT data, coalesce(list_changed_at, updated_at) AS t FROM recipes WHERE id = ?").get(r.id) as { data: string; t: number } | undefined;
+      const same = old && listSpec(JSON.parse(old.data) as Recipe) === listSpec(r);
+      db.prepare("INSERT OR REPLACE INTO recipes (id, data, updated_at, list_changed_at) VALUES (?, ?, ?, ?)").run(r.id, JSON.stringify(r), now, same ? Number(old.t) : now);
+    },
+    /** When the recipe's list last changed (ms; a recipe saved before this was kept: its last save), undefined when there is no such recipe. */
+    recipeListChangedAt(id: string): number | undefined {
+      const r = db.prepare("SELECT coalesce(list_changed_at, updated_at) AS t FROM recipes WHERE id = ?").get(id) as { t: number } | undefined;
+      return r && Number(r.t);
     },
     getRecipe(id: string): Recipe | undefined {
       const r = db.prepare("SELECT data FROM recipes WHERE id = ?").get(id) as { data: string } | undefined;

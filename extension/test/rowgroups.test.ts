@@ -175,10 +175,12 @@ describe("detectLists: row groups (Hacker News, a story is three rows)", () => {
     let list = detectLists(document)[0];
     expect(list).toMatchObject({ count: 10, list: { item: "tr.row" } });
     expect(list.list.fields.every((f) => !f.selector?.candidates[0].value.startsWith("+"))).toBe(true);
-    document.body.innerHTML = `<table><tbody>${rows((k) => (k % 2 ? "odd" : "even"))}</tbody></table>`;
-    list = detectLists(document)[0];
-    expect(list.list.fields.every((f) => !f.selector?.candidates[0].value.startsWith("+"))).toBe(true);
-    expect(detectLists(document).every((l) => l.count <= 5)).toBe(true); // tr.even x5 and tr.odd x5: two lists, as before
+    for (const [odd, even] of [["odd", "even"], ["row-odd", "row-even"]]) {
+      document.body.innerHTML = `<table><tbody>${rows((k) => (k % 2 ? odd : even))}</tbody></table>`;
+      list = detectLists(document)[0];
+      expect(list.list.fields.every((f) => !f.selector?.candidates[0].value.startsWith("+"))).toBe(true);
+      expect(list).toMatchObject({ count: 10, list: { item: "tr" } }); // a stripe is no kind: one list of the 10 rows
+    }
   });
 
   it("an empty spacer between the items (old.reddit's div.clearleft) adds no column: the list reads as it does without the spacers", () => {
@@ -296,15 +298,17 @@ describe("row groups: what they must not take, and what they must read the same"
     expect(lists.filter((l) => l.list.item === "tr" && l.count > 30)).toEqual([]); // beaten, so not offered: it shares the rows
   });
 
-  it("stories in two tbodys are the plain list of their rows, with its points and authors, as before", () => {
+  it("stories in two tbodys, each a group of the same rows, are one group of every story, with its points and authors", () => {
     const half = (from: number) => `<tbody>${Array.from({ length: 4 }, (_, k) => story(from + k)).join("")}</tbody>`;
     document.body.innerHTML = `<table class="itemlist">${half(0)}${half(10)}</table>`;
     const lists = detectLists(document);
-    expect(lists[0]).toMatchObject({ list: { item: "tr", deep: true } });
-    expect(lists[0].count).toBe(24);
+    expect(lists[0]).toMatchObject({ count: 8, list: { item: "tr.athing.submission", deep: true } });
     const rows = extractList(document, lists[0].list);
-    expect(rows.some((r) => Object.values(r).some((v) => /points/.test(String(v))))).toBe(true);
-    expect(rows.some((r) => Object.values(r).some((v) => /^user\d/.test(String(v))))).toBe(true);
+    expect(rows.map((r) => Object.values(r).find((v) => /points$/.test(String(v))))).toEqual([0, 1, 2, 3, 10, 11, 12, 13].map((k) => `${10 + k} points`));
+    expect(rows.map((r) => Object.values(r).find((v) => /^user\d+$/.test(String(v))))).toEqual([0, 1, 2, 3, 10, 11, 12, 13].map((k) => `user${k}`));
+    // a third tbody of two stories (no list of its own) is not read with them: the merged deep query would take it in, so no group
+    document.body.innerHTML = `<table class="itemlist">${half(0)}${half(10)}<tbody>${story(20)}${story(21)}</tbody></table>`;
+    expect(detectLists(document).some((l) => l.list.fields.some((f) => /^\+\d/.test(f.selector?.candidates[0].value ?? "")))).toBe(false);
   });
 
   it("a page that is not exactly periodic keeps the plain list: an ad row between stories, a story without its spacer", () => {
@@ -629,5 +633,108 @@ describe("a hand-written hop (the third review)", () => {
   it("+0 is no hop: checkCss refuses it, whatever signature it names", () => {
     expect(() => checkCss(cssFields([{ name: "x", css: "+0 .y" }]))).toThrow("invalid css for field x: +0 .y");
     expect(() => checkCss(cssFields([{ name: "x", css: "+0(tr) .y" }]))).toThrow("invalid css for field x: +0(tr) .y");
+  });
+});
+
+/** arxiv.org/list/cs.CL/new: a dt (number, id, pdf/html links) and the dd after it (title, authors, subjects, abstract) are one paper */
+const paper = (k: number) => {
+  const id = `2610.${30100 + k}`;
+  return (
+    `<dt><a name="item${k + 1}">[${k + 1}]</a> <a href="/abs/${id}" title="Abstract" id="${id}">arXiv:${id}</a> [<a href="/pdf/${id}" title="Download PDF">pdf</a>, <a href="https://arxiv.org/html/${id}v1" title="View HTML">html</a>, <a href="/format/${id}" title="Other formats">other</a>]</dt>` +
+    `<dd><div class="meta"><div class="list-title mathjax"><span class="descriptor">Title:</span> Paper title number ${k}</div><div class="list-authors"><a href="https://arxiv.org/search/cs?searchtype=author&amp;query=A${k}">Author A${k}</a>, <a href="https://arxiv.org/search/cs?searchtype=author&amp;query=B${k}">Author B${k}</a></div><div class="list-subjects"><span class="descriptor">Subjects:</span> <span class="primary-subject">Computation and Language (cs.CL)</span>; Machine Learning (cs.LG)</div><p class="mathjax">Abstract of paper ${k}: we study a question at some length and report what we found.</p></div></dd>`
+  );
+};
+const papers = (from: number, n: number) => Array.from({ length: n }, (_, k) => paper(from + k)).join("");
+const heading = (title: string, n: number) => `<h3>${title} (showing ${n} of ${n} entries)</h3>`;
+/** the sections of the listing: new submissions, cross-lists, replacements */
+const SECTIONS: [string, number, number][] = [["New submissions", 0, 5], ["Cross submissions", 5, 3], ["Replacement submissions", 8, 4]];
+/** one dl that holds the section headings between its runs of papers */
+const arxivOne = `<div id="dlpage"><h1>Computation and Language</h1><dl id="articles">${SECTIONS.map(([t, from, n]) => heading(t, n) + papers(from, n)).join("")}</dl><div class="paging">Total of 12 entries</div></div>`;
+/** a dl per section, each led by its heading (the page as it is served today) */
+const arxivThree = `<div id="dlpage"><h1>Computation and Language</h1>${SECTIONS.map(([t, from, n]) => `<dl id="articles">${heading(t, n) + papers(from, n)}</dl>`).join("")}<div class="paging">Total of 12 entries</div></div>`;
+
+describe("row groups in sections (arXiv's listing: h3 headings between runs of dt + dd)", () => {
+  const hopField = (l: ReturnType<typeof detectLists>[number]) => l.list.fields.filter((f) => /^\+1\(dd\) /.test(f.selector?.candidates[0].value ?? ""));
+  /** the paper numbers a row's values mention: its id (2610.301NN), its title or authors (number N, AN) */
+  const papersIn = (r: Row) => new Set(Object.values(r).flatMap((v) => [...String(v).matchAll(/2610\.301(\d\d)|number (\d+)|Author [AB](\d+)|item(\d+)/g)].map((m) => (m[1] !== undefined ? Number(m[1]) : m[4] !== undefined ? Number(m[4]) - 1 : Number(m[2] ?? m[3])))));
+
+  for (const [name, html] of [["one dl with headings between its runs", arxivOne], ["a dl per section", arxivThree]] as const)
+    it(`${name}: ONE list of the 12 papers, the dt read with its dd (id, title, authors, abstract in one row)`, () => {
+      document.body.innerHTML = html;
+      const lists = detectLists(document);
+      expect(lists[0]).toMatchObject({ count: 12, list: { item: "dt" } });
+      expect(hopField(lists[0]).length).toBeGreaterThan(2);
+      const rows = extractList(document, lists[0].list);
+      expect(rows).toHaveLength(12);
+      rows.forEach((r, k) => expect([...papersIn(r)], JSON.stringify(r)).toEqual([k]));
+      expect(Object.values(rows[6])).toEqual(expect.arrayContaining(["arXiv:2610.30106", "Title: Paper title number 6", "Author A6"]));
+      expect(rows.some((r) => Object.values(r).some((v) => /submissions/.test(String(v))))).toBe(false); // a heading is in no record
+      expect(lists.filter((l) => l.list.item === "dd")).toEqual([]); // the dd are read with their dt, not offered alone
+    });
+
+  it("rowGroupSpan: headings of another tag between the runs split them into segments, each exactly periodic", () => {
+    document.body.innerHTML = arxivOne;
+    expect(rowGroupSpan([...document.querySelectorAll("dt")])).toBe(2);
+    document.body.innerHTML = arxivThree;
+    for (const dl of document.querySelectorAll("dl")) expect(rowGroupSpan([...dl.querySelectorAll("dt")])).toBe(2);
+    // two separator rows (a heading and an intro line) are one separator
+    document.body.innerHTML = `<dl>${heading("New", 3)}${papers(0, 3)}${heading("Cross", 3)}<p class="intro">Papers cross-listed from other archives</p>${papers(3, 3)}</dl>`;
+    expect(rowGroupSpan([...document.querySelectorAll("dt")])).toBe(2);
+  });
+
+  it("no group when a separator could be read as a row: of a follower's tag, inside a record, or a segment that ends without its row", () => {
+    const dts = (html: string) => {
+      document.body.innerHTML = `<dl>${html}</dl>`;
+      return [...document.querySelectorAll("dt")];
+    };
+    // a separator with the tag of a follower (a dd that is a heading)
+    expect(rowGroupSpan(dts(heading("New", 3) + papers(0, 3) + `<dd class="section">Cross submissions</dd>` + papers(3, 3)))).toBe(1);
+    // the last record of a segment lacks its dd
+    expect(rowGroupSpan(dts(heading("New", 3) + papers(0, 3).replace(/<dd>(?![\s\S]*<dd>)[\s\S]*<\/dd>$/, "") + heading("Cross", 3) + papers(3, 3)))).toBe(1);
+    // a separator between a head and its follower
+    expect(rowGroupSpan(dts(heading("New", 3) + papers(0, 2) + paper(2).replace("</dt><dd>", `</dt>${heading("Cross", 3)}<dd>`) + papers(3, 3)))).toBe(1);
+    // a separator of the head's tag is a head without its rows
+    expect(rowGroupSpan(dts(heading("New", 3) + papers(0, 3) + `<dt>Cross submissions</dt>` + papers(3, 3)))).toBe(1);
+    // and the control: the same with an h3
+    expect(rowGroupSpan(dts(heading("New", 3) + papers(0, 3) + heading("Cross", 3) + papers(3, 3)))).toBe(2);
+  });
+
+  it("the dd are a list of their own, yet no peer of the dt: built unlike it, and every head says something else", () => {
+    document.body.innerHTML = `<dl>${papers(0, 6)}</dl>`;
+    expect(rowGroupSpan([...document.querySelectorAll("dt")])).toBe(2);
+    // the same dd after a dt of the same build (a link and a line of text in a div): peers, no group
+    document.body.innerHTML = `<dl>${Array.from({ length: 6 }, (_, k) => `<dt><div class="meta"><div class="list-title">Paper title number ${k}</div><div class="list-authors"><a href="/a/${k}">Author A${k}</a></div></div></dt><dd><div class="meta"><div class="list-title">Paper title number ${k + 10}</div><div class="list-authors"><a href="/a/${k + 10}">Author A${k + 10}</a></div></div></dd>`).join("")}</dl>`;
+    expect(rowGroupSpan([...document.querySelectorAll("dt")])).toBe(1);
+  });
+
+  it("Hacker News reads as before, one tbody or two (stories in two tbodys are now one group of every story)", () => {
+    document.body.innerHTML = hn(30);
+    expect(rowGroupSpan([...document.querySelectorAll("tr.athing")])).toBe(3);
+    expect(detectLists(document)[0]).toMatchObject({ count: 30, list: { item: "tr.athing.submission" } });
+  });
+});
+
+describe("row groups: a follower that is a list of its own is a record of its own, but a dd (the held-out review)", () => {
+  /** which record a value is of: R<id> in its text, /item/<id> or /img/<id> in its link */
+  const marks = (row: Row) => new Set(Object.values(row).map((v) => /R(\d+)-|\/(?:item|img)\/(\d+)/.exec(String(v))).filter((m) => m).map((m) => m![1] ?? m![2]));
+
+  it("two designs of record that alternate (a link and a byline; a time, a note and an image) are two lists, never one row of two records", () => {
+    const rec = (k: number) =>
+      k % 2 === 0
+        ? `<div class="h"><a href="/item/${k}">R${k}- the title of item ${k}</a> <em>R${k}- by user${k}</em></div>`
+        : `<div class="f"><time datetime="2026-10-${10 + k}">R${k}- Oct ${10 + k}</time> <span>R${k}- an event at the hall</span> <img src="/img/${k}.png"></div>`;
+    document.body.innerHTML = `<div class="list">${Array.from({ length: 12 }, (_, k) => rec(k)).join("")}</div>`;
+    expect(rowGroupSpan([...document.querySelectorAll("div.h")])).toBe(1);
+    const lists = detectLists(document);
+    expect(lists.some((l) => l.list.fields.some((f) => /^\+\d/.test(f.selector?.candidates[0].value ?? "")))).toBe(false);
+    for (const l of lists) expect(extractList(document, l.list).every((r) => marks(r).size <= 1), l.list.item).toBe(true);
+  });
+
+  it("a dd after a dt is read with it when it is no peer of it (arXiv), and only a dd: the same rows as div.h + div.f are no group", () => {
+    const dl = (head: string, foot: string) => Array.from({ length: 6 }, (_, k) => `<${head}><a href="/abs/${k}">arXiv:${k}</a> [<a href="/pdf/${k}">pdf</a>]</${head.split(" ")[0]}><${foot}><div class="meta"><div class="title">Title ${k}</div><div class="authors"><a href="/search?a=${k}">Author ${k}</a></div><p>Abstract ${k} in words.</p></div></${foot.split(" ")[0]}>`).join("");
+    document.body.innerHTML = `<dl>${dl("dt", "dd")}</dl>`;
+    expect(rowGroupSpan([...document.querySelectorAll("dt")])).toBe(2);
+    document.body.innerHTML = `<div>${dl('div class="h"', 'div class="f"')}</div>`;
+    expect(rowGroupSpan([...document.querySelectorAll("div.h")])).toBe(1);
   });
 });
