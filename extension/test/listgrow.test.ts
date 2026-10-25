@@ -128,8 +128,8 @@ describe("runList carries what a read left out of the columns", () => {
     expect(rows.filter((r) => r.span === "SALE").map((r) => r.title)).toEqual(["P10", "P13", "P16"]);
     expect(rows.some((r) => "stock" in r)).toBe(false);
     // the tally goes to the content script with the list (it merges there) and stays on the job when the run ends
-    expect(asked.at(-1)!.rareLater).toEqual([{ name: "stock", css: "span.stock", items: 1 }]);
-    expect(job.list.rareLater).toEqual([{ name: "stock", css: "span.stock", items: 1 }]);
+    expect(asked.at(-1)!.rareLater).toEqual([{ name: "stock", css: "span.stock", items: 1, of: 10 }]);
+    expect(job.list.rareLater).toEqual([{ name: "stock", css: "span.stock", items: 1, of: 10 }]);
     expect(job.list.fields.map((f) => f.name)).toContain("span");
   });
 });
