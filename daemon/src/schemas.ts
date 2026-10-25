@@ -115,9 +115,9 @@ export const domain = z.string().regex(/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i, "a domai
 const CONTACTS_COLUMNS = new Set<string>(["emails", "pages_scanned", ...SOCIAL_PLATFORMS]);
 
 /**
- * A custom pattern named like a built-in column gets "_custom" after its name, so it never overwrites that column. For recipes: one
- * saved before bluesky and mastodon became platforms may carry such a name (stored recipes are not re-validated), and a copy of it
- * must still save. scrape's own input keeps the strict check (contactsOptions). renamed = the old names.
+ * A custom pattern named like a built-in column gets "_custom" after its name, so it never overwrites that column: a recipe saved before
+ * bluesky and mastodon became platforms may carry such a name (stored recipes are not re-validated), and an agent may pick one. Not
+ * refused in contactsOptions: the MCP SDK checks that shape before the daemon sees the call. renamed = the old names.
  */
 export function renameReservedPatterns<C extends object>(contacts: C): { contacts: C; renamed: string[] } {
   const list = (contacts as { customPatterns?: unknown }).customPatterns;
@@ -132,6 +132,14 @@ export function renameReservedPatterns<C extends object>(contacts: C): { contact
   return renamed.length ? { contacts: { ...contacts, customPatterns }, renamed } : { contacts, renamed };
 }
 
+/** A call's raw input (save_recipe, import_recipe, scrape) with its contacts patterns renamed as above, and the warning for each. */
+export function renameReservedIn<T>(raw: T): { raw: T; warnings: string[] } {
+  const c = (raw as { contacts?: unknown } | null)?.contacts;
+  const r = c && typeof c === "object" ? renameReservedPatterns(c) : undefined;
+  if (!r?.renamed.length) return { raw, warnings: [] };
+  return { raw: { ...raw, contacts: r.contacts }, warnings: r.renamed.map((n) => `contacts custom pattern "${n}" renamed to "${n}_custom": "${n}" is a built-in column`) };
+}
+
 // Phase-4 option objects use the recipe's own (camelCase) names in scrape too, so they copy into save_recipe as is.
 export const contactsOptions = z
   .object({
@@ -141,16 +149,13 @@ export const contactsOptions = z
     customPatterns: z
       .array(
         z.object({
-          name: z
-            .string()
-            .regex(/^[a-z][a-z0-9_]{0,30}$/, "a lowercase column name")
-            .refine((n) => !CONTACTS_COLUMNS.has(n), "a reserved column name (emails, pages_scanned or a platform)"),
+          name: z.string().regex(/^[a-z][a-z0-9_]{0,30}$/, "a lowercase column name"),
           pattern: z.string().min(1).max(500).refine(isRegex, "must be a valid regular expression"),
         }),
       )
       .max(20)
       .optional()
-      .describe('extra columns {name, pattern}: the links matching a regex, each column holds the whole matching link as it is, where the built-in columns keep only the profile part (they run even with social false; a name must not be emails, pages_scanned or a platform), e.g. {name: "threads", pattern: "^https://(?:www\\.)?threads\\.net/@"}'),
+      .describe('extra columns {name, pattern}: the links matching a regex, each column holds the whole matching link as it is, where the built-in columns keep only the profile part (they run even with social false; a name like a built-in column — emails, pages_scanned or a platform — is renamed <name>_custom, with a warning), e.g. {name: "threads", pattern: "^https://(?:www\\.)?threads\\.net/@"}'),
     maxDepth: z.number().int().min(0).max(3).default(1).describe("sub-page link hops from each url (0 = the url only)"),
     maxLinksPerPage: z.number().int().min(1).max(50).default(10).describe("sub-pages opened per page (contact/about-like first)"),
     stayOnDomain: z.boolean().default(true),

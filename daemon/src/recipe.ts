@@ -87,7 +87,7 @@ export const recipeObject = z.object({
     .max(10)
     .optional()
     .describe("like scrape's join, from these recipes' last completed runs at every run (schedule them earlier; only a mode join recipe waits for one still running, in other recipes the run fails)"),
-  contacts: contactsOptions.optional().describe("contacts mode options; a custom pattern must not be named like a built-in column (a platform, emails, pages_scanned): import_recipe renames it <name>_custom with a warning, a recipe stored with such a name runs with the renamed column"),
+  contacts: contactsOptions.optional().describe("contacts mode options; a custom pattern named like a built-in column (a platform, emails, pages_scanned) is renamed <name>_custom with a warning, and a recipe stored with such a name runs with the renamed column"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
   options: z

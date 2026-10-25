@@ -13,7 +13,7 @@ import { JSON_OPTIONS, recipeSchema, recipeToJob } from "./recipe";
 import { deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
-import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, renameReservedPatterns, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
+import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { RunRecord, Store } from "./store";
 
 type Browser = "auto" | "chrome" | "headless";
@@ -593,7 +593,8 @@ function joinPlan(d: Deps, a: ScrapeArgs) {
   return { base: sourceRun(d, a.base, true), combine: combineOf(d, a.aggregate, a.join, true)! };
 }
 
-export async function scrape(d: Deps, raw: unknown) {
+export async function scrape(d: Deps, given: unknown) {
+  const { raw, warnings } = renameReservedIn(given);
   const a = scrapeArgs.parse(raw);
   if (a.mode === "join") {
     const p = joinPlan(d, a);
@@ -605,7 +606,8 @@ export async function scrape(d: Deps, raw: unknown) {
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
-  return waitView(d, await startWithSession(d, conn, job, a, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
+  const v = await waitView(d, await startWithSession(d, conn, job, a, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
+  return { ...v, warnings: warnings.length ? warnings : undefined };
 }
 
 /** A page of a run; wait_seconds first waits for a run this daemon is running to end (one call instead of polling). */
@@ -652,23 +654,15 @@ export function cancelRun(d: Deps, raw: unknown) {
 }
 
 /** Creates or replaces (same id) a recipe. */
-export function saveRecipe(d: Deps, raw: unknown) {
+export function saveRecipe(d: Deps, given: unknown) {
   // a custom contacts pattern named like a platform (a recipe from before bluesky and mastodon) is renamed, not refused: get_recipe → save_recipe works
-  const renamed: string[] = [];
-  const c = (raw as { contacts?: unknown } | null)?.contacts;
-  if (c && typeof c === "object") {
-    const r = renameReservedPatterns(c);
-    if (r.renamed.length) {
-      raw = { ...(raw as object), contacts: r.contacts };
-      renamed.push(...r.renamed);
-    }
-  }
+  const { raw, warnings: renamed } = renameReservedIn(given);
   const p = recipeSchema.parse(raw);
   const recipe = { ...p, id: p.id ?? `rcp_${randomUUID()}` } as Recipe;
   d.store.saveRecipe(recipe);
   d.scheduler?.sync(recipe.id, recipe);
   const warnings = [
-    ...renamed.map((n) => `contacts custom pattern "${n}" renamed to "${n}_custom": "${n}" is a built-in column`),
+    ...renamed,
     ...(recipe.sinks ?? [])
       .filter((s): s is string => typeof s === "string" && !namedSink(d.cfg.sinks, s))
       .map((s) => `sink "${s}" is not defined (edit ~/.hasat/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)`), // config.json is read at start

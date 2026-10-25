@@ -2,9 +2,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { Recipe } from "@hasat/shared";
-import { getRecipe, importRecipe, saveRecipe, type Deps } from "../src/api";
-import { recipeToJob } from "../src/recipe";
+import { z } from "zod";
+import type { Recipe, RemoteJob } from "@hasat/shared";
+import { getRecipe, importRecipe, saveRecipe, scrape, type Deps } from "../src/api";
+import type { RunEvent } from "../src/hub";
+import { recipeObject, recipeToJob } from "../src/recipe";
+import { scrapeShape } from "../src/schemas";
 import { openStore } from "../src/store";
 
 function deps(): Deps {
@@ -40,6 +43,27 @@ describe("a custom contacts pattern named like a built-in column (a recipe from 
     const job = recipeToJob(old);
     expect(job).toMatchObject({ mode: "contacts", contacts: { customPatterns: [{ name: "mastodon_custom", pattern: mastodon.pattern }] } });
     expect(old.contacts?.customPatterns?.[0].name).toBe("mastodon"); // the stored recipe itself is not touched
+  });
+
+  it("the shapes the MCP SDK checks before the daemon sees a call accept such a name: the rename happens in the daemon, not a refusal at the door", () => {
+    const contacts = { customPatterns: [mastodon, { name: "emails", pattern: "x" }] };
+    expect(z.object(recipeObject.shape).safeParse(contactsRecipe(contacts.customPatterns)).success).toBe(true);
+    expect(z.object(scrapeShape).safeParse({ mode: "contacts", urls: ["https://a.test/"], contacts }).success).toBe(true);
+    expect(z.object(recipeObject.shape).safeParse(contactsRecipe([{ name: "Bad Name", pattern: "x" }])).success).toBe(false); // the name rule itself stays
+  });
+
+  it("scrape renames it too and says so in warnings; the job carries the renamed column", async () => {
+    const jobs: RemoteJob[] = [];
+    const d = {
+      ...deps(),
+      hub: { run: (_c: unknown, _id: string, job: RemoteJob, on: (e: RunEvent) => void) => (jobs.push(job), on({ type: "done", status: "completed" })) },
+      instance: async () => ({ id: "c1", kind: "headless" }),
+    } as unknown as Deps;
+    const r = await scrape(d, { mode: "contacts", urls: ["https://a.test/"], contacts: { customPatterns: [mastodon, { name: "news", pattern: "/news" }] } });
+    expect(jobs[0]).toMatchObject({ mode: "contacts", contacts: { customPatterns: [{ name: "mastodon_custom", pattern: mastodon.pattern }, { name: "news", pattern: "/news" }] } });
+    expect(r).toMatchObject({ warnings: ['contacts custom pattern "mastodon" renamed to "mastodon_custom": "mastodon" is a built-in column'] });
+    const plain = await scrape(d, { mode: "contacts", urls: ["https://a.test/"], contacts: { customPatterns: [{ name: "news", pattern: "/news" }] } });
+    expect(plain).toMatchObject({ warnings: undefined });
   });
 
   it("a recipe without a collision is left as it is, and a non-contacts recipe is not looked into", () => {

@@ -1316,7 +1316,6 @@ describe("contacts, images and text", () => {
     expect(() => toRemoteJob(scrapeArgs.parse({ mode: "contacts" }))).toThrow(/contacts mode needs urls/);
     expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { customPatterns: [{ name: "x", pattern: "(" }] } })).toThrow(/regular expression/);
     expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { maxDepth: 9 } })).toThrow();
-    for (const name of ["emails", "linkedin", "pages_scanned", "bluesky", "mastodon"]) expect(() => scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { customPatterns: [{ name, pattern: "x" }] } })).toThrow(/reserved/);
     expect(scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { platforms: ["bluesky", "mastodon"] } }).contacts?.platforms).toEqual(["bluesky", "mastodon"]);
     // custom patterns stand alone: social off does not drop them
     expect(toRemoteJob(scrapeArgs.parse({ mode: "contacts", urls: u, contacts: { social: false, customPatterns: [{ name: "news", pattern: "x" }] } }))).toMatchObject({ contacts: { social: false, customPatterns: [{ name: "news", pattern: "x" }] } });
