@@ -112,11 +112,18 @@ describe("runJson", () => {
       if (u.endsWith("bad")) return json({ error: "permaslug is required" }, 400);
       return json({ data: [{ ok: true }] });
     });
-    const rows = await run(job([{ url: "https://a.test/throttled" }, { url: "https://a.test/flaky" }, { url: "https://a.test/bad" }]));
-    expect(rows.slice(0, 2).map((r) => r.ok)).toEqual([true, true]);
-    expect(rows[2]).toEqual({ _source_url: "https://a.test/bad", _status: "http_error", _error: 'HTTP 400: {"error":"permaslug is required"}', _http_status: 400 });
-    expect(calls.filter((c) => c.endsWith("throttled"))).toHaveLength(2);
-    expect(calls.filter((c) => c.endsWith("bad"))).toHaveLength(1); // a 4xx other than 429 is not retried
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }); // the 503 without Retry-After waits 2 s: on a fake clock
+    try {
+      const pending = run(job([{ url: "https://a.test/throttled" }, { url: "https://a.test/flaky" }, { url: "https://a.test/bad" }]));
+      await vi.runAllTimersAsync();
+      const rows = await pending;
+      expect(rows.slice(0, 2).map((r) => r.ok)).toEqual([true, true]);
+      expect(rows[2]).toEqual({ _source_url: "https://a.test/bad", _status: "http_error", _error: 'HTTP 400: {"error":"permaslug is required"}', _http_status: 400 });
+      expect(calls.filter((c) => c.endsWith("throttled"))).toHaveLength(2);
+      expect(calls.filter((c) => c.endsWith("bad"))).toHaveLength(1); // a 4xx other than 429 is not retried
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("no retries left: 503 is http_error; HTML is unsupported_format; a network error is error", async () => {

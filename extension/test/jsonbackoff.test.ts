@@ -60,13 +60,51 @@ describe("json mode backs off like a rate limit asks", () => {
     expect((await timed(job(["https://a.test/y"]), (_u, n) => (n < 2 ? limited() : ok()))).at("https://a.test/y")).toEqual([0, 1600, 4800]);
   });
 
-  it("Retry-After as an HTTP date is waited for (it was 0 ms); seconds are honoured; 60 s at most", async () => {
+  it("Retry-After as an HTTP date is waited for (it was 0 ms); seconds are honoured up to 60 s", async () => {
     const date = await timed(job(["https://a.test/d"]), (_u, n) => (n ? ok() : limited({ "retry-after": new Date(Date.now() + 5000).toUTCString() })));
     expect(date.at("https://a.test/d")).toEqual([0, 5000]);
     const secs = await timed(job(["https://a.test/s"]), (_u, n) => (n ? ok() : limited({ "retry-after": "3" })));
     expect(secs.at("https://a.test/s")).toEqual([0, 3000]);
-    const long = await timed(job(["https://a.test/l"]), (_u, n) => (n ? ok() : limited({ "retry-after": "120" })));
-    expect(long.at("https://a.test/l")).toEqual([0, 60_000]);
+    const cap = await timed(job(["https://a.test/c"]), (_u, n) => (n ? ok() : limited({ "retry-after": "60" })));
+    expect(cap.at("https://a.test/c")).toEqual([0, 60_000]);
+  });
+
+  it("a Retry-After over 60 s is not waited for: that URL and the host's others fail at once, other hosts go on", async () => {
+    const urls = ["https://a.test/1", "https://a.test/2", "https://b.test/1", "https://a.test/3"];
+    const r = await timed(job(urls, 2, 1), (u) => (u.startsWith("https://a.test/") ? limited({ "retry-after": "120" }) : ok()));
+    expect(r.calls.map((c) => c.url)).toEqual(["https://a.test/1", "https://b.test/1"]);
+    expect(r.rows.map((x) => x._error ?? x.ok)).toEqual([
+      "HTTP 429: a.test asks to wait 120 s (Retry-After) — try again later",
+      "a.test asks to wait 120 s (Retry-After) — try again later",
+      true,
+      "a.test asks to wait 120 s (Retry-After) — try again later",
+    ]);
+  });
+
+  it("the probe: 20 URLs, 4 lanes, every answer 503 with Retry-After 3600 — fails in seconds, not 1140 s", async () => {
+    const urls = Array.from({ length: 20 }, (_, i) => `https://a.test/${i}`);
+    const r = await timed(job(urls, 2, 4), () => limited({ "retry-after": "3600" }, 503));
+    expect(Date.now() - NOW).toBeLessThan(5000);
+    expect(r.calls.length).toBeLessThanOrEqual(4);
+    expect(r.rows).toHaveLength(20);
+    expect(r.rows.every((x) => /a\.test asks to wait 3600 s \(Retry-After\) — try again later$/.test(String(x._error)))).toBe(true);
+  });
+
+  it("a breaker: after 3 URLs in a row still rate limited after their retries, the host's other URLs are not sent", async () => {
+    const urls = Array.from({ length: 8 }, (_, i) => `https://a.test/${i}`);
+    const r = await timed(job(urls, 1, 1), () => limited());
+    expect(r.calls).toHaveLength(6); // 3 URLs × 2 tries
+    expect(r.rows.slice(0, 3).map((x) => x._error)).toEqual(Array(3).fill("HTTP 429 after 2 tries, 2.0 s waited: error code: 1015"));
+    expect(r.rows.slice(3).every((x) => String(x._error).startsWith("stopped: a.test kept answering 429 — 3 URLs in a row were still rate limited after their retries"))).toBe(true);
+    // a success in between resets the count
+    const mixed = await timed(job(urls, 0, 1), (u) => (/[25]$/.test(u) ? ok() : limited()));
+    expect(mixed.calls).toHaveLength(8);
+  });
+
+  it("retries 0 fails fast as before: a 429 makes no other request wait", async () => {
+    const r = await timed(job(["https://a.test/1", "https://a.test/2"], 0, 1), (u) => (u.endsWith("1") ? limited() : ok()));
+    expect(r.at("https://a.test/2")).toEqual([0]);
+    expect(r.rows[0]).toMatchObject({ _status: "http_error", _error: "HTTP 429: error code: 1015" });
   });
 
   it("a 429 (or 503) pauses every request to that host until its cooldown ends; other hosts go on", async () => {
@@ -76,7 +114,8 @@ describe("json mode backs off like a rate limit asks", () => {
     const later = r.calls.slice(first429 + 1);
     expect(later.filter((c) => c.url.startsWith("https://a.test/")).every((c) => c.at >= 5000)).toBe(true);
     expect(r.at("https://b.test/1")).toEqual([0]);
-    expect(r.at("https://a.test/3")).toEqual([5000]);
+    // when the cooldown ends the lanes go one after another (250 ms apart), not all at once
+    expect([r.at("https://a.test/1")[1], r.at("https://a.test/2")[0], r.at("https://a.test/3")[0]]).toEqual([5000, 5250, 5500]);
     expect(r.rows.every((x) => x.ok === true)).toBe(true);
     const s = await timed(job(["https://c.test/1", "https://c.test/2"], 1, 1), (u, n) => (u.endsWith("1") && !n ? limited({}, 503) : ok()));
     expect(s.at("https://c.test/2")[0]).toBeGreaterThanOrEqual(2000); // after the 503's cooldown

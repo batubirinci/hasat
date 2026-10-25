@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { jitter, pool } from "../src/core/pool";
+import { jitter, pool, sleep } from "../src/core/pool";
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
@@ -55,5 +55,16 @@ describe("jitter", () => {
     expect(jitter(1000, 50, () => 0)).toBe(500);
     expect(jitter(1000, 50, () => 1)).toBe(1500);
     expect(jitter(1000, 0)).toBe(1000);
+  });
+});
+
+describe("sleep", () => {
+  it("ends at once when its signal aborts, or has already aborted", async () => {
+    const t0 = Date.now();
+    await sleep(10_000, AbortSignal.abort());
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 5);
+    await sleep(10_000, ac.signal);
+    expect(Date.now() - t0).toBeLessThan(1000);
   });
 });

@@ -1,6 +1,7 @@
-/** Resolves after ms, or at once when signal aborts. */
+/** Resolves after ms, or at once when signal aborts (or has already). */
 export const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((r) => {
+    if (signal?.aborted) return r();
     const done = () => {
       clearTimeout(t);
       signal?.removeEventListener("abort", done);

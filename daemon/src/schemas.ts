@@ -243,7 +243,7 @@ export const scrapeShape = {
         .describe('a URL with {column} slots filled from each urls_from row ({col} URL-encoded, {+col} as is), e.g. "https://x.com/stats?permaslug={slug}"'),
       fields: pathFields.optional(),
       filter: itemFilter.optional(),
-      retries: z.number().int().min(0).max(5).default(2).describe("retries of a 429 / 5xx / network error (Retry-After honoured, seconds or a date; else 2 s, 4 s, 8 s… ±20%; at most 60 s a wait); a 429 or 503 also pauses the run's other requests to that host until its wait ends"),
+      retries: z.number().int().min(0).max(5).default(2).describe("retries of a 429 / 5xx / network error (Retry-After honoured, seconds or a date, up to 60 s — a longer one fails that host's URLs at once; else 2 s, 4 s, 8 s… ±20%); a retried 429 or 503 also pauses the run's other requests to that host until its wait ends, and after 3 URLs in a row still rate limited the host's other URLs are not sent"),
     })
     .strict()
     .optional()
