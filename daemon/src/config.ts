@@ -41,11 +41,15 @@ const fileConfig = z
   .object({
     sinks: z.record(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), sinkDef).default({}),
     headless: z.object({ proxy: proxy.optional() }).strict().default({}),
+    export_dirs: z
+      .array(z.string().refine(isAbsolute, "an absolute folder path"))
+      .optional()
+      .describe("folders export_run may write into with dir (absolute paths; their subfolders too), besides ~/.hasat/exports"),
   })
   .strict();
 
 /** sinks and proxy come from config.json, which only the daemon reads (loadFileConfig): `token` and `stop` never fail on a bad config. */
-export type Config = { home: string; port: number; token: string; extensionDir: string; sinks?: Record<string, SinkDef>; proxy?: ProxyConfig };
+export type Config = { home: string; port: number; token: string; extensionDir: string; sinks?: Record<string, SinkDef>; proxy?: ProxyConfig; exportDirs?: string[] };
 
 /** HASAT_<name>, else the pre-rename SCRAPER61_<name> (still read until a later release drops it); an empty value counts as unset. */
 export const env = (name: string): string | undefined => process.env[`HASAT_${name}`] || process.env[`SCRAPER61_${name}`] || undefined;
@@ -126,8 +130,8 @@ export function loadConfig(): Config {
   return { home, port, token, extensionDir };
 }
 
-/** ~/.hasat/config.json (optional, kept 0600): named sinks and the headless proxy. They hold secrets, so errors name keys, never values. */
-export function loadFileConfig(home: string): Pick<Config, "sinks" | "proxy"> {
+/** ~/.hasat/config.json (optional, kept 0600): named sinks, the headless proxy and export_dirs. They hold secrets, so errors name keys, never values. */
+export function loadFileConfig(home: string): Pick<Config, "sinks" | "proxy" | "exportDirs"> {
   const file = join(home, "config.json");
   if (!existsSync(file)) return { sinks: {} };
   chmodSync(file, 0o600);
@@ -139,5 +143,5 @@ export function loadFileConfig(home: string): Pick<Config, "sinks" | "proxy"> {
   }
   const r = fileConfig.safeParse(raw);
   if (!r.success) throw new Error(`${file}: ${r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
-  return { sinks: r.data.sinks, proxy: r.data.headless.proxy };
+  return { sinks: r.data.sinks, proxy: r.data.headless.proxy, exportDirs: r.data.export_dirs };
 }

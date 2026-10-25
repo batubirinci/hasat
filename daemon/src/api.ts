@@ -6,7 +6,7 @@ import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
 import { diffRows } from "./diff";
-import { writeExport } from "./exportfile";
+import { exportDir, writeExport } from "./exportfile";
 import type { Hub, HubConn, RunEvent } from "./hub";
 import { importLegacy } from "./legacy";
 import { JSON_OPTIONS, recipeSchema, recipeToJob } from "./recipe";
@@ -708,6 +708,7 @@ export async function exportRun(d: Deps, raw: unknown) {
   const rows = d.store.rows(a.run_id);
   const spec = JSON.parse(run.spec) as SinkTarget["spec"];
   if (a.sink) {
+    if (a.dir) throw new Error("dir is for files and images_dir: a sink writes where its entry in ~/.hasat/config.json says");
     const def = namedSink(d.cfg.sinks, a.sink);
     if (!def) throw new Error(`no sink named "${a.sink}" in ~/.hasat/config.json`);
     const recipe = run.recipe_id ? d.store.getRecipe(run.recipe_id) : undefined;
@@ -717,11 +718,15 @@ export async function exportRun(d: Deps, raw: unknown) {
     });
     return { run_id: a.run_id, sink: a.sink, result, rows: rows.length };
   }
+  // dir: only inside export_dirs of config.json or a root the MCP client declared (mcp.ts passes them as client_roots, the agent cannot)
+  const roots = (raw as { client_roots?: unknown }).client_roots;
+  const allowed = [...(d.cfg.exportDirs ?? []), ...(Array.isArray(roots) ? roots.filter((r): r is string => typeof r === "string") : [])];
+  const dir = a.dir ? exportDir(a.dir, allowed, join(d.cfg.home, "config.json")) : join(d.cfg.home, "exports");
   if (a.format === "images_dir") {
-    const { result, path, count } = await toImagesDir({ template: a.template }, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(a.run_id), spec });
+    const { result, path, count } = await toImagesDir({ template: a.template }, { runId: a.run_id, rows, exportsDir: dir, base: slug(a.run_id), spec });
     return { run_id: a.run_id, format: a.format, result, path, count, rows: rows.length };
   }
-  const path = writeExport(rows, a.format, join(d.cfg.home, "exports"), a.path ?? `${a.run_id}.${a.format}`);
+  const path = writeExport(rows, a.format, dir, a.path ?? `${a.run_id}.${a.format}`);
   return { run_id: a.run_id, format: a.format, path, rows: rows.length };
 }
 
