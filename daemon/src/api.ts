@@ -4,7 +4,7 @@ import { Cron } from "croner";
 import { SITE_DOWN, blockedAdvice, captureTimeoutMs, captureVerdict, pageBlocked, structuredNote, type Instance, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
-import { rootsSigned, type Config } from "./config";
+import { mcpKey, signedRoots, type Config } from "./config";
 import { diffRows } from "./diff";
 import { exportDir, writeExport } from "./exportfile";
 import type { Hub, HubConn, RunEvent } from "./hub";
@@ -722,16 +722,11 @@ export async function exportRun(d: Deps, raw: unknown) {
     });
     return { run_id: a.run_id, sink: a.sink, result, rows: rows.length };
   }
-  // dir: only inside export_dirs of config.json or the MCP client's roots — those count only signed with mcp.key by the MCP process
-  // (mcp.ts), so neither the agent's arguments nor a caller holding just the daemon token can widen the list
-  const b = raw as { client_roots?: unknown; client_roots_sig?: unknown; client_roots_note?: unknown };
+  // dir: only inside export_dirs of config.json or the MCP client's roots — those count only signed with mcp.key by the MCP process for
+  // exactly this call (mcp.ts), so neither the agent's arguments nor a caller holding just the daemon token can widen the list
+  const signed = a.dir ? signedRoots(mcpKey(d.cfg), raw, { run_id: a.run_id, dir: a.dir, format: a.format, path: a.path, template: a.template }) : undefined;
   const out = a.dir
-    ? exportDir(a.dir, {
-        exportDirs: d.cfg.exportDirs ?? [],
-        clientRoots: rootsSigned(d.cfg.mcpKey, b.client_roots, a.run_id, a.dir, b.client_roots_sig) ? b.client_roots : [],
-        rootsNote: typeof b.client_roots_note === "string" ? b.client_roots_note.slice(0, 300) : undefined,
-        configFile: join(d.cfg.home, "config.json"),
-      })
+    ? exportDir(a.dir, { exportDirs: d.cfg.exportDirs ?? [], clientRoots: signed?.roots ?? [], rootsNote: signed?.note, signed: !!signed, hasatHome: d.cfg.home, configFile: join(d.cfg.home, "config.json") })
     : { dir: join(d.cfg.home, "exports"), guard: undefined };
   if (a.format === "images_dir") {
     const { result, path, count } = await toImagesDir({ template: a.template }, { runId: a.run_id, rows, exportsDir: out.dir, base: slug(a.run_id), spec, guard: out.guard });

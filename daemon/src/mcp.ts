@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { DAEMON_CALL_TIMEOUT_MS } from "@hasat/shared";
-import { rootsSig, type Config } from "./config";
+import { mcpKey, signRoots, type Config, type SignedArgs } from "./config";
 import { recipeObject } from "./recipe";
 import { captureShape, detectShape, diffShape, discoverShape, exportShape, getRunShape, importShape, listRunsShape, recipeIdShape, runIdShape, runRecipeShape, scrapeShape } from "./schemas";
 
@@ -133,11 +133,12 @@ export function buildServer(cfg: Config, { progressMs = 10_000, callTimeoutMs = 
       return { roots: [], note: `the MCP client's roots were unavailable (${e instanceof Error ? e.message : String(e)})` };
     }
   };
-  /** export_run with dir: the client's roots, signed with mcp.key over run_id and dir — the daemon trusts roots only so signed. */
-  const withRoots = async (a: { run_id: string; dir?: string }) => {
+  /** export_run with dir: the client's roots, signed with mcp.key for exactly this call — the daemon trusts roots only so signed. */
+  const withRoots = async (a: SignedArgs) => {
     if (!a.dir) return a;
     const { roots, note } = await clientRoots();
-    return { ...a, client_roots: roots, client_roots_sig: cfg.mcpKey ? rootsSig(cfg.mcpKey, roots, a.run_id, a.dir) : undefined, client_roots_note: note };
+    const key = mcpKey(cfg);
+    return { ...a, ...(key ? signRoots(key, roots, note, a) : { client_roots: roots, client_roots_note: note }) };
   };
 
   server.tool(

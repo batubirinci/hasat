@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,7 +50,7 @@ const fileConfig = z
   .strict();
 
 /** sinks and proxy come from config.json, which only the daemon reads (loadFileConfig): `token` and `stop` never fail on a bad config. */
-/** mcpKey: the MCP process signs the client roots it passes with it (rootsSig); the extension never gets it (the native host hands over token and port only). */
+/** mcpKey: mcp.key once read (see mcpKey()); the MCP process signs the client roots it passes with it. The extension never gets it (the native host hands over token and port only). */
 export type Config = { home: string; port: number; token: string; extensionDir: string; sinks?: Record<string, SinkDef>; proxy?: ProxyConfig; exportDirs?: string[]; mcpKey?: string };
 
 /** HASAT_<name>, else the pre-rename SCRAPER61_<name> (still read until a later release drops it); an empty value counts as unset. */
@@ -111,41 +111,111 @@ export function loadConfig(): Config {
   const home = resolve(explicit ?? def); // absolute: install-native pins it
   if (explicit === undefined) migrateDefaultHome(legacy, home);
   mkdirSync(home, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(home, 0o700); // it holds the token: the user's processes only (the native host and the headless profile run as the user)
+  } catch {
+    // a folder this user does not own keeps its mode
+  }
   const token = secret(join(home, "token"));
-  const mcpKey = secret(join(home, "mcp.key"));
   const port = Number(env("PORT")) || DEFAULT_PORT;
   // bundled at daemon/dist/cli.mjs → repo/extension/dist
   const extensionDir = env("EXTENSION") ?? fileURLToPath(new URL("../../extension/dist", import.meta.url));
-  return { home, port, token, extensionDir, mcpKey };
+  return { home, port, token, extensionDir };
 }
 
-/** A 64-hex secret in file, mode 0600: created when missing or malformed, else kept. */
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const SECRET = /^[a-f0-9]{64}$/;
+
+/**
+ * A 64-hex secret in file, mode 0600: kept when valid, else written whole — to a temp file (wx, 0600) that is linked into place when
+ * there is none (two processes starting at once both read the winner's) or renamed over a malformed one, so the file is never
+ * readable or half-written in between. An empty file may be another process writing it: it is read again for a moment first.
+ */
+// ponytail: two processes replacing the same malformed file at the same moment may each keep its own value until the next start
 function secret(file: string): string {
-  const read = () => (existsSync(file) ? readFileSync(file, "utf8").trim() : "");
-  let value = read();
-  if (!/^[a-f0-9]{64}$/.test(value)) {
-    const fresh = randomBytes(32).toString("hex");
+  const read = () => {
     try {
-      // "wx" when there is no file yet: two processes starting at once must not end up with different secrets
-      writeFileSync(file, fresh, { mode: 0o600, flag: existsSync(file) ? "w" : "wx" });
-      value = fresh;
+      return readFileSync(file, "utf8").trim();
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      value = read(); // the other process won the race
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw e;
+    }
+  };
+  for (let tries = 0; tries < 10; tries++) {
+    const value = read();
+    if (value !== undefined && SECRET.test(value)) {
+      chmodSync(file, 0o600);
+      return value;
+    }
+    if (value === "" && tries < 5) {
+      pause(20);
+      continue;
+    }
+    const temp = `${file}.${process.pid}-${randomBytes(4).toString("hex")}.tmp`;
+    writeFileSync(temp, randomBytes(32).toString("hex"), { mode: 0o600, flag: "wx" });
+    try {
+      if (value !== undefined) renameSync(temp, file);
+      else
+        try {
+          linkSync(temp, file); // create-if-absent, whole
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code !== "EEXIST") renameSync(temp, file); // a file system without hard links
+        }
+    } finally {
+      rmSync(temp, { force: true });
     }
   }
-  chmodSync(file, 0o600);
-  return value;
+  throw new Error(`${file}: could not write a valid secret`);
 }
 
-/** The HMAC the MCP process sends with the client roots of an export_run call (bound to its run_id and dir): only holders of mcp.key can make it. */
-export const rootsSig = (key: string, client_roots: string[], run_id: string, dir: string | undefined) =>
-  createHmac("sha256", key).update(JSON.stringify({ client_roots, run_id, dir })).digest("hex");
+/**
+ * mcp.key (<HASAT_HOME>/mcp.key, 0600), read or created on first use — by the daemon at start and by the MCP server, never by token or
+ * pairing. An unreadable one costs only the client roots (said once): undefined then.
+ */
+export function mcpKey(cfg: Pick<Config, "home" | "mcpKey">): string | undefined {
+  if (cfg.mcpKey === undefined) {
+    const file = join(cfg.home, "mcp.key");
+    try {
+      cfg.mcpKey = secret(file);
+    } catch (e) {
+      console.error(`hasat: ${file}: ${e instanceof Error ? e.message : String(e)} — the MCP client's roots are not trusted until it can be read`);
+      cfg.mcpKey = "";
+    }
+  }
+  return cfg.mcpKey || undefined;
+}
 
-/** Whether sig is rootsSig of these roots, run_id and dir (timing-safe); without a key, or with anything malformed, never. */
-export function rootsSigned(key: string | undefined, client_roots: unknown, run_id: string, dir: string | undefined, sig: unknown): client_roots is string[] {
-  if (!key || !Array.isArray(client_roots) || !client_roots.every((r) => typeof r === "string") || typeof sig !== "string" || !/^[a-f0-9]{64}$/.test(sig)) return false;
-  return timingSafeEqual(Buffer.from(sig, "hex"), Buffer.from(rootsSig(key, client_roots, run_id, dir), "hex"));
+/** The export_run arguments a roots signature covers, besides the roots themselves and their note. */
+export type SignedArgs = { run_id: string; dir?: string; format: string; path?: string; template?: string };
+const MAX_AGE = 60_000;
+const SKEW = 5_000;
+const mac = (key: string, roots: string[], note: string | undefined, a: SignedArgs, ts: number) =>
+  createHmac("sha256", key)
+    .update(JSON.stringify([roots, note ?? null, a.run_id, a.dir ?? null, a.format, a.path ?? null, a.template ?? null, ts]))
+    .digest("hex");
+
+/** What the MCP process adds to an export_run call: the client's roots and their note, signed with mcp.key for exactly these arguments at ts. */
+export const signRoots = (key: string, roots: string[], note: string | undefined, a: SignedArgs, ts = Date.now()) => ({
+  client_roots: roots,
+  client_roots_note: note,
+  client_roots_ts: ts,
+  client_roots_sig: mac(key, roots, note, a, ts),
+});
+
+/**
+ * The roots and note of an export_run body when the MCP process signed them for exactly these arguments (timing-safe) less than a minute
+ * ago (5 s of clock skew allowed); else undefined — a caller holding only the daemon token cannot widen the allow-list or replay a signature.
+ */
+export function signedRoots(key: string | undefined, body: unknown, a: SignedArgs, now = Date.now()): { roots: string[]; note?: string } | undefined {
+  const b = (body ?? {}) as { client_roots?: unknown; client_roots_note?: unknown; client_roots_ts?: unknown; client_roots_sig?: unknown };
+  const roots = b.client_roots;
+  const note = typeof b.client_roots_note === "string" ? b.client_roots_note : undefined;
+  const ts = b.client_roots_ts;
+  const sig = b.client_roots_sig;
+  if (!key || !Array.isArray(roots) || !roots.every((r) => typeof r === "string") || (b.client_roots_note !== undefined && note === undefined)) return undefined;
+  if (typeof ts !== "number" || !Number.isFinite(ts) || now - ts > MAX_AGE || ts - now > SKEW || typeof sig !== "string" || !SECRET.test(sig)) return undefined;
+  return timingSafeEqual(Buffer.from(sig, "hex"), Buffer.from(mac(key, roots, note, a, ts), "hex")) ? { roots, note } : undefined;
 }
 
 /** ~/.hasat/config.json (optional, kept 0600): named sinks, the headless proxy and export_dirs. They hold secrets, so errors name keys, never values. */
@@ -162,6 +232,6 @@ export function loadFileConfig(home: string): Pick<Config, "sinks" | "proxy" | "
   const r = fileConfig.safeParse(raw);
   if (!r.success) throw new Error(`${file}: ${r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
   for (const dir of r.data.export_dirs ?? [])
-    if (tooBroad(resolve(dir))) console.error(`hasat: export_dirs in ${file} lists ${dir} — too broad: /, the home folder or a folder above it lets export_run write anywhere below it; list the folders exports belong in`);
+    if (tooBroad(dir)) console.error(`hasat: export_dirs in ${file} lists ${dir} — too broad (/, the home folder or a folder above it would let export_run write anywhere below it), so it is ignored; list the folders exports belong in`);
   return { sinks: r.data.sinks, proxy: r.data.headless.proxy, exportDirs: r.data.export_dirs };
 }
