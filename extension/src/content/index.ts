@@ -9,7 +9,7 @@ import { embeddedHint, embeddedRecords } from "../core/embedded";
 import { collectImages } from "../core/images";
 import { mapsFeed, mapsPlace } from "../core/maps";
 import { resolve, selectorSetFor } from "../core/selectors";
-import { automaticExtract, pageMetadata, phones } from "../core/structured";
+import { addColumns, automaticExtract, pageMetadata, phones } from "../core/structured";
 import { PENDING_EVENT } from "../core/nethook";
 import { mainTextPage } from "../core/text";
 import { signInWall, unblockPage, wafChallenge } from "../core/unblock";
@@ -65,15 +65,16 @@ async function extractPage(steps: DetailsStep[]): Promise<{ row: Row; pageWords?
   const row: Row = {};
   let pageWords: number | undefined;
   for (const s of steps) {
-    if (s.kind === "elements") Object.assign(row, extractRow(document, s.fields));
+    // an empty value never replaces one that is not, and json_ld's own-property columns never replace a CSS field or an earlier column
+    if (s.kind === "elements") addColumns(row, extractRow(document, s.fields));
     else if (s.kind === "text") {
       const t = mainTextPage(document, s.options);
-      Object.assign(row, t.row);
+      addColumns(row, t.row);
       pageWords = t.pageWords;
-    } else if (s.action === "json_ld") Object.assign(row, automaticExtract(document));
-    else if (s.action === "page_metadata") Object.assign(row, pageMetadata(document));
-    else if (s.action === "google_maps") Object.assign(row, mapsPlace(document));
-    else Object.assign(row, phones(document));
+    } else if (s.action === "json_ld") addColumns(row, automaticExtract(document), true);
+    else if (s.action === "page_metadata") addColumns(row, pageMetadata(document));
+    else if (s.action === "google_maps") addColumns(row, mapsPlace(document));
+    else addColumns(row, phones(document));
   }
   return { row, pageWords };
 }
