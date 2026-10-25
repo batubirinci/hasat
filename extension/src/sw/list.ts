@@ -12,9 +12,15 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
  * to load (timeoutMs, the agent's timeout_seconds) — a click-paginated list ends after about two of these, as it always did.
  */
 export const END_OF_LIST_WAIT_MS = 30_000;
+/**
+ * After a click or a navigation, a page's rows are taken once reads have had as many of them for SETTLE_MS — while a request is still
+ * in flight, for up to 4 times as long: a page that renders 2 of its 20 items first is not a page of 2.
+ */
+const SETTLE_MS = 400;
 
 export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Promise<void> {
   const policy = await unblockerPolicy(job.unblocker);
+  job.list = { ...job.list, token: crypto.randomUUID() }; // the items this run's reads weigh for growth are its own (readList)
   let read1 = false;
   const read = async () => {
     await clearBlockers(job.tabId, policy, signal); // before every page: a banner may come with the next one
@@ -67,9 +73,14 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
   let count = 0;
   let page = 1;
 
-  async function extract(): Promise<number> {
+  async function readRows(): Promise<Row[]> {
     await inject(tabId);
-    const rows = await read();
+    return read();
+  }
+  const extract = async () => take(await readRows());
+
+  /** Emits the rows of a read that are new (see above); the count of them. */
+  async function take(rows: Row[]): Promise<number> {
     const keys = rows.map(rowKey);
     if (p.method !== "scroll") {
       const sig = keys.join("\n");
@@ -106,21 +117,34 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
 
   /**
    * After a click: the next page's rows, waited for up to timeoutMs (at most END_OF_LIST_WAIT_MS) — a slow fetch or a late render is not the end of the list.
-   * Rows that came late may still be coming, so it reads on until a read adds nothing. A read that fails while the page is
-   * still changing (a late navigation) is retried until the deadline.
+   * The page is taken once it has finished rendering (SETTLE_MS), so its rows are emitted once and a page shown again is known by
+   * all of its rows; at the deadline the last read is taken as it is. A page that adds nothing (the old one still showing) is waited
+   * past. A read that fails while the page is still changing (a late navigation) is retried until the deadline.
    */
   async function extractNext(): Promise<number> {
     const end = Date.now() + Math.min(o.timeoutMs, END_OF_LIST_WAIT_MS);
-    const attempt = () => extract().catch((e: unknown) => (Date.now() < end ? 0 : Promise.reject(e)));
-    let total = await attempt();
-    if (total) return total;
-    while (count < max && !signal.aborted && Date.now() < end) {
-      await sleep(d.contentLoadMs);
-      const n = await attempt();
-      total += n;
-      if (total && !n) break;
+    const attempt = () => readRows().catch((e: unknown) => (Date.now() < end ? null : Promise.reject(e)));
+    const quiet = async () => {
+      const net = await send<{ pending: number; idleMs: number }>(tabId, { cmd: "netIdle" }).catch(() => ({ pending: 0, idleMs: Infinity }));
+      return !(net.pending > 0) && !(net.idleMs < SETTLE_MS);
+    };
+    let last = -1; // the row count of the read before
+    let since = 0; // since when the reads have had that many rows
+    for (;;) {
+      const rows = await attempt();
+      if (signal.aborted) return 0;
+      const n = rows?.length ?? -1;
+      if (n !== last) [last, since] = [n, Date.now()];
+      const late = Date.now() >= end;
+      const held = Date.now() - since;
+      if (rows && (late || (n > 0 && held >= SETTLE_MS && (held >= 4 * SETTLE_MS || (await quiet()))))) {
+        const fresh = await take(rows);
+        if (fresh || late || count >= max) return fresh;
+        last = -1; // rows read before: the next page may still come
+      }
+      if (late) return 0;
+      await sleep(n > 0 ? SETTLE_MS / 2 : d.contentLoadMs);
     }
-    return total;
   }
 
   /**

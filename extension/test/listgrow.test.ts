@@ -131,5 +131,8 @@ describe("runList carries what a read left out of the columns", () => {
     expect(asked.at(-1)!.rareLater).toEqual([{ name: "stock", css: "span.stock", items: 1, of: 10 }]);
     expect(job.list.rareLater).toEqual([{ name: "stock", css: "span.stock", items: 1, of: 10 }]);
     expect(job.list.fields.map((f) => f.name)).toContain("span");
+    // the run's reads carry one token of its own: the items they weigh are this run's
+    expect(asked[0].token).toBeTruthy();
+    expect(new Set(asked.map((l) => l.token)).size).toBe(1);
   });
 });

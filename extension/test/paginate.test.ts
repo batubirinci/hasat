@@ -59,6 +59,45 @@ describe("paginate waits for the next page", () => {
   });
 });
 
+/**
+ * A list whose pages render in two steps after a click: `first` rows at once, all of them `lag` ms later. Page n is pageRows(n);
+ * the click past the last page shows page 1 again when wrap is set, else reports no next.
+ */
+function halfRendered(pageRows: (n: number) => Row[], last: number, first: number, lag: number, wrap = false) {
+  let page = 1;
+  let at = 0;
+  vi.stubGlobal("chrome", {
+    scripting: { executeScript: async () => [] },
+    tabs: {
+      get: async () => ({ url: `https://shop.test/?page=${page}`, status: "complete" }),
+      sendMessage: async (_: number, msg: { cmd: string }) => {
+        if (msg.cmd !== "click") return {};
+        if (page >= last && !wrap) return { ok: false };
+        page = page >= last ? 1 : page + 1;
+        at = Date.now();
+        return { ok: true };
+      },
+    },
+  });
+  return async (): Promise<Row[]> => (Date.now() - at < lag ? pageRows(page).slice(0, first) : pageRows(page));
+}
+
+describe("paginate reads a page once it has finished rendering", () => {
+  const rowsOf = (n: number, count: number) => Array.from({ length: count }, (_, i) => ({ title: `p${n}-${i}` }));
+
+  it("click_button: a page that renders 2 of its 20 items first gives all 20", async () => {
+    const read = halfRendered((n) => rowsOf(n, n === 1 ? 3 : 20), 2, 2, 150);
+    const { titles } = await run(read, 2000);
+    expect(titles).toEqual([...rowsOf(1, 3), ...rowsOf(2, 20)].map((r) => r.title));
+  });
+
+  it("click_button: a Next that wraps to a page 1 rendering one row first emits none of its rows again", async () => {
+    const read = halfRendered((n) => rowsOf(n, 3), 2, 1, 100, true);
+    const { titles } = await run(read, 300);
+    expect(titles).toEqual([...rowsOf(1, 3), ...rowsOf(2, 3)].map((r) => r.title));
+  });
+});
+
 /** An infinite list: a scroll fetches the next batch, which lands `lag` ms later (a request in flight meanwhile); `batches` in all. */
 function feed(batches: number, lag: number) {
   let shown = 1;
