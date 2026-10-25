@@ -32,6 +32,25 @@ describe("captureVerdict", () => {
     expect(captureVerdict({ endpoints: [], embedded: [], page_words: 400, skipped: none })).toMatchObject({ verdict: "content_in_dom", suggestion: expect.stringMatching(/detect_lists|mode list, text or details/) });
     expect(captureVerdict({ endpoints: [], embedded: [], page_words: 20, skipped: none })).toMatchObject({ verdict: "no_content_seen", suggestion: expect.stringMatching(/scroll|click|wait/) });
   });
+
+  it("endpoints and embedded data compete by the page's text: a list the page does not show never beats one it does (Dribbble's search page)", () => {
+    const none = { too_large: 0, not_json: 0 };
+    const ld = ep({ url_pattern: "embedded:ld_json/0", method: "EMBED", items_path: "$.@graph[3].itemListElement", item_count: 48, page_text_match: 0.69 });
+    const cookies = ep({ url_pattern: "https://cdn-cookieyes.com/client_data/x/zdv7PAbX.json", items_path: "$", item_count: 4, page_text_match: 0 });
+    const boost = ep({ url_pattern: "https://dribbble.com/screenshot_boost", items_path: "$.data", item_count: 6, page_text_match: 0.15 });
+    for (const endpoints of [[cookies], [boost], [boost, cookies]])
+      expect(captureVerdict({ endpoints, embedded: [ld], page_words: 809, skipped: none }), endpoints[0].url_pattern).toMatchObject({
+        verdict: "embedded_has_content",
+        suggestion: expect.stringContaining("embedded:ld_json/0 holds 48 items"),
+      });
+    // between endpoints too: a thousand items the page does not show lose to three it does, and to a match of 0.5 with one item
+    const shown = ep({ url_pattern: "https://s.test/api/shots", item_count: 3, page_text_match: 0.3 });
+    expect(captureVerdict({ endpoints: [ep({ item_count: 1000, page_text_match: 0 }), shown], embedded: [], page_words: 500, skipped: none }).suggestion).toContain("https://s.test/api/shots carries");
+    expect(captureVerdict({ endpoints: [ep({ item_count: 1000, page_text_match: 0 }), { ...shown, item_count: 1, page_text_match: 0.5 }], embedded: [], page_words: 500, skipped: none }).suggestion).toContain("https://s.test/api/shots carries");
+    // an endpoint that shows more of the page wins over the embedded data; the page's only content keeps api_has_content, matched or not
+    expect(captureVerdict({ endpoints: [ep({ item_count: 20, page_text_match: 0.8 })], embedded: [ld], page_words: 809, skipped: none }).verdict).toBe("api_has_content");
+    expect(captureVerdict({ endpoints: [{ ...cookies, url_pattern: "https://s.test/api/x" }], embedded: [], page_words: 809, skipped: none }).verdict).toBe("api_has_content");
+  });
 });
 
 describe("captureVerdict: a page that answered an error", () => {

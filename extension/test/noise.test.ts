@@ -22,8 +22,11 @@ describe("isNoise", () => {
       "https://vendorlist.consensu.org/v2/vendor-list.json",
       "https://cmp.example.com/config.json",
       "https://consent.example.com/api/settings",
+      "https://cdn-cookieyes.com/client_data/0a1b2c/zdv7PAbX.json", // a vendor's CDN named with a dash, not a subdomain
+      "https://directory.cookieyes.com/api/v1/ip",
     ])
       expect(isNoise(u), u).toBe(true);
+    for (const u of ["https://mycookieyes.com/api/x", "https://cookieyes.com.evil.test/api/x"]) expect(isNoise(u), u).toBe(false);
     for (const u of ["https://s.test/api/consent/preferences", "https://s.test/cookie-consent/state", "https://s.test/api/v1/gdpr", "https://s.test/privacy-center/config", "https://s.test/cookieconsentpub/v1/x"]) expect(isNoise(u), u).toBe(true);
   });
 

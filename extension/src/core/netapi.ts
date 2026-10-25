@@ -1,4 +1,4 @@
-import { cellText, flatten, getPath, isObj, itemRow, parseFilter, type Endpoint, type PathField, type Row } from "@hasat/shared";
+import { cellText, contentRank, flatten, getPath, isObj, itemRow, parseFilter, type Endpoint, type PathField, type Row } from "@hasat/shared";
 import { MAX_BODY } from "./nethook";
 
 /** A JSON response recorded on a page by the MAIN-world hook; skipped = a response it did not keep (no body); jsonLike (too_large only) = its body starts with { or [, undefined when that could not be seen. */
@@ -156,8 +156,6 @@ const textMatch = (words: string[], body: unknown) => {
   const text = textOf(body);
   return Math.round((words.filter((w) => text.includes(w)).length / words.length) * 100) / 100;
 };
-// ponytail: a hand-weighted rank — text the page shows first, then a list of ≥ 3 items, then the item count
-const rank = (e: Endpoint) => (e.page_text_match ?? 0) + (e.item_count >= 3 ? 0.5 : 0) + Math.min(e.item_count, 1000) / 10_000;
 
 type List = { e: Endpoint; rows: Row[] };
 /**
@@ -229,5 +227,5 @@ export function summarize(records: NetRecord[], page?: { url: string; text: stri
       const from = valuesFrom(e, lists);
       return from ? { ...e, values_from: from } : e;
     })
-    .sort((a, b) => rank(b) - rank(a));
+    .sort((a, b) => contentRank(b) - contentRank(a));
 }
