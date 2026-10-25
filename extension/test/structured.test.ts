@@ -49,6 +49,76 @@ describe("automaticExtract", () => {
     expect(automaticExtract(doc)).toEqual({ type: "Product", image: "https://shop.test/a.png", url: "https://shop.test/p/1", sku: "/x/1", currency: "USD" });
   });
 
+  const ld = (...blocks: unknown[]) => parse(`<head>${blocks.map((b) => `<script type="application/ld+json">${JSON.stringify(b)}</script>`).join("")}</head><body></body>`);
+
+  it("the main object keeps its other scalar properties: nested objects as a.b, lists of text joined with '; ', JSON-LD keywords and lists of objects left out (a Dribbble video shot)", () => {
+    const video = {
+      "@context": "https://schema.org/",
+      "@type": "VideoObject",
+      name: "BURGY — Burger Delivery Website UI/UX Design",
+      contentUrl: "https://cdn.dribbble.com/userupload/47763854/file/057b.mp4",
+      creator: { "@type": "Person", name: "VibeStyle" },
+      thumbnailUrl: ["https://cdn.dribbble.com/userupload/47763854/file/still-b73e.png", "/still-2.png"],
+      uploadDate: "2026-05-18 04:40:40 -0400",
+      duration: "PT12S",
+      isFamilyFriendly: true,
+      interactionStatistic: [{ "@type": "InteractionCounter", userInteractionCount: 5 }],
+    };
+    expect(automaticExtract(ld(video))).toEqual({
+      type: "VideoObject",
+      name: "BURGY — Burger Delivery Website UI/UX Design",
+      contentUrl: "https://cdn.dribbble.com/userupload/47763854/file/057b.mp4",
+      "creator.name": "VibeStyle",
+      thumbnailUrl: "https://cdn.dribbble.com/userupload/47763854/file/still-b73e.png; https://shop.test/still-2.png",
+      uploadDate: "2026-05-18 04:40:40 -0400",
+      duration: "PT12S",
+      isFamilyFriendly: "true",
+    });
+  });
+
+  it("an ImageObject or VideoObject is the main object when the page has no other (a Dribbble image shot: ImageObjects only)", () => {
+    const img = (n: number) => ({ "@context": "https://schema.org/", "@type": "ImageObject", contentUrl: `https://cdn.dribbble.com/userupload/4821967${n}/file/a.png`, creator: { "@type": "Person", name: "Rama Zuldi" } });
+    expect(automaticExtract(ld(img(4), img(3)))).toEqual({ type: "ImageObject", contentUrl: "https://cdn.dribbble.com/userupload/48219674/file/a.png", "creator.name": "Rama Zuldi" });
+    // …but never over the object it illustrates: a product's or an article's image stays a column of it
+    const product = { "@type": "Product", name: "Lamp", image: { "@type": "ImageObject", url: "/lamp.png", width: 800 }, gtin13: "4006381333931", color: "red", weight: { "@type": "QuantitativeValue", value: 1.2, unitCode: "KGM" }, review: [{ "@type": "Review", reviewBody: "ok" }] };
+    expect(automaticExtract(ld({ "@type": "ImageObject", contentUrl: "https://shop.test/hero.png" }, product))).toEqual({
+      type: "Product",
+      name: "Lamp",
+      image: "https://shop.test/lamp.png",
+      gtin13: "4006381333931",
+      color: "red",
+      "weight.value": "1.2",
+      "weight.unitCode": "KGM",
+    });
+    const article = {
+      "@context": "https://schema.org",
+      "@graph": [
+        { "@type": "WebPage", "@id": "https://blog.test/a#page", primaryImageOfPage: { "@id": "https://blog.test/a#img" } },
+        { "@type": "ImageObject", "@id": "https://blog.test/a#img", url: "https://blog.test/a.png" },
+        {
+          "@type": "NewsArticle",
+          headline: "Hello",
+          author: { "@type": "Person", name: "Ada" },
+          datePublished: "2026-10-01",
+          dateModified: "2026-10-02",
+          publisher: { "@type": "Organization", name: "Blog", logo: { "@type": "ImageObject", url: "/logo.png" } },
+          wordCount: 1200,
+          mainEntityOfPage: { "@id": "https://blog.test/a#page" },
+        },
+      ],
+    };
+    expect(automaticExtract(ld(article))).toEqual({
+      type: "NewsArticle",
+      name: "Hello",
+      author: "Ada",
+      date_published: "2026-10-01",
+      dateModified: "2026-10-02",
+      "publisher.name": "Blog",
+      "publisher.logo.url": "https://shop.test/logo.png",
+      wordCount: "1200",
+    });
+  });
+
   it("returns {} with no structured data", () => {
     expect(automaticExtract(parse("<body><p>x</p></body>"))).toEqual({});
   });

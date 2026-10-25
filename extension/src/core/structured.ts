@@ -43,9 +43,21 @@ function allLd(doc: Document): Obj[] {
 
 const PREFERRED = new Set(["Product", "Article", "NewsArticle", "BlogPosting", "Recipe", "Event", "LocalBusiness", "Restaurant", "JobPosting", "Book", "Movie", "Course", "SoftwareApplication", "Place", "Person"]);
 
+const MEDIA = new Set(["ImageObject", "VideoObject"]);
+
+/**
+ * The page's main JSON-LD object: a preferred type (Product, Article…), else the first that is not boilerplate (*Page, WebSite,
+ * BreadcrumbList…) nor media, else the first ImageObject / VideoObject — a page that is one image or video (a Dribbble shot); next to
+ * another object it is that object's media.
+ */
 export function jsonLdEntity(doc: Document): Obj | null {
   const all = allLd(doc);
-  return all.find((o) => types(o).some((t) => PREFERRED.has(t))) ?? all.find((o) => types(o).length > 0 && types(o).every((t) => !SKIP.has(t) && !t.endsWith("Page"))) ?? null;
+  return (
+    all.find((o) => types(o).some((t) => PREFERRED.has(t))) ??
+    all.find((o) => types(o).length > 0 && types(o).every((t) => !SKIP.has(t) && !MEDIA.has(t) && !t.endsWith("Page"))) ??
+    all.find((o) => types(o).some((t) => MEDIA.has(t))) ??
+    null
+  );
 }
 
 const link = (e: Element, attr: string) => {
@@ -80,6 +92,28 @@ export function microdataEntity(doc: Document): Obj | null {
 
 const absUrl = (doc: Document, v: string | null | undefined) => (v ? abs(doc, v) : "");
 
+/** The properties productColumns reads: the main object's others become columns of their own (otherProps). */
+const READ = new Set(["name", "headline", "description", "offers", "price", "priceCurrency", "availability", "aggregateRating", "ratingValue", "reviewCount", "ratingCount", "image", "sku", "brand", "author", "datePublished", "url"]);
+const URL_KEY = /(?:url|image|logo)$/i;
+/**
+ * An object's scalar properties by their own names: nested objects as a.b (three levels), a list of text, numbers or booleans joined with
+ * "; " (as details joins its multiple values), URL-like ones (…Url, image, logo) absolute. JSON-LD keywords (@type, @id, @context) and lists
+ * of objects are left out.
+ */
+function otherProps(o: Obj, doc: Document, prefix = "", depth = 0): Row {
+  const row: Row = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (k.startsWith("@") || (!prefix && READ.has(k))) continue;
+    const vals = Array.isArray(v) ? v : [v];
+    if (vals.every((x) => x !== null && typeof x !== "object")) {
+      const text = vals.map((x) => (URL_KEY.test(k) ? absUrl(doc, norm(String(x))) : norm(String(x)))).filter(Boolean).join("; ");
+      if (text) row[prefix + k] = text;
+    } else if (v && typeof v === "object" && !Array.isArray(v) && depth < 2) Object.assign(row, otherProps(v as Obj, doc, `${prefix}${k}.`, depth + 1));
+  }
+  return row;
+}
+
+/** The main object as a row: the product / article columns (type, name, price, author…), then its other properties by their own names. */
 export function productColumns(o: Obj, doc: Document): Row {
   const offers = (firstOf(o.offers) as Obj | undefined) ?? {};
   const rating = (o.aggregateRating as Obj | undefined) ?? {};
@@ -99,7 +133,9 @@ export function productColumns(o: Obj, doc: Document): Row {
     date_published: str(o.datePublished),
     url: absUrl(doc, str(o.url)),
   };
-  return Object.fromEntries(Object.entries(row).filter(([, v]) => v !== ""));
+  const out = Object.fromEntries(Object.entries(row).filter(([, v]) => v !== ""));
+  for (const [k, v] of Object.entries(otherProps(o, doc))) if (!(k in out)) out[k] = v;
+  return out;
 }
 
 export function automaticExtract(doc: Document): Row {
