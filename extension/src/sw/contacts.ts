@@ -20,9 +20,9 @@ const MAX_PAGES = 100;
 export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   job.urls.forEach(assertHttp);
   const respect = await respectsRobots(job.respectRobots);
-  const o = await politeOptions(job.options, job.urls[0], respect);
+  const o = await politeOptions(job.options, job.urls[0], respect, signal);
   const c = job.contacts;
-  const tabs = laneTabs(o.timeoutMs, respect); // a disallowed sub-page is skipped like an unreachable one
+  const tabs = laneTabs(o, respect, signal); // a disallowed sub-page is skipped like an unreachable one
   const policy = await unblockerPolicy(job.unblocker);
   const pause = () => (signal.aborted ? undefined : sleep(jitter(Math.min(o.delayMs, 10000), o.jitterPct)));
   let done = 0;
@@ -34,7 +34,7 @@ export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>,
         const pages: PageEmails[] = []; // a page's links are only needed until its sub-pages are picked
         let page: PageInfo = {};
         const visit = async (url: string, start = false): Promise<string[]> => {
-          const tabId = await tabs.load(w, url);
+          const tabId = await tabs.load(w, url, start); // only the start page is tried twice: a sub-page that hangs is skipped
           await inject(tabId);
           await clearBlockers(tabId, policy, signal);
           if (start) {
@@ -61,6 +61,7 @@ export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>,
           }
           row = contactsRow(start, pages, c);
         } catch (e) {
+          if (signal.aborted) return; // a stopped run: no row for the start page it did not get to
           await tabs.reset(w);
           row = { _url: start, _error: e instanceof Error ? e.message : String(e) };
         }

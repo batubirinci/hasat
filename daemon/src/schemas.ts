@@ -3,6 +3,8 @@ import { BLOCKER_CATEGORIES, parseFilter, parsePath, SOCIAL_PLATFORMS, type Bloc
 
 const browser = z.enum(["auto", "chrome", "headless"]).optional().describe('"chrome" = the user\'s Chrome (logged-in sessions), "headless" = background Chromium, "auto" (default) prefers chrome');
 export const field = z.object({ name: z.string().min(1), css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
+/** A fields_rare entry as detect_lists reports it ({name, css, attr?, items}): items is accepted so the entry goes in whole, and ignored. */
+export const fieldAdd = field.extend({ items: z.number().int().optional().describe("as reported by fields_rare; ignored") });
 
 // the extension opens these in the user's browser: never file:, chrome:, javascript:, extension pages…
 export const httpUrl = z
@@ -10,24 +12,34 @@ export const httpUrl = z
   .url()
   .refine((u) => /^https?:$/.test(new URL(u).protocol), "must be an http(s) URL");
 
-const waitSeconds = z.number().int().min(0).max(240).optional().describe("how long to wait before returning (default 25, max 240); the run continues — poll get_run with the run_id");
+const waitSeconds = z.number().int().min(0).max(240).optional().describe("how long to wait before returning (default 25, max 240); the run continues — get_run with its run_id and wait_seconds waits for the end");
 const maxCellChars = z
   .number()
   .int()
   .min(0)
-  .default(200)
-  .describe("cut string cells longer than this to …(+N), N = the characters left out; 0 = whole cells (export_run and sinks always have them whole)");
+  .optional()
+  .describe("cut string cells longer than this to …(+N), N = the characters left out (default 200, except that a contacts run keeps its emails and social columns whole unless this is given); 0 = whole cells (export_run and sinks always have them whole)");
 const maxResponseChars = z
   .number()
   .int()
   .min(0)
+  .refine((n) => n === 0 || n >= 2000, "max_response_chars is 0 (no cap) or at least 2000")
   .default(24_000)
-  .describe("cap of this answer in characters (~8k tokens): rows past it move to next_offset; 0 = no cap but the 1 MB page");
+  .describe(
+    "cap of this answer in characters — 0 (no cap but the 1 MB page) or ≥ 2000 (default 24000, ~8k tokens): when the meta and one row cut hardest would not fit, the meta shrinks first (shape_groups to key + count, column_types to a count per type, fewer columns shown), then rows move to next_offset",
+  );
 const previewRows = z.number().int().min(0).max(100).default(10).describe("rows shown in this answer; the run has all of them (get_run pages them, export_run writes them)");
 const respectRobots = z
   .boolean()
   .optional()
   .describe("follow robots.txt (default true): a disallowed page is not opened — its row is _status robots_disallowed, a single-page job fails. false only when the user takes responsibility");
+const timeoutSeconds = z
+  .number()
+  .int()
+  .min(5)
+  .max(120)
+  .optional()
+  .describe("how long one page may take to load, in seconds (5–120, default 30; json: one request). A page that is not loaded in time fails as page load timeout — raise it for a slow site. details, text, contacts and images try such a page a second time after the delay (a contacts sub-page is skipped instead) and the row's _error then says it took 2 tries");
 const recipeId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "a recipe id from list_recipes");
 const useSession = z
   .boolean()
@@ -93,17 +105,39 @@ export const joinOptions = {
   on: joinOn,
   columns: z.array(column).min(1).max(100).optional().describe("the other run's columns to add (default: all but its key and _ columns)"),
   prefix: z.string().min(1).max(50).optional().describe("put before the added columns' names; a column this run already has is never overwritten (join lists it in skipped_columns)"),
+  pick: z
+    .union([z.object({ max: column }).strict(), z.object({ min: column }).strict()])
+    .optional()
+    .describe('a repeated key in the other run: use the row whose column holds the greatest (max) or least (min) number, e.g. {max: "intelligence_index"} (default: the first row; a tie keeps the first; a row without a number never wins)'),
 };
 export const domain = z.string().regex(/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i, "a domain like example.com");
 // the columns a contacts row always has (extension core/contacts.ts contactsRow): a custom pattern must not overwrite them
 const CONTACTS_COLUMNS = new Set<string>(["emails", "pages_scanned", ...SOCIAL_PLATFORMS]);
 
+/**
+ * A custom pattern named like a built-in column gets "_custom" after its name, so it never overwrites that column. For recipes: one
+ * saved before bluesky and mastodon became platforms may carry such a name (stored recipes are not re-validated), and a copy of it
+ * must still save. scrape's own input keeps the strict check (contactsOptions). renamed = the old names.
+ */
+export function renameReservedPatterns<C extends object>(contacts: C): { contacts: C; renamed: string[] } {
+  const list = (contacts as { customPatterns?: unknown }).customPatterns;
+  if (!Array.isArray(list)) return { contacts, renamed: [] };
+  const renamed: string[] = [];
+  const customPatterns = list.map((p) => {
+    const name = (p as { name?: unknown } | null)?.name;
+    if (typeof name !== "string" || !CONTACTS_COLUMNS.has(name)) return p;
+    renamed.push(name);
+    return { ...p, name: `${name}_custom` };
+  });
+  return renamed.length ? { contacts: { ...contacts, customPatterns }, renamed } : { contacts, renamed };
+}
+
 // Phase-4 option objects use the recipe's own (camelCase) names in scrape too, so they copy into save_recipe as is.
 export const contactsOptions = z
   .object({
     emails: z.boolean().default(true),
-    social: z.boolean().default(true),
-    platforms: z.array(z.enum(SOCIAL_PLATFORMS)).min(1).optional().describe("default all: linkedin, twitter (x.com too), facebook, instagram, youtube, tiktok, github, pinterest"),
+    social: z.boolean().default(true).describe("false turns the platforms off; customPatterns still run"),
+    platforms: z.array(z.enum(SOCIAL_PLATFORMS)).min(1).optional().describe("default all: linkedin, twitter (x.com too), facebook, instagram, youtube, tiktok, github, pinterest, bluesky (bsky.app/profile links), mastodon (/@user links on known instances such as fosstodon.org, mastodon.social, hachyderm.io, or links marked rel=\"me\" or named Mastodon; not on sites with their own /@ profiles: Medium, YouTube, TikTok, Threads, Substack, Flipboard, Odysee, Hashnode, Observable, HackMD, Steemit, subdomains included)"),
     customPatterns: z
       .array(
         z.object({
@@ -116,7 +150,7 @@ export const contactsOptions = z
       )
       .max(20)
       .optional()
-      .describe('extra columns {name, pattern}: the links matching a regex, e.g. {name: "mastodon", pattern: "^https://mastodon\\.social/@"}'),
+      .describe('extra columns {name, pattern}: the links matching a regex, each column holds the whole matching link as it is, where the built-in columns keep only the profile part (they run even with social false; a name must not be emails, pages_scanned or a platform), e.g. {name: "threads", pattern: "^https://(?:www\\.)?threads\\.net/@"}'),
     maxDepth: z.number().int().min(0).max(3).default(1).describe("sub-page link hops from each url (0 = the url only)"),
     maxLinksPerPage: z.number().int().min(1).max(50).default(10).describe("sub-pages opened per page (contact/about-like first)"),
     stayOnDomain: z.boolean().default(true),
@@ -146,19 +180,23 @@ export const unblockerOptions = z
     "per blocker category: handle | warn | error, over the extension's settings. Defaults: consent_banner, age_verification, cloudflare_turnstile handle; newsletter_popup, other_popup, country_chooser warn; recaptcha_v2, hcaptcha, recaptcha_v3, datadome, custom_captcha error (a page that stays blocked gets _error \"blocked:<category>\"). The captcha solver is a setting of the user's extension only.",
   );
 
-export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots };
+export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots, timeout_seconds: timeoutSeconds.describe("how long the page may take to load, in seconds (5–120, default 30)") };
 export const scrapeShape = {
-  mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps"]).default("list"),
-  url: httpUrl.optional().describe("list/api: the page; shopify: the store; maps: a Google Maps search of a category word at a map position, e.g. https://www.google.com/maps/search/restaurants/@41.9981,21.4254,13z"),
+  mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]).default("list"),
+  url: httpUrl.optional().describe("list/api: the page; json: the JSON, CSV or XML URL; shopify: the store; maps: a Google Maps search of a category word at a map position, e.g. https://www.google.com/maps/search/restaurants/@41.9981,21.4254,13z"),
   urls: z.array(httpUrl).max(5000).optional().describe("details, contacts, images, text: pages to visit; json: URLs to GET (or urls_from)"),
   item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists — pass it: it finds the same list even if the ranking changes"),
   candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best); used when item is absent or to pick among lists with the same item"),
-  fields: z.array(field).optional().describe("override auto fields: CSS relative to each list item (list) or to the page (details)"),
+  fields: z.array(field).optional().describe("REPLACES every auto column: CSS relative to each list item (list) or to the page (details)"),
+  fields_add: z
+    .array(fieldAdd)
+    .optional()
+    .describe('list mode: columns ADDED to the auto ones (fields replaces them), CSS relative to each list item — the entries of fields_rare from detect_lists ({name, css, attr?, items}) as they are (items is ignored); ":scope" is the item itself'),
   pagination: z
     .object({
-      method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]),
+      method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]).describe('auto: follows a rel=next link, an aria-label next or a control whose text is Next / Next page / Load more / Show more (arrows and punctuation around it are ignored), else scrolls; navigate and click_button need next_css'),
       next_css: z.string().optional().describe("CSS of the next/load-more control (navigate, click_button)"),
-      max_pages: z.number().int().positive().optional(),
+      max_pages: z.number().int().positive().optional().describe("the most pages to read; pagination also stops when a page comes back that was already read (a Next that wraps to page 1)"),
     })
     .optional(),
   actions: z.array(z.enum(["json_ld", "page_metadata", "phone"])).optional().describe("details mode extractors (default json_ld when no fields)"),
@@ -168,7 +206,7 @@ export const scrapeShape = {
     .describe("api mode: url_pattern and items_path of an endpoint from capture_api; fields / filter pick columns and items"),
   json: z
     .object({
-      items_path: jsonPath.optional().describe('the items of each response, e.g. "$.data" (default: the largest array of objects; none = the response object is one row)'),
+      items_path: jsonPath.optional().describe('where the rows are in each response: an array gives its objects, an object is ONE row — "$" makes the whole response object one row (fields paths are then relative to it), "$.message" a nested object, "$[1]" the rows of a [meta, rows] body, "$.data" a list in it, "$.feed.entry" the entries of an Atom feed (default: the items of a feed — $.rss.channel.item, then $.feed.entry, then $.rdf:RDF.item, one item is one row — else the largest array of objects, else the response object)'),
       url_template: z
         .string()
         .min(1)
@@ -191,6 +229,12 @@ export const scrapeShape = {
     .refine((u) => !!u.run_id !== !!u.recipe_id, "give run_id or recipe_id")
     .optional()
     .describe("take the urls (or the url_template's values) from an earlier run's rows: run_id, or recipe_id for that recipe's last completed run"),
+  base: z
+    .object({ run_id: z.string().uuid().optional(), recipe_id: recipeId.optional() })
+    .strict()
+    .refine((u) => !!u.run_id !== !!u.recipe_id, "give run_id or recipe_id")
+    .optional()
+    .describe("mode join: the run whose rows the table starts from (run_id, or recipe_id for that recipe's last completed run, or its running run, waited for); join adds the other runs by key"),
   aggregate: aggregateSpec.optional(),
   join: z
     .array(
@@ -203,7 +247,7 @@ export const scrapeShape = {
     .max(10)
     .optional()
     .describe(
-      "after the run (and aggregate): a left join — each row keeps its place and gets the columns of the first row of another run (run_id, or recipe_id's last completed run) with the same on values, null when none; the answer's join counts matched, unmatched and duplicate_keys. The last fan-out with join is the whole table: export_run writes it",
+      "after the run (and aggregate): a left join — each row keeps its place and gets the columns of the row of another run (run_id, or recipe_id's last completed run) with the same on values, null when none; a repeated key gives its first row, or pick's greatest / least; the answer's join counts matched, unmatched, duplicate_keys and picked. The last fan-out with join, or mode join from the runs alone, is the whole table: export_run writes it; outside mode join a source still running is refused",
     ),
   contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
@@ -213,6 +257,7 @@ export const scrapeShape = {
   max_urls: z.number().int().positive().optional().describe("json: GET only the first N URLs — try a url_template on a few rows of urls_from first"),
   concurrency: z.number().int().min(1).max(10).optional().describe("details: parallel tabs (default 3); json: parallel requests (default 4)"),
   delay_ms: z.number().int().min(0).max(10_000).optional().describe("pause before each request / page load after the first, ±50% (default 1000 ms; json 250 ms)"),
+  timeout_seconds: timeoutSeconds,
   browser,
   clean: z.boolean().optional().describe("drop empty and duplicate columns (default true for list, details, api; false for the fixed-column modes)"),
   use_session: useSession,
@@ -225,9 +270,12 @@ export const scrapeShape = {
 export const getRunShape = {
   run_id: z.string().uuid(),
   offset: z.number().int().min(0).default(0),
-  limit: z.number().int().min(1).max(500).default(100),
+  limit: z.number().int().min(0).max(500).default(100).describe("rows in this page (0: the status only)"),
   max_cell_chars: maxCellChars,
   max_response_chars: maxResponseChars,
+  wait_seconds: waitSeconds.describe(
+    "first wait up to this many seconds (max 240) for a running run to end — one call instead of polling; it answers as soon as the run ends (default 0: at once)",
+  ),
 };
 export const exportShape = {
   run_id: z.string().uuid(),
@@ -262,7 +310,7 @@ export const diffShape = {
   key: z.string().min(1).optional().describe("the column that identifies an item (default: the recipe's key)"),
   limit: z.number().int().min(1).max(500).default(100).describe("max rows per list (counts are complete)"),
   max_cell_chars: maxCellChars,
-  max_response_chars: maxResponseChars,
+  max_response_chars: maxResponseChars.describe("cap of this answer in characters (≥ 2000): the added / removed / changed lists are cut to fit (truncated: true); 0 = no cap"),
 };
 export const diffArgs = z.object(diffShape);
 export const captureShape = {
@@ -275,7 +323,8 @@ export const captureShape = {
   detail: z.boolean().default(false).describe("also each endpoint's item_shape and 2 sample items (cells cut at 200 characters)"),
   endpoint: z.string().min(1).optional().describe("only this url_pattern, in detail"),
   respect_robots: respectRobots,
-  include_noise: z.boolean().default(false).describe("also list sign-in, analytics, feature-flag and newsletter calls (hidden by default; hidden_noise counts them)"),
+  timeout_seconds: timeoutSeconds.describe("how long the page may take to load, in seconds (5–120, default 30); the actions stop 90 s after the call started, the robots.txt check and the page loads included (so a slow load leaves them less time), but the page always gets 6.5 s after its last load; the answer says window_cut when they did not all run"),
+  include_noise: z.boolean().default(false).describe("also list sign-in, analytics, feature-flag, newsletter and cookie-consent calls (hidden by default; hidden_noise counts them)"),
   browser,
 };
 export const captureArgs = z.object(captureShape);
@@ -286,6 +335,7 @@ export const discoverShape = {
   max: z.number().int().min(1).max(10_000).optional().describe("max URLs (sitemap: default 1000; crawl: default 200, at most 500)"),
   depth: z.number().int().min(1).max(2).optional().describe("crawl: link hops from url (default 1)"),
   respect_robots: respectRobots.describe("leave out the URLs robots.txt disallows (default true): sitemap URLs are filtered, a crawl neither opens nor lists them"),
+  timeout_seconds: timeoutSeconds.describe("crawl: how long one page may take to load, in seconds (5–120, default 30)"),
   browser,
   wait_seconds: waitSeconds,
 };

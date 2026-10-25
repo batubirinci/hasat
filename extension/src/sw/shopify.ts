@@ -1,10 +1,17 @@
 import type { RemoteJob, Row } from "@hasat/shared";
 import { jitter, sleep } from "../core/pool";
-import { getJson, productRows, shopifyInfo, unless429 } from "../core/shopify";
+import { getJson, productRows, shopifyInfo, unless429, type ProbeAnswer } from "../core/shopify";
 import type { Emit } from "../jobs";
 import { assertHttp } from "./tabs";
 
 const MAX_PAGES = 100; // 25,000 products per source
+
+/** Why a site reads as no store: what each probe answered, and — for a refusal — the way around it (the catalogue is on its pages). */
+function notShopify(origin: string, said: ProbeAnswer[]): string {
+  const why = said.map((a) => `${a.path} ${a.says}`).join(", ");
+  const refused = said.some((a) => [401, 403].includes(a.status));
+  return `${origin} is not a Shopify store as far as Hasat can tell: ${why} — the store may block it, or it is not Shopify${refused ? ". If it is a store that blocks these files: detect_lists, then scrape mode list on a collection page (the products the page shows), or capture_api on it" : ""}`;
+}
 
 /**
  * mode "shopify": fetched by the service worker (host permissions, no cookies), never in a tab. products.json pages of
@@ -23,7 +30,8 @@ export async function runShopify(job: Extract<RemoteJob, { mode: "shopify" }>, e
     first = false;
     return signal.aborted ? null : getJson(url, abort()); // cancelled during the delay: no request
   };
-  if (!(await shopifyInfo(origin, abort()))) throw new Error(`${origin} is not a Shopify store (no /meta.json or /products.json)`);
+  const said: ProbeAnswer[] = [];
+  if (!(await shopifyInfo(origin, abort(), said))) throw new Error(notShopify(origin, said));
   const sources = job.shopify.collections?.length ? job.shopify.collections.map((h) => `${origin}/collections/${encodeURIComponent(h)}/products.json`) : [`${origin}/products.json`];
   const done = new Set<unknown>(); // a product in two collections is listed once
   let count = 0;

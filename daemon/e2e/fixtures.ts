@@ -35,6 +35,17 @@ export const MODELS = range(1, 30).map((i) => [video, llm, llm, image, image][i 
 export const LLMS = range(1, 30)
   .filter((i) => i % 5 === 1 || i % 5 === 2)
   .map(llm);
+/**
+ * Artificial Analysis' benchmark list as openrouter.ai embeds it: llms only (the benchmarked ones), two or three variants
+ * each (Low, High, Max) under the same permaslug — the last variant holds the highest intelligence index.
+ */
+export const AA = LLMS.flatMap((m, k) =>
+  ["Low", "High", "Max"].slice(3 - (2 + (k % 2))).map((variant, j, vs) => ({
+    permaslug: m.slug,
+    variant,
+    intelligence_index: +(m.benchmark_data.evaluations.artificial_analysis_intelligence_index - 2 * (vs.length - 1 - j)).toFixed(1),
+  })),
+);
 const slugHash = (s: string) => [...s].reduce((a, c) => a + c.charCodeAt(0), 0);
 /** A model's provider stats; throttled slugs answer 429 once (Retry-After: 1) before 200. */
 export function throughput(slug: string) {
@@ -63,7 +74,15 @@ let feed = "";
 const feedJson = () => (feed ||= JSON.stringify({ posts: range(1, FEED_SIZE).map((id) => ({ id, title: `Post ${id}`, body: "lorem ".repeat(100) })) }));
 const served429 = new Set<string>();
 
+/** news.ycombinator.com's markup: a story is three sibling rows (title row, points row, spacer) */
+const story = (k: number) =>
+  `<tr class="athing submission" id="s${k}"><td class="title"><span class="rank">${k}.</span></td><td class="votelinks"><center><a href="/vote?id=${k}"><div class="votearrow"></div></a></center></td>` +
+  `<td class="title"><span class="titleline"><a href="/story/${k}">Story number ${k}</a></span></td></tr>` +
+  `<tr><td colspan="2"></td><td class="subtext"><span class="subline"><span class="score">${10 * k} points</span> by <a class="hnuser" href="/user?id=u${k}">user${k}</a> <span class="age"><a href="/item?id=${k}">${k} hours ago</a></span> | <a href="/item?id=${k}">${k} comments</a></span></td></tr>` +
+  `<tr class="spacer" style="height:5px"></tr>`;
+
 function route(path: string, query: URLSearchParams, host: string): string | null {
+  if (path === "/stories") return page("Stories", `<table id="hnmain"><tbody><tr id="bigbox"><td><table class="itemlist"><tbody>${range(1, 8).map(story).join("")}<tr class="morespace"></tr><tr><td colspan="2"></td><td class="title"><a class="morelink" href="/stories?p=2">More</a></td></tr></tbody></table></td></tr></tbody></table>`);
   if (path === "/list") {
     const n = Math.min(3, Math.max(1, Number(query.get("page")) || 1));
     const next =
@@ -269,6 +288,7 @@ function data(path: string, query: URLSearchParams, base: string): Data | null {
     if (!MODELS.some((m) => m.slug === slug)) return json({ error: "unknown model" }, 404);
     return json({ data: series(slug, metric) });
   }
+  if (path === "/api/aa/all") return json({ data: AA });
   // noise a real page calls: auth (Clerk-like), feature flags (Statsig-like), newsletter
   if (path === "/v1/client")
     return json({ response: { sessions: [{ id: "sess_1", status: "active", user: { id: "user_1" } }, { id: "sess_2", status: "ended", user: { id: "user_1" } }] }, client: { id: "client_1" } });
@@ -320,6 +340,21 @@ export async function fixtureServer() {
         res.writeHead(204).end();
       });
       return;
+    }
+    // the browser's identity as a site sees it: this request's headers as JSON, and a page that shows its own navigation request,
+    // a same-origin request it makes (the hints a page asked for in Accept-CH) and what its scripts read from navigator (language too)
+    if (u.pathname === "/echo-headers") return void res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" }).end(JSON.stringify({ headers: req.headers }));
+    if (u.pathname === "/echo-page") {
+      const line = (id: string, v: string) => `<p id="${id}">${id}: ${v.replace(/</g, "&lt;")}</p>`;
+      const show = (h: IncomingHttpHeaders) => JSON.stringify(Object.fromEntries(Object.entries(h).filter(([k]) => k === "user-agent" || k === "accept-language" || k.startsWith("sec-ch-ua"))));
+      return void res
+        .writeHead(200, { "content-type": "text/html; charset=utf-8", "accept-ch": "Sec-CH-UA-Full-Version-List, Sec-CH-UA-Platform-Version" })
+        .end(
+          `<!doctype html><title>Echo</title><article><h1>Echo</h1>${line("navigation", show(req.headers))}<p id="request"></p><p id="script"></p></article>` +
+            `<script>const x=new XMLHttpRequest();x.open("GET","/echo-headers",false);x.send();const h=JSON.parse(x.responseText).headers;` +
+            `document.getElementById("request").textContent="request: "+JSON.stringify(Object.fromEntries(Object.entries(h).filter(([k])=>k==="user-agent"||k==="accept-language"||k.startsWith("sec-ch-ua"))));` +
+            `document.getElementById("script").textContent="script: "+JSON.stringify({userAgent:navigator.userAgent,language:navigator.language,languages:navigator.languages,brands:navigator.userAgentData&&navigator.userAgentData.brands})</script>`,
+        );
     }
     const d = data(u.pathname, u.searchParams, `http://${req.headers.host}`);
     if (d) return void res.writeHead(d[2] ?? 200, { "content-type": d[0], "access-control-allow-origin": "*", ...d[3] }).end(d[1]);

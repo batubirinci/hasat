@@ -1,34 +1,45 @@
-import { getPath, isObj, itemRow, parseFilter, type PathField, type RemoteJob, type Row } from "@hasat/shared";
+import { getPath, isObj, itemRow, parseFilter, structuredKind, XML_START, type PathField, type RemoteJob, type Row } from "@hasat/shared";
+import { parseCsv } from "../core/csv";
 import { findItemsPath } from "../core/netapi";
 import { jitter, pool, sleep } from "../core/pool";
+import { parseXml } from "../core/xml";
 import type { Emit } from "../jobs";
 import { politeOptions, respectsRobots, robotsCheck } from "./robots";
 import { assertHttp } from "./tabs";
 
 const MAX_WAIT = 30_000;
-type Got = { body: unknown; status: number } | { unsupported: string; status: number } | { error: string; status?: number; robots?: boolean };
+// JSON first, no */*: a site that negotiates content (GitHub, Discourse) answers */* with its HTML page; every type here is named
+const ACCEPT = "application/json, text/csv;q=0.9, application/xml;q=0.8, text/xml;q=0.8, application/rss+xml;q=0.8, application/atom+xml;q=0.8";
+type Got = { body: unknown; status: number; warn?: string } | { unsupported: string; status: number } | { error: string; status?: number; robots?: boolean };
 
 /**
  * The path of an empty list in a body of lists and objects only ({"data": []}): a response with no items, not an object
  * to keep as a row. ponytail: a body with a scalar beside it ({"total": 0, "tags": []}) stays a row.
  */
 function emptyListPath(body: unknown): string | undefined {
+  if (Array.isArray(body) && !body.length) return "$";
   if (!isObj(body) || !Object.values(body).every((v) => v !== null && typeof v === "object")) return undefined;
   const k = Object.keys(body).find((k) => Array.isArray(body[k]) && !(body[k] as unknown[]).length);
   return k === undefined ? undefined : `$.${k}`;
 }
 
+const FEED_ITEMS = ["$.rss.channel.item", "$.feed.entry", "$.rdf:RDF.item"]; // RSS 2.0, Atom, RSS 1.0 as parseXml writes them
+
 /**
- * A response as rows: the objects at itemsPath (else the largest array of objects; else the object itself) that pass
- * filter, each as fields (else flattened) after base. A response with no item to keep is one "empty" row saying why
- * (0 items, filter kept none, no list at itemsPath), so a fan-out shows which URLs came back empty.
+ * A response as rows: the objects at itemsPath that pass filter (an array gives its objects; an object is ONE row, so
+ * "$" reads the response object itself and fields are paths relative to it); itemsPath unset = the largest array of
+ * objects, else the object itself. Each is its fields (else flattened) after base. A response with no item to keep is
+ * one "empty" row saying why (0 items, filter kept none, nothing at itemsPath), so a fan-out shows which URLs came back empty.
+ * A feed's items (RSS item, Atom entry, RDF item) come before the largest-array guess: a channel's three <category>
+ * elements with attributes are objects too, and would beat two items.
  */
 export function jsonRows(body: unknown, spec: { itemsPath?: string; fields?: PathField[]; filter?: string }, base: Row): Row[] {
   const { itemsPath, fields } = spec;
   const keep = spec.filter ? parseFilter(spec.filter) : () => true;
   const row = (x: Record<string, unknown>) => ({ ...base, ...itemRow(x, fields) });
   const empty = (why: string): Row[] => [{ ...base, _status: "empty", _warning: why }];
-  const path = itemsPath ?? findItemsPath(body) ?? emptyListPath(body);
+  const feed = FEED_ITEMS.find((p) => isObj(getPath(body, p)) || Array.isArray(getPath(body, p))); // one <item> is an object, several an array
+  const path = itemsPath ?? feed ?? findItemsPath(body) ?? emptyListPath(body);
   const items = path ? getPath(body, path) : undefined;
   if (Array.isArray(items)) {
     const objs = items.filter(isObj);
@@ -36,13 +47,73 @@ export function jsonRows(body: unknown, spec: { itemsPath?: string; fields?: Pat
     if (kept.length) return kept;
     return empty(!items.length ? `0 items at ${path}` : objs.length ? `filter ${spec.filter} kept none of the ${objs.length} items at ${path}` : `no objects among the ${items.length} items at ${path}`);
   }
-  if (!itemsPath && isObj(body)) return keep(body) ? [row(body)] : empty(`filter ${spec.filter} did not keep the response object`);
-  const keys = isObj(body) ? Object.keys(body).join(", ") : Array.isArray(body) ? "(an array)" : typeof body;
-  return empty(`no array of objects at ${itemsPath} — top-level keys: ${keys}`);
+  if (isObj(items)) {
+    if (!Object.keys(items).length) return empty(`the object at ${path} is empty`); // {data: {}}: a recipe whose shape drifted from {data: […]} must show it, not keep a bare row
+    return keep(items) ? [row(items)] : empty(`filter ${spec.filter} did not keep the object at ${path}`); // an object comes from itemsPath or a feed with one item: the other paths are arrays
+  }
+  if (!itemsPath && isObj(body)) {
+    if (!Object.keys(body).length) return empty("the response is an empty object");
+    return keep(body) ? [row(body)] : empty(`filter ${spec.filter} did not keep the response object`);
+  }
+  const what = isObj(body) ? `top-level keys: ${Object.keys(body).join(", ")}` : `the response is ${body === null ? "null" : Array.isArray(body) ? "an array" : `a ${typeof body}`}`;
+  return empty(itemsPath ? `no array of objects or object at ${itemsPath} — ${what}${isObj(body) ? ' (items_path "$" makes the response object one row)' : ""}` : `no array of objects at $ — ${what}`);
+}
+
+// ponytail: a CSV / XML body is held whole as text and parsed into an object per row (a 60 MB CSV cost +780 MB of heap in the
+// service worker), so it is capped at 25 MB: a download that size needs a streaming reader. A JSON body keeps no cap.
+const MAX_TEXT = 25e6;
+const tooLarge = (bytes: number) => ({ unsupported: `response too large (${Math.round(bytes / 1e6)} MB) for json mode — the limit is ${MAX_TEXT / 1e6} MB` });
+const XML_ENCODING = /^[\s\uFEFF]*<\?xml[^>]*?\sencoding\s*=\s*["']([^"']+)["']/i;
+/** An HTML or SVG document, after its prolog (XML declaration, comments, a DOCTYPE that is not HTML's), or a binary file: not data, even served as text/plain or with an <?xml prolog. */
+const isPage = (head: string) =>
+  head.includes("\0") || /^\s*<(?:html|svg|!doctype\s+html)\b/i.test(head.replace(/^\uFEFF/, "").replace(/<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!doctype(?!\s+html)[^>]*>/gi, ""));
+
+/** bytes as text in the charset (a label TextDecoder does not know too: UTF-8); a UTF-8 BOM is dropped. */
+function decode(bytes: ArrayBuffer, charset = "utf-8"): string {
+  try {
+    return new TextDecoder(charset).decode(bytes);
+  } catch {
+    return new TextDecoder().decode(bytes);
+  }
+}
+
+/** csv or xml by the content type, or for a download served as text/plain by the .csv / .tsv at the end of the path; else the body decides. */
+function declared(contentType: string, path: string): "csv" | "xml" | undefined {
+  const kind = structuredKind(contentType);
+  if (kind === "XML") return "xml";
+  return kind === "CSV" || (/\.(?:csv|tsv)$/.test(path) && !/html/i.test(contentType)) ? "csv" : undefined;
 }
 
 /**
- * GET url as JSON with the browser's cookies (as a page of the site would), retrying 429, 5xx and network errors:
+ * A 200 body as data: JSON (always UTF-8); else CSV / TSV (items are rows of text) or XML (objects, see parseXml), read in the
+ * charset of the content type, else the XML declaration, else UTF-8; else why it is none of them. warn: the file read, with a caveat.
+ */
+function readBody(bytes: ArrayBuffer, contentType: string, url: string): { body: unknown; warn?: string } | { unsupported: string } {
+  try {
+    return { body: JSON.parse(decode(bytes)) as unknown };
+  } catch {
+    // not JSON
+  }
+  const path = new URL(url).pathname.toLowerCase();
+  const charset = /charset\s*=\s*"?([^\s;"]+)/i.exec(contentType)?.[1];
+  const head = decode(bytes.slice(0, 2048), charset);
+  const kind = declared(contentType, path) ?? (XML_START.test(head) ? "xml" : undefined);
+  if (!kind || isPage(head)) return { unsupported: `not JSON, CSV or XML (${contentType || "no content type"}) — use mode text or details` };
+  if (bytes.byteLength > MAX_TEXT) return tooLarge(bytes.byteLength);
+  const text = decode(bytes, charset ?? (kind === "xml" ? XML_ENCODING.exec(head)?.[1] : undefined));
+  if (kind === "csv") {
+    let warn: string | undefined;
+    return { body: parseCsv(text, /tab-separated/i.test(contentType) || path.endsWith(".tsv") ? "\t" : undefined, (w) => (warn = w)), warn };
+  }
+  try {
+    return { body: parseXml(text) };
+  } catch (e) {
+    return { unsupported: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/**
+ * GET url as JSON (or CSV or XML, read as JSON items) with the browser's cookies (as a page of the site would), retrying 429, 5xx and network errors:
  * Retry-After, else delayMs × 2^attempt (at least 250 ms), at most 30 s.
  */
 async function getJson(url: string, retries: number, o: RemoteJob["options"], signal: AbortSignal): Promise<Got> {
@@ -50,7 +121,7 @@ async function getJson(url: string, retries: number, o: RemoteJob["options"], si
     const wait = (r?: Response) => Math.min(MAX_WAIT, r?.headers.has("retry-after") ? Number(r.headers.get("retry-after")) * 1000 || 0 : Math.max(o.delayMs, 250) * 2 ** attempt);
     let r: Response;
     try {
-      r = await fetch(url, { credentials: "include", headers: { accept: "application/json" }, signal: AbortSignal.any([signal, AbortSignal.timeout(o.timeoutMs)]) });
+      r = await fetch(url, { credentials: "include", headers: { accept: ACCEPT }, signal: AbortSignal.any([signal, AbortSignal.timeout(o.timeoutMs)]) });
     } catch (e) {
       if (signal.aborted) throw e;
       if (attempt < retries) {
@@ -63,15 +134,19 @@ async function getJson(url: string, retries: number, o: RemoteJob["options"], si
       await sleep(wait(r));
       continue;
     }
-    const text = await r.text();
-    if (!r.ok) return { status: r.status, error: `HTTP ${r.status}: ${text.slice(0, 200)}` }; // the body often names the missing parameter
-    try {
-      return { status: r.status, body: JSON.parse(text) as unknown };
-    } catch {
-      return { status: r.status, unsupported: r.headers.get("content-type") || "no content type" };
+    if (!r.ok) return { status: r.status, error: `HTTP ${r.status}: ${(await r.text()).slice(0, 200)}` }; // the body often names the missing parameter
+    const type = r.headers.get("content-type") ?? "";
+    const length = Number(r.headers.get("content-length"));
+    if (length > MAX_TEXT && declared(type, new URL(url).pathname.toLowerCase())) {
+      void r.body?.cancel(); // a CSV / XML that says it is too large is not downloaded
+      return { status: r.status, ...tooLarge(length) };
     }
+    return { status: r.status, ...readBody(await r.arrayBuffer(), type, url) };
   }
 }
+
+/** A response that was read with a caveat (a CSV ending inside a quote): its first data row is "partial" and says so. */
+const withWarning = (rows: Row[], warn?: string): Row[] => (warn && rows.length && !rows[0]._status ? [{ ...rows[0], _status: "partial", _warning: warn }, ...rows.slice(1)] : rows);
 
 /**
  * mode "json": GETs every request (concurrency lanes, a polite delay ± jitter before each after the first) and emits its
@@ -81,7 +156,7 @@ async function getJson(url: string, retries: number, o: RemoteJob["options"], si
 export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   job.requests.forEach((q) => assertHttp(q.url));
   const respect = await respectsRobots(job.respectRobots);
-  const o = await politeOptions(job.options, job.requests[0]?.url, respect);
+  const o = await politeOptions(job.options, job.requests[0]?.url, respect, signal);
   const ready = new Map<number, Row[]>(); // answered out of order, emitted in order
   let next = 0;
   let count = 0;
@@ -104,14 +179,14 @@ export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: E
       let rows: Row[] = [];
       if (!signal.aborted && !(o.maxItems && count >= o.maxItems)) {
         const base: Row = { ...q.vars, _source_url: q.url };
-        const robots = respect ? await robotsCheck(q.url) : { allowed: true };
+        const robots = respect ? await robotsCheck(q.url, signal) : { allowed: true };
         const r: Got = robots.allowed ? await getJson(q.url, job.json.retries, o, signal) : { error: `${robots.reason} — pass respect_robots: false to take responsibility`, robots: true };
         rows =
           "body" in r
-            ? jsonRows(r.body, job.json, base)
+            ? withWarning(jsonRows(r.body, job.json, base), r.warn)
             : "unsupported" in r
-              ? [{ ...base, _status: "unsupported_format", _error: `not JSON (${r.unsupported}) — use mode text or details`, _http_status: String(r.status) }]
-              : [{ ...base, _status: r.robots ? "robots_disallowed" : r.status ? "http_error" : "error", _error: r.error, ...(r.status ? { _http_status: String(r.status) } : {}) }];
+              ? [{ ...base, _status: "unsupported_format", _error: r.unsupported, _http_status: r.status }]
+              : [{ ...base, _status: r.robots ? "robots_disallowed" : r.status ? "http_error" : "error", _error: r.error, ...(r.status ? { _http_status: r.status } : {}) }];
       }
       ready.set(i, rows); // skipped requests too: later answers must not wait for them
       await flush();

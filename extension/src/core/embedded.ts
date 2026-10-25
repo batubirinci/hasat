@@ -13,8 +13,9 @@ const parse = (text: string | null | undefined): unknown => {
 const record = (url: string, body: unknown): NetRecord => ({ url, method: "EMBED", status: 200, body });
 
 /**
- * The app router's RSC flight data: the strings of self.__next_f.push([1, "…"]) joined across scripts, then one JSON per
- * "id:json" line. ponytail: an undocumented format read by its shape; text ("id:T…") and module lines are skipped.
+ * The app router's RSC flight data: the strings of self.__next_f.push([1, "…"]) joined across scripts, then its rows —
+ * "id:json\n", or "id:T<hex byte length>,<text>" with no newline after it (text rows are skipped by their length). A row
+ * whose list has 3+ items is a record. ponytail: an undocumented format read by its shape; module rows (I, HL…) are skipped.
  */
 function nextFlight(doc: Document): NetRecord[] {
   let flight = "";
@@ -25,11 +26,37 @@ function nextFlight(doc: Document): NetRecord[] {
     const a = parse(t.slice(at + "__next_f.push(".length, t.lastIndexOf(")"))); // one push per script, as Next writes them
     if (Array.isArray(a) && a[0] === 1 && typeof a[1] === "string") flight += a[1];
   }
-  return flight.split("\n").flatMap((line) => {
-    const m = /^([0-9a-f]+):([[{].*)$/s.exec(line);
-    const body = m ? parse(m[2]) : undefined;
-    return body === undefined ? [] : [record(`embedded:next_f/${m![1]}`, body)];
-  });
+  const b = new TextEncoder().encode(flight);
+  const text = new TextDecoder();
+  const out: NetRecord[] = [];
+  const nextLine = (from: number) => {
+    const nl = b.indexOf(0x0a, from);
+    return nl < 0 ? b.length : nl + 1;
+  };
+  for (let p = 0; p < b.length; ) {
+    const w = b.subarray(p, p + 9).indexOf(0x3a); // a row id is short hex: look for its colon nowhere else
+    const colon = w < 0 ? -1 : p + w;
+    const id = colon < 0 ? "" : text.decode(b.subarray(p, colon));
+    if (!/^[0-9a-f]+$/.test(id)) {
+      p = nextLine(p); // not a row start
+      continue;
+    }
+    if (b[colon + 1] === 0x54) {
+      // T: text of a given byte length, no newline after it
+      const c = b.subarray(colon + 2, colon + 11).indexOf(0x2c);
+      const n = c < 0 ? NaN : parseInt(text.decode(b.subarray(colon + 2, colon + 2 + c)), 16);
+      p = n >= 0 ? colon + 3 + c + n : nextLine(colon); // a broken length: the row is lost, the next line is not
+      continue;
+    }
+    const nl = b.indexOf(0x0a, colon);
+    const end = nl < 0 ? b.length : nl;
+    const row = text.decode(b.subarray(colon + 1, end));
+    p = end + 1;
+    const body = /^[[{]/.test(row) ? parse(row) : undefined;
+    const path = body === undefined ? null : findItemsPath(body);
+    if (path && (getPath(body, path) as unknown[]).filter(isObj).length >= 3) out.push(record(`embedded:next_f/${id}`, body));
+  }
+  return out;
 }
 
 /**

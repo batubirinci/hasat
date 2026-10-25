@@ -12,6 +12,12 @@ describe("budget", () => {
     expect(cutRow({ a: "x".repeat(300), b: "short", _url: "u" }, BUDGET.cellChars, cut)).toEqual({ a: `${"x".repeat(200)}…(+100)`, b: "short", _url: "u" });
     expect(cut.n).toBe(1);
   });
+  it("cutRow leaves whole the columns its keep function accepts: their cells are not cut, nor counted", () => {
+    const cut = { n: 0 };
+    const row = { _url: "u", _warning: "w".repeat(300), emails: "e".repeat(500), linkedin: "l".repeat(250) };
+    expect(cutRow(row, 200, cut, (c) => !c.startsWith("_"))).toEqual({ _url: "u", _warning: `${"w".repeat(200)}…(+100)`, emails: "e".repeat(500), linkedin: "l".repeat(250) });
+    expect(cut.n).toBe(1);
+  });
   it("fit drops from the end of the longest list until the JSON fits, keeping `keep` per list", () => {
     const o = { a: ["1".repeat(50), "2".repeat(50), "3".repeat(50)], b: ["4"], tag: "x" };
     expect(fit(o, ["a", "b"], 100)).toEqual({ a: 2, b: 0 });

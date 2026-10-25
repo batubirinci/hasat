@@ -1,4 +1,4 @@
-import { DEFAULT_PORT, NATIVE_HOST, type ToDaemon, type ToExtension } from "@hasat/shared";
+import { DEFAULT_PORT, MAX_CONCURRENT_RUNS, NATIVE_HOST, type ToDaemon, type ToExtension } from "@hasat/shared";
 import { captureRemote } from "./capture";
 import { askCookies } from "./cookies";
 import { hmac } from "./hmac";
@@ -10,7 +10,6 @@ let ws: WebSocket | null = null;
 let status: BridgeStatus = "unpaired";
 let backoff = 1000;
 const runs = new Map<string, AbortController>();
-const MAX_RUNS = 3;
 // session storage, not just `status`: the keep-alive alarm restarts the worker, which would otherwise retry a rejected token
 const REJECTED = "bridgeUnauthorized";
 function reject(): void {
@@ -162,19 +161,19 @@ async function reply(out: (m: ToDaemon) => void, reqId: string, fn: () => Promis
 
 async function handle(m: ToExtension, out: (m: ToDaemon) => void): Promise<void> {
   if (m.type === "cancel") runs.get(m.runId)?.abort();
-  else if (m.type === "detect") await reply(out, m.reqId, () => detectRemote(m.url, m.respectRobots ?? true));
-  else if (m.type === "capture") await reply(out, m.reqId, () => captureRemote(m.url, m.actions, undefined, m.respectRobots ?? true));
+  else if (m.type === "detect") await reply(out, m.reqId, () => detectRemote(m.url, m.respectRobots ?? true, m.timeoutMs));
+  else if (m.type === "capture") await reply(out, m.reqId, () => captureRemote(m.url, m.actions, undefined, m.respectRobots ?? true, m.timeoutMs));
   else if (m.type === "cookies") await reply(out, m.reqId, () => askCookies(m.url));
   else if (m.type === "run") {
     if (runs.has(m.runId)) return out({ type: "done", runId: m.runId, status: "failed", error: "duplicate run id" });
-    if (runs.size >= MAX_RUNS) return out({ type: "done", runId: m.runId, status: "failed", error: "busy: too many concurrent runs" });
+    if (runs.size >= MAX_CONCURRENT_RUNS) return out({ type: "done", runId: m.runId, status: "failed", error: "busy: too many concurrent runs" });
     const ac = new AbortController();
     runs.set(m.runId, ac);
     try {
       await runRemote(m.runId, m.job, out, ac.signal);
       out({ type: "done", runId: m.runId, status: ac.signal.aborted ? "cancelled" : "completed" });
     } catch (e) {
-      out({ type: "done", runId: m.runId, status: ac.signal.aborted ? "cancelled" : "failed", error: errorText(e) });
+      out({ type: "done", runId: m.runId, status: ac.signal.aborted ? "cancelled" : "failed", ...(ac.signal.aborted ? {} : { error: errorText(e) }) }); // a cancelled run says nothing of how it was cut off
     } finally {
       runs.delete(m.runId);
     }

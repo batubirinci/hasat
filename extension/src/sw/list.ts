@@ -1,4 +1,4 @@
-import { DEFAULT_DELAYS, type PaginationSpec, type Row, type RunOptions } from "@hasat/shared";
+import { cellText, DEFAULT_DELAYS, type Field, type PaginationSpec, type Row, type RunOptions } from "@hasat/shared";
 import { countPending, PENDING_EVENT } from "../core/nethook";
 import { sleep } from "../core/pool";
 import type { Emit, ListJob } from "../jobs";
@@ -6,35 +6,93 @@ import { robotsCheck } from "./robots";
 import { inject, send, waitLoaded } from "./tabs";
 import { clearBlockers, unblockerPolicy } from "./unblock";
 
+/**
+ * How long the end of a list is waited for (a slow click, a scroll's request in flight): never more than this, however long a page may take
+ * to load (timeoutMs, the agent's timeout_seconds) — a click-paginated list ends after about two of these, as it always did.
+ */
+export const END_OF_LIST_WAIT_MS = 30_000;
+
 export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Promise<void> {
   const policy = await unblockerPolicy(job.unblocker);
+  let read1 = false;
   const read = async () => {
     await clearBlockers(job.tabId, policy, signal); // before every page: a banner may come with the next one
-    return (await send<{ rows: Row[] }>(job.tabId, { cmd: "extractList", list: job.list })).rows;
+    // the first read is the first page as detect_lists showed it: the columns grow from the second on
+    const r = await send<{ rows: Row[]; fields?: Field[]; grown?: number }>(job.tabId, { cmd: "extractList", list: job.list, grow: read1 });
+    read1 = true;
+    if (r.fields) job.list = { ...job.list, fields: r.fields, grown: r.grown }; // an automatic list grew (a series went on): the next page reads those columns too
+    return r.rows;
   };
-  return paginate(job.tabId, job.pagination, job.options, read, emit, signal, job.respectRobots ?? false);
+  // rows are told apart by the columns the run started with: a page read again after its columns grew is the page already read
+  const start = new Set(job.list.fields.map((f) => f.name));
+  const key = job.list.auto ? (r: Row) => JSON.stringify(Object.keys(r).every((k) => start.has(k)) ? r : Object.fromEntries(Object.entries(r).filter(([k]) => start.has(k)))) : undefined;
+  return paginate(job.tabId, job.pagination, job.options, read, emit, signal, job.respectRobots ?? false, linked(job.list.fields), key);
 }
 
-/** Reads rows, then pages (scroll / click next) until a page adds nothing, maxPages or maxItems; each distinct row is emitted once. */
-/** respectRobots: a page that robots.txt disallows ends the pagination (a side-panel run on the user's tab does not check). */
-export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, read: () => Promise<Row[]>, emit: Emit, signal: AbortSignal, respectRobots = false): Promise<void> {
+/**
+ * A list row is identified by a link: one of the link (href) fields holds a real URL, not empty, `#` or `javascript:`, and not the
+ * one link every row of the read shares (a "see all" on each card identifies nothing). A one-row read has nothing to compare with.
+ * ponytail: the shared-link check costs O(rows) per row only when every row has the same link; a per-read cache if that ever shows.
+ */
+export function linked(fields: Field[]): (r: Row, rows?: Row[]) => boolean {
+  const links = fields.filter((f) => f.attr === "href").map((f) => f.name);
+  const real = (v: string) => v !== "" && !v.startsWith("#") && !v.endsWith("#") && !/^javascript:/i.test(v); // hrefs are absolute: "#" arrives as "<page>#"
+  return (r, rows = []) =>
+    links.some((c) => {
+      const v = cellText(r[c]);
+      return real(v) && (rows.length < 2 || rows.some((x) => cellText(x[c]) !== v));
+    });
+}
+
+/**
+ * Reads rows, then pages (scroll / click next) until a page adds nothing, maxPages or maxItems.
+ * respectRobots: a page that robots.txt disallows ends the pagination (a side-panel run on the user's tab does not check).
+ * Which rows are new: an `identified` row (it carries a link or key) is a duplicate when a row identical in every cell came before,
+ * the same item shown again after an overlapping page. Any other row is never merged with another item: it counts by content in
+ * the page on screen, so a re-read adds nothing, but two identical-looking items are two rows, on one page and on two (an overlap
+ * between two pages of keyless rows is therefore emitted twice). A page read before (a Next that wraps around, the last page
+ * shown again, an old page still showing) adds nothing and, once nothing else comes, ends the run: that is the brake on a loop.
+ * scroll reads are cumulative and never compared as pages. rowKey says what a row is by (default: every cell): a list whose columns grow
+ * leaves out the grown ones, so a row read again with more columns is the row it was.
+ */
+export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, read: () => Promise<Row[]>, emit: Emit, signal: AbortSignal, respectRobots = false, identified: (r: Row, rows: Row[]) => boolean = () => false, rowKey: (r: Row) => string = (r) => JSON.stringify(r)): Promise<void> {
   const d = { ...DEFAULT_DELAYS, ...p.delays };
   const max = o.maxItems ?? Infinity;
-  // ponytail: dedupe by full row — two genuinely identical items collapse into one; add a position key if that matters
-  const seen = new Set<string>();
+  const seen = new Set<string>(); // identified rows, whole rows, for the whole run
+  const shown = new Map<string, number>(); // other rows by content: how many of each came from the page on screen
+  const pages = new Set<string>(); // every whole read of navigate / click_button so far
   let count = 0;
   let page = 1;
 
   async function extract(): Promise<number> {
     await inject(tabId);
-    const fresh = (await read())
-      .filter((r) => {
-        const k = JSON.stringify(r);
-        if (seen.has(k)) return false;
-        seen.add(k);
-        return true;
+    const rows = await read();
+    const keys = rows.map(rowKey);
+    if (p.method !== "scroll") {
+      const sig = keys.join("\n");
+      if (pages.has(sig)) return 0;
+      pages.add(sig);
+    }
+    const ids = rows.map((r) => identified(r, rows));
+    const here = new Map<string, number>();
+    for (const [i, k] of keys.entries()) if (!ids[i]) here.set(k, (here.get(k) ?? 0) + 1);
+    // navigate and click_button may replace the page: a read that lacks rows already shown is another page, all its rows are new
+    // (scroll and a load-more only add; an empty read is a page still rendering, not another page)
+    if (p.method !== "scroll" && rows.length && [...shown].some(([k, n]) => (here.get(k) ?? 0) < n)) shown.clear();
+    const nth = new Map<string, number>();
+    const fresh = rows
+      .filter((_, i) => {
+        const k = keys[i];
+        if (ids[i]) {
+          const dup = seen.has(k);
+          seen.add(k);
+          return !dup;
+        }
+        nth.set(k, (nth.get(k) ?? 0) + 1);
+        return nth.get(k)! > (shown.get(k) ?? 0);
       })
       .slice(0, max - count);
+    for (const [k, n] of here) shown.set(k, Math.max(n, shown.get(k) ?? 0));
     if (fresh.length) {
       await emit.rows(fresh, count);
       count += fresh.length;
@@ -44,12 +102,12 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
   }
 
   /**
-   * After a click: the next page's rows, waited for up to timeoutMs — a slow fetch or a late render is not the end of the list.
+   * After a click: the next page's rows, waited for up to timeoutMs (at most END_OF_LIST_WAIT_MS) — a slow fetch or a late render is not the end of the list.
    * Rows that came late may still be coming, so it reads on until a read adds nothing. A read that fails while the page is
    * still changing (a late navigation) is retried until the deadline.
    */
   async function extractNext(): Promise<number> {
-    const end = Date.now() + o.timeoutMs;
+    const end = Date.now() + Math.min(o.timeoutMs, END_OF_LIST_WAIT_MS);
     const attempt = () => extract().catch((e: unknown) => (Date.now() < end ? 0 : Promise.reject(e)));
     let total = await attempt();
     if (total) return total;
@@ -64,11 +122,11 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
 
   /**
    * After a scroll: the rows that came. Nothing yet while the page has a fetch/XHR in flight, or ended one within
-   * contentLoadMs, waits for it (up to timeoutMs): a slow batch is not the end of the list, a page gone quiet is — so the
-   * end of a list costs no more than before. ponytail: a page that polls without pause keeps it waiting until timeoutMs.
+   * contentLoadMs, waits for it (up to timeoutMs, at most END_OF_LIST_WAIT_MS): a slow batch is not the end of the list, a page gone quiet is — so the
+   * end of a list costs no more than before. ponytail: a page that polls without pause keeps it waiting until then.
    */
   async function extractScrolled(): Promise<number> {
-    const end = Date.now() + o.timeoutMs;
+    const end = Date.now() + Math.min(o.timeoutMs, END_OF_LIST_WAIT_MS);
     for (;;) {
       const n = await extract();
       if (n || count >= max || signal.aborted || Date.now() >= end) return n;
@@ -98,7 +156,7 @@ export async function paginate(tabId: number, p: PaginationSpec, o: RunOptions, 
         await sleep(d.navigationMs);
         await waitLoaded(tabId, o.timeoutMs, before);
         const now = (await chrome.tabs.get(tabId)).url;
-        if (respectRobots && now && !(await robotsCheck(now)).allowed) break; // fetched by the click already; not extracted
+        if (respectRobots && now && !(await robotsCheck(now, signal)).allowed) break; // fetched by the click already; not extracted
         await sleep(d.pageLoadMs);
       } else await sleep(d.contentLoadMs);
     }

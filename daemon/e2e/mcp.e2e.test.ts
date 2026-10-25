@@ -126,6 +126,36 @@ describe("Hasat over MCP (headless)", () => {
     );
   });
 
+  it("a record of several rows (a Hacker News story: title row, points row, spacer) is one candidate and one row per story", async () => {
+    const r = await call("detect_lists", { url: `${base}/stories`, browser: "headless" });
+    expect(r.candidates[0]).toMatchObject({ index: 0, count: 8, item: "tr.athing.submission" });
+    expect(r.candidates.filter((c: { item: string; count: number }) => c.item === "tr" && c.count > 8)).toEqual([]); // not every row as an item
+    const run = await call("scrape", { url: `${base}/stories`, item: r.candidates[0].item, browser: "headless" });
+    expect(run).toMatchObject({ status: "completed", row_count: 8 });
+    const cells = Object.values(run.rows[2]);
+    expect(cells).toEqual(expect.arrayContaining(["3.", "Story number 3", "30 points", "user3", "3 hours ago", "3 comments"])); // the points row's cells are in the title row's row
+    // the points row by hand: `+1 css` is the first row after the item
+    const by = await call("scrape", {
+      url: `${base}/stories`,
+      item: "tr.athing.submission",
+      fields: [{ name: "title", css: ".titleline > a" }, { name: "points", css: "+1 .score" }, { name: "who", css: "+1 .hnuser" }],
+      browser: "headless",
+    });
+    expect(by.rows[4]).toMatchObject({ title: "Story number 5", points: "50 points", who: "user5" });
+    // clean: false, or the default would drop points_by_hand as a duplicate of the auto column that reads the same cell
+    const add = await call("scrape", { url: `${base}/stories`, item: "tr.athing.submission", fields_add: [{ name: "story_id", css: ":scope", attr: "id" }, { name: "points_by_hand", css: "+1 .score" }], clean: false, browser: "headless" });
+    expect(add.rows[6]).toMatchObject({ story_id: "s7", points_by_hand: "70 points" });
+    expect(Object.keys(add.rows[6]).length).toBeGreaterThan(Object.keys(by.rows[6]).length); // the auto columns are all still there
+    const bad = await call("scrape", { url: `${base}/stories`, item: "tr.athing.submission", fields: [{ name: "bad", css: "+1 a[" }], browser: "headless" });
+    expect(bad).toMatchObject({ status: "failed", row_count: 0, error: "invalid css for field bad: +1 a[" }); // fails fast, as a plain css does
+  });
+
+  it("a +N css in details mode (a page has no list item to hop from) is refused at the call, once, and says it is for lists", async () => {
+    await expect(call("scrape", { mode: "details", urls: [`${base}/article`, `${base}/article`], fields: [{ name: "x", css: "+1 p" }], browser: "headless" })).rejects.toThrow(
+      /`\+N css` reads following sibling rows of a list item: it works in list mode only \(field x: \+1 p\)/,
+    );
+  });
+
   it("follows next-page links with pagination auto", async () => {
     const r = await call("scrape", {
       url: `${base}/list?page=1`,
@@ -174,7 +204,7 @@ describe("Hasat over MCP (headless)", () => {
       browser: "headless",
     });
     expect(r).toMatchObject({ status: "completed", row_count: 12 });
-    expect(r.rows[0]).toMatchObject({ type: "Product", currency: "USD", _status: "ok", _http_status: "200" });
+    expect(r.rows[0]).toMatchObject({ type: "Product", currency: "USD", _status: "ok", _http_status: 200 });
     expect(r.quality).toEqual({ ok: 12 });
   });
 
@@ -497,6 +527,42 @@ describe("mode json over MCP (headless)", () => {
     expect(readFileSync(e.path, "utf8").split("\n")[0]).toContain("throughput_median");
   });
 
+  it("one table with mode join: models once, two fan-outs started without waiting, one join call that waits for them", async () => {
+    const models = await call("scrape", {
+      mode: "json",
+      url: `${base}/api/v1/models`,
+      json: { items_path: "$.data", filter: "$.model_type == 'llm'", fields: [{ name: "permaslug", path: "$.slug" }, { name: "price_out", path: "$.pricing.output" }] },
+      browser: "headless",
+    });
+    const fan = (metric: string) =>
+      call("scrape", {
+        mode: "json",
+        json: { url_template: `${base}/stats/series?permaslug={permaslug}&metric=${metric}`, items_path: "$.data" },
+        urls_from: { run_id: models.run_id },
+        aggregate: { by: "permaslug", last: "x", columns: [{ name: `${metric}_best`, of: "y", fn: metric === "latency" ? "min" : "max" }] },
+        browser: "headless",
+        wait_seconds: 0,
+      });
+    const tps = await fan("throughput");
+    const lat = await fan("latency");
+    const table = await call("scrape", {
+      mode: "join",
+      base: { run_id: models.run_id },
+      join: [
+        { run_id: tps.run_id, on: { permaslug: "permaslug" }, columns: ["throughput_best"] },
+        { run_id: lat.run_id, on: { permaslug: "permaslug" }, columns: ["latency_best"] },
+      ],
+      wait_seconds: 120,
+    });
+    expect(table).toMatchObject({ status: "completed", mode: "join", browser: "none", row_count: models.row_count, join: [{ matched: 12, unmatched: 0 }, { matched: 12, unmatched: 0 }] });
+    const m = LLMS[0];
+    expect(table.rows.find((r: { permaslug: string }) => r.permaslug === m.slug)).toMatchObject({
+      price_out: m.pricing.output,
+      throughput_best: Math.max(...Object.values(series(m.slug, "throughput").at(-1)!.y)),
+      latency_best: Math.min(...Object.values(series(m.slug, "latency").at(-1)!.y)),
+    });
+  });
+
   it("recipes chain the table: models → series (urlsFrom) with aggregate and join (recipeId)", async () => {
     const { recipe: m } = await call("save_recipe", {
       name: "llms",
@@ -570,6 +636,74 @@ describe("robots.txt over MCP (headless)", () => {
   });
 });
 
+/** The three lines the /echo-page fixture shows (its navigation request, the request its script makes, what its script reads from navigator), parsed. */
+const pageLines = (text: string) =>
+  Object.fromEntries([...text.matchAll(/^(navigation|request|script): (\{.*\})$/gm)].map((m) => [m[1], JSON.parse(m[2])])) as Record<"navigation" | "request" | "script", any>;
+
+describe("the headless browser's identity over MCP", () => {
+  /** What a site sees: no Headless in the user agent, nor in any client hint, whichever request carries them. */
+  const clean = (h: Record<string, unknown>, where: string) => {
+    expect(h["user-agent"], `${where}: user-agent`).toMatch(/ Chrome\/\d+[\d.]* Safari\//);
+    for (const [k, v] of Object.entries(h)) if (k === "user-agent" || k.startsWith("sec-ch-ua")) expect(String(v), `${where}: ${k}`).not.toMatch(/headless/i);
+  };
+
+  it("json mode (fetched from the extension's service worker) carries a user agent without Headless", async () => {
+    const r = await call("scrape", { mode: "json", url: `${base}/echo-headers`, browser: "headless" });
+    expect(r).toMatchObject({ status: "completed", row_count: 1 });
+    const h = Object.fromEntries(Object.entries(r.rows[0]).filter(([k]) => k.startsWith("headers.")).map(([k, v]) => [k.slice(8), v]));
+    clean(h, "service worker fetch");
+    expect(h["accept-language"], "service worker fetch: accept-language").toMatch(/^en-US\b/); // not the OS locale
+  });
+
+  it("a page's navigation, the request it makes and what its scripts read from navigator say Chrome, not HeadlessChrome", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/echo-page`], browser: "headless", max_cell_chars: 0 });
+    const lines = pageLines(r.rows[0].text);
+    clean(lines.navigation, "page navigation");
+    clean(lines.request, "page request");
+    expect(lines.navigation["sec-ch-ua"]).toMatch(/Chromium/); // the brands are still sent, as Chromium
+    expect(lines.script.userAgent).toBe(lines.navigation["user-agent"]); // one identity everywhere
+    expect(JSON.stringify(lines.script.brands)).not.toMatch(/headless/i);
+  });
+
+  it("speaks en-US whatever the OS locale is: Accept-Language of the navigation and of the request, navigator.language(s)", async () => {
+    const r = await call("scrape", { mode: "text", urls: [`${base}/echo-page`], browser: "headless", max_cell_chars: 0 });
+    const lines = pageLines(r.rows[0].text);
+    expect(lines.navigation["accept-language"]).toMatch(/^en-US\b/);
+    expect(lines.request["accept-language"]).toMatch(/^en-US\b/);
+    expect(lines.script.language).toBe("en-US");
+    expect(lines.script.languages).toEqual(["en-US", "en"]); // as a real Chrome lists them
+  });
+});
+
+describe("HASAT_HEADLESS_LANG over MCP (a second daemon)", () => {
+  const home2 = mkdtempSync(join(tmpdir(), "s61-lang-e2e-"));
+  const port2 = port + 2000 + Math.floor(Math.random() * 500);
+  const client2 = new Client({ name: "e2e-lang", version: "0" });
+
+  beforeAll(async () => {
+    const env = { ...process.env, HASAT_HOME: home2, HASAT_PORT: String(port2), HASAT_HEADLESS_LANG: "de-DE" } as Record<string, string>;
+    await client2.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "mcp"], env }));
+  });
+
+  afterAll(async () => {
+    const token = readFileSync(join(home2, "token"), "utf8").trim();
+    await fetch(`http://127.0.0.1:${port2}/api/shutdown`, { method: "POST", headers: { authorization: `Bearer ${token}` } }).catch(() => {});
+    await client2.close();
+    for (let i = 0; i < 50 && (await fetch(`http://127.0.0.1:${port2}/health`).then(() => true, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+    rmSync(home2, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  it("a daemon started with HASAT_HEADLESS_LANG=de-DE browses in German, in the navigation, the page's own request and navigator", async () => {
+    const r = await client2.callTool({ name: "scrape", arguments: { mode: "text", urls: [`${base}/echo-page`], browser: "headless", max_cell_chars: 0 } });
+    const rows = JSON.parse((r.content as { text: string }[])[0].text).rows;
+    const lines = pageLines(rows[0].text);
+    expect(lines.navigation["accept-language"]).toMatch(/^de-DE\b/);
+    expect(lines.request["accept-language"]).toMatch(/^de-DE\b/);
+    expect(lines.script.language).toBe("de-DE");
+    expect(lines.script.languages).toEqual(["de-DE", "de"]);
+  });
+});
+
 describe("phase-4 tools over MCP (headless)", () => {
   it("contacts: obfuscated emails and profiles from sub-pages, the logout link never opened", async () => {
     const r = await call("scrape", { mode: "contacts", urls: [`${base}/company`], browser: "headless", wait_seconds: 120 });
@@ -583,17 +717,17 @@ describe("phase-4 tools over MCP (headless)", () => {
 
   it("text: the article without navigation and share blocks, with word count, metadata and a status", async () => {
     const r = await call("scrape", { mode: "text", urls: [`${base}/article`], browser: "headless" });
-    expect(r.rows[0]).toMatchObject({ _url: `${base}/article`, title: "An article", description: "An article about text", word_count: "17" });
+    expect(r.rows[0]).toMatchObject({ _url: `${base}/article`, title: "An article", description: "An article about text", word_count: 17 });
     expect(r.rows[0].text).toBe("Readable text\nThe first paragraph has exactly ten words in it, see.\nThe second paragraph is short.");
     // 17 words on a page that shows little more: partial, with the thin-page warning
-    expect(r.rows[0]).toMatchObject({ _status: "partial", _warning: expect.stringMatching(/little text/), _http_status: "200", _final_url: `${base}/article` });
+    expect(r.rows[0]).toMatchObject({ _status: "partial", _warning: expect.stringMatching(/little text/), _http_status: 200, _final_url: `${base}/article` });
     expect(Number.isNaN(Date.parse(r.rows[0]._fetched_at))).toBe(false);
   });
 
   it("text: a 404 is http_error, not content; a run of only failed pages is failed", async () => {
     const r = await call("scrape", { mode: "text", urls: [`${base}/missing`], browser: "headless" });
     expect(r).toMatchObject({ status: "failed", error: "HTTP 404", quality: { http_error: 1 } });
-    expect(r.rows[0]).toMatchObject({ _status: "http_error", _error: "HTTP 404", _http_status: "404" });
+    expect(r.rows[0]).toMatchObject({ _status: "http_error", _error: "HTTP 404", _http_status: 404 });
     expect(r.rows[0].text).toBeUndefined();
   });
 

@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_OPTIONS, type Recipe } from "@hasat/shared";
+import { DEFAULT_OPTIONS, type Recipe, type Row } from "@hasat/shared";
 import { openStore } from "../src/store";
 
 const file = () => join(mkdtempSync(join(tmpdir(), "s61-store-")), "t.db");
@@ -18,6 +18,46 @@ describe("store", () => {
     expect(s.rows("r1", 1, 1)).toEqual([{ a: "2" }]);
     expect(s.countRows("r1")).toBe(3);
     expect(s.getRun("r1")).toMatchObject({ id: "r1", status: "running", browser: "headless", row_count: 0 });
+  });
+
+  describe("columns of a long run", () => {
+    const fill = (s: ReturnType<typeof openStore>, id: string) => {
+      s.createRun(id, "headless", "{}");
+      for (let at = 0; at < 6000; at += 500) s.addRows(id, at, Array.from({ length: 500 }, (_, k): Row => (at + k === 5999 ? { a: "x", late: 7, b: "y" } : at + k === 5998 ? { a: "x", b: "y" } : { a: "x" })));
+    };
+
+    it("include a column that first appears after row 5000, in the order of first appearance, with its type", () => {
+      const s = openStore(file());
+      fill(s, "big");
+      expect(s.columns("big")).toEqual(["a", "b", "late"]);
+      expect(s.columnTypes("big")).toEqual({ late: "number" });
+    });
+
+    it("are the same when the run is read by another process (no memory of its rows): all of its rows are looked at", () => {
+      const f = file();
+      fill(openStore(f), "big");
+      const again = openStore(f);
+      expect(again.columns("big")).toEqual(["a", "b", "late"]);
+      expect(again.columnTypes("big")).toEqual({ late: "number" });
+    });
+
+    it("follow replaceRows, and a run with no rows has none", () => {
+      const s = openStore(file());
+      fill(s, "big");
+      s.replaceRows("big", [{ z: "1" }]);
+      expect(s.columns("big")).toEqual(["z"]);
+      s.createRun("none", "headless", "{}");
+      expect(s.columns("none")).toEqual([]);
+      expect(s.columnTypes("none")).toEqual({});
+    });
+
+    it("keep the order the old query gave: by row, then by place in the row, also for rows added out of order", () => {
+      const s = openStore(file());
+      s.createRun("o", "headless", "{}");
+      s.addRows("o", 1, [{ c: "1", b: "2" }]);
+      s.addRows("o", 0, [{ b: "1", a: "2" }]);
+      expect(s.columns("o")).toEqual(["b", "a", "c"]);
+    });
   });
 
   it("finishRun records status and row count; replaceRows reindexes", () => {

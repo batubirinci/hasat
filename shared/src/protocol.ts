@@ -1,12 +1,28 @@
 import type { DetailsAction, DetailsStep, PaginationDelays, PaginationMethod, Row, RunOptions, SelectorSet } from "./index";
 import type { PathField } from "./jsonpath";
-import type { Skipped } from "./verdict";
+import type { PageFacts, Skipped } from "./verdict";
 import type { ContactsOptions, ShopifyOptions, UnblockerPolicy } from "./modes";
 import type { RecipeList } from "./recipe";
 
 /** Derived from the "key" in extension/static/manifest.json; the daemon accepts WebSocket connections only from this origin. */
 export const EXTENSION_ID = "mmighnkhdbjchimcjjmadacfbkdkehlo";
 export const DEFAULT_PORT = 7878;
+/** Runs one browser connection takes at once: the daemon's hub queues the rest, the extension answers one past it "busy". */
+export const MAX_CONCURRENT_RUNS = 3;
+/** The longest robots.txt probe set of one origin (3 tries of 15 s, waiting 1 s and 3 s; extension/src/sw/robots.ts): a request that probes first needs this much more time. */
+export const ROBOTS_WORST_MS = 50_000;
+/** capture_api's actions stop this long after the call started (the extension's budget). */
+export const CAPTURE_WINDOW_MS = 90_000;
+/** What detect_lists still does once the page is loaded: finding the lists (at most 30 s) and reading the page's status (5 s), with slack. */
+export const DETECT_WORK_MS = 40_000;
+/** The longest the daemon's hub waits for the extension's answer to a detect or a capture, whatever timeout_seconds is. */
+export const HUB_WAIT_CAP_MS = 330_000;
+/** What mcp.ts lets its call to the daemon take: more than any hub wait, so undici's own 300 s headers timeout is not the silent ceiling. */
+export const DAEMON_CALL_TIMEOUT_MS = 360_000;
+/** How long the daemon waits for the extension's answer to detect: the probe, the page load (loadMs, default 30 s), the work; at least 60 s, at most HUB_WAIT_CAP_MS. */
+export const detectTimeoutMs = (loadMs = 30_000) => Math.min(HUB_WAIT_CAP_MS, Math.max(60_000, ROBOTS_WORST_MS + loadMs + DETECT_WORK_MS));
+/** …to capture: the probe, the page load and the reload after a redirect to another host, the action window; at least 120 s, at most HUB_WAIT_CAP_MS. */
+export const captureTimeoutMs = (loadMs = 30_000) => Math.min(HUB_WAIT_CAP_MS, Math.max(120_000, ROBOTS_WORST_MS + 2 * loadMs + CAPTURE_WINDOW_MS));
 /** Chrome native messaging host (`hasat install-native`): hands the extension the daemon token and port. */
 export const NATIVE_HOST = "io.hasat.daemon";
 
@@ -19,9 +35,9 @@ export type RemotePagination = { method: PaginationMethod | "auto"; nextCss?: st
 export type RemoteJob = (
   /**
    * list (recipes) = use this list, no detection. Otherwise item (from detect_lists) picks the list by its item signature;
-   * candidate (index) is the fallback and the tiebreak.
+   * candidate (index) is the fallback and the tiebreak. fields replace every detected column; fieldsAdd come after them.
    */
-  | { mode: "list"; url: string; candidate: number; item?: string; list?: RecipeList; fields?: CssField[]; pagination: RemotePagination; options: RunOptions }
+  | { mode: "list"; url: string; candidate: number; item?: string; list?: RecipeList; fields?: CssField[]; fieldsAdd?: CssField[]; pagination: RemotePagination; options: RunOptions }
   /** steps (recipes) come first, then fields, then actions. */
   | { mode: "details"; urls: string[]; fields?: CssField[]; actions: DetailsAction[]; steps?: DetailsStep[]; options: RunOptions }
   /** rows = the items at api.itemsPath of the page's JSON responses whose URL matches api.urlPattern (from capture_api) */
@@ -39,8 +55,16 @@ export type RemoteJob = (
   /** a Google Maps search URL: every place of its results feed (or one place URL), extracted from its place page */
   | { mode: "maps"; url: string; options: RunOptions }
 ) & { unblocker?: Partial<UnblockerPolicy>; respectRobots?: boolean };
-/** One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector. */
-export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[] };
+/**
+ * One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector.
+ * fields_rare = the leaves the auto fields left out; the extension names the 50 most frequent and counts the others in fields_rare_more.
+ */
+export type Candidate = { index: number; item: string; container: string; count: number; fields: string[]; sample: Row[]; fields_rare?: RareField[]; fields_rare_more?: number };
+/**
+ * A leaf of a list's items that fewer than 20% of the sampled items have, so the auto fields left it out. name = what the column would
+ * be called, css = its selector relative to the item (a scrape `fields_add` entry as is; `:scope` alone is the item itself), attr left out for the element's text, items = how many items have it.
+ */
+export type RareField = { name: string; css: string; attr?: string; items: number };
 export type RemoteStatus = "completed" | "failed" | "cancelled";
 /** capture_api: page interactions before the endpoints are summarised. */
 export type CaptureAction = { type: "scroll" } | { type: "click"; css: string } | { type: "wait"; ms: number };
@@ -64,11 +88,20 @@ export type Endpoint = {
   page_params?: string[];
   /** 0–1: the share of the page's distinctive words in the response's text values */
   page_text_match?: number;
-  /** a query param whose value another response's items hold (permaslug from the model list): where its values come from */
-  values_from?: { param: string; url_pattern: string; items_path: string; path: string };
+  /**
+   * a query param whose value other responses' items hold (permaslug from the model list): where its values come from — the
+   * field with the most distinct values first (a list of some models only would cover only those), the next two as
+   * alternatives. distinct is missing from an extension built before it.
+   */
+  values_from?: { param: string; url_pattern: string; items_path: string; path: string; distinct?: number; alternatives?: { url_pattern: string; items_path: string; path: string; distinct: number }[] };
 };
-/** What the extension answers a capture: endpoints (embedded data as "embedded:…" patterns), the page's word count, the responses not kept. */
-export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped };
+/** What the extension answers a capture: endpoints (embedded data as "embedded:…" patterns), the page's word count, the responses not kept, links to the site's API docs; window_cut = the actions did not all run in the time the capture had (the robots.txt check and the page loads used it). */
+export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped; public_api_hints?: string[]; page_status?: number; page_title?: string; window_cut?: true };
+/**
+ * What the extension answers a detect: the candidates, as a plain array — except a page with none that answered an error or is a
+ * block page, which answers its status and title too (detect_lists then says why there is no list).
+ */
+export type DetectReply = Candidate[] | { candidates: Candidate[]; page: PageFacts };
 /** A cookie of the user's Chrome handed to one headless run (use_session); the daemon keeps it in memory only. */
 export type SessionCookie = { name: string; value: string; domain: string; path: string; secure: boolean; httpOnly: boolean; sameSite: "no_restriction" | "lax" | "strict" | "unspecified" };
 
@@ -90,8 +123,8 @@ export type ToExtension =
   | { type: "challenge"; nonce: string }
   | { type: "welcome"; instanceId: string; mac: string }
   | { type: "pong" }
-  | { type: "detect"; reqId: string; url: string; respectRobots?: boolean }
-  | { type: "capture"; reqId: string; url: string; actions: CaptureAction[]; respectRobots?: boolean }
+  | { type: "detect"; reqId: string; url: string; respectRobots?: boolean; timeoutMs?: number }
+  | { type: "capture"; reqId: string; url: string; actions: CaptureAction[]; respectRobots?: boolean; timeoutMs?: number }
   | { type: "cookies"; reqId: string; url: string }
   | { type: "run"; runId: string; job: RemoteJob }
   | { type: "cancel"; runId: string };

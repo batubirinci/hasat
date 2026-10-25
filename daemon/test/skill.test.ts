@@ -44,7 +44,7 @@ describe("SKILL.md", () => {
   });
 
   it("quotes in its error table only messages the code really produces", () => {
-    const src = ["daemon/src", "extension/src"]
+    const src = ["daemon/src", "extension/src", "shared/src"] // shared/src: the page statuses and block advice are built there
       .flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f)).map((f) => readFileSync(join(dir, f), "utf8")))
       .join("\n");
     const table = md().split("## When something fails")[1].split("\n## ")[0];

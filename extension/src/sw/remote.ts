@@ -1,7 +1,7 @@
-import type { Candidate, DetailsStep, RemoteJob, SelectorSet, ToDaemon } from "@hasat/shared";
+import { pageBlocked, structuredNote, type Candidate, type DetailsStep, type DetectReply, type PageInfo, type RemoteJob, type SelectorSet, type ToDaemon } from "@hasat/shared";
 import type { DetectedList } from "../core/autodetect";
 import type { ConcreteList } from "../core/extract";
-import { cssFields } from "../core/fields";
+import { cssFields, unique } from "../core/fields";
 import type { Emit } from "../jobs";
 import { runApi } from "./capture";
 import { runJson } from "./json";
@@ -14,7 +14,7 @@ import { runMaps } from "./maps";
 import { pagingFor } from "./paging";
 import { runShopify } from "./shopify";
 import { assertRobots, respectsRobots, robotsCheck } from "./robots";
-import { assertHttp, closeTab, inject, openTab, pageInfo, send, waitLoaded } from "./tabs";
+import { assertHttp, closeTab, explainDownload, inject, openTab, pageInfo, send, waitLoaded } from "./tabs";
 
 const firstCss = (s: SelectorSet) => s.candidates.find((c) => c.type === "css")?.value ?? "";
 
@@ -23,25 +23,41 @@ async function withTab<T>(url: string, timeoutMs: number, fn: (tabId: number) =>
   assertHttp(url);
   const tabId = await openTab(url);
   try {
-    await waitLoaded(tabId, timeoutMs);
-    await inject(tabId);
+    try {
+      await waitLoaded(tabId, timeoutMs);
+      await inject(tabId);
+    } catch (e) {
+      throw await explainDownload(e, url); // a download (a CSV) closes the tab: say what the URL is
+    }
     return await fn(tabId);
   } finally {
     await closeTab(tabId);
   }
 }
 
-export async function detectRemote(url: string, respectRobots = true): Promise<Candidate[]> {
+export async function detectRemote(url: string, respectRobots = true, timeoutMs = 30000): Promise<DetectReply> {
   assertHttp(url);
   await assertRobots(url, respectRobots);
-  return withTab(url, 30000, async (tabId) => {
-    const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" });
-    return lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample }));
+  return withTab(url, timeoutMs, async (tabId) => {
+    // what the document is, first: a JSON, CSV or XML document is no list page — the lines of Chrome's XML viewer would be "lists" — so its
+    // answer is no candidates and the note, and the lists are not even looked for
+    const page = await send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch(() => ({}) as PageInfo);
+    const facts = { status: page.httpStatus, title: page.title, contentType: page.contentType, ...(page.sniffed ? { sniffed: page.sniffed } : {}) };
+    if (structuredNote(page.contentType, page.sniffed)) return { candidates: [], page: facts };
+    const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" }, 30_000); // bounded: the daemon waits for the whole answer (DETECT_WORK_MS)
+    const candidates = lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample, ...(l.rare.length ? { fields_rare: l.rare } : {}), ...(l.rareMore ? { fields_rare_more: l.rareMore } : {}) }));
+    // a document that answered an error comes with its status and title even when lists were found (a nav menu is not the content); with none, also a block page
+    const note = (page.httpStatus ?? 0) >= 400 || (!candidates.length && pageBlocked(facts));
+    return note ? { candidates, page: facts } : candidates;
   });
 }
 
 /** The job's list on the open page: a recipe's list as is, else the detected candidate (by item signature, then index). */
 async function listFor(tabId: number, job: Extract<RemoteJob, { mode: "list" }>): Promise<ConcreteList> {
+  // a JSON, CSV or XML document is no list page, whatever its DOM holds (the lines of Chrome's XML viewer would be read as rows)
+  const doc = await send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch(() => ({}) as PageInfo);
+  const kind = structuredNote(doc.contentType, doc.sniffed);
+  if (kind) throw new Error(`${job.url}: ${kind}`);
   if (job.list) {
     const { list } = await send<{ list: ConcreteList | null }>(tabId, { cmd: "resolveList", list: job.list });
     if (!list) throw new Error(`the recipe's list was not found on ${job.url} — the page changed; pick the list again`);
@@ -53,7 +69,6 @@ async function listFor(tabId: number, job: Extract<RemoteJob, { mode: "list" }>)
   const found = job.item === undefined ? byIndex : byIndex?.list.item === job.item ? byIndex : lists.find((l) => l.list.item === job.item);
   if (!found) {
     const page = await pageInfo(tabId);
-    if (/\bjson\b/.test(page.contentType ?? "")) throw new Error(`${job.url} returns JSON, not a page with a list — use scrape mode json with this url`);
     const e = page.embedded;
     if (e && !lists.length)
       throw new Error(`no list in ${job.url}'s HTML, but the page embeds one (${e.count} items): scrape mode api with this url and api {url_pattern: "${e.url_pattern}", items_path: "${e.items_path}"}`);
@@ -86,9 +101,9 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
   if ("url" in job) assertHttp(job.url); // first: a file:, chrome: or javascript: URL never reaches a robots.txt fetch
   const respect = await respectsRobots(job.respectRobots);
   // the one page a single-URL mode starts from (list, shopify's products.json, maps' place pages); the multi-URL modes check each URL
-  if (job.mode === "list" && tabId === undefined) await assertRobots(job.url, respect);
-  if (job.mode === "shopify") await assertRobots(`${new URL(job.url).origin}/products.json`, respect);
-  if (job.mode === "maps" && respect && !(await robotsCheck(`${new URL(job.url).origin}/maps/place/x`)).allowed)
+  if (job.mode === "list" && tabId === undefined) await assertRobots(job.url, respect, signal);
+  if (job.mode === "shopify") await assertRobots(`${new URL(job.url).origin}/products.json`, respect, signal);
+  if (job.mode === "maps" && respect && !(await robotsCheck(`${new URL(job.url).origin}/maps/place/x`, signal)).allowed)
     throw new Error(`${new URL(job.url).hostname}'s robots.txt disallows Maps place pages — run with respect_robots: false to take responsibility`);
   if (job.mode === "contacts") return runContacts(job, emit, signal);
   if (job.mode === "images") return runImages(job, emit, signal);
@@ -108,7 +123,12 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
   await withTab(job.url, job.options.timeoutMs, async (tabId) => {
     const found = await listFor(tabId, job);
     if (signal.aborted) return;
-    const list: ConcreteList = job.fields?.length ? { ...found, fields: cssFields(job.fields) } : found;
+    // fields replace every detected column and fieldsAdd come after whatever columns there are; either ends the auto: the agent has named
+    // columns of its own, so the list adds none behind its back while it reads on
+    const { auto: _auto, grown: _grown, ...plain } = found;
+    const base: ConcreteList = job.fields?.length ? { ...plain, fields: cssFields(job.fields) } : found;
+    const used = new Set(base.fields.map((f) => f.name));
+    const list: ConcreteList = job.fieldsAdd?.length ? { ...plain, fields: [...base.fields, ...cssFields(job.fieldsAdd).map((f) => ({ ...f, name: unique(f.name, used) }))] } : base;
     const pagination = await pagingFor(tabId, job.pagination, firstCss(found.container));
     await runList({ kind: "list", title: "", url: job.url, tabId, list, pagination, options: job.options, clean: false, unblocker: job.unblocker, respectRobots: respect }, emit, signal);
   });

@@ -19,7 +19,7 @@ const PAGES_PER_MATCH = 5; // pages opened ≤ 5 × max, so a rare pattern canno
 export async function runCrawl(job: Extract<RemoteJob, { mode: "crawl" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   assertHttp(job.url);
   const respect = await respectsRobots(job.respectRobots);
-  await assertRobots(job.url, respect);
+  await assertRobots(job.url, respect, signal);
   let origin = new URL(job.url).origin;
   const pattern = job.pattern ? new RegExp(job.pattern) : null;
   const noHash = (u: string) => {
@@ -73,7 +73,7 @@ export async function runCrawl(job: Extract<RemoteJob, { mode: "crawl" }>, emit:
         if (emitted + fresh.length >= job.max) break;
         if (seen.has(u) || new URL(u).origin !== origin) continue;
         seen.add(u);
-        if (respect && !(await robotsCheck(u)).allowed) continue; // neither opened nor listed
+        if (respect && !(await robotsCheck(u, signal)).allowed) continue; // neither opened nor listed
         queue.push({ url: u, depth: page.depth + 1 });
         if (!pattern || pattern.test(u)) fresh.push({ url: u, depth: String(page.depth + 1) });
       }

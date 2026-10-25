@@ -2,17 +2,18 @@ import type { Row } from "@hasat/shared";
 
 /** An answer to an agent: ~8k tokens, string cells cut at 200 characters. 0 turns either off (the masa reads whole runs). */
 export const BUDGET = { responseChars: 24_000, cellChars: 200 };
-export type Budget = typeof BUDGET;
+/** What an agent asked for. cellChars undefined = not asked: the default (200), which a contacts run's data columns are spared. */
+export type Budget = { responseChars: number; cellChars?: number };
 
 /** s cut to n characters, "…(+k)" saying how many were left out; n = 0 keeps it whole. */
 export const cutCell = (s: string, n: number) => (n && s.length > n ? `${s.slice(0, n)}…(+${s.length - n})` : s);
 
-/** The row with its string cells cut to n characters; cut.n counts the cells that were. */
-export function cutRow(row: Row, n: number, cut = { n: 0 }): Row {
+/** The row with its string cells cut to n characters (the columns keep accepts are left whole); cut.n counts the cells that were cut. */
+export function cutRow(row: Row, n: number, cut = { n: 0 }, keep?: (column: string) => boolean): Row {
   if (!n) return row;
   return Object.fromEntries(
     Object.entries(row).map(([k, v]) => {
-      const c = typeof v === "string" ? cutCell(v, n) : v; // numbers and booleans are short
+      const c = typeof v === "string" && !keep?.(k) ? cutCell(v, n) : v; // numbers and booleans are short
       if (c !== v) cut.n++;
       return [k, c];
     }),

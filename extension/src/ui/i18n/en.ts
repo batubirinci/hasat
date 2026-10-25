@@ -133,7 +133,7 @@ export const en = {
   "contacts.emails": "Emails",
   "contacts.emailsHint": "plain, mailto and obfuscated (“name [at] site [dot] com”)",
   "contacts.social": "Social profiles",
-  "contacts.socialHint": "LinkedIn, X, Facebook, Instagram, YouTube, TikTok, GitHub, Pinterest",
+  "contacts.socialHint": "LinkedIn, X, Facebook, Instagram, YouTube, TikTok, GitHub, Pinterest, Bluesky, Mastodon",
   "contacts.depth": "Sub-page depth",
   "contacts.perPage": "Sub-pages per page",
   "contacts.sameDomain": "Stay on the same domain",
