@@ -7,62 +7,133 @@ import { getRun, listRuns, runRecipe, runScheduled, saveRecipe, scrape, type Dep
 import type { HubConn, RunEvent } from "../src/hub";
 import { openStore } from "../src/store";
 
-/** A daemon whose browser answers each run with the next of `answers`: rows (completed) or an error (failed). */
-function deps(answers: (Row[] | { error: string })[]): Deps {
+/** What the browser answers a run: rows, then completed — or failed with error (rows too: a partial run); after delay ms. */
+type Answer = { rows?: Row[]; error?: string; delay?: number };
+/** A daemon whose browser answers each run with the next of `answers` (a Row[] is { rows }). */
+function deps(answers: (Answer | Row[])[]): Deps {
   const home = mkdtempSync(join(tmpdir(), "s61-cols-"));
   const conn = { id: "c1", kind: "headless" } as HubConn;
   const hub = {
     run: (_c: HubConn, _id: string, _job: RemoteJob, on: (e: RunEvent) => void) => {
-      const a = answers.shift() ?? [];
+      const next = answers.shift() ?? [];
+      const a: Answer = Array.isArray(next) ? { rows: next } : next;
       setTimeout(() => {
-        if (Array.isArray(a)) on({ type: "rows", startIdx: 0, rows: a });
-        on(Array.isArray(a) ? { type: "done", status: "completed" } : { type: "done", status: "failed", error: a.error });
-      }, 0);
+        if (a.rows) on({ type: "rows", startIdx: 0, rows: a.rows });
+        on(a.error ? { type: "done", status: "failed", error: a.error } : { type: "done", status: "completed" });
+      }, a.delay ?? 0);
     },
     pick: () => conn,
   };
   return { cfg: { home, port: 0, token: "t", extensionDir: "" }, store: openStore(join(home, "t.db")), hub, instance: async () => conn } as unknown as Deps;
 }
-const recipe = { name: "HN", mode: "list", start: { urls: ["https://a.test/"] }, item: "tr.athing", cleaning: false };
+/** An agent's automatic list recipe: item from detect_lists, no fields. */
+const auto = { name: "HN", mode: "list", start: { urls: ["https://a.test/"] }, item: "tr.athing" };
+const tick = () => new Promise((r) => setTimeout(r, 5));
+/** Runs the recipe once per answer queued and gives each run's columns_changed. */
+async function changes(d: Deps, id: string, n: number) {
+  const out: unknown[] = [];
+  for (let i = 0; i < n; i++) out.push((await runRecipe(d, { id })).columns_changed);
+  return out;
+}
 
 describe("an automatic recipe's columns that change between runs are said, not silent", () => {
   it("the run says what it lost and gained against the recipe's previous completed run; _ columns do not count; list_runs flags it", async () => {
     const d = deps([[{ title: "a", score: "1", _url: "u" }], [{ title: "b", rank: "2", _page: 1 }]]);
-    const { recipe: r } = saveRecipe(d, recipe);
+    const { recipe: r } = saveRecipe(d, auto);
     const first = await runRecipe(d, { id: r.id });
     expect(first).toMatchObject({ status: "completed", columns_changed: undefined });
     const second = await runRecipe(d, { id: r.id });
     expect(second.columns_changed).toEqual({ added: ["rank"], removed: ["score"] });
-    expect(second.hint).toBe("columns changed since the previous run of this recipe: lost score, gained rank — check the page or pin fields");
+    expect(second.hint).toBe("columns changed since the previous completed run of this recipe: lost score, gained rank — check the page or pin fields");
     await expect(getRun(d, { run_id: second.run_id })).resolves.toMatchObject({ columns_changed: { added: ["rank"], removed: ["score"] } });
-    const runs = listRuns(d, { recipe_id: r.id }).runs;
-    expect(runs.map((x) => x.columns_changed)).toEqual([true, undefined]);
+    expect(listRuns(d, { recipe_id: r.id }).runs.map((x) => x.columns_changed)).toEqual([true, undefined]);
   });
 
-  it("compares with the previous COMPLETED run: a failed one in between is skipped; same columns say nothing; a scrape outside a recipe never", async () => {
-    const d = deps([[{ a: "1", b: "2" }], { error: "page load timeout" }, [{ a: "3", b: "4" }], [{ x: "1" }], [{ y: "1" }]]);
-    const { recipe: r } = saveRecipe(d, recipe);
+  it("a panel-picked list with fields auto is compared; one with picked fields is not", async () => {
+    const container = { candidates: [{ type: "css", value: "ul.items" }] };
+    const picked = { name: "t", selector: { candidates: [{ type: "css", value: "h2" }] } };
+    for (const [fields, expected] of [["auto", { added: ["b"], removed: ["a"] }], [[picked], undefined]] as const) {
+      const d = deps([[{ a: "1" }], [{ b: "1" }]]);
+      const { recipe: r } = saveRecipe(d, { name: "P", mode: "list", start: { urls: ["https://a.test/"] }, list: { container, fields } });
+      expect(await changes(d, r.id, 2), String(fields)).toEqual([undefined, expected]);
+    }
+  });
+
+  it("pinned fields are never compared — cleaning drops a pinned field that is empty in every row, and that is no change", async () => {
+    const d = deps([[{ title: "a", price: "" }], [{ title: "b", price: "5" }], [{ other: "x" }]]);
+    const { recipe: r } = saveRecipe(d, { ...auto, fields: [{ name: "title", css: "a" }, { name: "price", css: ".p" }] });
+    expect(await changes(d, r.id, 3)).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("columns as extracted, before cleaning: a derived price_amount (cleaning adds it at 80 % prices) or an empty column cleaning drops is no change", async () => {
+    const prices = (p: string) => Array.from({ length: 5 }, (_, i) => ({ title: `t${i}`, price: p, note: "" }));
+    const d = deps([prices("$5"), prices("call us")]);
+    const { recipe: r } = saveRecipe(d, auto);
+    const first = await runRecipe(d, { id: r.id });
+    expect(first.columns).toContain("price_amount"); // the derived column is there after cleaning
+    expect(first.columns).not.toContain("note");
+    const second = await runRecipe(d, { id: r.id });
+    expect(second.columns).not.toContain("price_amount");
+    expect(second.columns_changed).toBeUndefined();
+  });
+
+  it("api and json recipes are not compared: their keys are what the items have", async () => {
+    const d = deps([[{ id: 1, a: 1 }], [{ id: 2, b: 2 }]]);
+    const { recipe: r } = saveRecipe(d, { name: "J", mode: "json", start: { urls: ["https://a.test/api"] } });
+    expect(await changes(d, r.id, 2)).toEqual([undefined, undefined]);
+  });
+
+  it("a completed run without data columns (no rows, only _ columns) is no previous run: it never poisons the next comparison", async () => {
+    const d = deps([[{ title: "a" }], [], [{ title: "b" }], [{ _url: "u", _page: 1 }], [{ title: "c" }]]);
+    const { recipe: r } = saveRecipe(d, auto);
+    expect(await changes(d, r.id, 5)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+  });
+
+  it("a recipe edit is no page change: only runs started after the recipe's last save are compared", async () => {
+    const d = deps([[{ a: "1" }], [{ b: "1" }], [{ c: "1" }]]);
+    const { recipe: r } = saveRecipe(d, auto);
     await runRecipe(d, { id: r.id });
-    expect(await runRecipe(d, { id: r.id })).toMatchObject({ status: "failed", columns_changed: undefined });
-    expect(await runRecipe(d, { id: r.id })).toMatchObject({ status: "completed", columns_changed: undefined, hint: undefined });
-    await scrape(d, { url: "https://a.test/" });
-    expect(await scrape(d, { url: "https://a.test/" })).toMatchObject({ columns_changed: undefined });
+    await tick();
+    saveRecipe(d, { ...auto, id: r.id, name: "HN edited" });
+    await tick();
+    expect(await changes(d, r.id, 2)).toEqual([undefined, { added: ["c"], removed: ["b"] }]);
+  });
+
+  it("overlapping runs: the previous run is one that FINISHED before this one started, not one that ended meanwhile", async () => {
+    const d = deps([[{ x: "1" }], { rows: [{ x: "2" }], delay: 60 }, [{ y: "1" }]]);
+    const { recipe: r } = saveRecipe(d, auto);
+    await runRecipe(d, { id: r.id }); // the history: x
+    await tick();
+    const slow = await runRecipe(d, { id: r.id, wait_seconds: 0 }); // x again, ends last
+    const fast = await runRecipe(d, { id: r.id }); // y, starts after slow and ends before it
+    expect(fast.columns_changed).toEqual({ added: ["y"], removed: ["x"] });
+    const end = await getRun(d, { run_id: slow.run_id, wait_seconds: 5 });
+    expect(end).toMatchObject({ status: "completed", columns_changed: undefined }); // against the first run (x), not against fast (y)
+  });
+
+  it("a partial run is compared and says so", async () => {
+    const d = deps([[{ title: "a", score: "1" }], { rows: [{ title: "b" }], error: "page 2: page load timeout" }]);
+    const { recipe: r } = saveRecipe(d, auto);
+    await runRecipe(d, { id: r.id });
+    const v = await runRecipe(d, { id: r.id });
+    expect(v).toMatchObject({ status: "partial", columns_changed: { added: [], removed: ["score"] } });
+    expect(v.hint).toMatch(/^columns changed since the previous completed run of this recipe: lost score \(this run was partial\) — check the page or pin fields/);
   });
 
   it("names ten of each at most, then how many more", async () => {
     const wide = (p: string, n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`${p}${i}`, "x"]));
     const d = deps([[wide("old", 13)], [wide("new", 11)]]);
-    const { recipe: r } = saveRecipe(d, recipe);
+    const { recipe: r } = saveRecipe(d, { ...auto, cleaning: false });
     await runRecipe(d, { id: r.id });
     const v = await runRecipe(d, { id: r.id });
     expect(v.columns_changed).toEqual({ added: Array.from({ length: 10 }, (_, i) => `new${i}`), removed: Array.from({ length: 10 }, (_, i) => `old${i}`), added_more: 1, removed_more: 3 });
-    expect(v.hint).toMatch(/^columns changed since the previous run of this recipe: lost old0, .*old9 and 3 more, gained new0, .*new9 and 1 more — check the page or pin fields$/);
+    expect(v.hint).toMatch(/^columns changed since the previous completed run of this recipe: lost old0, .*old9 and 3 more, gained new0, .*new9 and 1 more — check the page or pin fields$/);
   });
 
-  it("a scheduled run is compared too; its sinks' delivery logs one line, and a Sheets sink's hint says the lost columns stay empty there", async () => {
-    const d = deps([[{ title: "a", score: "1" }], [{ title: "b", rank: "2" }]]);
+  it("a scheduled run is compared too; its sinks' delivery logs one line, and a Sheets sink's hint says gained columns grow its header and lost ones stay empty, whatever changed", async () => {
+    const d = deps([[{ title: "a" }], [{ title: "b", rank: "2" }]]);
     d.cfg.sinks = { sheet: { type: "sheets", serviceAccountFile: "/nonexistent/sa.json", spreadsheetId: "s", sheet: "Data" } };
-    const { recipe: r } = saveRecipe(d, { ...recipe, sinks: [{ type: "jsonl" }, "sheet"] });
+    const { recipe: r } = saveRecipe(d, { ...auto, sinks: [{ type: "jsonl" }, "sheet"] });
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       await runScheduled(d, r.id);
@@ -71,12 +142,18 @@ describe("an automatic recipe's columns that change between runs are said, not s
       expect(last).toMatchObject({ source: "schedule", columns_changed: true });
       const v = await getRun(d, { run_id: last.run_id });
       expect(v.hint).toBe(
-        "columns changed since the previous run of this recipe: lost score, gained rank — check the page or pin fields; the Sheets sink adds the gained columns to its header, the lost ones stay empty there",
+        "columns changed since the previous completed run of this recipe: gained rank — check the page or pin fields; a Sheets sink adds the gained columns to its header, the lost ones stay empty there",
       );
       const lines = log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("columns changed"));
-      expect(lines).toEqual([`hasat: recipe "HN" run ${last.run_id}: columns changed since its previous run (lost score, gained rank) — delivered to its sinks as they are`]);
+      expect(lines).toEqual([`hasat: recipe "HN" run ${last.run_id}: columns changed since its previous completed run (gained rank) — delivered to its sinks as they are`]);
     } finally {
       log.mockRestore();
     }
+  });
+
+  it("a scrape outside a recipe is never compared", async () => {
+    const d = deps([[{ a: "1" }], [{ b: "1" }]]);
+    await scrape(d, { url: "https://a.test/" });
+    expect(await scrape(d, { url: "https://a.test/" })).toMatchObject({ columns_changed: undefined });
   });
 });

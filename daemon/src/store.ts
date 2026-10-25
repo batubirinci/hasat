@@ -19,8 +19,10 @@ export type RunRecord = {
   sink_errors: string | null;
   /** JSON: per join, the other run_id and its matched / unmatched / duplicate_keys / skipped_columns counts */
   join_stats: string | null;
-  /** JSON ColumnsChanged: a recipe run's data columns against the recipe's previous completed run's, when they differ */
+  /** JSON ColumnsChanged: an automatic list recipe run's data columns against the recipe's previous completed run's, when they differ */
   columns_changed: string | null;
+  /** JSON string[]: an automatic list recipe run's data columns as extracted (not _, before cleaning and derived columns); null when none */
+  data_columns: string | null;
 };
 /** Ten names of each at most; the _more counts the rest. */
 export type ColumnsChanged = { added: string[]; removed: string[]; added_more?: number; removed_more?: number };
@@ -39,6 +41,7 @@ export function openStore(file: string) {
   if (!cols.includes("sink_errors")) db.exec("ALTER TABLE runs ADD COLUMN sink_errors TEXT");
   if (!cols.includes("join_stats")) db.exec("ALTER TABLE runs ADD COLUMN join_stats TEXT");
   if (!cols.includes("columns_changed")) db.exec("ALTER TABLE runs ADD COLUMN columns_changed TEXT");
+  if (!cols.includes("data_columns")) db.exec("ALTER TABLE runs ADD COLUMN data_columns TEXT");
   // recipes saved before the rename to Hasat (CASE, not AND: SQLite may evaluate AND terms in any order, and a malformed row throws)
   db.exec(`UPDATE recipes SET data = json_set(data, '$.kind', 'hasat/recipe') WHERE CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END = 'scraper61/recipe'`);
   const insert = db.prepare("INSERT OR REPLACE INTO rows (run_id, idx, data) VALUES (?, ?, ?)");
@@ -169,6 +172,21 @@ export function openStore(file: string) {
     setColumnsChanged(id: string, c: ColumnsChanged) {
       db.prepare("UPDATE runs SET columns_changed = ? WHERE id = ?").run(JSON.stringify(c), id);
     },
+    setDataColumns(id: string, columns: string[]) {
+      db.prepare("UPDATE runs SET data_columns = ? WHERE id = ?").run(JSON.stringify(columns), id);
+    },
+    /**
+     * The data columns of the recipe's latest completed run that has some, finished by `before` and started at or after `since` (the
+     * recipe's last save), other than runId; undefined when there is none.
+     */
+    previousDataColumns(recipeId: string, runId: string, before: number, since: number): string[] | undefined {
+      const r = db
+        .prepare(
+          "SELECT data_columns AS c FROM runs WHERE recipe_id = ? AND id != ? AND status = 'completed' AND data_columns IS NOT NULL AND finished_at <= ? AND started_at >= ? ORDER BY finished_at DESC, rowid DESC LIMIT 1",
+        )
+        .get(recipeId, runId, before, since) as { c: string } | undefined;
+      return r && (JSON.parse(r.c) as string[]);
+    },
     getRun(id: string): RunRecord | undefined {
       return db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as unknown as RunRecord | undefined;
     },
@@ -189,6 +207,11 @@ export function openStore(file: string) {
     },
     saveRecipe(r: Recipe) {
       db.prepare("INSERT OR REPLACE INTO recipes (id, data, updated_at) VALUES (?, ?, ?)").run(r.id, JSON.stringify(r), Date.now());
+    },
+    /** When the recipe was last saved (ms), undefined when there is no such recipe. */
+    recipeSavedAt(id: string): number | undefined {
+      const r = db.prepare("SELECT updated_at AS t FROM recipes WHERE id = ?").get(id) as { t: number } | undefined;
+      return r && Number(r.t);
     },
     getRecipe(id: string): Recipe | undefined {
       const r = db.prepare("SELECT data FROM recipes WHERE id = ?").get(id) as { data: string } | undefined;
