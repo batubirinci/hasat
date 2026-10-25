@@ -88,6 +88,14 @@ describe("a custom contacts pattern named like a built-in column (a recipe from 
     expect(recipeToJob(old)).toMatchObject({ contacts: { customPatterns: [{ name: "news" }, { name: "news_2" }] } }); // a stored recipe runs with unique names too
   });
 
+  it("a renamed name stays a valid column name (31 characters at most): the base is cut, never the suffix", async () => {
+    const d = deps();
+    const long = "a".repeat(31);
+    const { recipe, warnings } = saveRecipe(d, contactsRecipe([{ name: long, pattern: "x" }, { name: long, pattern: "y" }, { name: long, pattern: "z" }]));
+    expect(recipe.contacts?.customPatterns?.map((c) => c.name)).toEqual([long, `${"a".repeat(29)}_2`, `${"a".repeat(29)}_3`]);
+    expect(warnings).toEqual([`contacts custom pattern "${long}" renamed to "${"a".repeat(29)}_2": another pattern is already named "${long}"`, `contacts custom pattern "${long}" renamed to "${"a".repeat(29)}_3": another pattern is already named "${long}"`]);
+  });
+
   it("only a contacts recipe or scrape is looked into: a list recipe that carries a contacts object gets no rename and no warning", async () => {
     const d = deps();
     const list = { name: "L", mode: "list", start: { urls: ["https://a.test/l"] }, item: "div.card", contacts: { customPatterns: [mastodon] } };
