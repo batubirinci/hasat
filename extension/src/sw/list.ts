@@ -1,4 +1,5 @@
 import { cellText, DEFAULT_DELAYS, type Field, type PaginationSpec, type Row, type RunOptions } from "@hasat/shared";
+import type { ListRead } from "../core/extract";
 import { countPending, PENDING_EVENT } from "../core/nethook";
 import { sleep } from "../core/pool";
 import type { Emit, ListJob } from "../jobs";
@@ -18,10 +19,12 @@ export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Pr
   const read = async () => {
     await clearBlockers(job.tabId, policy, signal); // before every page: a banner may come with the next one
     // the first read is the first page as detect_lists showed it: the columns grow from the second on
-    const r = await send<{ rows: Row[]; fields?: Field[]; grown?: number }>(job.tabId, { cmd: "extractList", list: job.list, grow: read1 });
+    const { rows, ...next } = await send<ListRead>(job.tabId, { cmd: "extractList", list: job.list, grow: read1 });
     read1 = true;
-    if (r.fields) job.list = { ...job.list, fields: r.fields, grown: r.grown }; // an automatic list grew (a series went on): the next page reads those columns too
-    return r.rows;
+    // an automatic list grew (a series went on, a leaf first showed): the next page reads those columns too; declined and the
+    // rareLater tally (the leaves of later pages that are no column) go along, and the tally is on job.list when the run ends
+    job.list = { ...job.list, ...next };
+    return rows;
   };
   // rows are told apart by the columns the run started with: a page read again after its columns grew is the page already read
   const start = new Set(job.list.fields.map((f) => f.name));

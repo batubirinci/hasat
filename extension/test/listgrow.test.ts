@@ -92,3 +92,44 @@ describe("a page read again gives rows the run already has, though its columns g
     expect(rows).toHaveLength(13);
   });
 });
+
+describe("runList carries what a read left out of the columns", () => {
+  const card = (i: number, o: { sale?: boolean; stock?: boolean } = {}) =>
+    `<div class="card"><h3 class="title">P${i}</h3><span class="price">$${i}</span>${o.sale ? '<span class="sale">SALE</span>' : ""}${o.stock ? '<span class="stock">Only 2 left</span>' : ""}<a class="author" href="/a/${i}">A${i}</a></div>`;
+  const html = (p: number, o: (k: number) => { sale?: boolean; stock?: boolean } = () => ({})) => `<div class="list">${Array.from({ length: 10 }, (_, k) => card(10 * p + k, o(k))).join("")}</div>`;
+  const pages = [html(0), html(1, (k) => ({ sale: [0, 3, 6].includes(k), stock: k === 5 })), html(2, (k) => ({ stock: k === 2 }))];
+
+  it("a sale badge of page 2 is a column from page 2 on, a stock note on 10% stays out and is on the job's list as rareLater", async () => {
+    let page = 0;
+    document.body.innerHTML = pages[0];
+    const { fields } = autoFieldsReport([...document.querySelectorAll(".card")]);
+    const asked: ConcreteList[] = [];
+    vi.stubGlobal("chrome", {
+      scripting: { executeScript: async () => [] },
+      tabs: {
+        get: async () => ({ url: `https://shop.test/?page=${page}`, status: "complete" }),
+        sendMessage: async (_: number, m: { cmd: string; list: ConcreteList; grow?: boolean }) => {
+          if (m.cmd === "extractList") {
+            asked.push(m.list);
+            return readList(document, m.list, m.grow);
+          }
+          if (m.cmd === "click") document.body.innerHTML = pages[++page];
+          return { ok: true };
+        },
+      },
+    });
+    const rows: Row[] = [];
+    const emit = { rows: async (r: Row[]) => void rows.push(...r), progress: () => {} };
+    const list: ConcreteList = { container: selectorSetFor(document.querySelector(".list")!), item: "div.card", fields, auto: true };
+    const job = { kind: "list" as const, title: "", url: "https://shop.test", tabId: 1, list, pagination: { method: "navigate" as const, next: { candidates: [{ type: "css" as const, value: ".next" }] }, maxPages: 3, delays: { navigationMs: 0, pageLoadMs: 0, contentLoadMs: 5 } }, options: { concurrency: 1, delayMs: 0, jitterPct: 0, timeoutMs: 300 }, clean: false };
+    await runList(job, emit as never, new AbortController().signal);
+    expect(rows).toHaveLength(30);
+    expect(rows.slice(0, 10).some((r) => "span" in r)).toBe(false);
+    expect(rows.filter((r) => r.span === "SALE").map((r) => r.title)).toEqual(["P10", "P13", "P16"]);
+    expect(rows.some((r) => "stock" in r)).toBe(false);
+    // the tally goes to the content script with the list (it merges there) and stays on the job when the run ends
+    expect(asked.at(-1)!.rareLater).toEqual([{ name: "stock", css: "span.stock", items: 1 }]);
+    expect(job.list.rareLater).toEqual([{ name: "stock", css: "span.stock", items: 1 }]);
+    expect(job.list.fields.map((f) => f.name)).toContain("span");
+  });
+});
