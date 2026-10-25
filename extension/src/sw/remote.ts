@@ -103,8 +103,10 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
   // the one page a single-URL mode starts from (list, shopify's products.json, maps' place pages); the multi-URL modes check each URL
   if (job.mode === "list" && tabId === undefined) await assertRobots(job.url, respect, signal);
   if (job.mode === "shopify") await assertRobots(`${new URL(job.url).origin}/products.json`, respect, signal);
-  if (job.mode === "maps" && respect && !(await robotsCheck(`${new URL(job.url).origin}/maps/place/x`, signal)).allowed)
-    throw new Error(`${new URL(job.url).hostname}'s robots.txt disallows Maps place pages — run with respect_robots: false to take responsibility`);
+  if (job.mode === "maps" && respect) {
+    const c = await robotsCheck(`${new URL(job.url).origin}/maps/place/x`, signal);
+    if (!c.allowed) throw new Error(c.down ? c.reason : `${new URL(job.url).hostname}'s robots.txt disallows Maps place pages — run with respect_robots: false to take responsibility`);
+  }
   if (job.mode === "contacts") return runContacts(job, emit, signal);
   if (job.mode === "images") return runImages(job, emit, signal);
   if (job.mode === "shopify") return runShopify(job, emit, signal);

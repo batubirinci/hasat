@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { blockedAdvice, captureTimeoutMs, captureVerdict, pageBlocked, structuredNote, type Instance, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
+import { SITE_UNREACHABLE, blockedAdvice, captureTimeoutMs, captureVerdict, pageBlocked, structuredNote, type Instance, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
@@ -334,14 +334,20 @@ const picked = (spec: RunSpec) => !!(spec.picked || spec.aggregate || spec.api?.
 
 /**
  * What robots.txt did to a run: allowed, how many pages it disallowed, how many it could not read (robots.txt unreachable: a transient outage,
- * the pages may be fine — their rows too are _status robots_disallowed), the start page it disallowed or could not read, or not checked.
+ * the pages may be fine — their rows too are _status robots_disallowed), how many were on a site that answered nothing (rows _status error),
+ * the start page it disallowed or could not read, or not checked.
  */
-function robotsOf(spec: RunSpec, error: string | null, quality: Record<string, number>, pages: number, unreachable = 0): string | undefined {
+function robotsOf(spec: RunSpec, error: string | null, quality: Record<string, number>, pages: number, u = { robots: 0, site: 0 }): string | undefined {
   if (spec.mode === "join") return undefined; // no page was opened
   if (spec.respect_robots === false) return "not checked (respect_robots: false)";
-  const n = (quality.robots_disallowed ?? 0) - unreachable;
-  const down = `${unreachable} of ${pages} pages: robots.txt unreachable (a transient outage, the pages may be fine; asked again after 60 s) — their rows have _status robots_disallowed too`;
-  if (n > 0 || unreachable) return [n > 0 ? `${n} of ${pages} pages disallowed by robots.txt — their rows have _status robots_disallowed` : "", unreachable ? down : ""].filter(Boolean).join("; ");
+  const n = (quality.robots_disallowed ?? 0) - u.robots;
+  const said = [
+    n > 0 ? `${n} of ${pages} pages disallowed by robots.txt — their rows have _status robots_disallowed` : "",
+    u.robots ? `${u.robots} of ${pages} pages: robots.txt unreachable (a transient outage, the pages may be fine; asked again after 60 s) — their rows have _status robots_disallowed too` : "",
+    u.site ? `${u.site} of ${pages} pages: the site is unreachable from here (no answer to robots.txt nor to the page) — their rows have _status error` : "",
+  ].filter(Boolean);
+  if (said.length) return said.join("; ");
+  if (error?.includes(SITE_UNREACHABLE)) return "not read: the site is unreachable from here (see error)";
   if (error?.startsWith("robots.txt unreachable")) return `unreachable: ${error.replace(/ — .*$/, "")} — a transient outage, the page itself may be fine; asked again after 60 s`;
   if (error?.startsWith("robots.txt")) return `disallowed: ${error.replace(/^robots\.txt disallows /, "").replace(/ — .*$/, "")}`;
   return "allowed";
@@ -455,7 +461,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       row_cut: undefined as true | undefined,
       cells_cut: undefined as number | undefined,
       quality: pages ? quality : undefined,
-      robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed ? d.store.robotsUnreachable(runId) : 0),
+      robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
       join: joins,
       shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
       hint: empty ? HINTS[s.mode] : [firstTaken, rest].filter(Boolean).join("; ") || undefined,

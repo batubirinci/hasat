@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assessRow, pageKind, pageRow, structuredKind, structuredNote } from "@hasat/shared";
+import { assessRow, pageKind, pageRow, siteUnreachable, structuredKind, structuredNote } from "@hasat/shared";
 
 describe("assessRow", () => {
   it("failures keep _error and get a status from it", () => {
@@ -7,6 +7,9 @@ describe("assessRow", () => {
     expect(assessRow({ _url: "u", _error: "HTTP 404" }, "details")).toEqual({ _status: "http_error" });
     expect(assessRow({ _url: "u", _error: "page load timeout" }, "contacts")).toEqual({ _status: "error" });
     expect(assessRow({ _url: "u", _error: "page did not answer" }, "text", { httpStatus: 503 })).toEqual({ _status: "http_error" });
+    // a site that answered neither robots.txt nor the page is an error, not robots_disallowed
+    expect(assessRow({ _url: "u", _error: siteUnreachable("www.gnu.org", 15) }, "details")).toEqual({ _status: "error" });
+    expect(assessRow({ _url: "u", _error: "robots.txt unreachable (Failed to fetch on 3 tries) — every page counts as disallowed; the page itself answers" }, "details")).toEqual({ _status: "robots_disallowed" });
   });
 
   it("a CSV or XML document (an RSS feed, a data download) points at mode json too; XHTML and SVG are not data", () => {

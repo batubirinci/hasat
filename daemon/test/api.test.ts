@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { zodToJsonSchema } from "zod-to-json-schema";
-import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, type Endpoint, type RemoteJob, type Row } from "@hasat/shared";
+import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, siteUnreachable, type Endpoint, type RemoteJob, type Row } from "@hasat/shared";
 import {
   cancelRun,
   captureApi,
@@ -1081,6 +1081,22 @@ describe("robots.txt", () => {
     expect(onlyDown.robots).toBe("2 of 2 pages: robots.txt unreachable (a transient outage, the pages may be fine; asked again after 60 s) — their rows have _status robots_disallowed too");
     const start = await scrape(deps([{ type: "done", status: "failed", error: down }]), { url: "https://a.test/seo/" });
     expect(start.robots).toBe("unreachable: robots.txt unreachable (HTTP 500 on 3 tries) — a transient outage, the page itself may be fine; asked again after 60 s");
+  });
+
+  it("a site that answered neither robots.txt nor the page: error rows and a failed start page, said so — not robots.txt unreachable, not robots_disallowed", async () => {
+    const gone = siteUnreachable("www.gnu.org", 15);
+    const rows: Row[] = [
+      { _url: "u1", _status: "ok", t: "x" },
+      { _url: "u2", _status: "error", _error: gone },
+    ];
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "text", urls: ["https://a.test/1", "https://www.gnu.org/x"] });
+    expect(r.robots).toBe("1 of 2 pages: the site is unreachable from here (no answer to robots.txt nor to the page) — their rows have _status error");
+    expect(r.quality).toEqual({ ok: 1, error: 1 });
+    const all = await scrape(deps([{ type: "rows", startIdx: 0, rows: [rows[1]] }, { type: "done", status: "completed" }]), { mode: "text", urls: ["https://www.gnu.org/x"] });
+    expect(all).toMatchObject({ status: "failed", error: gone });
+    const start = await scrape(deps([{ type: "done", status: "failed", error: gone }]), { url: "https://www.gnu.org/philosophy/" });
+    expect(start.robots).toBe("not read: the site is unreachable from here (see error)");
+    expect(start.error).toBe(gone);
   });
 
   it("a run says what robots.txt did: allowed, how many pages it disallowed, the start page it disallowed, or not checked", async () => {
