@@ -27,6 +27,10 @@ describe("isNoise", () => {
     ])
       expect(isNoise(u), u).toBe(true);
     for (const u of ["https://mycookieyes.com/api/x", "https://cookieyes.com.evil.test/api/x"]) expect(isNoise(u), u).toBe(false);
+    // a vendor's name after a dash is another site: only the CDNs listed by name (cdn-cookieyes.com, CookieScript's cookie-script.com) are the vendor's
+    expect(isNoise("https://cdn.cookie-script.com/s/abc.json")).toBe(true);
+    for (const u of ["https://api.market-segment.com/v1/items", "https://api.x-amplitude.com/data", "https://my-cookieyes.com/api/x", "https://shop.my-sentry.io/api/products"])
+      for (const match of [undefined, 0, 0.9]) expect(isNoise(u, undefined, match), `${u} ${match}`).toBe(false);
     for (const u of ["https://s.test/api/consent/preferences", "https://s.test/cookie-consent/state", "https://s.test/api/v1/gdpr", "https://s.test/privacy-center/config", "https://s.test/cookieconsentpub/v1/x"]) expect(isNoise(u), u).toBe(true);
   });
 
