@@ -78,15 +78,6 @@ export function blockedAdvice(p: PageFacts, browser?: Instance): string {
 export const wafBlocked = (s: number) =>
   `blocked:waf_challenge — the site's bot check (AWS WAF) did not let the browser through in ${s} s; try browser: "chrome" (your own Chrome, which may already have passed it) or try again later`;
 const hasContent = (e: Endpoint) => e.item_count >= ITEMS || (e.page_text_match ?? 0) >= MATCH;
-/**
- * How much a response looks like the page's content, for best-first order (capture_api's endpoints and its verdict alike): a list the page
- * shows (page_text_match ≥ 0.3) always comes before one it does not — a consent manager's rules or sponsored items with many entries never
- * beat the page's own list — then the match, a list of ≥ 3 items, the item count. ponytail: hand weights from Dribbble and the fixture site.
- */
-export const contentRank = (e: Endpoint): number => {
-  const m = e.page_text_match ?? 0;
-  return (m >= WEAK ? 2 : 0) + m + (e.item_count >= ITEMS ? 0.5 : 0) + Math.min(e.item_count, 1000) / 10_000;
-};
 
 /**
  * What capture_api saw, in one word, and what to do next: the page's content came from an endpoint, is embedded in the
@@ -94,15 +85,19 @@ export const contentRank = (e: Endpoint): number => {
  * have the real data in it), the document itself answered an error or is a block page (the content is not there: checked after the endpoints,
  * which a single-page app's catch-all 404 may still serve, and before the failing endpoint and the HTML text, which read the error page as
  * content), an endpoint failed (rate limited, 5xx), is in the HTML as text, or did not show at all. endpoints are the site's own (plumbing
- * hidden); endpoints and embedded data compete by contentRank (an endpoint wins a tie).
+ * hidden), best first; an endpoint wins over embedded data unless no endpoint shows the page (all under 0.3) and an embedded list that
+ * does is also longer than every endpoint list (Dribbble: its JSON-LD list of 48, 0.61–0.66, over 6 sponsored shots, 0.15): the match is
+ * over a whole response, so an embedded blob's nav and i18n text count too, and a short embedded list keeps losing to the API.
  */
 export function captureVerdict(o: { endpoints: Endpoint[]; embedded: Endpoint[]; page_words: number; skipped: Skipped; page_status?: number; page_title?: string; page_challenge?: "waf_challenge"; browser?: Instance }): { verdict: Verdict; suggestion: string } {
   const big = o.skipped.too_large ? o.skipped.largest : undefined;
   const strong = (e: Endpoint) => hasContent(e) && !(big && (e.page_text_match ?? 0) < WEAK);
-  const best = [...o.endpoints, ...o.embedded].filter(strong).sort((a, b) => contentRank(b) - contentRank(a))[0]; // a stable sort: endpoints first on a tie
-  const api = best && !o.embedded.includes(best) ? best : undefined;
-  if (api) return { verdict: "api_has_content", suggestion: `${api.url_pattern} carries the content (${api.item_count} items at ${api.items_path}): run its next_call` };
-  const emb = best;
+  const match = (e: Endpoint) => e.page_text_match ?? 0;
+  const api = o.endpoints.find(strong);
+  const most = Math.max(0, ...o.endpoints.filter(strong).map((e) => e.item_count));
+  const shown = api && o.endpoints.every((e) => match(e) < WEAK) ? o.embedded.find((e) => strong(e) && match(e) >= WEAK && e.item_count > most) : undefined;
+  if (api && !shown) return { verdict: "api_has_content", suggestion: `${api.url_pattern} carries the content (${api.item_count} items at ${api.items_path}): run its next_call` };
+  const emb = shown ?? o.embedded.find(strong);
   if (emb)
     return {
       verdict: "embedded_has_content",
