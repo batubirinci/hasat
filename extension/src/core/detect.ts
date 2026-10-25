@@ -15,17 +15,36 @@ export function deepItemsOf(container: Element, item: string): Element[] {
   });
 }
 
-/** A class that says where a row is, not what it is: a zebra stripe (odd, even, row-odd, alt). */
+/** A class that may say where a row is rather than what it is: a zebra stripe (odd, even, row-odd, alt). */
 const STRIPE = /^(?:.*[-_])?(?:odd|even|alt)$/i;
+const mostOf = (xs: string[]) => [...xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1])[0]?.[0];
+const shapeOf = (e: Element) => [...e.children].map(signature).join(",");
+
+/**
+ * Whether el's stripe classes say only where it is: its siblings of its tag and other classes with another stripe or none are built
+ * like it (the most common child structure of each side is the same: numpy's tr.row-odd / tr.row-even). A tr.odd head and its
+ * tr.even detail row, built unlike it, or a div.alt that means "alternative" (Did you mean …) beside the div.result rows keep them.
+ */
+function striped(el: Element): boolean {
+  const classes = stableClasses(el);
+  const stripes = classes.filter((c) => STRIPE.test(c));
+  if (!stripes.length) return false;
+  const rest = (e: Element) => stableClasses(e).filter((c) => !STRIPE.test(c)).join(".");
+  const base = rest(el);
+  const sibs = [...(el.parentElement?.children ?? [])].filter((s) => s.localName === el.localName && rest(s) === base);
+  const mine = sibs.filter((s) => stripes.every((c) => s.classList.contains(c)));
+  const others = sibs.filter((s) => !mine.includes(s));
+  return others.length > 0 && mostOf(mine.map(shapeOf)) === mostOf(others.map(shapeOf));
+}
 
 /**
  * tag + the stable classes common to el and the same-local-name siblings (the type selector matches any prefix) that share a stable
- * class with it, so varying extras (first/last/instock) don't split items; stripes are no kind (numpy's tr.row-odd / tr.row-even are
- * one list of rows).
+ * class with it, so varying extras (first/last/instock) don't split items; a stripe is no kind where the rows are striped alike
+ * (numpy's tr.row-odd / tr.row-even are one list of rows, see striped).
  */
 function itemSignature(el: Element): string {
   const tag = tagOf(el);
-  const own = stableClasses(el).filter((c) => !STRIPE.test(c));
+  const own = striped(el) ? stableClasses(el).filter((c) => !STRIPE.test(c)) : stableClasses(el);
   if (!own.length) return tag;
   const sibs = [...(el.parentElement?.children ?? [])].filter((s) => s.localName === el.localName && stableClasses(s).some((c) => own.includes(c)));
   return [tag, ...own.filter((c) => sibs.every((s) => stableClasses(s).includes(c)))].join(".");
@@ -104,13 +123,13 @@ function linkShapes(row: Element): Map<string, Set<string>> {
 const sameText = (rows: Element[]) => new Set(rows.map((r) => norm(r.textContent))).size === 1;
 
 /**
- * Whether the rows at one offset after the heads are PEERS of them — records of their own that sit between the heads — rather than
- * a part of each head's record (a detail row). Peers are: rows that hold what the head holds (the kinds of their leaves, tag|text,
- * a|href, img|src, are for the most part the head's: Jaccard ≥ 0.5 on most records), rows that link to another thing of the kind the
- * head links to (a url of the same shape, other values: /i/1 after /i/0 — zebra rows, chat bubbles), rows that say the same on every
- * record (an ad slot, a "Name | Value" header row) and rows after heads that say the same (the heads are then header rows). A row
- * built unlike its head whose links are no other record's, after heads that vary, is a detail row: arXiv's dd (title, authors,
- * abstract) after its dt (number, id, pdf and html links).
+ * Whether the dd after each dt is a PEER of it — a record of its own between the heads — rather than a part of the dt's record (a
+ * detail row). Asked of a definition list only: between rows of other tags, a follower that is a list of its own is a record of its
+ * own. Peers are: rows that hold what the head holds (the kinds of their leaves, tag|text, a|href, img|src, are for the most part
+ * the head's: Jaccard ≥ 0.5 on most records), rows that link to another thing of the kind the head links to (a url of the same
+ * shape, other values: /i/1 after /i/0), rows that say the same on every record (an ad slot, a "Name | Value" header row) and rows
+ * after heads that say the same (the heads are then header rows). A dd built unlike its dt whose links are no other record's, after
+ * dts that vary, is a detail row: arXiv's dd (title, authors, abstract) after its dt (number, id, pdf and html links).
  */
 function peers(heads: Element[], rows: Element[]): boolean {
   if (sameText(heads) || sameText(rows)) return true;
@@ -143,10 +162,12 @@ function peers(heads: Element[], rows: Element[]): boolean {
  * - a row before the first head that has the tag of a row after it and is not an empty spacer (the "head" may be a record's last
  *   row: a dl of dt and dd with the dd taken for the head, a "Showing 1-6" line above the records);
  * - k−1 ≥ 2 rows after the head that are all of one kind (a heading and its cards, a header row and its data rows): a list of their own;
- * - a follower that is a list of its own — 3 or more rich siblings of its kind, none of them a head, as many as the heads — and a
- *   PEER of the heads (see peers: rows that alternate between two designs, an ad slot after every record, a header row before every
- *   record: each kind is then a plain list). One cell across the table (an accordion's detail row) is no list; a follower whose kind
- *   also matches the heads (a bare tr, which matches every row) or that is not rich (a spacer, a note of text) is none either;
+ * - a follower that is a list of its own — 3 or more rich siblings of its kind, none of them a head, as many as the heads: rows that
+ *   alternate between two designs, an ad slot after every record, a header row before every record are each a plain list, and a
+ *   record of another design cannot be told from a detail row by its build. The one exception is a dd after a dt that is no peer of
+ *   it (see peers: arXiv's dd, title, authors and abstract, after the dt's number, id and links). One cell across the table (an
+ *   accordion's detail row) is no list; a follower whose kind also matches the heads (a bare tr, which matches every row) or that is
+ *   not rich (a spacer, a note of text) is none either;
  * - a row built exactly like a follower (tag, classes, cell structure) past the last record, which would never be read (a last section
  *   that is longer).
  * What the rows after a head give is written `+N(sig) css` (see hopOf), which reads empty where the row is not of that kind.
@@ -165,10 +186,9 @@ export function rowGroupSpan(items: Element[]): number {
   // between a record's last row and the next head: nothing, or separators (of neither the heads' tag nor a follower's)
   const separator = (r: Element) => r.localName !== items[0].localName && !tags.has(r.localName);
   if (at.some((a, j) => j > 0 && !kids.slice(at[j - 1] + k, a).every(separator))) return 1;
-  const shape = (e: Element) => [...e.children].map(signature).join(",");
   // every head, the last too: all its followers, of the same kind and the same cell structure (a pager built unlike the note rows is not a missing note)
-  if (at.some((a) => followers.some((f, o) => !kids[a + o + 1] || signature(kids[a + o + 1]) !== sigs[o] || shape(kids[a + o + 1]) !== shape(f)))) return 1;
-  if (followers.some((f) => shape(f) === shape(kids[at[0]]))) return 1; // a striped row: the same record kind again
+  if (at.some((a) => followers.some((f, o) => !kids[a + o + 1] || signature(kids[a + o + 1]) !== sigs[o] || shapeOf(kids[a + o + 1]) !== shapeOf(f)))) return 1;
+  if (followers.some((f) => shapeOf(f) === shapeOf(kids[at[0]]))) return 1; // a striped row: the same record kind again
   if (k > 2 && new Set(sigs).size === 1) return 1; // a list of its own
   const heads = new Set(items);
   try {
@@ -176,14 +196,16 @@ export function rowGroupSpan(items: Element[]): number {
       if (wholeRowCell(f)) continue;
       const own = levelAt(f);
       if (!own || own.items.length < 3 || !isRich(own.items) || own.items.some((i) => heads.has(i)) || Math.abs(own.items.length - items.length) > 1) continue;
-      if (peers(items, at.map((a) => kids[a + o + 1]))) return 1;
+      // a record of another design between the heads cannot be told from a detail row by how it is built: only a definition list's
+      // dd is read as the dt's detail (arXiv), and then only when it is no peer of the dt
+      if (!(items[0].localName === "dt" && f.localName === "dd") || peers(items, at.map((a) => kids[a + o + 1]))) return 1;
     }
   } catch {
     return 1; // a signature the page makes an invalid selector: no group
   }
   if (kids.slice(0, at[0]).some((r) => tags.has(r.localName) && hasContent(r))) return 1; // not the first row
   const past = kids[at[at.length - 1] + k];
-  if (past && followers.some((f) => signature(f) === signature(past) && shape(f) === shape(past))) return 1; // a longer last record: its rows would be dropped
+  if (past && followers.some((f) => signature(f) === signature(past) && shapeOf(f) === shapeOf(past))) return 1; // a longer last record: its rows would be dropped
   return k;
 }
 

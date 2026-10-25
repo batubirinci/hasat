@@ -157,6 +157,31 @@ function sectionsPage(seed: number): string {
   return `<div id="page">${body}${chance(0.4) ? `<div class="paging">X pager <a href="?p=2">next</a></div>` : ""}</div>`;
 }
 
+/**
+ * Two designs of record that alternate, each row a record of its own (the held-out review's "peer of another design"): a head
+ * design and an other design built unlike it — leaf kinds apart and links of another shape (or none), leaf kinds apart and a link of
+ * the head's shape to another record, or leaf kinds alike — in a div list or a table. A follower that is a list of its own cannot
+ * be told from a detail row by its build, so none may be read as one.
+ */
+function designsPage(seed: number): string {
+  const r = rng(seed * 2246822519 + 19);
+  const pick = (n: number) => Math.floor(r() * n);
+  const n = 6 + pick(9);
+  const variant = seed % 3;
+  const table = seed % 2 === 1;
+  const cell = (inner: string) => (table ? `<td>${inner}</td>` : inner);
+  const row = (cls: string, inner: string) => (table ? `<tr class="${cls}">${inner}</tr>` : `<div class="${cls}">${inner}</div>`);
+  const head = (id: number) => row("h", cell(`<a href="/r/${id}">R${id}-a the title of item ${id}</a>`) + cell(`<em>R${id}-a by user ${id}</em>`));
+  const other = (id: number) =>
+    variant === 0
+      ? row("f", cell(`<time datetime="2026-10-${10 + (id % 18)}">R${id}-b Oct ${id}</time>`) + cell(`<span>R${id}-b an event at the hall</span>`) + cell(`<img src="/r/${id}/i.png">`))
+      : variant === 1
+        ? row("f", cell(`<span>R${id}-b a note on it</span> <img src="/r/${id}/i.png">`) + cell(`<a href="/r/${id}">R${id}-b read more</a>`))
+        : row("f", cell(`<a href="/r/${id}">R${id}-b the title of event ${id}</a>`) + cell(`<em>R${id}-b by user ${id}</em> <b>R${id}-b new</b>`));
+  const rows = Array.from({ length: 2 * n }, (_, id) => (id % 2 ? other(id) : head(id))).join("");
+  return table ? `<table><tbody>${rows}</tbody></table>` : `<div class="list">${rows}</div>`;
+}
+
 afterEach(() => setRowGroups(true));
 
 /** plain / grouped counts of the lists that read wrongly, and on how many pages the grouping gave a list, over `pages` pages */
@@ -210,6 +235,14 @@ describe("rows grouped into records: seeded fuzz, group on against group off", (
     report("repeated headers", c, 120);
     expect(c.worse).toEqual([]);
     expect(c.grouped).toBeLessThanOrEqual(c.plain);
+  });
+
+  it("two designs of record that alternate (each row a record of its own): never one row of two records", () => {
+    const c = compare(designsPage, 300);
+    report("designs", c, 300);
+    expect(c.worse).toEqual([]);
+    expect(c.grouped).toBeLessThanOrEqual(c.plain);
+    expect(c.groupLists).toBe(0); // no design is a follower of the other
   });
 
   it("records in sections (separators between the runs, look-alike separators, a record cut short): never a separator or another record in a row", () => {

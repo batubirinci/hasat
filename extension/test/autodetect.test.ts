@@ -366,7 +366,7 @@ describe("detectLists: the page's main content list comes first", () => {
 
   it("a blog's entries come before the paragraphs in them, every entry made of paragraphs or not", () => {
     const entry = (k: number) =>
-      `<div class="entry segment"><h3><a href="/2026/Oct/${k}/post">Post title number ${k}</a></h3>${[0, 1, 2, 3].map((j) => `<p>Paragraph ${j} of post ${k}, a sentence of <em>prose</em> with a few more words and one <a href="https://ex.test/${k}/${j}">link</a> in it.</p>`).join("")}<p class="meta">Posted <a href="/2026/Oct/${k}/">23rd October 2026</a></p></div>`;
+      `<div class="entry segment"><h3><a href="/2026/Oct/${k}/post">Post title number ${k}</a></h3>${[`<em>prose</em> and one <a href="https://ex.test/${k}/0">link</a>`, `a <a href="https://ex.test/${k}/1">link</a> to <code>code</code>`, `<strong>words</strong>, a <a href="https://ex.test/${k}/2">link</a> and <em>more</em>`, `<code>one</code> and <code>two</code>`].map((inner, j) => `<p>Paragraph ${j} of post ${k}, a sentence of ${inner} with a few more words in it.</p>`).join("")}<p class="meta">Posted <a href="/2026/Oct/${k}/">23rd October 2026</a></p></div>`;
     document.body.innerHTML = `<div id="wrapper"><div id="primary">${[0, 1, 2, 3].map((d) => `<h3 class="day">Day ${d}</h3>${[0, 1, 2].map((e) => entry(d * 3 + e)).join("")}`).join("")}</div></div>`;
     expect(detectLists(document)[0]).toMatchObject({ count: 12, list: { item: "div.entry.segment" } });
   });
@@ -394,6 +394,75 @@ describe("detectLists: the page's main content list comes first", () => {
     document.body.innerHTML = `<main id="content"><div class="mw-parser-output">${Array.from({ length: 20 }, (_, s) => section(s)).join("")}</div></main>`;
     const lists = detectLists(document);
     expect(lists[0]).toMatchObject({ count: 20, list: { item: "section" } });
-    expect(lists.some((l) => l.list.item === "div")).toBe(false);
+    // the bag of divs is demoted, and demotes no section
+    expect(lists.findIndex((l) => l.list.item === "div")).not.toBe(0);
+  });
+});
+
+describe("detectLists: the held-out review's repros", () => {
+  const first = (html: string) => {
+    document.body.innerHTML = html;
+    return detectLists(document)[0];
+  };
+  const card = (k: number) => `<li class="product"><a href="/p/${k}"><img src="/p${k}.png"></a><h3>A product with a name of some length ${k}</h3><span class="price">$${k}.99</span></li>`;
+  const sideLinks = (n: number) => `<ul class="links">${Array.from({ length: n }, (_, k) => `<li class="link"><a href="/r/${k}">A related page with a longer name ${k}</a> <span>(${k * 3} comments)</span></li>`).join("")}</ul>`;
+
+  it("a list of rich link chips in the rows (remoteok's tags) does not outrank the rows: a link item is media only as a line's entry", () => {
+    const job = (k: number) =>
+      `<tr class="job"><td class="image"><a href="/remote-jobs/${k}"><img src="/logo${k}.jpg"></a></td><td class="company"><a href="/remote-jobs/${k}"><h2>Senior engineer number ${k}</h2></a><span class="companyLink"><h3>Company ${k}</h3></span>${["Latin America", "North America", "Europe", "Oceania"].map((l) => `<div class="location">${l}</div>`).join("")}<div class="location">$80k - $${120 + k}k a year</div></td>` +
+      `<td class="tags">${Array.from({ length: k % 7 === 3 ? 0 : 13 }, (_, t) => `<a class="no-border tooltip-set action-add-tag" href="/remote-tag${t}-jobs"><div class="tag"><h3>Tag ${t}</h3></div>&nbsp;</a>`).join("")}</td><td class="time"><time datetime="2026-10-01">${k}d</time></td></tr>` +
+      `<tr class="expand"><td colspan="4"><div class="description">The full description of job ${k}, shown on a click.</div></td></tr>`;
+    expect(first(`<table id="jobsboard"><tbody>${Array.from({ length: 20 }, (_, k) => job(k)).join("")}</tbody></table>`).list.item).toBe("tr.job");
+  });
+
+  it("a record without its link stays a record: sold-out products, unlinked titles, an icon beside the link", () => {
+    const product = (k: number) => (k % 3 === 2 ? `<li class="product"><span class="name">Product ${k}</span><span class="price">$${k}.99</span></li>` : `<li class="product"><a href="/p/${k}"><span class="name">Product ${k}</span><span class="price">$${k}.99</span></a></li>`);
+    expect(first(`<main><ul class="products">${Array.from({ length: 9 }, (_, k) => product(k)).join("")}</ul></main>`)).toMatchObject({ count: 9, list: { item: "li.product" } });
+    const work = (k: number) => (k % 3 === 2 ? `<li><i>Work number ${k}</i></li>` : `<li><a href="/wiki/Work_${k}"><i>Work number ${k}</i></a></li>`);
+    expect(first(`<main><ul class="works">${Array.from({ length: 10 }, (_, k) => work(k)).join("")}</ul></main>`)).toMatchObject({ count: 10, list: { item: "li" } });
+    const line = (k: number) => (k % 4 === 0 ? `<div class="line"><strong>Group ${k}</strong></div>` : `<div class="line"><img src="/icon/${k}.png"><a href="#e${k}"><code><span>entry${k}()</span></code></a></div>`);
+    const lines = first(`<main><div class="line-block">${Array.from({ length: 12 }, (_, k) => line(k)).join("")}</div></main>`);
+    expect(lines.list.item).toBe("div.line");
+    expect(lines.list.fields.some((f) => f.attr === "src")).toBe(true); // the icon is a column
+  });
+
+  it("paragraphs built alike are records, not prose: court hearings, each a p of a case, a court, a judge and a date", () => {
+    const hearing = (k: number) => `<p class="hearing"><strong>Case ${k}-CV-${100 + k}</strong> <span class="court">District Court ${k % 4}</span> <em>Judge Name ${k}</em> scheduled for October ${k + 1}, 2026 at 10:00 in room ${k}.</p>`;
+    expect(first(`<main><h1>Hearings this week</h1>${Array.from({ length: 12 }, (_, k) => hearing(k)).join("")}</main><div class="side">${sideLinks(5)}</div>`)).toMatchObject({ count: 12, list: { item: "p.hearing" } });
+  });
+
+  it("a feed of items of different kinds (a post, a video, a gallery, a quote) is still answered: a mixed bag is demoted, not dropped", () => {
+    const feed = `<div class="feed"><div><h3><a href="/p/1">A post title</a></h3><p>Some text of the post</p></div><div class="video"><video src="/v.mp4"></video><p>Caption of the video</p></div><div class="gallery"><img src="/a.png"><img src="/b.png"></div><div class="quote"><blockquote>A quote of some words</blockquote><cite>Someone</cite></div></div>`;
+    expect(first(feed)).toMatchObject({ count: 4, list: { item: "div" } });
+  });
+
+  it("a data table is decided by each row's own table: a legend table first, then the tables with a header; never a header in a nested table", () => {
+    const rows = (n: number, from: number) => Array.from({ length: n }, (_, k) => `<tr><td><a href="/b/${from + k}">Building ${from + k}</a></td><td>${300 - k} m</td><td>City ${k}</td><td>${1990 + k}</td></tr>`).join("");
+    const gallery = `<ul class="gallery">${Array.from({ length: 60 }, (_, k) => `<li class="gallerybox"><a href="/f/${k}"><img src="/f${k}.jpg"></a><div class="gallerytext">A photograph of a tall building, number ${k}, seen from the river at night</div></li>`).join("")}</ul>`;
+    const legend = `<table class="legend"><tbody><tr><td><span class="swatch"></span></td><td>Tallest in the world</td></tr><tr><td><span class="swatch"></span></td><td>Demolished</td></tr></tbody></table>`;
+    const head = `<tr><th>Name</th><th>Height</th><th>City</th><th>Year</th></tr>`;
+    expect(first(`<main>${legend}<table class="wikitable"><tbody>${head}${rows(25, 0)}</tbody></table><table class="wikitable"><tbody>${head}${rows(20, 30)}</tbody></table>${gallery}</main>`).list.item).toBe("tr");
+    // a layout table whose cells hold small tables with a th is no data table: the products outside it come first
+    const spec = (k: number) => `<tr><td><b>Model ${k}</b><table class="spec"><tbody><tr><th>Weight</th><td>${k} kg</td></tr></tbody></table></td><td><i>Notes on model ${k}</i></td></tr>`;
+    expect(first(`<main><table class="layout"><tbody>${Array.from({ length: 4 }, (_, k) => spec(k)).join("")}</tbody></table><ul class="products">${Array.from({ length: 12 }, (_, k) => card(k)).join("")}</ul></main>`).list.item).toBe("li.product");
+  });
+
+  it("zebra classes are no kind only when the striped rows are built alike: an odd head and its even detail row stay a group, an alt that means alternative stays out", () => {
+    const order = (k: number) => `<tr class="odd"><td><a href="/o/${k}">Order ${k}</a></td><td>$${k}</td><td>shipped</td></tr><tr class="even"><td colspan="3"><span class="note">Note for order ${k}: leave it at the door</span></td></tr>`;
+    const orders = first(`<table><tbody>${Array.from({ length: 6 }, (_, k) => order(k)).join("")}</tbody></table>`);
+    expect(orders).toMatchObject({ count: 6, list: { item: "tr.odd" } });
+    expect(orders.list.fields.some((f) => /^\+1/.test(f.selector?.candidates[0].value ?? ""))).toBe(true);
+    const result = (k: number) => `<div class="result"><h3><a href="/r/${k}">Result number ${k}</a></h3><p>The snippet of result ${k} with some words</p></div>`;
+    const alt = (q: string) => `<div class="alt">Did you mean <a href="/s?q=${q}"><b>${q}</b></a>?</div>`;
+    expect(first(`<div class="results">${alt("python")}${Array.from({ length: 10 }, (_, k) => result(k)).join("")}${alt("pythons")}</div>`)).toMatchObject({ count: 10, list: { item: "div.result" } });
+  });
+
+  it("a main region must be most of the page: a featured article, a main that wraps a hero, a .sidebar layout, client references", () => {
+    const stories = `<div class="stories">${Array.from({ length: 10 }, (_, k) => `<div class="story"><h2><a href="/s/${k}">Story number ${k} of the day</a></h2><p>The teaser of story ${k}, in a sentence.</p></div>`).join("")}</div>`;
+    expect(first(`<div class="page"><article class="featured"><h1>The featured story</h1><p>Its lead paragraph, a few words long.</p>${sideLinks(6)}</article>${stories}</div>`).list.item).toBe("div.story");
+    expect(first(`<main><section class="hero"><h1>Welcome to the shop</h1><p>Hero text</p>${sideLinks(4)}</section></main><ul class="products">${Array.from({ length: 12 }, (_, k) => card(k)).join("")}</ul>`).list.item).toBe("li.product");
+    expect(first(`<div class="layout sidebar"><ul class="products">${Array.from({ length: 12 }, (_, k) => card(k)).join("")}</ul><div class="filters">${sideLinks(8)}</div></div>`).list.item).toBe("li.product");
+    const client = (k: number) => `<li><img src="/logo/${k}.png"><h3>Client ${k}</h3><p>What we built for client ${k}, in a sentence or two.</p></li>`;
+    expect(first(`<main><h1>Our clients</h1><ol class="references">${Array.from({ length: 10 }, (_, k) => client(k)).join("")}</ol></main><div class="side">${sideLinks(6)}</div>`)).toMatchObject({ count: 10, list: { item: "li" } });
   });
 });

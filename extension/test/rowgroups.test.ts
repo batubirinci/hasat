@@ -713,3 +713,28 @@ describe("row groups in sections (arXiv's listing: h3 headings between runs of d
     expect(detectLists(document)[0]).toMatchObject({ count: 30, list: { item: "tr.athing.submission" } });
   });
 });
+
+describe("row groups: a follower that is a list of its own is a record of its own, but a dd (the held-out review)", () => {
+  /** which record a value is of: R<id> in its text, /item/<id> or /img/<id> in its link */
+  const marks = (row: Row) => new Set(Object.values(row).map((v) => /R(\d+)-|\/(?:item|img)\/(\d+)/.exec(String(v))).filter((m) => m).map((m) => m![1] ?? m![2]));
+
+  it("two designs of record that alternate (a link and a byline; a time, a note and an image) are two lists, never one row of two records", () => {
+    const rec = (k: number) =>
+      k % 2 === 0
+        ? `<div class="h"><a href="/item/${k}">R${k}- the title of item ${k}</a> <em>R${k}- by user${k}</em></div>`
+        : `<div class="f"><time datetime="2026-10-${10 + k}">R${k}- Oct ${10 + k}</time> <span>R${k}- an event at the hall</span> <img src="/img/${k}.png"></div>`;
+    document.body.innerHTML = `<div class="list">${Array.from({ length: 12 }, (_, k) => rec(k)).join("")}</div>`;
+    expect(rowGroupSpan([...document.querySelectorAll("div.h")])).toBe(1);
+    const lists = detectLists(document);
+    expect(lists.some((l) => l.list.fields.some((f) => /^\+\d/.test(f.selector?.candidates[0].value ?? "")))).toBe(false);
+    for (const l of lists) expect(extractList(document, l.list).every((r) => marks(r).size <= 1), l.list.item).toBe(true);
+  });
+
+  it("a dd after a dt is read with it when it is no peer of it (arXiv), and only a dd: the same rows as div.h + div.f are no group", () => {
+    const dl = (head: string, foot: string) => Array.from({ length: 6 }, (_, k) => `<${head}><a href="/abs/${k}">arXiv:${k}</a> [<a href="/pdf/${k}">pdf</a>]</${head.split(" ")[0]}><${foot}><div class="meta"><div class="title">Title ${k}</div><div class="authors"><a href="/search?a=${k}">Author ${k}</a></div><p>Abstract ${k} in words.</p></div></${foot.split(" ")[0]}>`).join("");
+    document.body.innerHTML = `<dl>${dl("dt", "dd")}</dl>`;
+    expect(rowGroupSpan([...document.querySelectorAll("dt")])).toBe(2);
+    document.body.innerHTML = `<div>${dl('div class="h"', 'div class="f"')}</div>`;
+    expect(rowGroupSpan([...document.querySelectorAll("div.h")])).toBe(1);
+  });
+});

@@ -14,9 +14,11 @@ const SKIP_ZONES = "nav,header,footer,aside,select,[role=navigation],[role=menu]
 /** members: the elements of each record (one, or the rows of a group) */
 const avgText = (members: Element[][]) => members.reduce((n, m) => n + Math.min(m.reduce((t, e) => t + norm(e.textContent).length, 0), 300), 0) / members.length;
 
-/** rows, span: for a row group (rowGroupSpan), every row of it and the period — the items are its heads. */
-/** text: prose or words in a line (isText), no list of records. */
-type Found = ListPick & { deep?: boolean; score: number; demoted?: boolean; rows?: Element[][]; span?: number; text?: boolean };
+/**
+ * rows, span: for a row group (rowGroupSpan), every row of it and the period — the items are its heads. text: prose or words in a
+ * line (isText), no list of records; bag: a mixed bag of kinds (mixedBag).
+ */
+type Found = ListPick & { deep?: boolean; score: number; demoted?: boolean; rows?: Element[][]; span?: number; text?: boolean; bag?: boolean };
 
 /**
  * One item signature in several containers (10 shelves × 8 products) is one list: its items are the deep matches under the
@@ -25,7 +27,7 @@ type Found = ListPick & { deep?: boolean; score: number; demoted?: boolean; rows
  * list is a group of that span when every part is one, with the same rows after its heads, and the deep query finds nothing more
  * (arXiv: a dl per section, each a run of dt + dd).
  */
-function merge(picks: ListPick[], span: Map<ListPick, number>): (ListPick & { deep?: boolean; span?: number })[] {
+function merge(picks: ListPick[], span: Map<ListPick, number>, bags: Set<ListPick>): (ListPick & { deep?: boolean; span?: number; bag?: boolean })[] {
   // the cells of a grid are merged within their table only: a page-wide deep query for "td" would take in the cells of every other
   // table between them, and fail (hence flood the answer with one-row lists) where the tables sit inside the cells of a layout table
   const tables = new Map<Element, number>();
@@ -35,13 +37,13 @@ function merge(picks: ListPick[], span: Map<ListPick, number>): (ListPick & { de
   };
   const groups = new Map<string, ListPick[]>();
   for (const p of picks) groups.set(keyOf(p), [...(groups.get(keyOf(p)) ?? []), p]);
-  const out: (ListPick & { deep?: boolean; span?: number })[] = [];
+  const out: (ListPick & { deep?: boolean; span?: number; bag?: boolean })[] = [];
   const spanOf = (p: ListPick) => span.get(p) ?? 1;
   const rowsAfter = (p: ListPick) => groupRows(p.items[0], spanOf(p)).slice(1).map(signature).join(" ");
   for (const parts of groups.values()) {
     const item = parts[0].item;
     if (parts.length < 2) {
-      out.push(...parts.map((p) => ({ ...p, span: spanOf(p) })));
+      out.push(...parts.map((p) => ({ ...p, span: spanOf(p), bag: bags.has(p) })));
       continue;
     }
     let root = parts[0].container;
@@ -49,12 +51,12 @@ function merge(picks: ListPick[], span: Map<ListPick, number>): (ListPick & { de
     const items = deepItemsOf(root, item);
     const found = new Set(items);
     if (!parts.every((p) => p.items.every((i) => found.has(i)))) {
-      out.push(...parts.map((p) => ({ ...p, span: spanOf(p) })));
+      out.push(...parts.map((p) => ({ ...p, span: spanOf(p), bag: bags.has(p) })));
       continue;
     }
     const exact = items.length === parts.reduce((n, p) => n + p.items.length, 0);
     const group = exact && parts.every((p) => spanOf(p) === spanOf(parts[0]) && rowsAfter(p) === rowsAfter(parts[0]));
-    out.push({ container: root, item, items, deep: true, span: group ? spanOf(parts[0]) : 1 });
+    out.push({ container: root, item, items, deep: true, span: group ? spanOf(parts[0]) : 1, bag: parts.filter((p) => bags.has(p)).length * 2 >= parts.length });
   }
   return out;
 }
@@ -62,7 +64,8 @@ function merge(picks: ListPick[], span: Map<ListPick, number>): (ListPick & { de
 /**
  * When every item of `outer` contains items of `inner`, and most of `inner` is in them, the level holding most of the text is the data:
  * shelves → products demotes the shelves, cards → colour swatches demotes the swatches. Both stay candidates. An inner list that is
- * text (isText: the paragraphs of blog posts) is no level of data: it demotes nothing.
+ * text (isText: the paragraphs of blog posts) or a mixed bag (mixedBag: a section's heading, note and column) is no level of data: it
+ * demotes nothing.
  * ponytail: div-based tables (row > cell divs) read like shelves, so their cells would win; td/th are never items, add a
  * column-alignment check if div tables show up.
  */
@@ -71,7 +74,7 @@ function demoteNested(found: Found[]): void {
   const text = (e: Element) => len.get(e) ?? len.set(e, norm(e.textContent).length).get(e)!;
   for (const outer of found)
     for (const inner of found) {
-      if (outer === inner || inner.text || inner.items.length < outer.items.length || !outer.container.contains(inner.items[0])) continue;
+      if (outer === inner || inner.text || inner.bag || inner.items.length < outer.items.length || !outer.container.contains(inner.items[0])) continue;
       const owners = new Set(outer.items);
       const held = new Map<Element, number>();
       let n = 0;
@@ -124,21 +127,33 @@ function isCellGrid(table: Element): boolean {
 /** Items that sit inside a table: the rows of one, its cells, or what the cells hold (the lines of a line block). */
 const inTable = (f: { items: Element[] }) => f.items.every((i) => i.closest("table"));
 
+/** The signatures of el's children, in order: how it is built. */
+const built = (el: Element) => [...el.children].map(signature).join(",");
+
 /**
  * The entries of a list of lines (docs.python.org's table of built-in functions: its 4 cells hold line blocks of a letter heading,
- * one function link a line and a blank line between letters): when every line is either one link and nothing else or no link at all,
- * and some are not links, the links are the list — the headings and blanks are no records. Null when that is not so, or when the
- * links' signature, read deep in the container, would find anything else.
+ * one function link a line and a blank line between letters): when every line is either one link and nothing else (every element
+ * and all the text of the line inside the link) or no link at all, and some are not links, the links are the list — the headings and
+ * blanks are no records. Null when that is not so; when a line without a link is built like a link's content (a sold-out product
+ * without its link, an unlinked title: a record without its link); or when the links' signature, read deep in the container, would
+ * find anything else.
  */
 function entriesOf(f: ListPick): ListPick | null {
   const entries: Element[] = [];
+  const bare: Element[] = [];
   for (const line of f.items) {
     const links = line.querySelectorAll("a[href]");
-    if (!links.length) continue;
-    if (links.length > 1 || !norm(line.textContent) || norm(links[0].textContent) !== norm(line.textContent)) return null;
-    entries.push(links[0]);
+    if (!links.length) {
+      bare.push(line);
+      continue;
+    }
+    const a = links[0];
+    if (links.length > 1 || !norm(line.textContent) || norm(a.textContent) !== norm(line.textContent) || [...line.querySelectorAll("*")].some((e) => !a.contains(e))) return null;
+    entries.push(a);
   }
-  if (entries.length < 3 || entries.length === f.items.length || entries.length * 2 < f.items.length) return null;
+  if (entries.length < 3 || !bare.length || entries.length * 2 < f.items.length) return null;
+  const content = new Set(entries.map(built));
+  if (bare.some((l) => content.has(built(l)))) return null;
   const tag = entries[0].localName;
   if (entries.some((e) => e.localName !== tag)) return null;
   const item = [tagOf(entries[0]), ...stableClasses(entries[0]).filter((c) => entries.every((e) => stableClasses(e).includes(c)))].join(".");
@@ -146,19 +161,23 @@ function entriesOf(f: ListPick): ListPick | null {
   return items.length === entries.length && items.every((e, j) => e === entries[j]) ? { container: f.container, item, items } : null;
 }
 
-/** Where a page keeps what is not its content: reference and footnote lists, navboxes, sidebars, tables of contents, breadcrumbs, pagers. */
-const CHROME = "ol.references,.reflist,.mw-references-wrap,.footnotes,.navbox,.sidebar,#toc,.toc,[role=contentinfo],.breadcrumb,.breadcrumbs,.pager";
+/** Where a page keeps what is not its content: navboxes, sidebars and side navigation, tables of contents, breadcrumbs, pagers. */
+const CHROME = ".navbox,[class*=sidebar],[id*=sidebar],[class*=sidenav],[id*=sidenav],#toc,.toc,[role=contentinfo],.breadcrumb,.breadcrumbs,.pager";
 /** A footnote's or a reference's link back to where it is cited. */
 const BACKLINK = ".mw-cite-backlink,a[href*='#cite_ref'],a[href^='#fnref'],.footnote-backref";
-/** The page's main content region, in this order: the first of these that names ONE element (several articles are a feed). */
-const MAIN = ["main", "[role=main]", "#main", "#content", "#mw-content-text", "article", ".body", ".document"];
+/**
+ * The page's main content region, in this order: the first of these that names ONE element (several articles are a feed) holding
+ * share or more of what the page says.
+ */
+const MAIN: [string, number][] = [["main", 0.4], ["[role=main]", 0.4], ["#main", 0.4], ["#content", 0.4], ["#mw-content-text", 0.4], ["article", 0.5], [".body", 0.4], [".document", 0.4]];
 /** Elements that sit in a line of text (a link, a code span, a citation mark). */
 const PHRASING = new Set("a,abbr,b,bdi,bdo,cite,code,data,dfn,em,i,kbd,mark,q,s,samp,small,span,strong,sub,sup,time,u,var".split(","));
 
 /**
  * The siblings a bare tag takes in when each is of another kind: a classless div matches every div beside it, so the "div" of a
  * Wikipedia section is its heading, a note and a column of links, once each (merged over 60 sections, the page's first candidate).
- * No list. Kinds that repeat are one (Hacker News's bare tr is a story's title, points and spacer rows, two stories or thirty).
+ * Demoted, not dropped: a feed of a post, a video, a gallery and a quote may be all the page has. Kinds that repeat are a list
+ * (Hacker News's bare tr is a story's title, points and spacer rows, two stories or thirty).
  */
 function mixedBag(p: ListPick): boolean {
   if (p.item.includes(".")) return false;
@@ -175,14 +194,17 @@ function visibleText(el: Element): number {
   return n;
 }
 
-/** The page's main region (MAIN), when it holds a tenth of what the page says or more: a lone .body of a dialog is none. */
-function mainRegion(doc: Document): Element | null {
+/**
+ * The page's main region (MAIN): most of what the page says, not a featured article, a main that wraps a hero or the body of a
+ * dialog. null when there is none.
+ */
+function mainRegion(doc: Document, text: (e: Element) => number): Element | null {
   const body = doc.body ?? doc.documentElement;
-  const total = visibleText(body);
-  for (const sel of MAIN) {
+  const total = text(body);
+  for (const [sel, least] of MAIN) {
     const all = [...body.querySelectorAll(sel)];
     const outer = all.filter((e) => !all.some((o) => o !== e && o.contains(e)));
-    if (outer.length === 1 && visibleText(outer[0]) * 10 >= total) return outer[0];
+    if (outer.length === 1 && text(outer[0]) >= total * least) return outer[0];
   }
   return null;
 }
@@ -207,25 +229,51 @@ const linkDensity = (items: Element[]) => {
 };
 
 /**
- * Text that is no list: prose (p items, under half of their text in links) and words in a line of text (phrasing items whose block,
- * the nearest ancestor that is not phrasing, mostly has text of its own: code and links in paragraphs, the parameters of a
- * signature, citation marks — not a line that is one link).
+ * Text that is no list: prose (p items, under half of their text in links, not mostly built alike: a court's hearings, a p each of
+ * a case, a court and a judge, are records) and words in a line of text (phrasing items whose block, the nearest ancestor that is
+ * not phrasing, mostly has text of its own: code and links in paragraphs, the parameters of a signature, citation marks — not a line
+ * that is one link).
  */
 function isText(f: ListPick): boolean {
-  if (f.items[0].localName === "p") return linkDensity(f.items) < 0.5;
+  if (f.items[0].localName === "p") {
+    const builds = new Map<string, number>();
+    for (const i of f.items) builds.set(built(i), (builds.get(built(i)) ?? 0) + 1);
+    const [build, n] = [...builds].sort((a, b) => b[1] - a[1])[0];
+    return linkDensity(f.items) < 0.5 && !(build !== "" && n * 2 > f.items.length);
+  }
   return PHRASING.has(f.items[0].localName) && share(f.items, (i) => ownText(blockOf(i))) >= 0.5;
+}
+
+/** A table with a header of its own: a thead, or a th in one of its rows (not in a table nested in a cell). */
+const headed = (table: Element) => !!table.querySelector(":scope > thead") || tableRows(table).some((r) => cellsOf(r).some((c) => c.localName === "th"));
+
+/** What contentFactor reads of the page once: its main region and what its elements say. */
+type Page = { main: Element | null; total: number; text: (e: Element) => number; headed: (t: Element) => boolean };
+
+function pageOf(doc: Document): Page {
+  const said = new Map<Element, number>();
+  const text = (e: Element) => said.get(e) ?? said.set(e, visibleText(e)).get(e)!;
+  const heads = new Map<Element, boolean>();
+  return { main: mainRegion(doc, text), total: text(doc.body ?? doc.documentElement), text, headed: (t) => heads.get(t) ?? heads.set(t, headed(t)).get(t)! };
 }
 
 /**
  * How much a list is the page's content, as a factor of its score: the main region's lists count 1.5×, those outside it (when the
- * page names one) 0.5×, a data table's (a th or a thead: the most explicit markup of records there is) 3×; the page's chrome
- * (CHROME, most items there, or most items a citation) 0.2×; text (isText) 0.1×.
- * ponytail: fixed factors, tuned on a corpus of 21 saved pages (extension/test/corpus.test.ts); retune there if a page ranks wrong.
+ * page names one) 0.5×; a data table's 3× (most items in a table of their own with a th or a thead: the most explicit markup of
+ * records there is); the page's chrome 0.2× (most items a citation, or in a CHROME element that holds under half of what the page
+ * says — not a layout wrapper that happens to be called sidebar); a mixed bag (mixedBag) 0.3×; text (isText) 0.1×.
+ * ponytail: fixed factors, tuned on 21 saved pages and checked on 29 held-out ones (extension/test/corpus.test.ts); retune there.
  */
-function contentFactor(f: ListPick & { text?: boolean }, main: Element | null): number {
-  let x = main ? (main.contains(f.container) ? 1.5 : 0.5) : 1;
-  if (inTable(f) && f.items[0].closest("table")!.querySelector("th,thead")) x *= 3;
-  if (share(f.items, (i) => !!i.closest(CHROME)) >= 0.5 || share(f.items, citation) >= 0.5) x *= 0.2;
+function contentFactor(f: ListPick & { text?: boolean; bag?: boolean }, page: Page): number {
+  let x = page.main ? (page.main.contains(f.container) ? 1.5 : 0.5) : 1;
+  const table = (i: Element) => i.parentElement?.closest("table");
+  if (share(f.items, (i) => !!table(i) && page.headed(table(i)!)) >= 0.5) x *= 3;
+  const chrome = (i: Element) => {
+    const zone = i.closest(CHROME);
+    return !!zone && page.text(zone) * 2 < page.total;
+  };
+  if (share(f.items, (i) => chrome(i) || citation(i)) >= 0.5) x *= 0.2;
+  if (f.bag) x *= 0.3;
   if (f.text) x *= 0.1;
   return x;
 }
@@ -234,10 +282,12 @@ function contentFactor(f: ListPick & { text?: boolean }, main: Element | null): 
  * Finds repeating, content-rich sibling groups without a click and ranks them best-first.
  * ponytail: score = count × log2(2 + avg text) × (0.5 + share of items with a link/image); tune on real pages if the wrong list wins.
  * Rows that make one record (rowGroupSpan) are one list, scored on all their rows; heads of several parents merged into one deep
- * list are not a group (it reads the heads alone, and the plain list competes). A table keeps a place in the answer (see the end).
+ * list are a group only when every part is one (see merge). The score is weighed by how much the list is the page's content
+ * (contentFactor). A table keeps a place in the answer (see the end).
  */
 export function detectLists(doc: Document, max = 5): DetectedList[] {
   const picks: ListPick[] = [];
+  const bags = new Set<ListPick>();
   const grids = new Map<Element, boolean>();
   let skipped = 0;
   for (const parent of (doc.body ?? doc.documentElement).querySelectorAll("*")) {
@@ -262,10 +312,11 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
         skipped++;
         continue;
       }
-      if (!pick || mixedBag(pick)) continue; // not tried: the classed siblings it takes in are lists of their own kinds, or none
+      if (!pick) continue;
       tried.push(pick.item);
       if (pick.items.length < 3 || !isRich(pick.items)) continue;
       picks.push(pick);
+      if (mixedBag(pick)) bags.add(pick);
     }
   }
   if (skipped) console.warn(`hasat: detectLists skipped ${skipped} candidate(s) whose selector the page makes invalid`);
@@ -281,16 +332,17 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
     const span = rowGroupSpan(p.items);
     if (span > 1) spans.set(p, span);
   }
-  const main = mainRegion(doc);
-  const found: Found[] = merge(picks, spans).map((l) => {
+  const page = pageOf(doc);
+  const found: Found[] = merge(picks, spans, bags).map((l) => {
     const entries = l.span && l.span > 1 ? null : entriesOf(l);
     const e = entries ? { ...entries, deep: true, span: 1 } : l;
     const p = { ...e, text: isText(e) };
     const g = p.span && p.span > 1 && body.querySelectorAll(p.item).length === p.items.length ? { span: p.span, rows: p.items.map((i) => groupRows(i, p.span!)) } : null;
     const members = g?.rows ?? p.items.map((i) => [i]);
-    const media = members.filter((m) => m.some((e) => e.matches("a[href],img") || e.querySelector("a[href],img"))).length / members.length;
+    // an entry is a link: it is its own media (a link item of any other list, a chip of a row's tags, is not)
+    const media = members.filter((m) => m.some((e) => (entries && e.matches("a[href]")) || e.querySelector("a[href],img"))).length / members.length;
     const covered = members.reduce((n, m) => n + m.filter(hasContent).length, 0); // the rows that hold something
-    return { ...p, span: g?.span, rows: g?.rows, score: covered * Math.log2(2 + avgText(members)) * (0.5 + media) * contentFactor(p, main) };
+    return { ...p, span: g?.span, rows: g?.rows, score: covered * Math.log2(2 + avgText(members)) * (0.5 + media) * contentFactor(p, page) };
   });
   demoteNested(found);
   found.sort((a, b) => b.score - a.score);
