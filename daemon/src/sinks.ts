@@ -82,15 +82,18 @@ const TYPE_EXT: Record<string, string> = {
   "image/gif": "gif",
   "image/webp": "webp",
   "image/avif": "avif",
-  "image/svg+xml": "svg",
-  "image/heic": "heic",
+  "image/heic": "heic", // no image/svg+xml: .svg only when the bytes are an SVG document
   "image/heif": "heic",
   "image/bmp": "bmp",
   "image/x-icon": "ico",
   "image/vnd.microsoft.icon": "ico",
 };
-/** An HTML page (a sign-in or error page served in place of an image), after whitespace and a BOM: never saved, whatever its content type. */
-const HTML_PAGE = /^\ufeff?\s*<(?:!doctype\s+html|html)\b/i;
+/** An HTML page (a sign-in or error page served in place of an image) after a BOM, whitespace, an XML declaration and comments: never saved. */
+const HTML_PAGE = /^\ufeff?\s*(?:<\?xml[^>]*>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<(?:!doctype\s+html|html)\b/i;
+/** Markup: a body whose first character (after a BOM and whitespace) is "<" — saved only as an SVG document. */
+const MARKUP = /^\ufeff?\s*</;
+/** What makes an SVG run code or show HTML when the file is opened in a browser: never saved. */
+const ACTIVE = /<script\b|\son[a-z]+\s*=|javascript\s*:|<foreignObject\b|http:\/\/www\.w3\.org\/1999\/xhtml|<!ENTITY\b|href\s*=\s*["']\s*&#/i;
 
 /**
  * The image type the first bytes say, else undefined: RIFF…WEBP, PNG, JPEG, GIF, ICO, an ISO BMFF ftyp box with an avif / avis brand (AVIF)
@@ -147,6 +150,7 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
   let saved = 0;
   let bytes = 0;
   let skipped = 0;
+  let unsafe = 0;
   let next = 0;
   const errors: string[] = [];
   const save = async (r: Row, k: number) => {
@@ -155,10 +159,15 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
     const { body, type } = await fetchBody(cellText(r.url), { allowPrivate, maxBytes: Math.min(MAX_IMAGE_BYTES, b.maxBytes - bytes), timeoutMs: Math.min(30_000, left) });
     const mime = type.split(";")[0].trim().toLowerCase();
     const ext = imageExt(body);
-    // bytes that are an image are one, whatever the type says (application/octet-stream); an HTML page never is, whatever it says
-    const page = HTML_PAGE.test(Buffer.from(body.subarray(0, 512)).toString("utf8"));
-    if (page || (!ext && !mime.startsWith("image/"))) throw new Error(`${r.url}: not an image (${page && mime.startsWith("image/") ? `an HTML page served as ${mime}` : mime || "no content-type"})`);
+    // bytes that are an image are one, whatever the type says (application/octet-stream); markup only as an SVG document, an HTML page never
+    const head = Buffer.from(body.subarray(0, 4096)).toString("utf8");
+    const why = (what: string) => new Error(`${r.url}: not an image (${mime.startsWith("image/") ? `${what} served as ${mime}` : mime || "no content-type"})`);
+    if (HTML_PAGE.test(head)) throw why("an HTML page");
+    if (MARKUP.test(head) ? ext !== "svg" : !ext && !mime.startsWith("image/")) throw why("markup that is no SVG document");
+    if (mime === "image/svg+xml" && ext !== "svg") throw why("bytes that are no SVG document");
+    if (ext === "svg" && ACTIVE.test(body.toString("utf8"))) return void unsafe++;
     let name = imageFileName(template, r, k + 1, ext ?? TYPE_EXT[mime]); // the bytes first, then the content-type, then the URL
+    if (name.endsWith(".svg") && ext !== "svg") throw why("a .svg name for bytes that are no SVG document");
     try {
       writeGuarded(join(dir, name), body, 0o600, guard);
     } catch (e) {
@@ -179,7 +188,11 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
     }
   };
   await Promise.all(Array.from({ length: b.concurrency }, worker));
-  const notes = [errors.length && `${errors.length} failed, e.g. ${errors[0]}`, skipped && `${skipped} skipped: over the time or size budget`].filter(Boolean);
+  const notes = [
+    errors.length && `${errors.length} failed, e.g. ${errors[0]}`,
+    skipped && `${skipped} skipped: over the time or size budget`,
+    unsafe && `${unsafe} skipped: an SVG with script, event handlers, javascript: links or HTML inside`,
+  ].filter(Boolean);
   if (!saved && rows.length) throw new Error(`no image could be saved (${errors[0] ?? notes[0]})`);
   return { result: `${saved} images → ${dir}${notes.length ? ` (${notes.join("; ")})` : ""}`, path: dir, count: saved };
 }

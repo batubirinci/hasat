@@ -87,6 +87,45 @@ describe("images_dir names each file by its bytes, then its content-type, then i
     expect(readdirSync(r.path).sort()).toEqual(["1.webp", "2.webp", "3.png", "4.jpg", "5.gif", "6.avif", "7.svg"]);
   });
 
+  it("an SVG only when its bytes are one, and never one with active content; HTML behind a prolog or comment is still HTML", async () => {
+    const bodies: Record<string, string> = {
+      xhtml: '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>',
+      commented: "<!-- x --><!DOCTYPE html><html><script>alert(1)</script></html>",
+      script: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+      onload: '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
+      jslink: '<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:alert(1)"><text>x</text></a></svg>',
+      foreign: '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div>x</div></foreignObject></svg>',
+      xhtmlns: '<svg xmlns="http://www.w3.org/2000/svg" xmlns:h="http://www.w3.org/1999/xhtml"><h:p>x</h:p></svg>',
+      clean: '<?xml version="1.0"?>\n<!-- logo --><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0h1v1z"/></svg>',
+    };
+    const svgServer = createServer((req, res) => {
+      const u = new URL(req.url ?? "/", "http://x");
+      res.writeHead(200, { "content-type": u.searchParams.get("type") ?? "image/svg+xml" }).end(bodies[u.pathname.slice(1).split(".")[0]] ?? "not sniffable");
+    });
+    await new Promise<void>((r) => svgServer.listen(0, "127.0.0.1", r));
+    const at = `http://127.0.0.1:${(svgServer.address() as AddressInfo).port}`;
+    try {
+      const rows = [
+        "/xhtml.svg", // 1: XHTML served as image/svg+xml
+        "/commented.png?type=image/png", // 2
+        "/script.svg?type=image/png", // 3: an SVG with a script, whatever the type
+        "/onload.svg",
+        "/jslink.svg",
+        "/foreign.svg",
+        "/xhtmlns.svg",
+        "/clean.svg?type=application/octet-stream", // 8: saved, bytes confirm it
+        "/other.svg?type=image/svg%2Bxml", // 9: an SVG type, bytes no SVG: not saved as .svg
+        "/other.svg?type=image/x-unknown", // 10: named .svg by its URL only: not saved
+      ].map((p) => ({ url: at + p, page: `${at}/p` }));
+      const exportsDir = join(mkdtempSync(join(tmpdir(), "s61-ext-")), "exports");
+      const r = await toImagesDir({ template: "{index}" }, { runId: "r", rows, exportsDir, base: "run", spec: { mode: "images", urls: [`${at}/p`] } }, { concurrency: 1, deadlineMs: 60_000, maxBytes: 1e9 });
+      expect(readdirSync(r.path)).toEqual(["8.svg"]);
+      expect(r.result).toMatch(/^1 images → .* \(4 failed, e\.g\. .*xhtml\.svg: not an image \(an HTML page served as image\/svg\+xml\); 5 skipped: an SVG with script, event handlers, javascript: links or HTML inside\)$/);
+    } finally {
+      await new Promise((r) => svgServer.close(r));
+    }
+  });
+
   it("bytes that are an image are saved whatever the content type says (octet-stream); an HTML page never is", async () => {
     const rows = [
       `/img/png.bin?type=application/octet-stream`,
