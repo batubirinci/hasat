@@ -66,8 +66,11 @@ export type Candidate = { index: number; item: string; container: string; count:
  */
 export type RareField = { name: string; css: string; attr?: string; items: number };
 export type RemoteStatus = "completed" | "failed" | "cancelled";
-/** What a run hands the daemon with its end: a list run's rareLater = the leaves of its later pages that never became columns (≤ 50). */
-export type RunEnd = { rareLater?: RareField[] };
+/**
+ * What a run hands the daemon with its end. A list run's rareLater = the leaves of its later pages that never became columns (≤ 50);
+ * grown = the names of the columns it added on later pages (an automatic list grows by design: no change of the recipe's columns).
+ */
+export type RunEnd = { rareLater?: RareField[]; grown?: string[] };
 /** capture_api: page interactions before the endpoints are summarised. */
 export type CaptureAction = { type: "scroll" } | { type: "click"; css: string } | { type: "wait"; ms: number };
 /** One JSON endpoint a page called (capture_api). url_pattern = origin + path with numeric/uuid segments as :id, no query. */

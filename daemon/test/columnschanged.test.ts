@@ -8,7 +8,7 @@ import type { HubConn, RunEvent } from "../src/hub";
 import { openStore } from "../src/store";
 
 /** What the browser answers a run: rows, then completed — or failed with error (rows too: a partial run); after delay ms. */
-type Answer = { rows?: Row[]; error?: string; delay?: number };
+type Answer = { rows?: Row[]; error?: string; delay?: number; grown?: string[] };
 /** A daemon whose browser answers each run with the next of `answers` (a Row[] is { rows }). */
 function deps(answers: (Answer | Row[])[]): Deps {
   const home = mkdtempSync(join(tmpdir(), "s61-cols-"));
@@ -19,7 +19,7 @@ function deps(answers: (Answer | Row[])[]): Deps {
       const a: Answer = Array.isArray(next) ? { rows: next } : next;
       setTimeout(() => {
         if (a.rows) on({ type: "rows", startIdx: 0, rows: a.rows });
-        on(a.error ? { type: "done", status: "failed", error: a.error } : { type: "done", status: "completed" });
+        on(a.error ? { type: "done", status: "failed", error: a.error } : { type: "done", status: "completed", ...(a.grown ? { grown: a.grown } : {}) });
       }, a.delay ?? 0);
     },
     pick: () => conn,
@@ -109,6 +109,12 @@ describe("an automatic recipe's columns that change between runs are said, not s
     expect(fast.columns_changed).toEqual({ added: ["y"], removed: ["x"] });
     const end = await getRun(d, { run_id: slow.run_id, wait_seconds: 5 });
     expect(end).toMatchObject({ status: "completed", columns_changed: undefined }); // against the first run (x), not against fast (y)
+  });
+
+  it("columns the list grew on later pages (by design: a later page's new leaf, a series going on) are not compared, only the ones the run started with", async () => {
+    const d = deps([[{ title: "a" }], { rows: [{ title: "b" }, { title: "c", sale: "30%" }], grown: ["sale"] }, { rows: [{ title: "d", tag_6: "x" }], grown: ["tag_6"] }, [{ rank: "1" }]]);
+    const { recipe: r } = saveRecipe(d, auto);
+    expect(await changes(d, r.id, 4)).toEqual([undefined, undefined, undefined, { added: ["rank"], removed: ["title"] }]);
   });
 
   it("a partial run is compared and says so", async () => {

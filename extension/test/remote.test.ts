@@ -185,6 +185,15 @@ describe("runRemote / detectRemote", () => {
     expect(await run(job({ item: "li.b" }))).toBeUndefined();
   });
 
+  it("…and the names of the columns it grew on later pages (the last job.list.grown fields), so the daemon compares only the columns it started with", async () => {
+    const field = (name: string) => ({ name, selector: { candidates: [{ type: "css", value: `.${name}` }] }, attr: "text" });
+    runList.mockImplementationOnce(async (...a: unknown[]) => {
+      const j = a[0] as { list: Record<string, unknown> & { fields: unknown[] } };
+      j.list = { ...j.list, fields: [...j.list.fields, field("tag_6"), field("sale")], grown: 2 };
+    });
+    expect(await run(job({ item: "li.b" }))).toEqual({ grown: ["tag_6", "sale"] });
+  });
+
   it("refuses non-http(s) URLs before opening a tab", async () => {
     await expect(detectRemote("file:///etc/passwd")).rejects.toThrow(/http/);
     await expect(run({ mode: "details", urls: ["https://a.test", "chrome://settings"], actions: [], options: DEFAULT_OPTIONS })).rejects.toThrow(/http/);

@@ -21,7 +21,7 @@ export type RunRecord = {
   join_stats: string | null;
   /** JSON ColumnsChanged: an automatic list recipe run's data columns against the recipe's previous completed run's, when they differ */
   columns_changed: string | null;
-  /** JSON string[]: an automatic list recipe run's data columns as extracted (not _, before cleaning and derived columns); null when none */
+  /** JSON string[]: an automatic list recipe run's data columns as extracted (not _, not grown on later pages, before cleaning and derived columns); null when none */
   data_columns: string | null;
   /** JSON RareField[]: a list run's leaves of later pages that never became columns (the extension's rareLater); null when none */
   rare_later: string | null;

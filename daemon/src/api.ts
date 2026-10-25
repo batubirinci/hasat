@@ -178,11 +178,13 @@ function combineRows(d: Deps, runId: string, c: Combine): string | undefined {
 /** autoColumns: an automatic list recipe's run, whose columns are compared with the recipe's previous run (noteColumns). */
 type RunOpts = { cleaning?: Partial<CleanOptions> | false; combine?: Combine; recipeId?: string; autoColumns?: boolean; after?: (runId: string) => Promise<void> };
 
-function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, error: string | undefined, o: RunOpts) {
+/** grown = the columns an automatic list added on later pages (by design): left out of the columns the recipe's runs compare. */
+function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, error: string | undefined, o: RunOpts, grown: string[] = []) {
   const n = d.store.countRows(runId);
   const allFailed = status !== "cancelled" && FAILABLE.has(mode) ? d.store.allFailed(runId) : undefined; // every page has _error: nothing was extracted
-  // the columns as extracted, before cleaning drops or derives any (an empty column, price_amount) and before aggregate / join
-  const data = o.autoColumns && o.recipeId && n ? d.store.columns(runId).filter((c) => !c.startsWith("_")) : [];
+  // the columns as extracted, before cleaning drops or derives any (an empty column, price_amount) and before aggregate / join; the
+  // ones the list grew on later pages are its design, not a change: only the columns the run started with are compared
+  const data = o.autoColumns && o.recipeId && n ? d.store.columns(runId).filter((c) => !c.startsWith("_") && !grown.includes(c)) : [];
   if (o.cleaning !== false && n) d.store.replaceRows(runId, clean(d.store.rows(runId), { ...clean.defaults, ...o.cleaning }).rows);
   const combineError = n > 0 && allFailed === undefined && o.combine ? combineRows(d, runId, o.combine) : undefined;
   if (allFailed !== undefined) d.store.finishRun(runId, "failed", allFailed);
@@ -257,7 +259,7 @@ function startRun(d: Deps, kind: string, exec: Exec, spec: object, o: RunOpts = 
         try {
           const later = rareFields(e.rareLater);
           if (later.length) d.store.setRareLater(runId, later);
-          finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o);
+          finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o, Array.isArray(e.grown) ? e.grown.filter((g) => typeof g === "string") : []);
         } finally {
           progress.delete(runId);
           resolve();
