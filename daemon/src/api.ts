@@ -14,7 +14,7 @@ import { deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
 import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
-import type { RunRecord, Store } from "./store";
+import type { ColumnsChanged, RunRecord, Store } from "./store";
 
 type Browser = "auto" | "chrome" | "headless";
 export type Deps = {
@@ -184,7 +184,40 @@ function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, erro
   const combineError = n > 0 && allFailed === undefined && o.combine ? combineRows(d, runId, o.combine) : undefined;
   if (allFailed !== undefined) d.store.finishRun(runId, "failed", allFailed);
   else d.store.finishRun(runId, (status === "failed" && n > 0) || (combineError && status !== "cancelled") ? "partial" : status, [error, combineError].filter(Boolean).join("; ") || null);
+  if (o.recipeId) noteColumns(d, runId, o.recipeId);
 }
+
+/**
+ * A recipe run that ended with rows, against the recipe's previous completed run: data columns (not _) it lost or gained are stored on
+ * the run — an auto recipe re-detects its columns every run, and a page change or a better name must not change them silently.
+ */
+function noteColumns(d: Deps, runId: string, recipeId: string) {
+  const run = d.store.getRun(runId);
+  if (!run?.row_count || (run.status !== "completed" && run.status !== "partial")) return;
+  const prev = d.store.recipeRuns(recipeId, 2, "completed").find((r) => r.id !== runId);
+  if (!prev) return;
+  const data = (id: string) => new Set(d.store.columns(id).filter((c) => !c.startsWith("_")));
+  const now = data(runId);
+  const before = data(prev.id);
+  const added = [...now].filter((c) => !before.has(c));
+  const removed = [...before].filter((c) => !now.has(c));
+  if (!added.length && !removed.length) return;
+  d.store.setColumnsChanged(runId, {
+    added: added.slice(0, 10),
+    removed: removed.slice(0, 10),
+    ...(added.length > 10 ? { added_more: added.length - 10 } : {}),
+    ...(removed.length > 10 ? { removed_more: removed.length - 10 } : {}),
+  });
+}
+
+/** "lost a, b and 3 more, gained c": a ColumnsChanged in words, for the answer's hint and the sinks' log line. */
+const changedWords = (c: ColumnsChanged) =>
+  [
+    c.removed.length ? `lost ${c.removed.join(", ")}${c.removed_more ? ` and ${c.removed_more} more` : ""}` : "",
+    c.added.length ? `gained ${c.added.join(", ")}${c.added_more ? ` and ${c.added_more} more` : ""}` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
 
 type Started = { runId: string; done: Promise<void> };
 
@@ -373,6 +406,7 @@ function summary(d: Deps, r: RunRecord) {
     url_count: spec.urls?.length,
     recipe_id: r.recipe_id ?? undefined,
     recipe_name: r.recipe_id ? spec.recipe : undefined,
+    columns_changed: r.columns_changed ? (true as const) : undefined,
   };
 }
 
@@ -429,6 +463,11 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     ?.map((j, i) => (j.picked === "first" ? `join[${i}]: ${j.duplicate_keys} extra rows of repeated keys — the first row of each key was taken; pick {max: "<column>"} or {min: "<column>"} chooses one` : ""))
     .filter(Boolean)
     .join("; ");
+  const changed = r.columns_changed ? (JSON.parse(r.columns_changed) as ColumnsChanged) : undefined;
+  const sheets = changed?.removed.length && r.recipe_id && d.store.getRecipe(r.recipe_id)?.sinks?.some((s) => (typeof s === "string" ? namedSink(d.cfg.sinks, s)?.type : s.type) === "sheets");
+  const changedHint =
+    changed &&
+    `columns changed since the previous run of this recipe: ${changedWords(changed)} — check the page or pin fields${sheets ? "; the Sheets sink adds the gained columns to its header, the lost ones stay empty there" : ""}`;
   // Google's captcha met a Maps search (blocked place rows, or the search itself with no rows): the hint is the pace, not the URL
   const blocked = s.mode === "maps" && (quality.blocked || (!s.row_count && r.error?.startsWith("blocked:"))) ? MAPS_BLOCKED : undefined;
   /** The answer without its rows, showing the first n columns; slim: shape groups as key + count, column types as counts. */
@@ -450,6 +489,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       browser: r.browser,
       error: r.error ?? undefined,
       sink_errors: r.sink_errors ? (JSON.parse(r.sink_errors) as string[]) : undefined,
+      columns_changed: changed,
       columns,
       columns_more: columnsMore,
       hidden_columns: hidden.length ? hidden : undefined,
@@ -464,7 +504,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
       join: joins,
       shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
-      hint: empty ? HINTS[s.mode] : [firstTaken, rest].filter(Boolean).join("; ") || undefined,
+      hint: empty ? HINTS[s.mode] : [changedHint, firstTaken, rest].filter(Boolean).join("; ") || undefined,
     };
   };
   let n = MAX_COLUMNS;
@@ -760,6 +800,7 @@ async function deliverSinks(d: Deps, runId: string, r: Recipe): Promise<void> {
   if (!r.sinks?.length || !run || (run.status !== "completed" && run.status !== "partial")) return;
   const t = { runId, rows: d.store.rows(runId), exportsDir: join(d.cfg.home, "exports"), base: slug(r.name), spec: JSON.parse(run.spec) as SinkTarget["spec"] };
   d.store.setSinkErrors(runId, await deliverAll(d.cfg.sinks ?? {}, r.sinks, t));
+  if (run.columns_changed) console.error(`hasat: recipe "${r.name}" run ${runId}: columns changed since its previous run (${changedWords(JSON.parse(run.columns_changed) as ColumnsChanged)}) — delivered to its sinks as they are`);
 }
 
 /**
