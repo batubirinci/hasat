@@ -9,13 +9,13 @@ import { openStore } from "../src/store";
 
 // a fake browser: answers every job with one ok row per URL it was given, and keeps the jobs
 const jobs: RemoteJob[] = [];
-function deps(source: Row[] = []): Deps {
+function deps(source: Row[] = [], delayMs = 0): Deps {
   const home = mkdtempSync(join(tmpdir(), "s61-maxitems-"));
   const hub = {
     run: (_c: HubConn, _id: string, job: RemoteJob, on: (e: RunEvent) => void) => {
       jobs.push(job);
       const rows = "urls" in job && job.mode !== "images" ? job.urls.map((u) => ({ _url: u, _status: "ok", title: u })) : source;
-      setTimeout(() => [{ type: "rows", startIdx: 0, rows } as RunEvent, { type: "done", status: "completed" } as RunEvent].forEach(on), 0);
+      setTimeout(() => [{ type: "rows", startIdx: 0, rows } as RunEvent, { type: "done", status: "completed" } as RunEvent].forEach(on), delayMs);
     },
     detect: async () => [],
     cancel: () => {},
@@ -53,6 +53,14 @@ describe("max_items on the one-row-per-URL modes (details, text, contacts)", () 
     const r = await runRecipe(d, { id: recipe.id });
     expect(lastUrls()).toEqual(urls.slice(0, 4));
     expect(r.hint).toMatch(/max_items 4: visited the first 4 of 5 URLs, 1 skipped/);
+  });
+
+  it("says visits while the run is going, visited once it is done", async () => {
+    const d = deps([], 200);
+    const r = await scrape(d, { mode: "details", urls, max_items: 2, wait_seconds: 0 });
+    expect(r.status).toBe("running");
+    expect(r.hint).toMatch(/max_items 2: visits the first 2 of 5 URLs, 3 skipped/);
+    expect((await getRun(d, { run_id: r.run_id, wait_seconds: 5 })).hint).toMatch(/max_items 2: visited the first 2 of 5 URLs, 3 skipped/);
   });
 
   it("no hint when nothing was skipped; images keep counting images, not URLs", async () => {

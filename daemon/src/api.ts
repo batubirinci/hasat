@@ -495,7 +495,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     .filter(Boolean)
     .join("; ");
   const skip = spec.urls_skipped;
-  const skippedHint = skip && `max_items ${skip.max_items}: visited the first ${skip.max_items} of ${skip.of} URLs, ${skip.of - skip.max_items} skipped — raise or drop max_items to visit them`;
+  const done = r.status === "completed" || r.status === "partial"; // running, cancelled or failed: not every one of them was visited
+  const skippedHint = skip && `max_items ${skip.max_items}: ${done ? "visited" : "visits"} the first ${skip.max_items} of ${skip.of} URLs, ${skip.of - skip.max_items} skipped — raise or drop max_items to visit them`;
   const changed = r.columns_changed ? (JSON.parse(r.columns_changed) as ColumnsChanged) : undefined;
   const sheets = changed && r.recipe_id && d.store.getRecipe(r.recipe_id)?.sinks?.some((s) => (typeof s === "string" ? namedSink(d.cfg.sinks, s)?.type : s.type) === "sheets");
   const changedHint =
