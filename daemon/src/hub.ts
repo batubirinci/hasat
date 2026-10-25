@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { MAX_CONCURRENT_RUNS, detectTimeoutMs, type DetectReply, type Instance, type RemoteJob, type RemoteStatus, type Row, type ToDaemon, type ToExtension } from "@hasat/shared";
+import { MAX_CONCURRENT_RUNS, detectTimeoutMs, type DetectReply, type Instance, type RemoteJob, type RemoteStatus, type Row, type RunEnd, type ToDaemon, type ToExtension } from "@hasat/shared";
 
 /** The subset of a ws WebSocket the hub needs (lets tests use a fake). */
 export type Sock = { send(data: string): void; close(code?: number, reason?: string): void; on(event: string, cb: (...args: any[]) => void): unknown };
 export type RunEvent =
   | { type: "rows"; startIdx: number; rows: Row[] }
   | { type: "progress"; done: number; total?: number; message?: string }
-  | { type: "done"; status: RemoteStatus; error?: string };
+  | ({ type: "done"; status: RemoteStatus; error?: string } & RunEnd);
 /** runs = the runs the browser has been sent (at most MAX_CONCURRENT_RUNS); queue = the ones waiting for a slot, oldest first. */
 export type HubConn = { id: string; kind: Instance; sock: Sock; runs: Set<string>; queue: { runId: string; job: RemoteJob; timer: NodeJS.Timeout }[] };
 type WithoutReqId<T> = T extends unknown ? Omit<T, "reqId"> : never;

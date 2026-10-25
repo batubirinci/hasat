@@ -66,6 +66,8 @@ export type Candidate = { index: number; item: string; container: string; count:
  */
 export type RareField = { name: string; css: string; attr?: string; items: number };
 export type RemoteStatus = "completed" | "failed" | "cancelled";
+/** What a run hands the daemon with its end: a list run's rareLater = the leaves of its later pages that never became columns (≤ 50). */
+export type RunEnd = { rareLater?: RareField[] };
 /** capture_api: page interactions before the endpoints are summarised. */
 export type CaptureAction = { type: "scroll" } | { type: "click"; css: string } | { type: "wait"; ms: number };
 /** One JSON endpoint a page called (capture_api). url_pattern = origin + path with numeric/uuid segments as :id, no query. */
@@ -116,7 +118,7 @@ export type ToDaemon =
   | { type: "reply"; reqId: string; ok: boolean; result?: unknown; error?: string }
   | { type: "rows"; runId: string; startIdx: number; rows: Row[] }
   | { type: "progress"; runId: string; done: number; total?: number; message?: string }
-  | { type: "done"; runId: string; status: RemoteStatus; error?: string };
+  | ({ type: "done"; runId: string; status: RemoteStatus; error?: string } & RunEnd);
 
 /** daemon → extension */
 export type ToExtension =

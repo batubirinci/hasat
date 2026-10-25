@@ -170,8 +170,8 @@ async function handle(m: ToExtension, out: (m: ToDaemon) => void): Promise<void>
     const ac = new AbortController();
     runs.set(m.runId, ac);
     try {
-      await runRemote(m.runId, m.job, out, ac.signal);
-      out({ type: "done", runId: m.runId, status: ac.signal.aborted ? "cancelled" : "completed" });
+      const end = await runRemote(m.runId, m.job, out, ac.signal);
+      out({ type: "done", runId: m.runId, status: ac.signal.aborted ? "cancelled" : "completed", ...end });
     } catch (e) {
       out({ type: "done", runId: m.runId, status: ac.signal.aborted ? "cancelled" : "failed", ...(ac.signal.aborted ? {} : { error: errorText(e) }) }); // a cancelled run says nothing of how it was cut off
     } finally {

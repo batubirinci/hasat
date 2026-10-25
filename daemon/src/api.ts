@@ -227,6 +227,12 @@ const changedWords = (c: ColumnsChanged) =>
     .filter(Boolean)
     .join(", ");
 
+/** A list run's rareLater as the browser sent it: well-formed entries only, 50 at most (the extension's own cap). */
+const rareFields = (x: unknown): RareField[] =>
+  (Array.isArray(x) ? x : [])
+    .filter((f): f is RareField => !!f && typeof f.name === "string" && typeof f.css === "string" && typeof f.items === "number" && (f.attr === undefined || typeof f.attr === "string"))
+    .slice(0, 50);
+
 type Started = { runId: string; done: Promise<void> };
 
 /** What starts a run and reports its rows, progress and end to on: a browser job through the hub, or mode join's own work. It must end with a done event and never reject (a lost rejection leaves the run running). */
@@ -249,6 +255,8 @@ function startRun(d: Deps, kind: string, exec: Exec, spec: object, o: RunOpts = 
       else if (e.type === "progress") progress.set(runId, { done: e.done, total: e.total, message: e.message });
       else {
         try {
+          const later = rareFields(e.rareLater);
+          if (later.length) d.store.setRareLater(runId, later);
           finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o);
         } finally {
           progress.delete(runId);
@@ -476,6 +484,11 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const changedHint =
     changed &&
     `columns changed since the previous completed run of this recipe: ${changedWords(changed)}${r.status === "partial" ? " (this run was partial)" : ""} — check the page or pin fields${sheets ? "; a Sheets sink adds the gained columns to its header, the lost ones stay empty there" : ""}`;
+  // a list run's leaves of later pages that never became columns: like detect_lists' fields_rare, the first 10 whose css is at most 200
+  // characters (a css is never cut: a cut one reads another element), as many of them as the budget leaves; _more counts the rest
+  const later = s.mode === "list" && r.rare_later ? (JSON.parse(r.rare_later) as RareField[]) : [];
+  const laterShown = later.filter((f) => f.css.length <= MAX_RARE_CSS).slice(0, MAX_RARE);
+  let laterN = laterShown.length;
   // Google's captcha met a Maps search (blocked place rows, or the search itself with no rows): the hint is the pace, not the URL
   const blocked = s.mode === "maps" && (quality.blocked || (!s.row_count && r.error?.startsWith("blocked:"))) ? MAPS_BLOCKED : undefined;
   /** The answer without its rows, showing the first n columns; slim: shape groups as key + count, column types as counts. */
@@ -509,6 +522,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       row_cut: undefined as true | undefined,
       cells_cut: undefined as number | undefined,
       quality: pages ? quality : undefined,
+      fields_rare_later: laterN ? laterShown.slice(0, laterN) : undefined,
+      fields_rare_later_more: later.length - laterN || undefined,
       robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
       join: joins,
       shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
@@ -527,6 +542,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     return JSON.stringify(m).length + one + 300 > b.responseChars; // 300: next_offset, truncated, row_cut, cells_cut and the cells-cut hint
   };
   if (over()) slim = true;
+  while (laterN && over()) laterN--; // the later rare leaves go before the columns do
   while (n > MIN_COLUMNS && over()) n = Math.max(MIN_COLUMNS, n >> 1);
   const v = meta(n, slim);
   const shown = new Set(v.columns);

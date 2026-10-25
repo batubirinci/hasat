@@ -125,6 +125,19 @@ describe("bridge handshake", () => {
     expect(ws.sent.filter((m) => m.type === "done" && m.runId === "y")).toEqual([{ type: "done", runId: "y", status: "failed", error: "boom" }]);
   });
 
+  it("a run's end carries what the run left for the daemon (a list's later rare leaves) in its done message", async () => {
+    const { ws } = await fresh();
+    await ws.recv({ type: "challenge", nonce: "n5" });
+    await ws.recv({ type: "welcome", instanceId: "i", mac: mac("daemon|n5") });
+    const rareLater = [{ name: "badge", css: "span.sale", items: 3 }];
+    runRemote.mockImplementationOnce(async () => ({ rareLater }) as never);
+    await ws.recv({ type: "run", runId: "z", job: {} });
+    expect(ws.sent.filter((m) => m.type === "done" && m.runId === "z")).toEqual([{ type: "done", runId: "z", status: "completed", rareLater }]);
+    runRemote.mockImplementationOnce(async () => undefined as never);
+    await ws.recv({ type: "run", runId: "w", job: {} });
+    expect(ws.sent.filter((m) => m.type === "done" && m.runId === "w")).toEqual([{ type: "done", runId: "w", status: "completed" }]);
+  });
+
   it("answers capture requests with a reply", async () => {
     const { ws } = await fresh();
     await ws.recv({ type: "challenge", nonce: "n3" });

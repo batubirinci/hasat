@@ -175,6 +175,16 @@ describe("runRemote / detectRemote", () => {
     await expect(run(job({ item: "ul.x" }))).rejects.toThrow("list ul.x not found on page; call detect_lists again");
   });
 
+  it("a list run ends with the leaves of later pages that never became columns (job.list.rareLater, left there by runList); none, nothing", async () => {
+    const later = [{ name: "badge", css: "span.sale", items: 3 }];
+    runList.mockImplementationOnce(async (...a: unknown[]) => {
+      const j = a[0] as { list: object };
+      j.list = { ...j.list, rareLater: later }; // what runList does at the end of a run
+    });
+    expect(await run(job({ item: "li.b" }))).toEqual({ rareLater: later });
+    expect(await run(job({ item: "li.b" }))).toBeUndefined();
+  });
+
   it("refuses non-http(s) URLs before opening a tab", async () => {
     await expect(detectRemote("file:///etc/passwd")).rejects.toThrow(/http/);
     await expect(run({ mode: "details", urls: ["https://a.test", "chrome://settings"], actions: [], options: DEFAULT_OPTIONS })).rejects.toThrow(/http/);

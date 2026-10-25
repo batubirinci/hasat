@@ -1,8 +1,8 @@
-import { pageBlocked, structuredNote, type Candidate, type DetailsStep, type DetectReply, type PageInfo, type RemoteJob, type SelectorSet, type ToDaemon } from "@hasat/shared";
+import { pageBlocked, structuredNote, type Candidate, type DetailsStep, type DetectReply, type PageInfo, type RemoteJob, type RunEnd, type SelectorSet, type ToDaemon } from "@hasat/shared";
 import type { DetectedList } from "../core/autodetect";
 import type { ConcreteList } from "../core/extract";
 import { cssFields, unique } from "../core/fields";
-import type { Emit } from "../jobs";
+import type { Emit, ListJob } from "../jobs";
 import { runApi } from "./capture";
 import { runJson } from "./json";
 import { runContacts } from "./contacts";
@@ -82,8 +82,8 @@ async function listFor(tabId: number, job: Extract<RemoteJob, { mode: "list" }>)
   return found.list;
 }
 
-/** Runs a daemon job with the Phase-1 runners; rows/progress are streamed in batches of ≤50. Throws on failure; returns early when cancelled. */
-export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon) => void, signal: AbortSignal): Promise<void> {
+/** Runs a daemon job with the Phase-1 runners; rows/progress are streamed in batches of ≤50. Throws on failure; returns early when cancelled. Returns what goes with the run's done. */
+export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon) => void, signal: AbortSignal): Promise<RunEnd | void> {
   if (signal.aborted) return;
   const emit: Emit = {
     async rows(rows, startIdx) {
@@ -93,11 +93,11 @@ export async function runRemote(runId: string, job: RemoteJob, out: (m: ToDaemon
       out({ type: "progress", runId, done, total, message });
     },
   };
-  await runMode({ ...job, respectRobots: job.respectRobots ?? true }, emit, signal); // an agent's job follows robots.txt unless it says not to
+  return runMode({ ...job, respectRobots: job.respectRobots ?? true }, emit, signal); // an agent's job follows robots.txt unless it says not to
 }
 
-/** A job of any mode, for the daemon and for the side panel's tools (tabId = the user's tab, used by maps). */
-export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, tabId?: number): Promise<void> {
+/** A job of any mode, for the daemon and for the side panel's tools (tabId = the user's tab, used by maps). A list run returns its rareLater (RunEnd). */
+export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, tabId?: number): Promise<RunEnd | void> {
   if ("url" in job) assertHttp(job.url); // first: a file:, chrome: or javascript: URL never reaches a robots.txt fetch
   const respect = await respectsRobots(job.respectRobots);
   // the one page a single-URL mode starts from (list, shopify's products.json, maps' place pages); the multi-URL modes check each URL
@@ -122,7 +122,7 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
     await runDetails({ kind: "details", title: "", url: job.urls[0], urls: job.urls, steps, options: job.options, clean: false, unblocker: job.unblocker, respectRobots: respect }, emit, signal);
     return;
   }
-  await withTab(job.url, job.options.timeoutMs, async (tabId) => {
+  return withTab(job.url, job.options.timeoutMs, async (tabId): Promise<RunEnd | undefined> => {
     const found = await listFor(tabId, job);
     if (signal.aborted) return;
     // fields replace every detected column and fieldsAdd come after whatever columns there are; either ends the auto: the agent has named
@@ -132,6 +132,9 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
     const used = new Set(base.fields.map((f) => f.name));
     const list: ConcreteList = job.fieldsAdd?.length ? { ...plain, fields: [...base.fields, ...cssFields(job.fieldsAdd).map((f) => ({ ...f, name: unique(f.name, used) }))] } : base;
     const pagination = await pagingFor(tabId, job.pagination, firstCss(found.container));
-    await runList({ kind: "list", title: "", url: job.url, tabId, list, pagination, options: job.options, clean: false, unblocker: job.unblocker, respectRobots: respect }, emit, signal);
+    const lj: ListJob = { kind: "list", title: "", url: job.url, tabId, list, pagination, options: job.options, clean: false, unblocker: job.unblocker, respectRobots: respect };
+    await runList(lj, emit, signal);
+    // runList leaves on lj.list the tally of later pages' leaves that never became columns: the daemon shows it as fields_rare_later
+    return lj.list.rareLater?.length ? { rareLater: lj.list.rareLater } : undefined;
   });
 }
