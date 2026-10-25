@@ -284,16 +284,19 @@ export const scrapeShape = {
   images: z
     .object({
       min_width: z.number().int().min(1).max(10_000).optional().describe("only images at least this many px wide (the loaded size, the width attribute or the srcset w descriptor); one whose width is not known is left out"),
-      largest_only: z.boolean().optional().describe("one row per image: its size / format variants (srcset, ?resize= ?w= ?format=, /400x300/, -400x300.jpg) become the widest, in the first one's place, once per run"),
+      largest_only: z
+        .boolean()
+        .optional()
+        .describe("one row per image: its variants on a page (srcset, a size or format in the query such as ?resize=400x300 ?w=400 ?format=webp, /400x300/, -400x300.jpg, 250px-) become the widest of them, in the first one's place (no width known: the first one); a later page's variant of an image already given is left out"),
       exclude: z
         .array(z.enum(["avatar", "icon"]))
         .min(1)
         .optional()
-        .describe('"avatar": small or square images with avatar / profile / user in their class, alt or path; "icon": 64 px or less, a small svg / ico, or icon / logo / sprite in their class or path'),
+        .describe('"avatar": avatar / profile in the class, alt or path of an image under 300 px or square under 800 px, user under 300 px; "icon": 64 px or less, a small svg / ico, or icon / logo / sprite in the class or path of an image under 300 px wide or of unknown width'),
     })
     .strict()
     .optional()
-    .describe("images mode options, all off by default (every image URL of each page, once per run); rows keep the page's order"),
+    .describe("images mode options, all off by default (each page's images — an img's src, lazy data-src and largest srcset candidate are separate rows — each URL once per run); rows keep the page's order"),
   unblocker: unblockerOptions.optional(),
   max_items: z.number().int().positive().optional().describe("stop after about this many rows (json: rows, a big response is cut; shopify: after the whole product that reaches it; maps: places, default 500; details, text, contacts: the first N URLs, the hint counts the rest)"),
   max_urls: z.number().int().positive().optional().describe("json: GET only the first N URLs — try a url_template on a few rows of urls_from first"),

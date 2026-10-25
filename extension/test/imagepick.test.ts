@@ -17,6 +17,29 @@ describe("images options (min_width, largest_only, exclude)", () => {
     expect(assetKey("https://s.test/img?id=1&w=400")).not.toBe(assetKey("https://s.test/img?id=2&w=400"));
   });
 
+  it("assetKey strips a size or format param only when its value is one: another image behind q, s or format stays apart", () => {
+    const tbn = (id: string) => `https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcR${id}&s=10`;
+    expect(assetKey(tbn("AAA"))).not.toBe(assetKey(tbn("BBB")));
+    expect(assetKey("https://s.test/chart.png?s=AAPL")).not.toBe(assetKey("https://s.test/chart.png?s=MSFT"));
+    expect(assetKey("https://s.test/flag.png?format=de")).not.toBe(assetKey("https://s.test/flag.png?format=fr"));
+    expect(assetKey("https://s.test/a.jpg?w=400&fm=webp&q=80&dpr=1.5")).toBe(assetKey("https://s.test/a.jpg?w=1600&fm=jpg&q=60&dpr=2"));
+    expect(assetKey("https://s.test/a.jpg?width=300px&ar=16:9&fm=auto&crop=16,9")).toBe(assetKey("https://s.test/a.jpg"));
+    const drib = (size: string) => `https://cdn.dribbble.com/userupload/48932656/file/b74a.png?crop=262x0-5498x3927&format=webp&resize=${size}&vertical=center`;
+    expect(assetKey(drib("400x300"))).toBe(assetKey(drib("1200x900")));
+  });
+
+  it("the icon and avatar words count only on a small image or one of unknown width: a big picture named logo or icon, a listing photo under /users/ stay", () => {
+    expect(isIcon(img("https://s.test/blog/new-logo-reveal.jpg", { width: 1600, height: 900 }))).toBe(false);
+    expect(isIcon(img("https://s.test/icon-design-trends-2026.png", { width: 1200, height: 630 }))).toBe(false);
+    expect(isIcon(img("https://s.test/cards/1.jpg", { width: 1200, height: 800, hint: "card brand-logos" }))).toBe(false);
+    expect(isIcon(img("https://s.test/nike-logo-123.png", { width: 800, height: 800 }))).toBe(false);
+    expect(isIcon(img("https://s.test/brand/logo.png", { width: 120, height: 40 }))).toBe(true);
+    expect(isIcon(img("https://s.test/icons/x.png"))).toBe(true); // width not known
+    expect(isAvatar(img("https://s.test/uploads/users/77/listing-photo.jpg", { width: 600, height: 600 }))).toBe(false); // user: small only
+    expect(isAvatar(img("https://s.test/users/77/a.jpg", { width: 96, height: 96 }))).toBe(true);
+    expect(isAvatar(img("https://s.test/avatars/77.jpg", { width: 400, height: 400 }))).toBe(true); // avatar / profile: small or square
+  });
+
   it("Dribbble's search page: one row per shot (the widest), no avatars, no logos or icons, in document order; off by default", async () => {
     const doc = parse(`<body>
       <img src="https://cdn.dribbble.com/assets/logo-2x.png" class="site-logo" width="96" height="30" alt="Dribbble">
@@ -74,7 +97,7 @@ describe("images options (min_width, largest_only, exclude)", () => {
     expect(isIcon(img("https://s.test/favicon.ico", { bytes: 1500 }))).toBe(true);
     expect(isIcon(img("https://s.test/map.svg", { bytes: 90_000 }))).toBe(false);
     expect(isIcon(img("https://s.test/a.svg"))).toBe(false); // bytes not known, nothing else says icon
-    expect(isIcon(img("https://s.test/sprites/x.png", { width: 600, height: 40 }))).toBe(true);
+    expect(isIcon(img("https://s.test/sprites/x.png", { width: 200, height: 40 }))).toBe(true);
     expect(isIcon(img("https://s.test/photo.jpg", { width: 600, height: 400, hint: "hero catalog" }))).toBe(false);
   });
 });

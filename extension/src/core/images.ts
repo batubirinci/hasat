@@ -126,6 +126,9 @@ const widthOf = (i: FoundImage) => i.width || i.declared || 0;
 // ponytail: the query params CDNs size and convert by (imgix, Cloudinary's fetch, Shopify, WordPress, Dribbble) — a path-based transform
 // other than /WxH/ (Cloudinary's /w_400,c_fill/) keeps its variants apart; add its pattern when a site needs it
 const SIZE_PARAM = /^(?:w|h|s|sz|size|width|height|wid|hei|resize|format|fm|fmt|auto|fit|crop|q|quality|qlt|dpr|scale|compress|cs|vertical|ar)$/i;
+// …and only with a value that is a size or an image format: 400, 1.5, 300px, 1200x900, Dribbble's crop 262x0-5498x3927, 16:9, webp —
+// Google's thumbnails (q=tbn:…), a ticker (s=AAPL) or a language (format=de) are another image
+const SIZE_VALUE = /^(?:\d+(?:\.\d+)?(?:px|w|x)?|\d+x\d+(?:-\d+x\d+)?|\d+[,:]\d+|webp|avif|jpe?g|png|gif|auto)$/i;
 /**
  * An image URL without its size and format — the query params that set them, a WxH path segment (/400x300/), WordPress's -WxH file suffix,
  * a Wikimedia thumb's NNNpx- prefix: the key of one image's variants.
@@ -133,8 +136,9 @@ const SIZE_PARAM = /^(?:w|h|s|sz|size|width|height|wid|hei|resize|format|fm|fmt|
 export function assetKey(url: string): string {
   try {
     const u = new URL(url);
-    for (const k of [...u.searchParams.keys()]) if (SIZE_PARAM.test(k)) u.searchParams.delete(k);
-    u.searchParams.sort();
+    const query = new URLSearchParams([...u.searchParams].filter(([k, v]) => !(SIZE_PARAM.test(k) && SIZE_VALUE.test(v))));
+    query.sort();
+    u.search = query.toString();
     u.pathname = u.pathname
       .split("/")
       .filter((seg) => !/^\d+x\d+$/i.test(seg))
@@ -149,29 +153,37 @@ export function assetKey(url: string): string {
 }
 
 // whole words: Dribbble's /userupload/ holds every shot, /users/<id>/avatars/ its avatars
-const AVATAR = /(?:^|[^a-z])(?:avatars?|profiles?|users?)(?:[^a-z]|$)/i;
+const AVATAR = /(?:^|[^a-z])(?:avatars?|profiles?)(?:[^a-z]|$)/i;
+const USER = /(?:^|[^a-z])users?(?:[^a-z]|$)/i;
 const ICON = /(?:^|[^a-z])(?:fav)?(?:icons?|logos?|sprites?)(?:[^a-z]|$)/i;
 /**
- * An avatar: avatar, profile or user in its class, alt or path, on an image that is small (< 300 px) or square (± 10%, under 800 px).
- * ponytail: a square shot under 800 px with "user" in its alt goes too; a size that is not known keeps the image.
+ * An avatar: avatar or profile in its class, alt or path on an image under 300 px or square (± 10%) under 800 px; user (a site's
+ * /users/77/ holds listing photos too) on one under 300 px. A size that is not known keeps the image.
+ * ponytail: a square shot under 800 px with "profile" in its alt goes too.
  */
 export function isAvatar(i: FoundImage): boolean {
   const w = widthOf(i);
   const m = Math.max(w, i.height);
-  if (!m || !AVATAR.test(`${i.hint ?? ""} ${i.alt} ${pathOf(i.url)}`)) return false;
-  return m < 300 || (!!w && !!i.height && Math.abs(w - i.height) <= 0.1 * m && m < 800);
+  if (!m) return false;
+  const text = `${i.hint ?? ""} ${i.alt} ${pathOf(i.url)}`;
+  const square = !!w && !!i.height && Math.abs(w - i.height) <= 0.1 * m && m < 800;
+  return (AVATAR.test(text) && (m < 300 || square)) || (USER.test(text) && m < 300);
 }
-/** An icon: ≤ 64 px, an svg / ico under 2 KB (when the page says its size), or icon, logo or sprite in its class or path. */
+/**
+ * An icon: 64 px or less, an svg / ico under 2 KB (when the page says its size), or icon, logo or sprite in its class or path on an image
+ * under 300 px wide or of unknown width (a 1600 px new-logo-reveal.jpg is a picture).
+ */
 export function isIcon(i: FoundImage): boolean {
-  const m = Math.max(widthOf(i), i.height);
+  const w = widthOf(i);
   const path = pathOf(i.url);
-  return (m > 0 && m <= 64) || (/\.(?:svg|ico)$/i.test(path) && !!i.bytes && i.bytes < 2048) || ICON.test(`${i.hint ?? ""} ${path}`);
+  return (Math.max(w, i.height) > 0 && Math.max(w, i.height) <= 64) || (/\.(?:svg|ico)$/i.test(path) && !!i.bytes && i.bytes < 2048) || (w < 300 && ICON.test(`${i.hint ?? ""} ${path}`));
 }
 
 /**
- * The images a run keeps of one page, in document order: largestOnly merges the variants of one image (assetKey) into the first one's
- * place with the widest's url and size, then exclude and minWidth drop images (width = loaded, attribute or srcset descriptor; not known =
- * dropped by minWidth). seen = what the run already gave (URLs, or asset keys with largestOnly): each once per run. No options: as before.
+ * The images a run keeps of one page, in document order: largestOnly merges the variants of one image on this page (assetKey) into the
+ * first one's place with the widest's url and size (no width known: the first variant), then exclude and minWidth drop images (width =
+ * loaded, attribute or srcset descriptor; not known = dropped by minWidth). seen = what the run already gave (URLs, or asset keys with
+ * largestOnly): a later page's variant of an image already given is left out, even a wider one — rows go out page by page. No options: as before.
  */
 export function pickImages(images: FoundImage[], o: ImagesOptions = {}, seen = new Set<string>()): FoundImage[] {
   let out = images;
