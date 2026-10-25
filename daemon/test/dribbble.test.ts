@@ -2,8 +2,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { Endpoint } from "@hasat/shared";
-import { captureApi, type Deps } from "../src/api";
+import { DEFAULT_OPTIONS, type Endpoint } from "@hasat/shared";
+import { captureApi, toRemoteJob, type Deps } from "../src/api";
 import type { Hub, HubConn } from "../src/hub";
 import { scrapeArgs } from "../src/schemas";
 import { openStore } from "../src/store";
@@ -41,5 +41,19 @@ describe("capture_api on Dribbble's search page", () => {
     for (const items_path of [filter, "$.@graph[3].itemListElement", "$.@graph"])
       expect(scrapeArgs.parse({ mode: "api", url: page, api: { url_pattern: "embedded:ld_json/0", items_path, fields: [{ name: "type", path: "$['@type']" }, { name: "usd", path: "$.offers[?(@.currency=='USD')].price" }] } }).api?.items_path).toBe(items_path);
     expect(() => scrapeArgs.parse({ mode: "api", url: page, api: { url_pattern: "embedded:ld_json/0", items_path: "$.@graph[?(@.type > 1)]" } })).toThrow(/\$\.a\[\?\(@\.k == 'v'\)\]/);
+  });
+});
+
+describe("images options", () => {
+  const urls = ["https://dribbble.com/search/football-dashboard", "https://dribbble.com/search/recipe-website"];
+  it("min_width, largest_only and exclude reach the job; without them the job is as before", () => {
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "images", urls, images: { min_width: 800, largest_only: true, exclude: ["avatar", "icon"] } }))).toEqual({
+      mode: "images",
+      urls,
+      images: { minWidth: 800, largestOnly: true, exclude: ["avatar", "icon"] },
+      options: DEFAULT_OPTIONS,
+    });
+    expect(toRemoteJob(scrapeArgs.parse({ mode: "images", urls }))).toStrictEqual({ mode: "images", urls, options: DEFAULT_OPTIONS });
+    for (const images of [{ exclude: ["face"] }, { min_width: 0 }, { exclude: [] }, { largest: true }]) expect(() => scrapeArgs.parse({ mode: "images", urls, images }), JSON.stringify(images)).toThrow();
   });
 });
