@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readValue } from "../src/core/dom";
 import { readList, type ConcreteList, type ListRead } from "../src/core/extract";
 import { autoFieldsReport } from "../src/core/fields";
 import { selectorSetFor } from "../src/core/selectors";
@@ -8,7 +9,9 @@ import { selectorSetFor } from "../src/core/selectors";
  * of the kind it read on the page that added it, and a cell of another kind on a later page is a wrong cell.
  * clean: classed leaves only (a sale badge, a stock note, a shop link, a rating, more authors) at a frequency per page;
  * ads: the same, ad cards between them and a classed promo badge anywhere in a card; adversarial: the same, and bare span / em / b
- * leaves at random places (a positional css is what reads them).
+ * leaves at random places (a positional css is what reads them), and an em inside some titles. A badge comes with a modifier class
+ * (badge is-new, badge is-hot) at a frequency per page. emptied counts the cells of later pages a guard of readList left empty where
+ * the column's css finds a value: of the column's kind (a correct value lost) or of another (a wrong value kept out).
  */
 type Cfg = "clean" | "ads" | "adversarial";
 
@@ -28,7 +31,7 @@ const FREQ = [0, 0, 0, 0.1, 0.3, 0.5, 1];
 
 function pageOf(cfg: Cfg, r: () => number): string {
   const f = () => FREQ[Math.floor(r() * FREQ.length)];
-  const p = { sale: f(), stock: f(), shop: f(), rating: f(), a2: f(), a3: f(), badges: f(), tags: f(), desc: f(), time: f(), ad: cfg === "clean" ? 0 : r() * 0.3, promo: cfg === "clean" ? 0 : f(), hot: f(), disc: f(), note: f(), bold: f() };
+  const p = { sale: f(), stock: f(), shop: f(), rating: f(), a2: f(), a3: f(), badges: f(), badgeMod: f(), tags: f(), desc: f(), time: f(), titleEm: f(), ad: cfg === "clean" ? 0 : r() * 0.3, promo: cfg === "clean" ? 0 : f(), hot: f(), disc: f(), note: f(), bold: f() };
   const items = r() < 0.2 ? 2 + Math.floor(r() * 4) : 10 + Math.floor(r() * 11); // a fifth of the reads catch a page half rendered
   const cards: string[] = [];
   for (let i = 0; i < items; i++) {
@@ -40,11 +43,11 @@ function pageOf(cfg: Cfg, r: () => number): string {
     const meta = [r() < p.shop ? link("shop", "shop") : "", r() < p.rating ? leaf("rating", "span", "rating") : ""].join("");
     const tags = r() < p.tags ? 1 + Math.floor(r() * 7) : 0;
     const kids = [
-      leaf("title", "h3", "title"),
+      cfg === "adversarial" && r() < p.titleEm ? `<h3 class="title">k:title:${++n} <em>k:hot:${++n}</em></h3>` : leaf("title", "h3", "title"),
       leaf("price", "span", "price"),
       r() < p.sale ? leaf("sale", "span", "sale") : "",
       // a classed wrapper before the byline on some cards: the byline is then the second div
-      r() < p.badges ? `<div class="badges">${leaf("badge", "span", "badge")}</div>` : "",
+      r() < p.badges ? `<div class="badges">${leaf("badge", "span", r() < p.badgeMod ? `badge ${r() < 0.5 ? "is-new" : "is-hot"}` : "badge")}</div>` : "",
       `<div class="byline">${Array.from({ length: authors }, (_, a) => link(`author${a + 1}`, "author")).join("")}${r() < p.time ? leaf("time", "time") : ""}${cfg === "adversarial" && r() < p.bold ? leaf("bold", "b") : ""}</div>`,
       tags ? `<div class="tags">${Array.from({ length: tags }, (_, t) => link(`tag${t + 1}`, "tag")).join("")}</div>` : "",
       meta ? `<div class="meta">${meta}</div>` : "",
@@ -67,7 +70,7 @@ const kindsIn = (cell: string) => [...cell.matchAll(/k:([a-z0-9]+):|\/k\/([a-z0-
 
 /** One run of 4–6 pages: the first is detected, the others read as runList reads them. */
 function run(cfg: Cfg, r: () => number) {
-  const count = { adding: 0, addingWrong: 0, later: 0, laterWrong: 0, columns: 0 };
+  const count = { adding: 0, addingWrong: 0, later: 0, laterWrong: 0, emptiedRight: 0, emptiedWrong: 0, columns: 0 };
   document.body.innerHTML = pageOf(cfg, r);
   const { fields } = autoFieldsReport([...document.querySelectorAll(".card")]);
   let list: ConcreteList = { container: selectorSetFor(document.querySelector(".list")!), item: "div.card", fields, auto: true };
@@ -81,6 +84,15 @@ function run(cfg: Cfg, r: () => number) {
     list = { ...list, ...next };
     for (const name of list.fields.map((x) => x.name).filter((x) => !original.has(x))) {
       const cells = rows.map((row) => String(row[name] ?? "")).filter(Boolean);
+      if (kindOf.has(name)) {
+        const f = list.fields.find((x) => x.name === name)!;
+        const css = f.selector?.candidates[0].value;
+        [...document.querySelectorAll(".list > .card")].forEach((item, k) => {
+          const el = css ? item.querySelector(css) : item;
+          const raw = el ? readValue(el, f.attr) : "";
+          if (raw && !rows[k][name]) count[kindsIn(raw).join("+") === kindOf.get(name) ? "emptiedRight" : "emptiedWrong"]++;
+        });
+      }
       const adding = !kindOf.has(name);
       if (adding) {
         const tally = new Map<string, number>();
@@ -105,7 +117,7 @@ describe("a grown column reads the kind of leaf it was added for (marker fuzz, s
   const RUNS = 60;
   const totals = (cfg: Cfg, seed: number) => {
     const r = rng(seed);
-    const t = { adding: 0, addingWrong: 0, later: 0, laterWrong: 0, columns: 0 };
+    const t = { adding: 0, addingWrong: 0, later: 0, laterWrong: 0, emptiedRight: 0, emptiedWrong: 0, columns: 0 };
     for (let i = 0; i < RUNS; i++) for (const [k, v] of Object.entries(run(cfg, r))) t[k as keyof typeof t] += v;
     console.log(cfg, JSON.stringify(t));
     return t;

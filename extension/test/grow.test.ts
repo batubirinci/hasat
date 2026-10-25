@@ -435,6 +435,39 @@ describe("an automatic list adds the leaves that first show on a later page", ()
     expect(r3.rows.slice(0, 3).map((row) => row.price)).toEqual(["$20", "$21", "$22"]);
   });
 
+  it("a leaf column found on span.badge reads span.badge.is-new on a later page (a kind with classes takes more classes; a bare one does not)", () => {
+    const list = detected();
+    page(1, (k) => ({ extra: [0, 4, 8].includes(k) ? '<span class="badge">new</span>' : "" }));
+    const r2 = readList(document, list);
+    expect(added(list, r2)).toEqual([{ name: "span", css: "span.badge", attr: "text" }]);
+    page(2, (k) => ({ extra: k < 3 ? '<span class="badge is-new">new</span>' : "" }));
+    const r3 = readList(document, after(list, r2));
+    expect(r3.rows.slice(0, 3).map((row) => row.span)).toEqual(["new", "new", "new"]);
+  });
+
+  it("a leaf found by a bare tag css (em: the first em at any depth) is read by its position instead", () => {
+    const cardOf = (i: number, title: string, after = "") => `<div class="card"><h3 class="title">${title}</h3><span class="price">$${i}</span>${after}</div>`;
+    html(Array.from({ length: 10 }, (_, i) => cardOf(i, `P${i}`)));
+    const list = listOf();
+    html(Array.from({ length: 10 }, (_, k) => cardOf(10 + k, `P${k}`, [2, 5, 7].includes(k) ? "<em>NEW</em>" : "")));
+    const r2 = readList(document, list);
+    expect(added(list, r2)).toEqual([{ name: "em", css: ":scope > em:nth-of-type(1)", attr: "text" }]);
+    // page 3: an em inside the title of three cards, none after the price: no NEW anywhere, so the column reads nothing
+    html(Array.from({ length: 10 }, (_, k) => cardOf(20 + k, k < 3 ? `P${k} <em>hot</em>` : `P${k}`)));
+    const r3 = readList(document, after(list, r2));
+    expect(r3.rows.some((row) => "em" in row)).toBe(false);
+  });
+
+  it("the items a run weighed are its own: another run's first read on the same page does not make this run weigh it again", () => {
+    const list = { ...detected(), token: "run-a" };
+    page(1, (k) => ({ extra: statuses("status", k) }));
+    const a = readList(document, list);
+    expect(a.grown).toBe(10);
+    readList(document, { ...list, token: "run-b", grown: 0, kinds: undefined, fields: list.fields }, false); // another run starts on this page
+    expect(readList(document, after(list, a)).fields).toBeUndefined(); // run a: the same page again, nothing more
+    expect(readList(document, { ...list, token: "run-b" }).grown).toBe(10); // run b weighs it for itself
+  });
+
   it("an attribute named data-Price by setAttributeNS (getAttribute cannot find it) does not break the weighing", () => {
     page(0);
     for (const c of document.querySelectorAll(".card")) c.querySelector(".price")!.setAttributeNS(null, "data-Price", "5");

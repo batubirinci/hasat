@@ -580,8 +580,9 @@ export type LaterRare = RareField & { of: number };
  * author link on 40% of page 3's. A read of MIN_SAMPLE items or more weighs its last 50 as the first page's were (report), what a column
  * reads left out — `cells`: what each field reads in each item after readList's guards, compared by element and attr, not by css. A
  * leaf that MIN_HITS items and 20% of the sample have becomes a column, named as on the first page (unique against the run's names; a
- * leaf left out takes no name), read by the css the first page would give it (a series member's names its class); `kinds` = the
- * signatures of the elements it was found on (readList reads nothing from an element of another kind). Not a column:
+ * leaf left out takes no name), read by the css the first page would give it (a series member's names its class) — but by its position
+ * where that is a bare type (em); `kinds` = the signatures of the elements it was found on (readList reads nothing from an element of
+ * another kind). Not a column:
  * - a member growFields grows, has grown or leaves to its cap (`covered`);
  * - a leaf whose css reads anything but it in one of the sampled items (another element where it is missing): into `declined`
  *   (css, attr and kinds), never added in this run;
@@ -625,7 +626,8 @@ export function growLeaves(
   const left: LaterRare[] = [];
   const ranked = r.kept.map((k, at) => ({ k, at })).sort((a, b) => b.k.hits.length - a.k.hits.length || a.at - b.at);
   for (const { k, at } of ranked) {
-    const css = k.css();
+    // a bare type css (em) reads the first em at any depth — on a later page, one inside the title: such a leaf is read by its position
+    const css = /^[a-zA-Z][\w-]*$/.test(k.css()) ? nthCss(k.hits[0].el, k.hits[0].item) : k.css();
     const kinds = [...new Set(k.hits.map((l) => signature(l.el)))].sort();
     const key = `${css}|${k.field.attr}|${kinds.join(",")}`;
     const room = take.length < READ_GROWN && o.leaves + take.length < MAX_GROWN;

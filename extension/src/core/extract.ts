@@ -9,9 +9,9 @@ import { queryAll, resolve, signature } from "./selectors";
  * this run (series and leaves); kinds = for each leaf column growLeaves added, the signatures of the elements it was found on;
  * declined = what growLeaves found a css for that reads another element (css|attr|kinds), never added in this run; rareLater = the
  * leaves of the pages after the first that are no column (as fields_rare: name, css, attr, items = the most items one read had it in,
- * of = that read's size).
+ * of = that read's size); token = the run's own id (runList): the items its reads weighed are its own.
  */
-export type ConcreteList = ListSpec & { fields: Field[]; auto?: true; grown?: number; kinds?: Record<string, string[]>; declined?: string[]; rareLater?: LaterRare[] };
+export type ConcreteList = ListSpec & { fields: Field[]; auto?: true; grown?: number; kinds?: Record<string, string[]>; declined?: string[]; rareLater?: LaterRare[]; token?: string };
 /** A read of a list: its rows, and what the next read goes on with (the caller puts it on the list). */
 export type ListRead = { rows: Row[]; fields?: Field[]; grown?: number; kinds?: Record<string, string[]>; declined?: string[]; rareLater?: LaterRare[] };
 
@@ -41,9 +41,22 @@ function tally(before: LaterRare[], now: LaterRare[], fields: Field[]): LaterRar
 }
 
 /**
+ * Whether el is of one of the kinds a leaf column was found on: the same signature, or — a kind with classes — the same tag with those
+ * classes and maybe more (span.badge reads span.badge.is-new; a bare span reads no span.eco).
+ */
+function ofKind(el: Element, kinds: string[]): boolean {
+  const sig = signature(el);
+  const [tag, ...cls] = sig.split(".");
+  return kinds.some((k) => {
+    const [t, ...c] = k.split(".");
+    return c.length ? t === tag && c.every((x) => cls.includes(x)) : k === sig;
+  });
+}
+
+/**
  * What each field reads in item; got = what was resolved so far, extended in place (nothing is resolved twice). A grown field (from
  * `late` on) reads nothing where an earlier field reads that element and attr, nor — a leaf column (kinds) — from an element of a kind it
- * was not found on: a positional css that finds another element on a later page reads it into no column.
+ * was not found on (ofKind): a positional css that finds another element on a later page reads it into no column.
  */
 function cellsOf(item: Element, fields: Field[], late: number, kinds: Record<string, string[]>, got: (Element | null)[]): (Element | null)[] {
   for (let j = got.length; j < fields.length; j++) got.push(fields[j].selector ? resolve(item, fields[j].selector!) : item);
@@ -54,23 +67,30 @@ function cellsOf(item: Element, fields: Field[], late: number, kinds: Record<str
     if (!e) return null;
     const a = f.attr === "title" ? "text" : f.attr;
     const s = seen.get(e) ?? seen.set(e, new Set()).get(e)!;
-    if (j >= late && (s.has(a) || (kinds[f.name] && !kinds[f.name].includes(signature(e))))) return null;
+    if (j >= late && (s.has(a) || (kinds[f.name] && !ofKind(e, kinds[f.name])))) return null;
     s.add(a);
     return e;
   });
 }
 
-/** The items a read of this run has weighed for growth: a read again of the same page (a poll for the next one) weighs nothing. */
-let weighed = new WeakSet<Element>();
+/**
+ * The items each run (list.token) has weighed for growth: a read again of the same page (a poll for the next one) weighs nothing, and
+ * another run on the same page weighs it for itself. A list without a token (a test, extractList) shares one set that a first read
+ * (grow false) starts afresh. ponytail: one entry per run while the page lives (its WeakSet holds the items weakly); drop it at
+ * the run's end if a page ever hosts many runs.
+ */
+const weighedBy = new Map<string, WeakSet<Element>>();
+let shared = new WeakSet<Element>();
 
 /**
- * The rows of the list on the page and — for an automatic list, unless grow is false (a run's first read, which starts the run's
- * weighed items afresh) — the columns it grows when the page holds an item no read of the run has weighed: a series that goes on past
+ * The rows of the list on the page and — for an automatic list, unless grow is false (a run's first read) — the columns it grows
+ * when the page holds an item no read of the run (list.token) has weighed: a series that goes on past
  * its columns (growFields), a leaf that first shows on this page (growLeaves); the caller keeps what the read returns besides the rows
  * for the next read. Grown columns are left out of the rows of items that have nothing in them. Every field is resolved once.
  */
 export function readList(doc: Document, list: ConcreteList, grow = true): ListRead {
-  if (!grow) weighed = new WeakSet();
+  if (!grow && !list.token) shared = new WeakSet();
+  const weighed = list.token ? (weighedBy.get(list.token) ?? weighedBy.set(list.token, new WeakSet()).get(list.token)!) : shared;
   // first candidate match that still holds items: the container may have grown or an earlier look-alike may exist
   for (const c of list.container.candidates)
     for (const el of queryAll(doc, c)) {
