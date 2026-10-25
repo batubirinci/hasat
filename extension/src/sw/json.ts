@@ -191,7 +191,7 @@ async function getJson(url: string, retries: number, o: RemoteJob["options"], si
       void r.body?.cancel();
       return {
         status: r.status,
-        error: `blocked:waf_challenge — the site's bot check (AWS WAF) answered instead of the data (HTTP ${r.status}); a fetch cannot pass it: open one of the site's pages first (detect_lists or scrape mode text on it, in the same browser) so the browser gets the check's token, then try again, or use browser: "chrome"`,
+        error: `blocked:waf_challenge — the site's bot check (AWS WAF) answered instead of the data (HTTP ${r.status}); a fetch cannot pass it: open one of the site's pages first (detect_lists or scrape mode text on it, in the same browser) so the browser gets the check's token, then try again, or use browser: "chrome"; the token lasts a few minutes: open a page of the site again and rerun the blocked rows`,
       };
     }
     if (!r.ok) return { status: r.status, error: `HTTP ${r.status}${tries()}: ${(await r.text()).slice(0, 200)}` }; // the body often names the missing parameter

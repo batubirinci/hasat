@@ -6,6 +6,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +19,16 @@ import { fixtureServer, LLMS, series, throughput } from "./fixtures";
 
 const CLI = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "s61-e2e-"));
-const port = 17000 + Math.floor(Math.random() * 2000);
+/** A port no one listens on now (the OS picks it): a random one in a range collided with daemons other runs left behind ("unauthorized"). */
+const freePort = () =>
+  new Promise<number>((resolve, reject) => {
+    const s = createServer().once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const p = (s.address() as AddressInfo).port;
+      s.close(() => resolve(p));
+    });
+  });
+let port = 0;
 let base = "";
 let fx: Awaited<ReturnType<typeof fixtureServer>> | undefined;
 const client = new Client({ name: "e2e", version: "0" });
@@ -37,6 +47,7 @@ async function call(name: string, args: Record<string, unknown>) {
 beforeAll(async () => {
   fx = await fixtureServer();
   base = fx.base;
+  port = await freePort();
   // named sinks live in config.json, which the daemon reads when it starts: a signed webhook to the fixture server
   writeFileSync(
     join(home, "config.json"),
@@ -677,10 +688,11 @@ describe("the headless browser's identity over MCP", () => {
 
 describe("HASAT_HEADLESS_LANG over MCP (a second daemon)", () => {
   const home2 = mkdtempSync(join(tmpdir(), "s61-lang-e2e-"));
-  const port2 = port + 2000 + Math.floor(Math.random() * 500);
+  let port2 = 0;
   const client2 = new Client({ name: "e2e-lang", version: "0" });
 
   beforeAll(async () => {
+    port2 = await freePort();
     const env = { ...process.env, HASAT_HOME: home2, HASAT_PORT: String(port2), HASAT_HEADLESS_LANG: "de-DE" } as Record<string, string>;
     await client2.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "mcp"], env }));
   });

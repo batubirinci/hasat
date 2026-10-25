@@ -484,9 +484,10 @@ describe("matchItem: where an agent's item points among the detected lists", () 
     expect(matchItem(document, lists, "ol.js-thumbnail-grid > li")).toEqual({ index: 0, exact: true });
   });
 
-  it("its container: said so", () => {
+  it("its container, exactly that one element: said so", () => {
     const lists = page();
     expect(matchItem(document, lists, "ol.js-thumbnail-grid")).toEqual({ index: 0, container: true });
+    expect(matchItem(document, lists, "ol.js-thumbnail-grid, main")).toEqual({ index: 0 }); // the container and more: only the closest list
   });
 
   it("other elements of it (some items, an element inside each): the closest list, not exact", () => {
@@ -496,11 +497,11 @@ describe("matchItem: where an agent's item points among the detected lists", () 
     expect(matchItem(document, lists, "main")).toEqual({ index: 0 });
   });
 
-  it("nothing of any list, no element, or a css the page cannot read: null", () => {
+  it("nothing of any list or no element: null; a css the page cannot read: invalid", () => {
     const lists = page();
     document.body.insertAdjacentHTML("beforeend", "<footer><p>About</p></footer>");
     expect(matchItem(document, lists, "footer p")).toBeNull();
     expect(matchItem(document, lists, "li.nope")).toBeNull();
-    expect(matchItem(document, lists, "li[")).toBeNull();
+    expect(matchItem(document, lists, "li[")).toEqual({ invalid: true });
   });
 });

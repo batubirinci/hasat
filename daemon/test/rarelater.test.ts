@@ -63,6 +63,12 @@ describe("a list run that stopped at a sign-in wall (stopReason login_required)"
     expect((await getRun(d, { run_id: v.run_id, limit: 0 })).hint).toContain(WALL);
   });
 
+  it("a run with no rows says it too, before the no-rows hint", async () => {
+    const v = await scrape(deps([], undefined, { stopReason: "login_required" }), { url: "https://a.test/list", item: "li" });
+    expect(v.row_count).toBe(0);
+    expect(v.hint).toBe(`${WALL}; No rows — call detect_lists to see the lists on this page and pass item`);
+  });
+
   it("none, or one the daemon does not know: no word of it", async () => {
     expect((await scrape(deps(rows), { url: "https://a.test/list", item: "li" })).hint ?? "").not.toContain("sign-in wall");
     expect((await scrape(deps(rows, undefined, { stopReason: "<b>x</b>" }), { url: "https://a.test/list", item: "li" })).hint ?? "").not.toContain("sign-in wall");

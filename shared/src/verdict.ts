@@ -77,6 +77,8 @@ export function blockedAdvice(p: PageFacts, browser?: Instance): string {
 /** A page's error when AWS WAF's bot check (it gets a token and reloads the page by itself) was still the page after s seconds. */
 export const wafBlocked = (s: number) =>
   `blocked:waf_challenge — the site's bot check (AWS WAF) did not let the browser through in ${s} s; try browser: "chrome" (your own Chrome, which may already have passed it) or try again later`;
+/** A page's error when it is AWS WAF's CAPTCHA page: never waited for, a person solves it. */
+export const WAF_CAPTCHA = `blocked:custom_captcha — the site's bot check (an AWS WAF CAPTCHA) needs a person — browser: "chrome" lets the user solve it`;
 const hasContent = (e: Endpoint) => e.item_count >= ITEMS || (e.page_text_match ?? 0) >= MATCH;
 
 /**

@@ -12,7 +12,7 @@ import { resolve, selectorSetFor } from "../core/selectors";
 import { addColumns, automaticExtract, pageMetadata, phones } from "../core/structured";
 import { PENDING_EVENT } from "../core/nethook";
 import { mainTextPage } from "../core/text";
-import { signInWall, unblockPage, wafChallenge } from "../core/unblock";
+import { signInWall, unblockPage, wafPage } from "../core/unblock";
 import { waitForContent } from "../core/wait";
 import type { ContentMsg, PickCancelled, Picked, PickKind } from "../messages";
 import { clickableOf, startPick } from "./picker";
@@ -83,7 +83,8 @@ async function extractPage(steps: DetailsStep[]): Promise<{ row: Row; pageWords?
 function pageInfo(): PageInfo {
   const nav = performance.getEntriesByType("navigation")[0] as (PerformanceNavigationTiming & { responseStatus?: number }) | undefined;
   const sniffed = sniffPlainXml(document);
-  return { httpStatus: nav?.responseStatus || undefined, finalUrl: location.href, contentType: document.contentType, ...(sniffed ? { sniffed } : {}), title: document.title, ...(wafChallenge(document) ? { challenge: "waf_challenge" as const } : {}), embedded: embeddedHint(document) };
+  const httpStatus = nav?.responseStatus || undefined;
+  return { httpStatus, finalUrl: location.href, contentType: document.contentType, ...(sniffed ? { sniffed } : {}), title: document.title, ...(wafPage(document, httpStatus) === "challenge" ? { challenge: "waf_challenge" as const } : {}), embedded: embeddedHint(document) };
 }
 
 async function handle(m: ContentMsg): Promise<unknown> {

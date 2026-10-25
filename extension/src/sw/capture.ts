@@ -1,4 +1,4 @@
-import { CAPTURE_WINDOW_MS, DEFAULT_DELAYS, leftBehind, type CaptureAction, type CaptureResult, type PageInfo, type RemoteJob, type RunEnd } from "@hasat/shared";
+import { CAPTURE_WINDOW_MS, DEFAULT_DELAYS, leftBehind, type CaptureAction, type CaptureResult, type PageInfo, type RemoteJob, type RunEnd, type UnblockerPolicy } from "@hasat/shared";
 import { apiEmptyReason, apiHints, apiRows, summarize, type NetRecord } from "../core/netapi";
 import { sleep } from "../core/pool";
 import type { Emit } from "../jobs";
@@ -14,6 +14,14 @@ const PREFIX = "s61net-";
 export const MIN_SETTLE_MS = DEFAULT_DELAYS.pageLoadMs + 5000;
 const CAPTURE_MS = CAPTURE_WINDOW_MS; // the actions stop this long after the call started: the daemon's request timeout adds the robots.txt probe and the page load (captureTimeoutMs)
 const buffers = new Map<number, NetRecord[]>();
+const AWS_WAF = /(?:^|\.)awswaf\.com$/; // the challenge's token calls (token.awswaf.com)
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return "";
+  }
+};
 
 /** {type: "net"} from the relay: kept only for tabs under capture (other tabs on the same host are ignored). */
 export function recordNet(tabId: number | undefined, rec: NetRecord): void {
@@ -30,11 +38,12 @@ export async function clearStaleCaptures(): Promise<void> {
 /**
  * Opens url in a background tab with the fetch/XHR hook registered (MAIN world, document_start) for its host only while
  * fn runs; take() drains the JSON responses recorded so far. A redirect to another host hooks that host too and reloads once. A bot check
- * that passes by itself (AWS WAF's, Cloudflare's "Just a moment") is part of the load: it gets what timeoutMs left, at most CHALLENGE_MS.
+ * that passes by itself (AWS WAF's, Cloudflare's "Just a moment") is part of the load: on "handle" it gets what timeoutMs left, at most
+ * CHALLENGE_MS (stopped with signal); what AWS WAF's challenge fetched (its token calls) is dropped once it passed.
  * ponytail: the registration covers every tab on that host for the duration (recordNet ignores the others); a per-tab hook
  * would need the "debugger" permission.
  */
-export async function withCapture<T>(url: string, timeoutMs: number, fn: (tabId: number, take: () => NetRecord[]) => Promise<T>): Promise<T> {
+export async function withCapture<T>(url: string, timeoutMs: number, policy: UnblockerPolicy, signal: AbortSignal | undefined, fn: (tabId: number, take: () => NetRecord[]) => Promise<T>): Promise<T> {
   assertHttp(url);
   const ids: string[] = [];
   const hook = async (u: URL) => {
@@ -63,7 +72,8 @@ export async function withCapture<T>(url: string, timeoutMs: number, fn: (tabId:
       await waitLoaded(t, timeoutMs, final);
     }
     await inject(t);
-    await passChallenge(t, Math.min(CHALLENGE_MS, end - Date.now()));
+    const gate = await passChallenge(t, Math.min(CHALLENGE_MS, end - Date.now()), policy, signal);
+    if (gate.waitedMs) buffers.set(t, (buffers.get(t) ?? []).filter((r) => !AWS_WAF.test(hostOf(r.url))));
     return await fn(t, () => buffers.get(t)?.splice(0) ?? []);
   } finally {
     if (tabId !== undefined) {
@@ -83,7 +93,8 @@ export async function captureRemote(url: string, actions: CaptureAction[], budge
   assertHttp(url);
   const end = Date.now() + budgetMs; // from the start of the call: the robots.txt check and the page load use the budget up, they are not given on top
   await assertRobots(url, respectRobots);
-  return withCapture(url, timeoutMs ?? Math.min(30000, budgetMs), async (tabId, take) => {
+  // capture_api has no unblocker of its own: the extension's settings say whether a bot check is waited for
+  return withCapture(url, timeoutMs ?? Math.min(30000, budgetMs), await unblockerPolicy(), undefined, async (tabId, take) => {
     // the window ends with the budget, but not before the floor after this (the last) load: a slow check and slow loads must not leave the page no time to be seen
     const stop = Math.max(end, Date.now() + minSettleMs);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -154,7 +165,7 @@ export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emi
   assertHttp(job.url);
   const respect = await respectsRobots(job.respectRobots);
   await assertRobots(job.url, respect, signal);
-  return withCapture(job.url, job.options.timeoutMs, async (tabId, take) => {
+  return withCapture(job.url, job.options.timeoutMs, policy, signal, async (tabId, take) => {
     await sleep(job.pagination.delays?.pageLoadMs ?? DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
     const pagination = await pagingFor(tabId, job.pagination);
     const seen = new Set<string>(); // embedded data: a scroll re-reads the same document

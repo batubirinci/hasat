@@ -548,7 +548,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
       join: joins,
       shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
-      hint: empty ? HINTS[s.mode] : [r.stop_reason === "login_required" ? LOGIN_WALL : "", skippedHint, changedHint, firstTaken, rest].filter(Boolean).join("; ") || undefined,
+      hint: [r.stop_reason === "login_required" ? LOGIN_WALL : "", ...(empty ? [HINTS[s.mode]] : [skippedHint, changedHint, firstTaken, rest])].filter(Boolean).join("; ") || undefined,
     };
   };
   let n = MAX_COLUMNS;

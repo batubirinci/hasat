@@ -401,7 +401,7 @@ describe("an AWS WAF challenge instead of the data (HTTP 202, x-amzn-waf-action:
     const [row] = await run(job([{ url: "https://a.test/api/x" }]));
     expect(row).toMatchObject({ _status: "blocked", _http_status: 202 });
     expect(row._error).toBe(
-      `blocked:waf_challenge — the site's bot check (AWS WAF) answered instead of the data (HTTP 202); a fetch cannot pass it: open one of the site's pages first (detect_lists or scrape mode text on it, in the same browser) so the browser gets the check's token, then try again, or use browser: "chrome"`,
+      `blocked:waf_challenge — the site's bot check (AWS WAF) answered instead of the data (HTTP 202); a fetch cannot pass it: open one of the site's pages first (detect_lists or scrape mode text on it, in the same browser) so the browser gets the check's token, then try again, or use browser: "chrome"; the token lasts a few minutes: open a page of the site again and rerun the blocked rows`,
     );
   });
 });

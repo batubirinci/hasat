@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BLOCKER_CATEGORIES, DEFAULT_UNBLOCKER } from "@hasat/shared";
 import { norm } from "../src/core/dom";
-import { detectCaptcha, detectOverlay, signInWall, unblockPage, wafChallenge } from "../src/core/unblock";
+import { detectCaptcha, detectOverlay, seen, signInWall, unblockPage, wafPage } from "../src/core/unblock";
 
 const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");
 const visible = () => true; // jsdom has no layout
@@ -112,25 +112,44 @@ describe("detectOverlay / unblockPage", () => {
   });
 });
 
-describe("an AWS WAF challenge (Dribbble's first visit: HTTP 202, an empty title, the challenge script, no text)", () => {
+describe("AWS WAF's own pages: its challenge (passes by itself) and its CAPTCHA (needs a person)", () => {
+  // dribbble.com's first visit (repro.md, football.html): HTTP 202, an empty title, gokuProps, token.awswaf.com's challenge.js, #challenge-container
   const waf =
     `<head><title></title><script>window.awsWafCookieDomainList = ['dribbble.com']; window.gokuProps = {"key":"AQID","iv":"CgAF","context":"0XC5"};</script>` +
     `<script src="https://043df3d55a9e.947e1d2c.us-east-1.token.awswaf.com/043df3d55a9e/c9933a44d03a/a6adabef7897/challenge.js"></script></head>` +
-    `<body><div id="challenge-container"></div><script>AwsWafIntegration.saveReferrer(); AwsWafIntegration.getToken().then(() => window.location.reload(true));</script>` +
+    `<body><div id="challenge-container"></div><script>AwsWafIntegration.saveReferrer(); AwsWafIntegration.checkForceRefresh().then(() => AwsWafIntegration.getToken().then(() => window.location.reload(true)));</script>` +
     `<noscript><h1>JavaScript is disabled</h1>In order to continue, we need to verify that you're not a robot. This requires JavaScript.</noscript></body>`;
+  const captcha =
+    `<head><title></title><script>window.gokuProps = {"key":"AQID","iv":"CgAF","context":"0XC5"};</script>` +
+    `<script src="https://043df3d55a9e.947e1d2c.us-east-1.captcha.awswaf.com/043df3d55a9e/c9933a44d03a/a6adabef7897/captcha.js"></script></head>` +
+    `<body><div id="captcha-container"></div><script>window.addEventListener("load", () => CaptchaScript.renderCaptcha(document.getElementById("captcha-container"), {}));</script></body>`;
+  const list = (n: number) => `<ul class="items">${"<li><a href='/p/1'>Item with a short name</a></li>".repeat(n)}</ul>`;
 
-  it("is waf_challenge: by the token.awswaf.com / challenge(.compact).js script or the AwsWafIntegration call, on a page with almost no text", () => {
-    expect(detectCaptcha(parse(waf), visible)).toEqual({ category: "waf_challenge" });
-    expect(detectCaptcha(parse(`<body><div id="challenge-container"></div><script src="/0b1c/challenge.compact.js"></script></body>`), visible)).toEqual({ category: "waf_challenge" });
-    expect(detectCaptcha(parse(`<body><script>awsWafIntegration.getToken().then(() => location.reload())</script></body>`), visible)).toEqual({ category: "waf_challenge" });
-    expect(wafChallenge(parse(waf))).toBe(true);
+  it("the challenge: AWS WAF's script with what only its page has (the 202, gokuProps / awsWafCookieDomainList, #challenge-container)", () => {
+    expect(detectCaptcha(parse(waf), visible, 202)).toEqual({ category: "waf_challenge" });
+    expect(detectCaptcha(parse(waf), visible)).toEqual({ category: "waf_challenge" }); // no status known: its markers are enough
+    expect(detectCaptcha(parse(`<body><script src="https://x.token.awswaf.com/a/b/c/challenge.js"></script><script>AwsWafIntegration.getToken().then(() => location.reload())</script></body>`), visible, 202)).toEqual({ category: "waf_challenge" });
+    expect(wafPage(parse(waf))).toBe("challenge");
   });
 
-  it("is not: a real page that loads AWS WAF's SDK (the token refresh), or a short page with no challenge script", () => {
-    expect(detectCaptcha(parse(`<head><script src="https://x.token.awswaf.com/a/b/c/challenge.compact.js"></script></head><body>${long}</body>`), visible)).toBeNull();
-    expect(detectCaptcha(parse(`<body>${long}<script>AwsWafIntegration.getToken()</script></body>`), visible)).toBeNull();
-    expect(detectCaptcha(parse(`<body><p>Hello</p><script src="/js/app.js"></script></body>`), visible)).toBeNull();
-    expect(wafChallenge(parse(`<body>${long}<script src="/challenge.js"></script></body>`))).toBe(false);
+  it("not a challenge: healthy short pages that load AWS WAF's SDK or a script of their own named challenge.js", () => {
+    const sdk = `<script src="https://0b1c2d3e4f5a.edge.sdk.awswaf.com/0b1c2d3e4f5a/a1b2c3d4e5f6/challenge.js" defer></script>`;
+    for (const [name, html] of [
+      ["the SDK on a small list page (1369 characters, like a laptops shop)", `<head>${sdk}</head><body>${list(20)}</body>`],
+      ["AwsWafIntegration.fetch on a login page", `<body><form><input name="u"><input type="password"></form><script>AwsWafIntegration.fetch("/api/login", { method: "POST" })</script></body>`],
+      ["a site's own /static/js/challenge.js", `<body><h1>Daily challenge</h1>${list(5)}<script src="/static/js/challenge.js"></script></body>`],
+      ["an SPA shell of 22 characters with the SDK", `<head>${sdk}</head><body><div id="root">Loading old reddit…</div></body>`],
+    ] as const) {
+      expect(detectCaptcha(parse(html), visible, 200), name).toBeNull();
+      expect(detectCaptcha(parse(html), visible), name).toBeNull();
+      expect(wafPage(parse(html), 200), name).toBeNull();
+    }
+  });
+
+  it("the CAPTCHA page needs a person: custom_captcha from AWS WAF, never waited for", () => {
+    expect(detectCaptcha(parse(captcha), visible, 405)).toEqual({ category: "custom_captcha", vendor: "aws_waf" });
+    expect(detectCaptcha(parse(captcha), visible)).toEqual({ category: "custom_captcha", vendor: "aws_waf" });
+    expect(wafPage(parse(captcha), 405)).toBe("captcha");
   });
 
   it("is a category of its own, handled (waited for) by default", () => {
@@ -145,25 +164,43 @@ describe("signInWall: where a signed-out visitor's list ends", () => {
   it("a block that says so (Dribbble's: Sign up to continue), its phrase split over a link too", () => {
     expect(signInWall(parse(`<body>${grid}<div class="infinite-login-actions"><a class="form-btn" href="/signups/new">Sign up to continue</a></div></body>`), visible)).toBe(true);
     expect(signInWall(parse(`<body>${grid}<div><a href="/login">Log in</a> to continue</div></body>`), visible)).toBe(true);
-    for (const t of ["Sign in to see more", "Create a free account to continue", "Join to continue", "Join Pinterest to keep browsing", "Log in to see more posts"])
+    for (const t of ["Sign in to see more", "Create a free account to continue", "Join to continue", "Join Pinterest to keep browsing", "Log in to see more posts", "Login to continue", "Signup to see more", "Signin to continue", "Please sign in to continue", "Log in or sign up to see more", "Sign up or log in to continue"])
       expect(signInWall(parse(`<body>${grid}<section><h2>${t}</h2></section></body>`), visible), t).toBe(true);
   });
 
-  it("a dialog or fixed box with a password field or a sign-in / sign-up link", () => {
+  it("a dialog with a password field, or a link / button whose text is sign in / log in / sign up", () => {
     expect(signInWall(parse(`<body>${grid}<div role="dialog"><h2>Welcome back</h2><input type="email"><input type="password"></div></body>`), visible)).toBe(true);
-    expect(signInWall(parse(`<body>${grid}<div role="dialog"><p>See everything on our site</p><a href="/users/sign_in">Continue</a></div></body>`), visible)).toBe(true);
+    expect(signInWall(parse(`<body>${grid}<div role="dialog"><p>See everything on our site</p><a href="/users/sign_in">Log in</a></div></body>`), visible)).toBe(true);
+    expect(signInWall(parse(`<body>${grid}<dialog open><p>Members see more</p><button>Sign up</button></dialog></body>`), visible)).toBe(true);
+  });
+
+  it("not: a dialog whose sign-in link has other words (a cart drawer, a newsletter, a cookie notice), hidden or inert ones", () => {
+    expect(signInWall(parse(`<body>${grid}<div role="dialog" class="cart-drawer"><p>Your cart is empty</p><a href="/account/login">Have an account? Check out faster</a></div></body>`), visible)).toBe(false);
+    expect(signInWall(parse(`<body>${grid}<div role="dialog"><p>Get our weekly news</p><a href="/newsletter/signup">Subscribe</a></div></body>`), visible)).toBe(false);
+    expect(signInWall(parse(`<body>${grid}<div role="dialog"><p>We use cookies</p><a href="/legal/registered-trademarks">Trademarks</a><button>OK</button></div></body>`), visible)).toBe(false);
+    // Stack Exchange's closed sign-up modal, a closed mobile menu: in the page, hidden from people
+    expect(signInWall(parse(`<body>${grid}<aside class="s-modal" role="dialog" aria-hidden="true"><a href="/users/login">Log in</a><input type="password"></aside></body>`), visible)).toBe(false);
+    expect(signInWall(parse(`<body>${grid}<nav inert><div role="dialog"><a href="/login">Log in</a></div></nav></body>`), visible)).toBe(false);
+    expect(signInWall(parse(`<body>${grid}<div aria-hidden="true"><p>Sign up to continue</p></div></body>`), visible)).toBe(false);
   });
 
   it("not: a site header's Log in link, a newsletter's Sign up for, a sign-in link in the page, a hidden wall", () => {
     expect(signInWall(parse(`<body><header><a href="/login">Log in</a><a href="/signup">Sign up</a></header>${grid}</body>`), visible)).toBe(false);
     expect(signInWall(parse(`<body>${grid}<footer><p>Sign up for our newsletter to continue receiving news</p></footer></body>`), visible)).toBe(false);
     expect(signInWall(parse(`<body>${grid}<p>Already a member? <a href="/login">Log in</a></p></body>`), visible)).toBe(false);
-    expect(signInWall(parse(`<body>${grid}<div role="dialog"><p>We use cookies</p><button>OK</button></div></body>`), visible)).toBe(false);
+    expect(signInWall(parse(`<body>${grid}<div><a href="/login">Sign up to continue</a></div></body>`), () => false)).toBe(false);
     // fixed boxes need computed styles: the live document (a DOMParser one has no window in jsdom)
     document.body.innerHTML = `<div class="topbar" style="position:fixed;top:0"><a href="/">Home</a><a href="/login">Log in</a></div>${grid}`;
     expect(signInWall(document, visible)).toBe(false);
     document.body.innerHTML = `${grid}<div style="position:fixed;top:20%"><h2>Welcome back</h2><input type="password"></div>`;
     expect(signInWall(document, visible)).toBe(true); // a fixed box with a password field is one
-    expect(signInWall(parse(`<body>${grid}<div><a href="/login">Sign up to continue</a></div></body>`), () => false)).toBe(false);
+  });
+
+  it("seen by a person: visibility hidden and opacity 0 count as hidden (checkVisibility's options, old and new names)", () => {
+    let asked: unknown;
+    const el = (shown: boolean) => ({ checkVisibility: (o: unknown) => ((asked = o), shown), getClientRects: () => [{ width: 10, height: 10 }] }) as unknown as Element;
+    expect(seen(el(true))).toBe(true);
+    expect(asked).toEqual({ checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true });
+    expect(seen(el(false))).toBe(false);
   });
 });

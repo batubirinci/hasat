@@ -5,8 +5,8 @@ import { sleep } from "./pool";
 import { visibleText } from "./structured";
 
 export type CaptchaCategory = Extract<BlockerCategory, "cloudflare_turnstile" | "waf_challenge" | "recaptcha_v2" | "hcaptcha" | "recaptcha_v3" | "datadome" | "custom_captcha">;
-/** A captcha that guards the page; the service worker decides (wait, solve or fail). */
-export type Captcha = { category: CaptchaCategory; sitekey?: string };
+/** A captcha that guards the page; the service worker decides (wait, solve or fail). vendor aws_waf: AWS WAF's CAPTCHA page (custom_captcha). */
+export type Captcha = { category: CaptchaCategory; sitekey?: string; vendor?: "aws_waf" };
 type Overlay = { category: Exclude<BlockerCategory, CaptchaCategory>; el: Element };
 
 const CAPTCHAS: [CaptchaCategory, string][] = [
@@ -45,11 +45,21 @@ const inOverlay = (el: Element) => {
 // a contact form of a normal page is not a blocker. Tune the 1500 chars if challenge pages slip through.
 const guards = (doc: Document, el: Element) => textLength(doc) < 1500 || inOverlay(el);
 
-// AWS WAF's bot check: its script (token.awswaf.com …/challenge.js, challenge.compact.js) or the call that gets the token and reloads the page
-const WAF_SCRIPT = 'script[src*=".awswaf.com/"], script[src$="/challenge.js"], script[src$="/challenge.compact.js"]';
-const WAF_CALL = /\b[aA]wsWafIntegration\b/;
-/** The page is AWS WAF's challenge (a site that loads the SDK on its real pages has their text: that is no challenge). */
-export const wafChallenge = (doc: Document) => (!!doc.querySelector(WAF_SCRIPT) || [...doc.querySelectorAll("script:not([src])")].some((s) => WAF_CALL.test(s.textContent ?? ""))) && textLength(doc) < 1500;
+/** The document's HTTP status from its navigation entry (Chrome ≥ 109); undefined when unknown (a page from cache, jsdom). */
+const statusOf = (doc: Document) => (doc.defaultView?.performance?.getEntriesByType?.("navigation")[0] as { responseStatus?: number } | undefined)?.responseStatus || undefined;
+// AWS WAF: its script (token. / captcha. / edge.sdk.awswaf.com) or its integration call, on every page that uses it (AWS recommends the SDK on
+// every page); only its own challenge and CAPTCHA pages also answer 202 / 405, set gokuProps / awsWafCookieDomainList or hold its container
+const AWS_SCRIPT = 'script[src*=".awswaf.com/"]';
+const AWS_CALL = /\b[aA]wsWafIntegration\b/;
+const AWS_OWN = /\b(?:gokuProps|awsWafCookieDomainList)\b/;
+/** Which of AWS WAF's own pages the document is: its challenge (gets a token and reloads by itself), its CAPTCHA (needs a person), or null. */
+export function wafPage(doc: Document, status = statusOf(doc)): "challenge" | "captcha" | null {
+  const inline = [...doc.querySelectorAll("script:not([src])")].map((s) => s.textContent ?? "");
+  const aws = !!doc.querySelector(AWS_SCRIPT) || inline.some((t) => AWS_CALL.test(t));
+  const own = status === 202 || status === 405 || inline.some((t) => AWS_OWN.test(t)) || !!doc.querySelector("#challenge-container, #captcha-container");
+  if (!aws || !own || textLength(doc) >= 1500) return null;
+  return doc.querySelector('#captcha-container, script[src*="captcha.awswaf.com/"]') ? "captcha" : "challenge";
+}
 
 function param(src: string, ...names: string[]): string | undefined {
   try {
@@ -62,10 +72,11 @@ function param(src: string, ...names: string[]): string | undefined {
   return undefined;
 }
 
-/** The first captcha that guards the page (reCAPTCHA / hCaptcha / Turnstile with its sitekey when found). */
-export function detectCaptcha(doc: Document, visible = isVisible): Captcha | null {
+/** The first captcha that guards the page (reCAPTCHA / hCaptcha / Turnstile with its sitekey when found; AWS WAF's own pages). */
+export function detectCaptcha(doc: Document, visible = isVisible, status = statusOf(doc)): Captcha | null {
   if (/^just a moment/i.test(doc.title)) return { category: "cloudflare_turnstile", sitekey: doc.querySelector(".cf-turnstile")?.getAttribute("data-sitekey") ?? undefined };
-  if (wafChallenge(doc)) return { category: "waf_challenge" };
+  const waf = wafPage(doc, status);
+  if (waf) return waf === "challenge" ? { category: "waf_challenge" } : { category: "custom_captcha", vendor: "aws_waf" };
   for (const [category, sel] of CAPTCHAS) {
     const el = [...doc.querySelectorAll(sel)].find((e) => !e.closest(INVISIBLE) && param(e.getAttribute("src") ?? "", "size") !== "invisible" && visible(e) && guards(doc, e));
     if (!el) continue;
@@ -93,28 +104,34 @@ export function detectOverlay(doc: Document, skip: Set<Element> = new Set(), vis
   return null;
 }
 
-// a sign-in wall's own words, anchored: "Sign up to continue", "Log in to see more", "Create a free account to continue", "Join Pinterest to keep browsing"
-const WALL = /^(?:sign ?up|log ?in|sign ?in|join(?: [\w.-]+)?|create an? (?:free )?account|register)(?: (?:now|for free|free))? to (?:continue|see more|view more|see all|keep (?:browsing|scrolling|reading|going))\b/i;
-const WALL_START = /^\s*(?:sign|log|join|create|register)\b/i;
+// a sign-in wall's own words, anchored and English only: "Sign up to continue", "Please sign in to continue", "Log in or sign up to see more",
+// "Login to continue", "Create a free account to continue", "Join Pinterest to keep browsing"
+const ENTRY = "sign ?up|log ?in|sign ?in|join(?: [\\w.-]+)?|create an? (?:free )?account|register";
+const WALL = new RegExp(`^(?:please )?(?:${ENTRY})(?: or (?:${ENTRY}))?(?: (?:now|for free|free))? to (?:continue|see more|view more|see all|keep (?:browsing|scrolling|reading|going))\\b`, "i");
+const WALL_START = /^\s*(?:please\s+)?(?:sign|log|join|create|register)/i;
 const PASSWORD = 'input[type="password"]';
-const SIGN_IN = 'a[href*="login" i], a[href*="log-in" i], a[href*="signin" i], a[href*="sign-in" i], a[href*="sign_in" i], a[href*="signup" i], a[href*="sign-up" i], a[href*="sign_up" i], a[href*="register" i], a[href*="session/new" i]';
+const SIGN_IN = /^(?:sign ?in|log ?in|sign ?up)\b/i; // a control's own words, not its href (a cart's /account/login, a newsletter's /signup)
+/** Seen by a person: laid out and not hidden by visibility or opacity (Chrome ≥ 121 names the options …Property, 105–120 check…: both are passed). */
+export const seen = (el: Element) =>
+  el.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true } as CheckVisibilityOptions) !== false && [...el.getClientRects()].some((r) => r.width > 0 && r.height > 0);
 /**
- * Where a signed-out visitor's list ends: a visible block whose text starts with a sign-in wall's words (WALL; the phrase may span a link:
- * "<a>Sign up</a> to continue"), a visible dialog with a password field or a link to sign in / up, or a visible fixed box with a password field (a
- * fixed top bar's Log in link is no wall). Asked only once a list ran out.
+ * Where a signed-out visitor's list ends: a block seen by a person whose text starts with a sign-in wall's words (WALL; the phrase may span a
+ * link: "<a>Sign up</a> to continue"), a dialog with a password field or a control that reads sign in / log in / sign up, or a fixed box with a
+ * password field (a fixed top bar's Log in link is no wall). A closed modal or drawer (aria-hidden, inert, invisible) is none. Asked only once a list ran out.
  */
-export function signInWall(doc: Document, visible = isVisible): boolean {
+export function signInWall(doc: Document, visible = seen): boolean {
+  const shows = (el: Element) => !el.closest('[aria-hidden="true"], [inert]') && visible(el);
   const w = doc.createTreeWalker(doc.body ?? doc.documentElement, NodeFilter.SHOW_TEXT);
   for (let n = w.nextNode(); n; n = w.nextNode()) {
     if (!WALL_START.test(n.textContent ?? "")) continue;
     for (let el = n.parentElement, up = 0; el && up < 3; el = el.parentElement, up++) {
       const t = norm(el.textContent);
       if (t.length > 200) break;
-      if (WALL.test(t) && visible(el)) return true;
+      if (WALL.test(t) && shows(el)) return true;
     }
   }
-  const has = (sel: string) => (b: Element) => visible(b) && !!b.querySelector(sel);
-  return [...doc.querySelectorAll('[role="dialog"], [aria-modal="true"], dialog[open]')].some(has(`${PASSWORD}, ${SIGN_IN}`)) || fixedOf(doc).some(has(PASSWORD));
+  const signs = (b: Element) => !!b.querySelector(PASSWORD) || [...b.querySelectorAll(CONTROLS)].some((c) => SIGN_IN.test(controlText(c)));
+  return [...doc.querySelectorAll('[role="dialog"], [aria-modal="true"], dialog[open]')].some((b) => shows(b) && signs(b)) || fixedOf(doc).some((b) => shows(b) && !!b.querySelector(PASSWORD));
 }
 
 const controlText = (c: Element) => norm(c.textContent) || c.getAttribute("aria-label") || (c as HTMLInputElement).value || c.getAttribute("title") || "";
