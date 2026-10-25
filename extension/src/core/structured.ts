@@ -45,19 +45,30 @@ const PREFERRED = new Set(["Product", "Article", "NewsArticle", "BlogPosting", "
 
 const MEDIA = new Set(["ImageObject", "VideoObject"]);
 
-/**
- * The page's main JSON-LD object: a preferred type (Product, Article…), else the first that is not boilerplate (*Page, WebSite,
- * BreadcrumbList…) nor media, else the first ImageObject / VideoObject — a page that is one image or video (a Dribbble shot); next to
- * another object it is that object's media.
- */
+/** The page's main JSON-LD object: a preferred type (Product, Article…), else the first that is not boilerplate (*Page, WebSite, BreadcrumbList…) nor media. */
 export function jsonLdEntity(doc: Document): Obj | null {
   const all = allLd(doc);
-  return (
-    all.find((o) => types(o).some((t) => PREFERRED.has(t))) ??
-    all.find((o) => types(o).length > 0 && types(o).every((t) => !SKIP.has(t) && !MEDIA.has(t) && !t.endsWith("Page"))) ??
-    all.find((o) => types(o).some((t) => MEDIA.has(t))) ??
-    null
-  );
+  return all.find((o) => types(o).some((t) => PREFERRED.has(t))) ?? all.find((o) => types(o).length > 0 && types(o).every((t) => !SKIP.has(t) && !MEDIA.has(t) && !t.endsWith("Page"))) ?? null;
+}
+
+const MEDIA_REF = new Set(["primaryImageOfPage", "image", "logo"]);
+/**
+ * A page that is one image or video (a Dribbble shot): its first ImageObject / VideoObject that no other node names by @id as its
+ * primaryImageOfPage, image or logo (Yoast's page image and site logo are not the page's object).
+ */
+function mediaEntity(doc: Document): Obj | null {
+  const all = allLd(doc);
+  const named = new Set<unknown>();
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object")
+      for (const [k, x] of Object.entries(v as Obj)) {
+        if (MEDIA_REF.has(k)) for (const r of [x].flat()) if (r && typeof r === "object") named.add((r as Obj)["@id"]);
+        walk(x);
+      }
+  };
+  walk(all);
+  return all.find((o) => types(o).some((t) => MEDIA.has(t)) && !(o["@id"] !== undefined && named.has(o["@id"]))) ?? null;
 }
 
 const link = (e: Element, attr: string) => {
@@ -94,11 +105,14 @@ const absUrl = (doc: Document, v: string | null | undefined) => (v ? abs(doc, v)
 
 /** The properties productColumns reads: the main object's others become columns of their own (otherProps). */
 const READ = new Set(["name", "headline", "description", "offers", "price", "priceCurrency", "availability", "aggregateRating", "ratingValue", "reviewCount", "ratingCount", "image", "sku", "brand", "author", "datePublished", "url"]);
-const URL_KEY = /(?:url|image|logo)$/i;
+// schema.org's URL properties (url, image, logo, sameAs, contentUrl, thumbnailUrl, embedUrl…) and a value that is a path: /a, ./a, ../a, or
+// no spaces with a / and a file extension (images/a.png) — "n/a" or "yes" stay text, an absolute URL stays as it is
+const URL_KEY = /^(?:url|image|logo|sameAs|[a-z]+Url)$/;
+const PATH_LIKE = /^(?:\/|\.\.?\/)|^[^\s:]*\/\S*\.[a-z\d]{2,5}(?:[?#]\S*)?$/i;
 /**
  * An object's scalar properties by their own names: nested objects as a.b (three levels), a list of text, numbers or booleans joined with
- * "; " (as details joins its multiple values), URL-like ones (…Url, image, logo) absolute. JSON-LD keywords (@type, @id, @context) and lists
- * of objects are left out.
+ * "; " (as details joins its multiple values), a path in a URL property absolute. JSON-LD keywords (@type, @id, @context) and lists of
+ * objects are left out.
  */
 function otherProps(o: Obj, doc: Document, prefix = "", depth = 0): Row {
   const row: Row = {};
@@ -106,7 +120,11 @@ function otherProps(o: Obj, doc: Document, prefix = "", depth = 0): Row {
     if (k.startsWith("@") || (!prefix && READ.has(k))) continue;
     const vals = Array.isArray(v) ? v : [v];
     if (vals.every((x) => x !== null && typeof x !== "object")) {
-      const text = vals.map((x) => (URL_KEY.test(k) ? absUrl(doc, norm(String(x))) : norm(String(x)))).filter(Boolean).join("; ");
+      const text = vals
+        .map((x) => norm(String(x)))
+        .map((t) => (URL_KEY.test(k) && PATH_LIKE.test(t) ? absUrl(doc, t) : t))
+        .filter(Boolean)
+        .join("; ");
       if (text) row[prefix + k] = text;
     } else if (v && typeof v === "object" && !Array.isArray(v) && depth < 2) Object.assign(row, otherProps(v as Obj, doc, `${prefix}${k}.`, depth + 1));
   }
@@ -139,8 +157,20 @@ export function productColumns(o: Obj, doc: Document): Row {
 }
 
 export function automaticExtract(doc: Document): Row {
-  const o = jsonLdEntity(doc) ?? microdataEntity(doc);
+  const o = jsonLdEntity(doc) ?? microdataEntity(doc) ?? mediaEntity(doc);
   return o ? productColumns(o, doc) : {};
+}
+
+/** The columns json_ld always names (productColumns): its others are the main object's own properties. */
+const LD_COLUMNS = new Set(["type", "name", "description", "price", "currency", "availability", "rating", "review_count", "image", "sku", "brand", "author", "date_published", "url"]);
+const blank = (v: unknown) => v === "" || v === null || v === undefined;
+/**
+ * Adds a details step's columns to the row (the CSS fields run first, then the actions in their order), replacing like before except:
+ * an empty value never replaces one that is not, and json_ld's own-property columns (jsonLd: a JobPosting's title, keywords…) never
+ * replace a column already there — the user's CSS field title stays.
+ */
+export function addColumns(row: Row, add: Row, jsonLd = false): void {
+  for (const [k, v] of Object.entries(add)) if (!(k in row) || !((jsonLd && !LD_COLUMNS.has(k)) || (blank(v) && !blank(row[k])))) row[k] = v;
 }
 
 function meta(doc: Document, ...names: string[]): string {

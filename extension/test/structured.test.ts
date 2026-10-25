@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { automaticExtract, pageMetadata, phones } from "../src/core/structured";
+import type { Row } from "@hasat/shared";
+import { addColumns, automaticExtract, pageMetadata, phones } from "../src/core/structured";
 
 const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");
 
@@ -117,6 +118,56 @@ describe("automaticExtract", () => {
       "publisher.logo.url": "https://shop.test/logo.png",
       wordCount: "1200",
     });
+  });
+
+  it("an ImageObject is the main object only when nothing else is: never one another node names as primaryImageOfPage, image or logo, never before microdata", () => {
+    const yoast = {
+      "@context": "https://schema.org",
+      "@graph": [
+        { "@type": "WebPage", "@id": "https://shop.test/p#webpage", primaryImageOfPage: { "@id": "https://shop.test/p#primaryimage" } },
+        { "@type": "ImageObject", "@id": "https://shop.test/p#primaryimage", url: "https://shop.test/logo.png", width: 600, height: 60 },
+        { "@type": "WebSite", "@id": "https://shop.test/#website" },
+      ],
+    };
+    const product = `<div itemscope itemtype="https://schema.org/Product"><span itemprop="name">Lamp</span><span itemprop="price">5</span></div>`;
+    const page = (body: string, ...blocks: unknown[]) => parse(`<head>${blocks.map((b) => `<script type="application/ld+json">${JSON.stringify(b)}</script>`).join("")}</head><body>${body}</body>`);
+    expect(automaticExtract(page(product, yoast))).toEqual({ type: "Product", name: "Lamp", price: "5" });
+    expect(automaticExtract(page("", yoast))).toEqual({}); // the page's own image: nothing found, so the empty row keeps its hint
+    expect(automaticExtract(page("", { "@graph": [{ "@type": "Organization", logo: { "@id": "#logo" } }, { "@type": "ImageObject", "@id": "#logo", url: "/l.png" }] }))).toEqual({});
+    expect(automaticExtract(page("", { "@graph": [{ "@type": "WebPage", image: [{ "@id": "#i" }] }, { "@type": "VideoObject", "@id": "#i", name: "Teaser" }] }))).toEqual({});
+    const shot = { "@type": "ImageObject", "@id": "#shot", contentUrl: "https://cdn.dribbble.com/userupload/1/file/a.png" }; // nobody names it
+    expect(automaticExtract(page(product, shot))).toEqual({ type: "Product", name: "Lamp", price: "5" });
+    expect(automaticExtract(page("", shot))).toEqual({ type: "ImageObject", contentUrl: "https://cdn.dribbble.com/userupload/1/file/a.png" });
+  });
+
+  it("an own property is made absolute only when it is a URL property (url, image, logo, sameAs, …Url) whose value looks like a path", () => {
+    const o = { "@type": "Thing", name: "T", logo: "n/a", hasImage: "yes", contentUrl: "/v.mp4", embedUrl: "player/embed.html", thumbnailUrl: "not available", sameAs: ["https://x.com/t", "../t"], mainEntityOfPage: "a/b c", alternateName: "/not/a/url" };
+    expect(automaticExtract(ld(o))).toEqual({
+      type: "Thing",
+      name: "T",
+      logo: "n/a",
+      hasImage: "yes",
+      contentUrl: "https://shop.test/v.mp4",
+      embedUrl: "https://shop.test/player/embed.html",
+      thumbnailUrl: "not available",
+      sameAs: "https://x.com/t; https://shop.test/t",
+      mainEntityOfPage: "a/b c",
+      alternateName: "/not/a/url",
+    });
+  });
+
+  it("addColumns: the user's CSS fields and earlier columns stay; json_ld's own-property columns never replace a column; an empty value never replaces one that is not", () => {
+    const job = ld({ "@type": "JobPosting", title: "Senior Engineer (JSON-LD)", description: "From JSON-LD", datePublished: "2026-10-01", employmentType: "FULL_TIME", keywords: "go, rust", hiringOrganization: { "@type": "Organization", name: "Acme" } });
+    const row: Row = { title: "Senior Engineer", keywords: "" }; // fields: [{name: "title", css: "h1"}, {name: "keywords", …}] ran first
+    addColumns(row, automaticExtract(job), true);
+    expect(row).toEqual({ title: "Senior Engineer", keywords: "", type: "JobPosting", description: "From JSON-LD", date_published: "2026-10-01", employmentType: "FULL_TIME", "hiringOrganization.name": "Acme" });
+    const both: Row = {}; // actions: ["json_ld", "page_metadata"]
+    addColumns(both, automaticExtract(job), true);
+    addColumns(both, { title: "", keywords: "", description: "Meta description" });
+    expect(both).toMatchObject({ title: "Senior Engineer (JSON-LD)", keywords: "go, rust", description: "Meta description" });
+    const named: Row = { name: "from css" }; // json_ld's own columns replace as before
+    addColumns(named, { name: "from json-ld", employmentType: "x" }, true);
+    expect(named).toEqual({ name: "from json-ld", employmentType: "x" });
   });
 
   it("returns {} with no structured data", () => {
