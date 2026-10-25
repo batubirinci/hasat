@@ -1,9 +1,11 @@
 /** A robots.txt as groups of user agents with their rules (RFC 9309). */
 export type RobotsRules = { agents: string[]; rules: { allow: boolean; path: string }[]; crawlDelay?: number }[];
 
-/** A site that answered neither robots.txt nor the page: not a robots.txt matter (rows _status error); the daemon tells such errors by this text. */
-export const SITE_UNREACHABLE = "is unreachable from here (no answer to robots.txt nor to the page";
-export const siteUnreachable = (host: string, seconds: number) => `${host} ${SITE_UNREACHABLE} in ${seconds} s — the site is down or blocks this network)`;
+/** A host that answered neither robots.txt nor its origin root: no robots.txt verdict (rows _status error); the daemon tells such errors by SITE_DOWN. */
+export const SITE_DOWN = "the site looks down or blocks this network";
+/** robots = why robots.txt failed ("… on 3 tries"), root = the origin root asked ("https://host/"), rootWhy = why it did not answer. */
+export const siteDown = (host: string, robots: string, root: string, rootWhy: string) =>
+  `${host} did not answer (robots.txt: ${robots}; ${root}: ${rootWhy}) — ${SITE_DOWN}; if you know it is up, respect_robots: false lets the page itself try`;
 
 /** Hasat's product token: a group naming it replaces the * group. */
 const AGENT = "hasat";

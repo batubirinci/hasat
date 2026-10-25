@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { SITE_UNREACHABLE, type Recipe, type Row } from "@hasat/shared";
+import { SITE_DOWN, type Recipe, type Row } from "@hasat/shared";
 
 // loaded via require: Vite 5 (vitest 2) doesn't know node:sqlite and strips the "node:" prefix on a static import
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
@@ -139,8 +139,8 @@ export function openStore(file: string) {
       return [...placesOf(runId)].sort((a, b) => a[1] - b[1]).map(([k]) => k);
     },
     /**
-     * How many of the run's rows are robots.txt that did not answer (not a page it disallows: the pages may be fine), and how many a site
-     * that answered neither robots.txt nor the page (rows _status error).
+     * How many of the run's rows are robots.txt that did not answer (not a page it disallows: the pages may be fine), and how many a host
+     * that answered neither robots.txt nor its root (rows _status error).
      */
     robotsUnreachable(runId: string): { robots: number; site: number } {
       const r = db
@@ -148,7 +148,7 @@ export function openStore(file: string) {
           `SELECT coalesce(sum(json_extract(data, '$._status') = 'robots_disallowed' AND json_extract(data, '$._error') LIKE 'robots.txt unreachable%'), 0) AS robots,
              coalesce(sum(json_extract(data, '$._status') = 'error' AND instr(json_extract(data, '$._error'), ?) > 0), 0) AS site FROM rows WHERE run_id = ?`,
         )
-        .get(SITE_UNREACHABLE, runId) as { robots: number; site: number };
+        .get(SITE_DOWN, runId) as { robots: number; site: number };
       return { robots: Number(r.robots), site: Number(r.site) };
     },
     /** The first row's _error when the run has rows and every one of them failed, else undefined. */

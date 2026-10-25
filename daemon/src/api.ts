@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { SITE_UNREACHABLE, blockedAdvice, captureTimeoutMs, captureVerdict, pageBlocked, structuredNote, type Instance, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
+import { SITE_DOWN, blockedAdvice, captureTimeoutMs, captureVerdict, pageBlocked, structuredNote, type Instance, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import type { Config } from "./config";
@@ -367,7 +367,7 @@ const picked = (spec: RunSpec) => !!(spec.picked || spec.aggregate || spec.api?.
 
 /**
  * What robots.txt did to a run: allowed, how many pages it disallowed, how many it could not read (robots.txt unreachable: a transient outage,
- * the pages may be fine — their rows too are _status robots_disallowed), how many were on a site that answered nothing (rows _status error),
+ * the pages may be fine — their rows too are _status robots_disallowed), how many were on a host that answered neither robots.txt nor its root (rows _status error),
  * the start page it disallowed or could not read, or not checked.
  */
 function robotsOf(spec: RunSpec, error: string | null, quality: Record<string, number>, pages: number, u = { robots: 0, site: 0 }): string | undefined {
@@ -377,10 +377,10 @@ function robotsOf(spec: RunSpec, error: string | null, quality: Record<string, n
   const said = [
     n > 0 ? `${n} of ${pages} pages disallowed by robots.txt — their rows have _status robots_disallowed` : "",
     u.robots ? `${u.robots} of ${pages} pages: robots.txt unreachable (a transient outage, the pages may be fine; asked again after 60 s) — their rows have _status robots_disallowed too` : "",
-    u.site ? `${u.site} of ${pages} pages: the site is unreachable from here (no answer to robots.txt nor to the page) — their rows have _status error` : "",
+    u.site ? `${u.site} of ${pages} pages: their site did not answer robots.txt nor its root (it looks down or blocks this network) — their rows have _status error` : "",
   ].filter(Boolean);
   if (said.length) return said.join("; ");
-  if (error?.includes(SITE_UNREACHABLE)) return "not read: the site is unreachable from here (see error)";
+  if (error?.includes(SITE_DOWN)) return "not read: the site did not answer robots.txt nor its root (see error)";
   if (error?.startsWith("robots.txt unreachable")) return `unreachable: ${error.replace(/ — .*$/, "")} — a transient outage, the page itself may be fine; asked again after 60 s`;
   if (error?.startsWith("robots.txt")) return `disallowed: ${error.replace(/^robots\.txt disallows /, "").replace(/ — .*$/, "")}`;
   return "allowed";

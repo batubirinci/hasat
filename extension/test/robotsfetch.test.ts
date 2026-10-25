@@ -55,17 +55,19 @@ describe("robots.txt in the service worker", () => {
     expect(calls).not.toContain("https://d.test/x"); // the site answered: no probe of the page
   });
 
-  describe("robots.txt that does not answer at all (network, timeout): the page is asked once, alongside the last try", () => {
-    const DOWN = "www.gnu.test is unreachable from here (no answer to robots.txt nor to the page in 15 s — the site is down or blocks this network)";
+  describe("robots.txt that does not answer at all (network, timeout): the origin root is asked once (HEAD), alongside the last try", () => {
+    const WAY = "the site looks down or blocks this network; if you know it is up, respect_robots: false lets the page itself try";
+    const ROBOTS = "https://www.gnu.test/robots.txt";
+    const ROOT = "https://www.gnu.test/";
     const inits: RequestInit[] = [];
-    /** robots.txt fails as `robots`, the page as `page` (undefined: it answers 200). */
-    const site = (robots: () => never, page?: () => never) =>
+    /** robots.txt fails as `robots`, the origin root as `root` (undefined: it answers 405, an HTTP answer all the same). */
+    const site = (robots: () => never, root?: () => never) =>
       vi.stubGlobal("fetch", async (u: string, init: RequestInit) => {
         calls.push(u);
         inits.push(init);
         if (u.endsWith("/robots.txt")) robots();
-        if (page) page();
-        return new Response("<p>home", { status: 200, headers: { "content-type": "text/html" } });
+        if (root) root();
+        return new Response(null, { status: 405 });
       });
     const timeout = (): never => {
       throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
@@ -75,22 +77,33 @@ describe("robots.txt in the service worker", () => {
     };
     beforeEach(() => void (inits.length = 0));
 
-    it("robots.txt and the page time out: the site is unreachable from here — not a robots.txt matter, no respect_robots way out", async () => {
+    it("robots.txt and the root time out: the host did not answer, the causes named, respect_robots: false still offered; rows are no robots matter", async () => {
       site(timeout, timeout);
-      expect(await robotsCheck("https://www.gnu.test/philosophy/")).toEqual({ allowed: false, down: true, reason: DOWN });
-      expect(calls).toEqual(["https://www.gnu.test/robots.txt", "https://www.gnu.test/robots.txt", "https://www.gnu.test/philosophy/", "https://www.gnu.test/robots.txt"]);
-      const probe = inits[2];
-      expect(probe).toMatchObject({ credentials: "omit", redirect: "manual" });
-      expect(probe.signal).toBeInstanceOf(AbortSignal);
-      await expect(assertRobots("https://www.gnu.test/other", true)).rejects.toThrow(new Error(DOWN));
-      expect(calls).toHaveLength(4); // remembered like an unreachable robots.txt
+      const reason = `www.gnu.test did not answer (robots.txt: timed out after 15 s on 3 tries; ${ROOT}: timed out after 15 s) — ${WAY}`;
+      expect(await robotsCheck("https://www.gnu.test/philosophy/")).toEqual({ allowed: false, down: true, reason });
+      expect(calls).toEqual([ROBOTS, ROBOTS, ROOT, ROBOTS]); // the root, not the page; alongside the third try
+      expect(inits[2]).toMatchObject({ method: "HEAD", cache: "no-store", credentials: "omit", redirect: "manual" });
+      await expect(assertRobots("https://www.gnu.test/philosophy/", true)).rejects.toThrow(new Error(reason)); // no second "pass respect_robots" tail
     });
 
-    it("robots.txt fails on the network but the page answers: the robots.txt wording, saying the page answers, with the way out", async () => {
+    it("an instant DNS failure says what happened and how long it took, not a 15 s it never waited", async () => {
+      site(refused, refused);
+      expect((await robotsCheck("https://www.gnu.test/x")).reason).toBe(`www.gnu.test did not answer (robots.txt: Failed to fetch on 3 tries; ${ROOT}: Failed to fetch after 0 s) — ${WAY}`);
+    });
+
+    it("two pages of one origin share the verdict, worded by the origin (what was asked), not by either page", async () => {
+      site(timeout, timeout);
+      const [a, b] = [await robotsCheck("https://www.gnu.test/a"), await robotsCheck("https://www.gnu.test/b/c")];
+      expect(a).toEqual(b);
+      expect(a.reason).toContain(`${ROOT}: timed out`);
+      expect(calls).toHaveLength(4);
+    });
+
+    it("robots.txt fails on the network but the root answers (any status, 405 too): the robots.txt wording names the root, with the way out", async () => {
       site(refused);
-      expect(await robotsCheck("https://www.gnu.test/x")).toEqual({ allowed: false, reason: "robots.txt unreachable (Failed to fetch on 3 tries) — every page counts as disallowed; the page itself answers" });
-      await expect(assertRobots("https://www.gnu.test/x", true)).rejects.toThrow("robots.txt unreachable (Failed to fetch on 3 tries) — every page counts as disallowed; the page itself answers — pass respect_robots: false to take responsibility");
-      expect(calls.filter((c) => !c.endsWith("/robots.txt"))).toEqual(["https://www.gnu.test/x"]); // one probe
+      expect(await robotsCheck("https://www.gnu.test/x")).toEqual({ allowed: false, reason: `robots.txt unreachable (Failed to fetch on 3 tries) — every page counts as disallowed; ${ROOT} answers` });
+      await expect(assertRobots("https://www.gnu.test/x", true)).rejects.toThrow(`robots.txt unreachable (Failed to fetch on 3 tries) — every page counts as disallowed; ${ROOT} answers — pass respect_robots: false to take responsibility`);
+      expect(calls.filter((c) => c !== ROBOTS)).toEqual([ROOT]); // one probe
     });
 
     it("an HTTP 5xx on any try: the site answers, no probe", async () => {
@@ -101,7 +114,23 @@ describe("robots.txt in the service worker", () => {
         return timeout();
       });
       expect((await robotsCheck("https://www.gnu.test/x")).reason).toBe("robots.txt unreachable (timed out after 15 s on 3 tries) — every page counts as disallowed; the page itself may be fine");
-      expect(calls).toEqual(Array(3).fill("https://www.gnu.test/robots.txt"));
+      expect(calls).toEqual(Array(3).fill(ROBOTS));
+    });
+
+    it("a third robots.txt try that answers aborts the probe still running", async () => {
+      let probeSignal: AbortSignal | undefined;
+      let n = 0;
+      vi.stubGlobal("fetch", (u: string, init: RequestInit) => {
+        calls.push(u);
+        if (u === ROOT) {
+          probeSignal = init.signal ?? undefined;
+          return new Promise((_, no) => init.signal?.addEventListener("abort", () => no(init.signal?.reason)));
+        }
+        if (++n < 3) return Promise.reject(new TypeError("Failed to fetch"));
+        return Promise.resolve(new Response("User-agent: *\nDisallow: /no/\n", { status: 200 }));
+      });
+      expect(await robotsCheck("https://www.gnu.test/ok")).toEqual({ allowed: true });
+      expect(probeSignal?.aborted).toBe(true);
     });
 
     it("the probe ends with the run's abort, and an aborted probe set is not remembered", async () => {
@@ -119,7 +148,7 @@ describe("robots.txt in the service worker", () => {
       await expect(p).rejects.toSatisfy((e: unknown) => /abort/i.test(`${(e as Error).name} ${(e as Error).message}`));
       await vi.waitFor(() => expect(probeSignal?.aborted).toBe(true));
       site(refused);
-      expect((await robotsCheck("https://www.gnu.test/x")).reason).toContain("the page itself answers"); // asked again
+      expect((await robotsCheck("https://www.gnu.test/x")).reason).toContain(`${ROOT} answers`); // asked again
     });
   });
 
@@ -131,7 +160,9 @@ describe("robots.txt in the service worker", () => {
       if (++n < 3) return new Response("down", { status: 500 });
       return new Response("User-agent: *\nDisallow: /seo/\n", { status: 200, headers: { "content-type": "text/plain" } });
     });
-    expect((await robotsCheck("https://slow.test/x")).reason).toBe("slow.test is unreachable from here (no answer to robots.txt nor to the page in 15 s — the site is down or blocks this network)");
+    expect((await robotsCheck("https://slow.test/x")).reason).toBe(
+      "slow.test did not answer (robots.txt: timed out after 15 s on 3 tries; https://slow.test/: timed out after 15 s) — the site looks down or blocks this network; if you know it is up, respect_robots: false lets the page itself try",
+    );
     expect(await robotsCheck("https://flaky.test/ok")).toEqual({ allowed: true });
     expect((await robotsCheck("https://flaky.test/seo/x")).allowed).toBe(false); // the rules that came with the third try
   });

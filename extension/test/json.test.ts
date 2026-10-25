@@ -5,7 +5,7 @@ import { DEFAULT_OPTIONS, type RemoteJob, type Row } from "@hasat/shared";
 import { parseXml } from "../src/core/xml";
 import { jsonRows, runJson } from "../src/sw/json";
 
-const DOWN = "a.test is unreachable from here (no answer to robots.txt nor to the page in 15 s — the site is down or blocks this network)";
+const DOWN = "a.test did not answer (robots.txt: Failed to fetch on 3 tries; https://a.test/: Failed to fetch after 0 s) — the site looks down or blocks this network; if you know it is up, respect_robots: false lets the page itself try";
 const robots = { allowed: true, down: false };
 vi.mock("../src/sw/robots", () => ({
   robotsCheck: async () =>
@@ -144,7 +144,7 @@ describe("runJson", () => {
     }
   });
 
-  it("a site that answered neither robots.txt nor the page is an error row naming the site, not robots_disallowed", async () => {
+  it("a host that answered neither robots.txt nor its root is an error row naming both causes, not robots_disallowed", async () => {
     const calls: string[] = [];
     vi.stubGlobal("fetch", async (u: string) => (calls.push(u), json({})));
     Object.assign(robots, { allowed: false, down: true });
