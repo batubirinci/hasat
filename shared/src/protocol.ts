@@ -31,6 +31,11 @@ export type Instance = "chrome" | "headless";
 export type CssField = { name: string; css: string; attr?: string };
 /** next = a picked SelectorSet (panel recipes, legacy imports); nextCss = an agent's CSS. */
 export type RemotePagination = { method: PaginationMethod | "auto"; nextCss?: string; next?: SelectorSet; maxPages?: number; delays?: Partial<PaginationDelays> };
+/**
+ * Which images an images run keeps (each off when absent): minWidth = at least that many px wide (a width that is not known is left out);
+ * largestOnly = one row per image, its size / format variants merged into the widest; exclude = avatars and / or icons.
+ */
+export type ImagesOptions = { minWidth?: number; largestOnly?: boolean; exclude?: ("avatar" | "icon")[] };
 /** unblocker overrides the extension's policy (Settings) for this run's pages; respectRobots (the daemon always sets it) overrides the panel's robots.txt setting. */
 export type RemoteJob = (
   /**
@@ -48,8 +53,8 @@ export type RemoteJob = (
   | { mode: "crawl"; url: string; depth: number; max: number; pattern?: string; options: RunOptions }
   /** emails and social links of each url and its sub-pages: one row per url */
   | { mode: "contacts"; urls: string[]; contacts: ContactsOptions; options: RunOptions }
-  /** every image of each url: one row per image (url, width, height, alt, page, group, size, source) */
-  | { mode: "images"; urls: string[]; options: RunOptions }
+  /** every image of each url: one row per image (url, width, height, alt, page, group, size, source); images = which ones (all when absent) */
+  | { mode: "images"; urls: string[]; images?: ImagesOptions; options: RunOptions }
   /** a Shopify store's products (fetched, not rendered) as Shopify import CSV rows, one per variant */
   | { mode: "shopify"; url: string; shopify: ShopifyOptions; options: RunOptions }
   /** a Google Maps search URL: every place of its results feed (or one place URL), extracted from its place page */

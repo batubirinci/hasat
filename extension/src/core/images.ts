@@ -1,20 +1,24 @@
-import type { Row } from "@hasat/shared";
+import type { ImagesOptions, Row } from "@hasat/shared";
 import { abs, norm } from "./dom";
 
-export type FoundImage = { url: string; width: number; height: number; alt: string; source: "img" | "background" | "meta" };
+/**
+ * An image of a page. declared = the width a srcset's w descriptor gives its URL; hint = the class of the element (and of an img's
+ * parent); bytes = an svg / ico's size from the page's resource timing, when the browser tells it. They feed the images options, not the row.
+ */
+export type FoundImage = { url: string; width: number; height: number; alt: string; source: "img" | "background" | "meta"; declared?: number; hint?: string; bytes?: number };
 
 /**
- * The largest candidate of a srcset (by its w or x descriptor; the first when there are none). Parsed like the HTML spec:
- * a URL is a run of non-spaces (commas inside it, as in CDN URLs, are kept; trailing ones end it), its descriptors go to
- * the next comma.
+ * A srcset's candidates: [url, descriptor value (0 when none), whether it is a w (width) descriptor]. Parsed like the HTML spec: a URL is
+ * a run of non-spaces (commas inside it, as in CDN URLs, are kept; trailing ones end it), its descriptors go to the next comma.
  */
+const candidates = (srcset: string | null): [string, number, boolean][] =>
+  [...(srcset ?? "").matchAll(/([^\s,]\S*?)(?:,+(?=\s|$)|(?=\s|$)([^,]*))/g)].map(([, url, d = ""]) => [url, parseFloat(d) || 0, /w\s*$/i.test(d)]);
+
+/** The largest candidate of a srcset (by its w or x descriptor; the first when there are none). */
 export function largestSrc(srcset: string | null): string {
   let best = "";
   let size = -1;
-  for (const [, url, d = ""] of (srcset ?? "").matchAll(/([^\s,]\S*?)(?:,+(?=\s|$)|(?=\s|$)([^,]*))/g)) {
-    const n = parseFloat(d) || 0;
-    if (n > size) [best, size] = [url, n];
-  }
+  for (const [url, n] of candidates(srcset)) if (n > size) [best, size] = [url, n];
   return best;
 }
 
@@ -26,31 +30,41 @@ export function largestSrc(srcset: string | null): string {
  */
 export async function collectImages(doc: Document, measureMs = 3000): Promise<FoundImage[]> {
   const found = new Map<string, FoundImage>();
-  const add = (raw: string | null | undefined, source: FoundImage["source"], alt = "", width = 0, height = 0) => {
+  const add = (raw: string | null | undefined, source: FoundImage["source"], alt = "", width = 0, height = 0, hint = "") => {
     const v = raw?.trim();
     if (!v || v.startsWith("data:")) return;
     const url = abs(doc, v);
     if (!/^https?:\/\//i.test(url)) return;
     const cur = found.get(url);
-    if (!cur) found.set(url, { url, width, height, alt, source });
+    if (!cur) found.set(url, { url, width, height, alt, source, ...(hint.trim() ? { hint: hint.trim() } : {}) });
     else if (!cur.width && width) Object.assign(cur, { width, height });
   };
+  const cls = (e: Element | null) => e?.getAttribute("class") ?? "";
   for (const img of doc.querySelectorAll("img")) {
     const alt = norm(img.getAttribute("alt"));
     const w = Number(img.getAttribute("width")) || 0;
     const h = Number(img.getAttribute("height")) || 0;
-    for (const a of ["data-src", "data-lazy-src", "data-original"]) add(img.getAttribute(a), "img", alt, w, h);
-    add(largestSrc(img.getAttribute("data-srcset")), "img", alt);
-    add(largestSrc(img.getAttribute("srcset")), "img", alt);
-    add(img.currentSrc || img.getAttribute("src"), "img", alt, img.naturalWidth || w, img.naturalHeight || h);
+    const hint = `${cls(img)} ${cls(img.parentElement)}`;
+    for (const a of ["data-src", "data-lazy-src", "data-original"]) add(img.getAttribute(a), "img", alt, w, h, hint);
+    add(largestSrc(img.getAttribute("data-srcset")), "img", alt, 0, 0, hint);
+    add(largestSrc(img.getAttribute("srcset")), "img", alt, 0, 0, hint);
+    add(img.currentSrc || img.getAttribute("src"), "img", alt, img.naturalWidth || w, img.naturalHeight || h, hint);
   }
   for (const s of doc.querySelectorAll("picture source[srcset]")) add(largestSrc(s.getAttribute("srcset")), "img");
   for (const el of [...doc.querySelectorAll("body *")].slice(0, 5000)) {
     const bg = (el as HTMLElement).style?.backgroundImage || doc.defaultView?.getComputedStyle(el).backgroundImage || "";
-    for (const m of bg.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/g)) add(m[1], "background");
+    for (const m of bg.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/g)) add(m[1], "background", "", 0, 0, cls(el));
   }
   for (const m of doc.querySelectorAll('meta[property="og:image"], meta[name="og:image"], meta[name="twitter:image"], meta[property="twitter:image"]')) add(m.getAttribute("content"), "meta");
+  const declared = new Map<string, number>();
+  for (const el of doc.querySelectorAll("img[srcset], img[data-srcset], picture source[srcset]"))
+    for (const a of ["srcset", "data-srcset"]) for (const [u, n, isW] of candidates(el.getAttribute(a))) if (isW && n) declared.set(abs(doc, u), n);
   const all = [...found.values()];
+  for (const i of all) {
+    if (declared.has(i.url)) i.declared = declared.get(i.url);
+    const timing = /\.(?:svg|ico)$/i.test(pathOf(i.url)) ? (doc.defaultView?.performance?.getEntriesByName?.(i.url)[0] as PerformanceResourceTiming | undefined) : undefined;
+    if (timing?.decodedBodySize) i.bytes = timing.decodedBodySize; // 0 for a cross-origin file without Timing-Allow-Origin: not known
+  }
   if (measureMs > 0) await measure(all.filter((i) => !i.width).slice(0, 200), measureMs);
   return all;
 }
@@ -99,3 +113,80 @@ export const imageRow = (i: FoundImage, page: string, reps: [number, number][]):
   size: sizeCategory(i.width, i.height),
   source: i.source,
 });
+
+const pathOf = (url: string) => {
+  try {
+    return decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return url;
+  }
+};
+const widthOf = (i: FoundImage) => i.width || i.declared || 0;
+
+// ponytail: the query params CDNs size and convert by (imgix, Cloudinary's fetch, Shopify, WordPress, Dribbble) — a path-based transform
+// other than /WxH/ (Cloudinary's /w_400,c_fill/) keeps its variants apart; add its pattern when a site needs it
+const SIZE_PARAM = /^(?:w|h|s|sz|size|width|height|wid|hei|resize|format|fm|fmt|auto|fit|crop|q|quality|qlt|dpr|scale|compress|cs|vertical|ar)$/i;
+/** An image URL without its size and format — the query params that set them, a WxH path segment (/400x300/), WordPress's -WxH file suffix: the key of one image's variants. */
+export function assetKey(url: string): string {
+  try {
+    const u = new URL(url);
+    for (const k of [...u.searchParams.keys()]) if (SIZE_PARAM.test(k)) u.searchParams.delete(k);
+    u.searchParams.sort();
+    u.pathname = u.pathname
+      .split("/")
+      .filter((seg) => !/^\d+x\d+$/i.test(seg))
+      .join("/")
+      .replace(/-\d+x\d+(?=\.\w+$)/, "");
+    u.hash = "";
+    return u.href;
+  } catch {
+    return url;
+  }
+}
+
+// whole words: Dribbble's /userupload/ holds every shot, /users/<id>/avatars/ its avatars
+const AVATAR = /(?:^|[^a-z])(?:avatars?|profiles?|users?)(?:[^a-z]|$)/i;
+const ICON = /(?:^|[^a-z])(?:fav)?(?:icons?|logos?|sprites?)(?:[^a-z]|$)/i;
+/**
+ * An avatar: avatar, profile or user in its class, alt or path, on an image that is small (< 300 px) or square (± 10%, under 800 px).
+ * ponytail: a square shot under 800 px with "user" in its alt goes too; a size that is not known keeps the image.
+ */
+export function isAvatar(i: FoundImage): boolean {
+  const w = widthOf(i);
+  const m = Math.max(w, i.height);
+  if (!m || !AVATAR.test(`${i.hint ?? ""} ${i.alt} ${pathOf(i.url)}`)) return false;
+  return m < 300 || (!!w && !!i.height && Math.abs(w - i.height) <= 0.1 * m && m < 800);
+}
+/** An icon: ≤ 64 px, an svg / ico under 2 KB (when the page says its size), or icon, logo or sprite in its class or path. */
+export function isIcon(i: FoundImage): boolean {
+  const m = Math.max(widthOf(i), i.height);
+  const path = pathOf(i.url);
+  return (m > 0 && m <= 64) || (/\.(?:svg|ico)$/i.test(path) && !!i.bytes && i.bytes < 2048) || ICON.test(`${i.hint ?? ""} ${path}`);
+}
+
+/**
+ * The images a run keeps of one page, in document order: largestOnly merges the variants of one image (assetKey) into the first one's
+ * place with the widest's url and size, then exclude and minWidth drop images (width = loaded, attribute or srcset descriptor; not known =
+ * dropped by minWidth). seen = what the run already gave (URLs, or asset keys with largestOnly): each once per run. No options: as before.
+ */
+export function pickImages(images: FoundImage[], o: ImagesOptions = {}, seen = new Set<string>()): FoundImage[] {
+  let out = images;
+  if (o.largestOnly) {
+    const by = new Map<string, FoundImage>();
+    for (const i of images) {
+      const cur = by.get(assetKey(i.url));
+      if (!cur) by.set(assetKey(i.url), { ...i });
+      else {
+        if (widthOf(i) > widthOf(cur)) Object.assign(cur, { url: i.url, width: i.width, height: i.height, declared: i.declared, bytes: i.bytes });
+        cur.alt ||= i.alt;
+      }
+    }
+    out = [...by.values()];
+  }
+  const ex = new Set(o.exclude);
+  const key = o.largestOnly ? assetKey : (u: string) => u;
+  return out
+    .filter((i) => !(ex.has("avatar") && isAvatar(i)) && !(ex.has("icon") && isIcon(i)) && !(o.minWidth && widthOf(i) < o.minWidth))
+    .filter((i) => !seen.has(key(i.url)) && !!seen.add(key(i.url)))
+    .map((i) => ((o.largestOnly || o.minWidth) && !i.width && i.declared ? { ...i, width: i.declared } : i));
+}

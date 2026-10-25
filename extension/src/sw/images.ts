@@ -1,5 +1,5 @@
 import { structuredNote, type RemoteJob, type Row } from "@hasat/shared";
-import { imageRow, type FoundImage } from "../core/images";
+import { imageRow, pickImages, type FoundImage } from "../core/images";
 import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { assertHttp, inject, laneTabs, pageInfo, send } from "./tabs";
@@ -8,7 +8,8 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
 
 /**
  * mode "images": every image of each URL, one row each (url, width, height, alt, page, group, size, source), each image
- * URL once per run. Groups (±15% in width and height) span the whole run. Downloading is the panel's or the images_dir sink's job.
+ * URL once per run (job.images: only the wide ones, the widest variant of each image, no avatars / icons — pickImages). Groups (±15% in
+ * width and height) span the whole run. Downloading is the panel's or the images_dir sink's job.
  */
 export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   job.urls.forEach(assertHttp);
@@ -34,7 +35,7 @@ export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emi
           const note = structuredNote(page.contentType, page.sniffed); // a JSON, CSV or XML document shown as a page has no images: say so
           if (note) throw new Error(note);
           const { images } = await send<{ images: FoundImage[] }>(tabId, { cmd: "images" });
-          rows = images.filter((i) => !seen.has(i.url) && seen.add(i.url)).map((i) => imageRow(i, url, reps));
+          rows = pickImages(images, job.images, seen).map((i) => imageRow(i, url, reps));
         } catch (e) {
           if (signal.aborted) return; // a stopped run: no row for the page it did not get to
           await tabs.reset(w);
