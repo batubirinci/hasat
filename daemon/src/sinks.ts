@@ -76,18 +76,44 @@ function exportsRoot(dir: string): string {
 
 const MAX_IMAGES = 2000;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-const TYPE_EXT: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "image/avif": "avif", "image/svg+xml": "svg" };
+const TYPE_EXT: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/avif": "avif",
+  "image/svg+xml": "svg",
+  "image/heic": "heic",
+  "image/heif": "heic",
+  "image/bmp": "bmp",
+  "image/x-icon": "ico",
+  "image/vnd.microsoft.icon": "ico",
+};
+/** An HTML page (a sign-in or error page served in place of an image), after whitespace and a BOM: never saved, whatever its content type. */
+const HTML_PAGE = /^\ufeff?\s*<(?:!doctype\s+html|html)\b/i;
 
-/** The image type the first bytes say (RIFF…WEBP, PNG, JPEG, GIF, ftyp avif, ICO, SVG text), else undefined: a CDN's "x.png?format=webp" is WebP. */
+/**
+ * The image type the first bytes say, else undefined: RIFF…WEBP, PNG, JPEG, GIF, ICO, an ISO BMFF ftyp box with an avif / avis brand (AVIF)
+ * or a heic / heix / heim / heis / hevc / hevx brand (HEIC) — major or compatible, so a major brand mif1 is read past — and an SVG document
+ * (after an XML declaration, comments and a non-HTML DOCTYPE). A CDN's "x.png?format=webp" is WebP.
+ */
 export function imageExt(b: Uint8Array): string | undefined {
   const ascii = (from: number, to: number) => Buffer.from(b.subarray(from, to)).toString("latin1");
   if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "webp";
   if (ascii(0, 8) === "\x89PNG\r\n\x1a\n") return "png";
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "jpg";
   if (/^GIF8[79]a$/.test(ascii(0, 6))) return "gif";
-  if (ascii(4, 8) === "ftyp" && /^avi[fs]$/.test(ascii(8, 12))) return "avif";
-  if (b[0] === 0 && b[1] === 0 && b[2] === 1 && b[3] === 0) return "ico";
-  if (/^\ufeff?\s*(?:<\?xml[^>]*>\s*)?(?:(?:<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)\s*)*<svg[\s>/]/i.test(Buffer.from(b.subarray(0, 1024)).toString("utf8"))) return "svg";
+  if (ascii(4, 8) === "ftyp") {
+    const size = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
+    const brands = [ascii(8, 12)]; // the major brand; then the minor version (4 bytes) and the compatible brands up to the box's end
+    for (let i = 16; i + 4 <= Math.min(size, b.length, 256); i += 4) brands.push(ascii(i, i + 4));
+    if (brands.some((x) => x === "avif" || x === "avis")) return "avif";
+    if (brands.some((x) => /^he(?:i[cxms]|v[cx])$/.test(x))) return "heic";
+    return undefined;
+  }
+  if (b[0] === 0 && b[1] === 0 && b[2] === 1 && b[3] === 0) return "ico"; // after ftyp: a 256-byte ftyp box starts 00 00 01 00 too
+  const head = Buffer.from(b.subarray(0, 1024)).toString("utf8");
+  if (/^\ufeff?\s*(?:<\?xml[^>]*>\s*)?(?:(?:<!--(?:(?!-->)[\s\S])*-->|<!DOCTYPE(?!\s+html\b)[^>]*>)\s*)*<svg[\s>/]/i.test(head)) return "svg";
   return undefined;
 }
 
@@ -128,8 +154,11 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
     if (left <= 0 || bytes >= b.maxBytes) return void skipped++; // ponytail: 4 downloads in flight may overshoot maxBytes by ≤ 80 MB
     const { body, type } = await fetchBody(cellText(r.url), { allowPrivate, maxBytes: Math.min(MAX_IMAGE_BYTES, b.maxBytes - bytes), timeoutMs: Math.min(30_000, left) });
     const mime = type.split(";")[0].trim().toLowerCase();
-    if (!mime.startsWith("image/")) throw new Error(`${r.url}: not an image (${mime || "no content-type"})`);
-    let name = imageFileName(template, r, k + 1, imageExt(body) ?? TYPE_EXT[mime]); // the bytes first, then the content-type, then the URL
+    const ext = imageExt(body);
+    // bytes that are an image are one, whatever the type says (application/octet-stream); an HTML page never is, whatever it says
+    const page = HTML_PAGE.test(Buffer.from(body.subarray(0, 512)).toString("utf8"));
+    if (page || (!ext && !mime.startsWith("image/"))) throw new Error(`${r.url}: not an image (${page && mime.startsWith("image/") ? `an HTML page served as ${mime}` : mime || "no content-type"})`);
+    let name = imageFileName(template, r, k + 1, ext ?? TYPE_EXT[mime]); // the bytes first, then the content-type, then the URL
     try {
       writeGuarded(join(dir, name), body, 0o600, guard);
     } catch (e) {

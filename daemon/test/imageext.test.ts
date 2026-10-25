@@ -23,6 +23,23 @@ describe("imageExt: the extension the bytes say", () => {
     for (const [ext, b] of Object.entries(BYTES)) expect(imageExt(b), ext).toBe(ext);
     expect(imageExt(hex("00000020 66747970 61766973"))).toBe("avif"); // an AVIF sequence
   });
+  it("ISO BMFF: AVIF and HEIC by any of their brands, the major one or a compatible one", () => {
+    const ftyp = (...brands: string[]) => Buffer.concat([hex((8 + 4 * (brands.length + 1)).toString(16).padStart(8, "0")), Buffer.from("ftyp"), Buffer.from(brands[0]), hex("00000000"), Buffer.from(brands.slice(1).join(""))]);
+    expect(imageExt(ftyp("mif1", "miaf", "avif", "mif1"))).toBe("avif"); // AVIF with major brand mif1
+    expect(imageExt(ftyp("mif1", "avis"))).toBe("avif");
+    expect(imageExt(ftyp("heic", "mif1", "heic"))).toBe("heic");
+    expect(imageExt(ftyp("heix", "mif1"))).toBe("heic");
+    expect(imageExt(ftyp("mif1", "mif1", "heic"))).toBe("heic");
+    expect(imageExt(ftyp("mif1", "miaf"))).toBeUndefined(); // no image brand
+    expect(imageExt(ftyp("isom", "mp41"))).toBeUndefined(); // an MP4
+    expect(imageExt(ftyp("mif1", ...Array.from({ length: 59 }, () => "miaf"), "avif"))).toBe("avif"); // a 256-byte box starts 00 00 01 00, like an ICO
+  });
+  it("SVG only as the document itself: a comment ends at its first -->, an HTML page with an inline <svg> is no SVG", () => {
+    expect(imageExt(Buffer.from("<!-- a --> <!-- b -->\n<svg viewBox='0 0 1 1'/>"))).toBe("svg");
+    expect(imageExt(Buffer.from("<!-- a --><html>--><svg/>"))).toBeUndefined();
+    expect(imageExt(Buffer.from("<!DOCTYPE html><svg/>"))).toBeUndefined();
+    expect(imageExt(Buffer.from('<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd"><svg/>'))).toBe("svg");
+  });
   it("anything else is unknown", () => {
     for (const b of [Buffer.alloc(0), hex("52494646 24000000 57415645"), Buffer.from("<html><body>no</body></html>"), Buffer.from("hello"), hex("0000")]) expect(imageExt(b)).toBeUndefined();
   });
@@ -35,16 +52,18 @@ describe("imageFileName: the extension it is given wins over the URL's", () => {
   });
   it("without one (the side panel, before any download) the URL's, else jpg", () => {
     expect(imageFileName("{index}", { url: "https://x.test/a.png?format=webp" }, 2)).toBe("2.png");
+    expect(imageFileName("{index}-{name}", { url: "https://x.test/IMG_1.HEIC" }, 4)).toBe("4-IMG_1.heic");
     expect(imageFileName("{index}", { url: "https://x.test/a" }, 3)).toBe("3.jpg");
   });
 });
 
 describe("images_dir names each file by its bytes, then its content-type, then its URL", () => {
-  // /img/<kind>.<urlext>?type=<content-type>: serves BYTES[kind] (or unknown bytes) with that content-type
+  // /img/<kind>.<urlext>?type=<content-type>: serves BYTES[kind] or PAGES[kind] (else unknown bytes) with that content-type
+  const PAGES: Record<string, string> = { page: "<!doctype html><title>Sign in</title>", bompage: "\ufeff \n <HTML><body>blocked</body></HTML>" };
   const server = createServer((req, res) => {
     const u = new URL(req.url ?? "/", "http://x");
-    const kind = u.pathname.split("/").pop()!.split(".")[0] as keyof typeof BYTES;
-    res.writeHead(200, { "content-type": u.searchParams.get("type") ?? "image/png" }).end(BYTES[kind] ?? Buffer.from("not sniffable"));
+    const kind = u.pathname.split("/").pop()!.split(".")[0];
+    res.writeHead(200, { "content-type": u.searchParams.get("type") ?? "image/png" }).end(BYTES[kind as keyof typeof BYTES] ?? PAGES[kind] ?? Buffer.from("not sniffable"));
   });
   let base = "";
   beforeAll(async () => {
@@ -66,5 +85,21 @@ describe("images_dir names each file by its bytes, then its content-type, then i
     const exportsDir = join(mkdtempSync(join(tmpdir(), "s61-ext-")), "exports");
     const r = await toImagesDir({ template: "{index}" }, { runId: "r", rows, exportsDir, base: "run", spec: { mode: "images", urls: [`${base}/p`] } });
     expect(readdirSync(r.path).sort()).toEqual(["1.webp", "2.webp", "3.png", "4.jpg", "5.gif", "6.avif", "7.svg"]);
+  });
+
+  it("bytes that are an image are saved whatever the content type says (octet-stream); an HTML page never is", async () => {
+    const rows = [
+      `/img/png.bin?type=application/octet-stream`,
+      `/img/webp?type=binary/octet-stream`,
+      `/img/page.png?type=image/png`, // a sign-in page served as an image
+      `/img/bompage.jpg?type=image/jpeg`,
+      `/img/other.bin?type=application/octet-stream`, // unknown bytes, no image type
+      `/img/other.bmp?type=image/bmp`,
+    ].map((p) => ({ url: base + p, page: `${base}/p` }));
+    const exportsDir = join(mkdtempSync(join(tmpdir(), "s61-ext-")), "exports");
+    const r = await toImagesDir({ template: "{index}" }, { runId: "r", rows, exportsDir, base: "run", spec: { mode: "images", urls: [`${base}/p`] } }, { concurrency: 1, deadlineMs: 60_000, maxBytes: 1e9 });
+    expect(readdirSync(r.path).sort()).toEqual(["1.png", "2.webp", "6.bmp"]);
+    expect(r.count).toBe(3);
+    expect(r.result).toMatch(/^3 images → .* \(3 failed, e\.g\. .*page\.png.*: not an image \(an HTML page served as image\/png\)\)$/);
   });
 });

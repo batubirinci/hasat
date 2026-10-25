@@ -63,7 +63,7 @@ export const DEFAULT_UNBLOCKER: UnblockerPolicy = {
   minDelayBetweenAttempts: 2000,
 };
 
-const IMAGE_EXT = /\.(jpe?g|png|gif|webp|avif|svg|bmp|ico)$/i;
+const IMAGE_EXT = /\.(jpe?g|png|gif|webp|avif|svg|bmp|ico|heic|heif)$/i;
 
 /**
  * A download file name for image row `row` (1-based index) from a template: {column} is any row column (url, alt, width,
