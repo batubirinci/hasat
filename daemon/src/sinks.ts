@@ -1,16 +1,19 @@
 import { createHmac, createSign } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { imageFileName, type Row, type SinkRef, cellText } from "@hasat/shared";
 import type { SinkDef } from "./config";
-import { writeExport } from "./exportfile";
+import { OutsideError, writeExport, writeGuarded } from "./exportfile";
 import { fetchBody, privateHost } from "./sitemap";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 
-/** One run's rows for a sink; base names the files (the recipe's name, slugged); spec = the run's stored spec (mode, start url(s)). */
-export type SinkTarget = { runId: string; rows: Row[]; exportsDir: string; base: string; spec: { mode?: string; url?: string; urls?: string[] } };
+/**
+ * One run's rows for a sink; base names the files (the recipe's name, slugged); spec = the run's stored spec (mode, start url(s)).
+ * guard (export_run dir): throws when a folder no longer resolves inside the allowed ones — checked around each file written.
+ */
+export type SinkTarget = { runId: string; rows: Row[]; exportsDir: string; base: string; spec: { mode?: string; url?: string; urls?: string[] }; guard?: (dir: string) => void };
 const BATCH = 500;
 const stamp = () => new Date().toISOString().replace(/[:.]/g, "-");
 export const slug = (s: string) =>
@@ -109,7 +112,9 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
   if (t.spec.mode !== "images") throw new Error(`images_dir needs an images run (this is a ${t.spec.mode ?? "list"} run)`);
   const allowPrivate = await startIsPrivate(t.spec);
   const dir = join(exportsRoot(t.exportsDir), `${t.base}-images-${stamp()}`);
+  t.guard?.(t.exportsDir);
   mkdirSync(dir, { mode: 0o700 }); // fails if it exists
+  const guard = t.guard && (() => t.guard!(dir));
   const template = def.template ?? "{index}-{name}";
   const rows = t.rows.filter((r) => /^https?:\/\//i.test(cellText(r.url))).slice(0, MAX_IMAGES);
   const deadline = Date.now() + b.deadlineMs;
@@ -126,11 +131,11 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
     if (!mime.startsWith("image/")) throw new Error(`${r.url}: not an image (${mime || "no content-type"})`);
     let name = imageFileName(template, r, k + 1, imageExt(body) ?? TYPE_EXT[mime]); // the bytes first, then the content-type, then the URL
     try {
-      writeFileSync(join(dir, name), body, { flag: "wx", mode: 0o600 });
+      writeGuarded(join(dir, name), body, 0o600, guard);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       name = name.replace(/(\.[^.]+)$/, `-${k + 1}$1`); // a template without {index} repeats
-      writeFileSync(join(dir, name), body, { flag: "wx", mode: 0o600 });
+      writeGuarded(join(dir, name), body, 0o600, guard);
     }
     bytes += body.length;
     saved++;
@@ -138,7 +143,10 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
   const worker = async () => {
     while (next < rows.length) {
       const k = next++;
-      await save(rows[k], k).catch((e) => errors.push(e instanceof Error ? e.message : String(e)));
+      await save(rows[k], k).catch((e) => {
+        if (e instanceof OutsideError) throw e; // the folder now leads out of the allowed ones: stop, never write on
+        errors.push(e instanceof Error ? e.message : String(e));
+      });
     }
   };
   await Promise.all(Array.from({ length: b.concurrency }, worker));

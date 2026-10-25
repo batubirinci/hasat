@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { DAEMON_CALL_TIMEOUT_MS } from "@hasat/shared";
-import type { Config } from "./config";
+import { rootsSig, type Config } from "./config";
 import { recipeObject } from "./recipe";
 import { captureShape, detectShape, diffShape, discoverShape, exportShape, getRunShape, importShape, listRunsShape, recipeIdShape, runIdShape, runRecipeShape, scrapeShape } from "./schemas";
 
@@ -115,17 +115,29 @@ export function buildServer(cfg: Config, { progressMs = 10_000, callTimeoutMs = 
     (a) => call("list_runs", a),
   );
   server.tool("cancel_run", "Stop a run (a mode join run: ends its wait for the sources). A run still queued for the browser is cancelled at once and the answer says cancelled; a started run answers running until its browser confirms, then ends as cancelled and keeps the rows collected so far — get_run with wait_seconds gives the final status.", runIdShape, (a) => call("cancel_run", a));
-  /** The folders the MCP client declared (roots/list) as paths; none when it declares no roots or does not answer. */
-  const clientRoots = async (): Promise<string[]> => {
-    if (!server.server.getClientCapabilities()?.roots) return [];
-    const { roots } = await server.server.listRoots(undefined, { timeout: 5000 }).catch(() => ({ roots: [] }));
-    return roots.flatMap((r) => {
-      try {
-        return [fileURLToPath(r.uri)];
-      } catch {
-        return []; // not a local file: URL
-      }
-    });
+  /** The folders the MCP client declared (roots/list) as paths; none, with a note, when it declares no roots or did not answer. */
+  const clientRoots = async (): Promise<{ roots: string[]; note?: string }> => {
+    if (!server.server.getClientCapabilities()?.roots) return { roots: [], note: "the MCP client declares no roots" };
+    try {
+      const { roots } = await server.server.listRoots(undefined, { timeout: 5000 });
+      return {
+        roots: roots.flatMap((r) => {
+          try {
+            return [fileURLToPath(r.uri)];
+          } catch {
+            return []; // not a local file: URL
+          }
+        }),
+      };
+    } catch (e) {
+      return { roots: [], note: `the MCP client's roots were unavailable (${e instanceof Error ? e.message : String(e)})` };
+    }
+  };
+  /** export_run with dir: the client's roots, signed with mcp.key over run_id and dir — the daemon trusts roots only so signed. */
+  const withRoots = async (a: { run_id: string; dir?: string }) => {
+    if (!a.dir) return a;
+    const { roots, note } = await clientRoots();
+    return { ...a, client_roots: roots, client_roots_sig: cfg.mcpKey ? rootsSig(cfg.mcpKey, roots, a.run_id, a.dir) : undefined, client_roots_note: note };
   };
 
   server.tool(
@@ -133,7 +145,7 @@ export function buildServer(cfg: Config, { progressMs = 10_000, callTimeoutMs = 
     "Write all rows of a run to a file: csv (UTF-8 BOM, formula-safe), json, jsonl or xlsx. Files go to ~/.hasat/exports/: path is an optional file name (no folders, must end with .<format>, default <run_id>.<format>); an existing file is never overwritten. format images_dir (an images run): downloads its images into a new folder there, named by template (default {index}-{name}). Or pass sink (a name from ~/.hasat/config.json) to deliver the rows there, e.g. again after sink_errors (sqlite and postgres skip rows they already have; webhook posts again; sheets: a retry appends again — a sheets answer or sink_errors entry that says the rows are in the sheet (the header changed while delivering, an empty row 1 above data, a read-back that failed) was delivered: do not deliver again).",
     exportShape,
     // the agent names dir, the client says which folders are its roots: the daemon allows dir inside one of them (or export_dirs)
-    async (a) => call("export_run", a.dir ? { ...a, client_roots: await clientRoots() } : a),
+    async (a) => call("export_run", await withRoots(a)),
   );
 
   server.tool(

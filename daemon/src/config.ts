@@ -1,10 +1,11 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { DEFAULT_PORT } from "@hasat/shared";
+import { tooBroad } from "./exportfile";
 import { httpUrl } from "./schemas";
 
 /** A named sink in config.json. Secrets (DB URLs, webhook secrets, key files) live only here; recipes only name the sink. */
@@ -49,7 +50,8 @@ const fileConfig = z
   .strict();
 
 /** sinks and proxy come from config.json, which only the daemon reads (loadFileConfig): `token` and `stop` never fail on a bad config. */
-export type Config = { home: string; port: number; token: string; extensionDir: string; sinks?: Record<string, SinkDef>; proxy?: ProxyConfig; exportDirs?: string[] };
+/** mcpKey: the MCP process signs the client roots it passes with it (rootsSig); the extension never gets it (the native host hands over token and port only). */
+export type Config = { home: string; port: number; token: string; extensionDir: string; sinks?: Record<string, SinkDef>; proxy?: ProxyConfig; exportDirs?: string[]; mcpKey?: string };
 
 /** HASAT_<name>, else the pre-rename SCRAPER61_<name> (still read until a later release drops it); an empty value counts as unset. */
 export const env = (name: string): string | undefined => process.env[`HASAT_${name}`] || process.env[`SCRAPER61_${name}`] || undefined;
@@ -109,25 +111,41 @@ export function loadConfig(): Config {
   const home = resolve(explicit ?? def); // absolute: install-native pins it
   if (explicit === undefined) migrateDefaultHome(legacy, home);
   mkdirSync(home, { recursive: true, mode: 0o700 });
-  const tokenFile = join(home, "token");
-  const read = () => (existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : "");
-  let token = read();
-  if (!/^[a-f0-9]{64}$/.test(token)) {
-    const fresh = randomBytes(32).toString("hex");
-    try {
-      // "wx" when there is no file yet: two processes starting at once must not end up with different tokens
-      writeFileSync(tokenFile, fresh, { mode: 0o600, flag: existsSync(tokenFile) ? "w" : "wx" });
-      token = fresh;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      token = read(); // the other process won the race
-    }
-  }
-  chmodSync(tokenFile, 0o600);
+  const token = secret(join(home, "token"));
+  const mcpKey = secret(join(home, "mcp.key"));
   const port = Number(env("PORT")) || DEFAULT_PORT;
   // bundled at daemon/dist/cli.mjs → repo/extension/dist
   const extensionDir = env("EXTENSION") ?? fileURLToPath(new URL("../../extension/dist", import.meta.url));
-  return { home, port, token, extensionDir };
+  return { home, port, token, extensionDir, mcpKey };
+}
+
+/** A 64-hex secret in file, mode 0600: created when missing or malformed, else kept. */
+function secret(file: string): string {
+  const read = () => (existsSync(file) ? readFileSync(file, "utf8").trim() : "");
+  let value = read();
+  if (!/^[a-f0-9]{64}$/.test(value)) {
+    const fresh = randomBytes(32).toString("hex");
+    try {
+      // "wx" when there is no file yet: two processes starting at once must not end up with different secrets
+      writeFileSync(file, fresh, { mode: 0o600, flag: existsSync(file) ? "w" : "wx" });
+      value = fresh;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      value = read(); // the other process won the race
+    }
+  }
+  chmodSync(file, 0o600);
+  return value;
+}
+
+/** The HMAC the MCP process sends with the client roots of an export_run call (bound to its run_id and dir): only holders of mcp.key can make it. */
+export const rootsSig = (key: string, client_roots: string[], run_id: string, dir: string | undefined) =>
+  createHmac("sha256", key).update(JSON.stringify({ client_roots, run_id, dir })).digest("hex");
+
+/** Whether sig is rootsSig of these roots, run_id and dir (timing-safe); without a key, or with anything malformed, never. */
+export function rootsSigned(key: string | undefined, client_roots: unknown, run_id: string, dir: string | undefined, sig: unknown): client_roots is string[] {
+  if (!key || !Array.isArray(client_roots) || !client_roots.every((r) => typeof r === "string") || typeof sig !== "string" || !/^[a-f0-9]{64}$/.test(sig)) return false;
+  return timingSafeEqual(Buffer.from(sig, "hex"), Buffer.from(rootsSig(key, client_roots, run_id, dir), "hex"));
 }
 
 /** ~/.hasat/config.json (optional, kept 0600): named sinks, the headless proxy and export_dirs. They hold secrets, so errors name keys, never values. */
@@ -143,5 +161,7 @@ export function loadFileConfig(home: string): Pick<Config, "sinks" | "proxy" | "
   }
   const r = fileConfig.safeParse(raw);
   if (!r.success) throw new Error(`${file}: ${r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+  for (const dir of r.data.export_dirs ?? [])
+    if (tooBroad(resolve(dir))) console.error(`hasat: export_dirs in ${file} lists ${dir} — too broad: /, the home folder or a folder above it lets export_run write anywhere below it; list the folders exports belong in`);
   return { sinks: r.data.sinks, proxy: r.data.headless.proxy, exportDirs: r.data.export_dirs };
 }

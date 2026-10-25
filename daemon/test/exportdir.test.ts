@@ -1,16 +1,18 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { RemoteJob, Row } from "@hasat/shared";
 import { exportRun, scrape, type Deps } from "../src/api";
-import { loadFileConfig, type Config } from "../src/config";
+import { loadConfig, loadFileConfig, rootsSig, type Config } from "../src/config";
+import { exportDir, writeExport } from "../src/exportfile";
+import { toImagesDir } from "../src/sinks";
 import { buildServer } from "../src/mcp";
 import type { Hub, HubConn, RunEvent } from "../src/hub";
 import { openStore } from "../src/store";
@@ -32,8 +34,11 @@ function deps(rows: Row[], home = mkdtempSync(join(tmpdir(), "s61-exportdir-")))
     pick: () => undefined,
     list: () => [{ id: "c1" }],
   } as unknown as Hub;
-  return { cfg: { home, port: 0, token: "t", extensionDir: "" }, store: openStore(join(home, "t.db")), hub, instance: async () => ({ id: "c1", kind: "headless" }) as HubConn };
+  return { cfg: { home, port: 0, token: "t", extensionDir: "", mcpKey: KEY }, store: openStore(join(home, "t.db")), hub, instance: async () => ({ id: "c1", kind: "headless" }) as HubConn };
 }
+const KEY = "ab".repeat(32);
+/** client_roots as the MCP process sends them: signed with mcp.key over run_id and dir. */
+const signed = (run_id: string, dir: string, roots: string[], key = KEY) => ({ dir, client_roots: roots, client_roots_sig: rootsSig(key, roots, run_id, dir) });
 const imagesRun = async (d: Deps) => (await scrape(d, { mode: "images", urls: [`${base}/p`] })).run_id;
 const images = () => [1, 2, 3].map((i) => ({ url: `${base}/img/${i}.png`, page: `${base}/p` }));
 
@@ -123,16 +128,141 @@ describe("export_run dir: a folder of the allow-list (export_dirs in config.json
     expect(readdirSync(other)).toEqual([]);
   });
 
-  it("the MCP client's roots are allowed too; dir with a sink is refused", async () => {
+  it("the MCP client's roots are allowed too when the MCP process signed them; dir with a sink is refused", async () => {
     const root = tmp("s61-root-");
     const d = deps([{ name: "A" }]);
     const run_id = (await scrape(d, { mode: "details", urls: ["https://a.test/1"] })).run_id;
-    expect((await json(d, run_id, { dir: root, client_roots: [root] })).path).toBe(join(root, `${run_id}.json`));
-    await expect(exportRun(d, { run_id, sink: "x", dir: root, client_roots: [root] })).rejects.toThrow(/dir is for files/);
+    expect((await json(d, run_id, signed(run_id, root, [root]))).path).toBe(join(root, `${run_id}.json`));
+    await expect(exportRun(d, { run_id, sink: "x", ...signed(run_id, root, [root]) })).rejects.toThrow(/dir is for files/);
+  });
+
+  it("anyone with only the daemon token cannot widen the list: unsigned, badly signed or re-used roots are ignored", async () => {
+    const [root, other] = [tmp("s61-root-"), tmp("s61-other-")];
+    const d = deps([{ name: "A" }]);
+    const run_id = (await scrape(d, { mode: "details", urls: ["https://a.test/1"] })).run_id;
+    const run2 = (await scrape(d, { mode: "details", urls: ["https://a.test/2"] })).run_id;
+    for (const body of [
+      { dir: root, client_roots: [root] }, // no signature (what the HTTP body alone gives)
+      { dir: root, client_roots: [root], client_roots_sig: "00".repeat(32) },
+      { dir: root, client_roots: [root], client_roots_sig: "not hex" },
+      signed(run_id, root, [root], "cd".repeat(32)), // another key
+      { ...signed(run2, root, [root]) }, // signed for another run
+      { ...signed(run_id, other, [root]), dir: root }, // signed for another dir
+      { ...signed(run_id, root, [other]), client_roots: [root] }, // other roots
+    ])
+      await expect(json(d, run_id, body), JSON.stringify(body)).rejects.toThrow(/not inside an allowed export folder/);
+    d.cfg.mcpKey = undefined; // a daemon without the key trusts no roots
+    await expect(json(d, run_id, signed(run_id, root, [root]))).rejects.toThrow(/not inside an allowed export folder/);
+    expect(readdirSync(root)).toEqual([]);
+  });
+
+  it("relative entries in either list allow nothing", async () => {
+    const d = deps([{ name: "A" }]);
+    const run_id = (await scrape(d, { mode: "details", urls: ["https://a.test/1"] })).run_id;
+    const rel = relative(process.cwd(), tmp("s61-rel-"));
+    d.cfg.exportDirs = [rel];
+    await expect(json(d, run_id, { dir: resolve(rel) })).rejects.toThrow(/allowed: none/);
+    await expect(json(d, run_id, signed(run_id, resolve(rel), [rel]))).rejects.toThrow(/allowed: none/);
+  });
+
+  it("macOS: the case and Unicode form on disk count, not the spelling (skipped on a file system that tells them apart)", async ({ skip }) => {
+    const base = tmp("s61-case-");
+    mkdirSync(join(base, "Proj"));
+    mkdirSync(join(base, "caf\u00e9")); // NFC on disk
+    if (!existsSync(join(base, "PROJ")) || !existsSync(join(base, "cafe\u0301"))) return skip();
+    const d = deps([{ name: "A" }]);
+    const run_id = (await scrape(d, { mode: "details", urls: ["https://a.test/1"] })).run_id;
+    d.cfg.exportDirs = [join(base, "proj"), join(base, "cafe\u0301")]; // NFD
+    expect((await json(d, run_id, { dir: join(base, "PROJ", "out") })).path).toBe(join(base, "Proj", "out", `${run_id}.json`));
+    expect((await json(d, run_id, { dir: join(base, "caf\u00e9") })).path).toBe(join(base, "caf\u00e9", `${run_id}.json`));
+  });
+
+  it("client roots that are /, the home folder or above it are dropped, with a note; export_dirs keep them but the daemon warns at start", async () => {
+    const home = tmp("s61-home-");
+    const was = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const d = deps([{ name: "A" }]);
+      const run_id = (await scrape(d, { mode: "details", urls: ["https://a.test/1"] })).run_id;
+      for (const root of ["/", home, dirname(home)])
+        await expect(json(d, run_id, signed(run_id, join(home, "out"), [root])), root).rejects.toThrow(/too broad to allow/);
+      expect(existsSync(join(home, "out"))).toBe(false);
+      mkdirSync(join(home, "proj"));
+      expect((await json(d, run_id, signed(run_id, join(home, "proj"), [join(home, "proj")]))).path).toBe(join(home, "proj", `${run_id}.json`)); // a folder inside home is fine
+      d.cfg.exportDirs = [home];
+      expect((await json(d, run_id, { dir: join(home, "out") })).path).toBe(join(home, "out", `${run_id}.json`)); // the user's own choice
+      const cfgHome = mkdtempSync(join(tmpdir(), "s61-cfg-"));
+      writeFileSync(join(cfgHome, "config.json"), JSON.stringify({ export_dirs: ["/", home, join(home, "proj")] }));
+      const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(loadFileConfig(cfgHome).exportDirs).toEqual(["/", home, join(home, "proj")]);
+      expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringMatching(/export_dirs.* \/ .*too broad/), expect.stringMatching(new RegExp(`export_dirs.* ${home} .*too broad`))]);
+      warn.mockRestore();
+    } finally {
+      process.env.HOME = was;
+    }
+  });
+
+  it("a dangling symlink in dir is refused like any folder outside, not with a raw ENOENT", async () => {
+    const allowed = tmp("s61-allowed-");
+    symlinkSync(join(allowed, "..", "nowhere-" + Date.now()), join(allowed, "dangling"));
+    const d = deps([{ name: "A" }]);
+    d.cfg.exportDirs = [allowed];
+    const run_id = (await scrape(d, { mode: "details", urls: ["https://a.test/1"] })).run_id;
+    await expect(json(d, run_id, { dir: join(allowed, "dangling") })).rejects.toThrow(/not inside an allowed export folder/);
+    await expect(json(d, run_id, { dir: join(allowed, "dangling", "sub") })).rejects.toThrow(/not inside an allowed export folder/);
+  });
+
+  it("when the MCP client's roots were unavailable the error says so", async () => {
+    const other = tmp("s61-other-");
+    const d = deps([{ name: "A" }]);
+    const run_id = (await scrape(d, { mode: "details", urls: ["https://a.test/1"] })).run_id;
+    const e = await json(d, run_id, { ...signed(run_id, other, []), client_roots_note: "the MCP client's roots were unavailable (timed out)" }).catch((x: Error) => x.message);
+    expect(e).toMatch(/not inside an allowed export folder.*the MCP client's roots were unavailable \(timed out\)/);
   });
 });
 
-describe("the MCP server passes the client's declared roots with export_run's dir, never the agent's", () => {
+describe("export folder swapped for a link while writing", () => {
+  const tmp = (p: string) => realpathSync(mkdtempSync(join(tmpdir(), p)));
+  /** dir becomes a symlink to outside (the real folder moves aside). */
+  const swap = (dir: string, outside: string) => (renameSync(dir, `${dir}.moved`), symlinkSync(outside, dir));
+
+  it("a swap before a write is caught before the file is created", () => {
+    const [allowed, outside] = [tmp("s61-allowed-"), tmp("s61-outside-")];
+    const out = exportDir(join(allowed, "x"), { exportDirs: [allowed], clientRoots: [], configFile: "c" });
+    swap(out.dir, outside);
+    expect(() => writeExport([{ a: 1 }], "json", out.dir, "a.json", out.guard)).toThrow(/not inside an allowed export folder|not a symlink/);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it("a swap right after the check: the file that landed outside is removed again (only the one this write created)", () => {
+    const [allowed, outside] = [tmp("s61-allowed-"), tmp("s61-outside-")];
+    writeFileSync(join(outside, "keep.json"), "theirs");
+    const out = exportDir(join(allowed, "x"), { exportDirs: [allowed], clientRoots: [], configFile: "c" });
+    let n = 0;
+    const racing = (p: string) => (out.guard(p), ++n === 1 && swap(out.dir, outside)); // passes, then the folder is swapped
+    expect(() => writeExport([{ a: 1 }], "json", out.dir, "a.json", racing)).toThrow(/not inside an allowed export folder/);
+    expect(readdirSync(outside)).toEqual(["keep.json"]);
+    expect(readFileSync(join(outside, "keep.json"), "utf8")).toBe("theirs");
+  });
+
+  it("images_dir checks before and after each file: a swap between files stops the download, nothing lands outside", async () => {
+    const [allowed, outside] = [tmp("s61-allowed-"), tmp("s61-outside-")];
+    const out = exportDir(allowed, { exportDirs: [allowed], clientRoots: [], configFile: "c" });
+    let n = 0;
+    let folder = "";
+    const racing = (p: string) => {
+      out.guard(p);
+      folder = p;
+      if (++n === 3) swap(p, outside); // calls: the export folder, file 1 before, file 1 after — then the swap, before file 2
+    };
+    const t = { runId: "r", rows: images(), exportsDir: out.dir, base: "run", spec: { mode: "images", urls: [`${base}/p`] }, guard: racing };
+    await expect(toImagesDir({ template: "{index}" }, t, { concurrency: 1, deadlineMs: 60_000, maxBytes: 1e9 })).rejects.toThrow(/not inside an allowed export folder/);
+    expect(readdirSync(outside)).toEqual([]);
+    expect(readdirSync(`${folder}.moved`)).toEqual(["1.png"]);
+  });
+});
+
+describe("the MCP server passes the client's declared roots with export_run's dir, signed with mcp.key, never the agent's", () => {
   async function daemon() {
     const bodies: Record<string, unknown>[] = [];
     const s = createServer((req, res) => {
@@ -141,33 +271,54 @@ describe("the MCP server passes the client's declared roots with export_run's di
       req.on("data", (c) => (b += c)).on("end", () => (bodies.push(JSON.parse(b)), res.end("{}")));
     });
     await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
-    return { cfg: { port: (s.address() as AddressInfo).port, token: "t" } as Config, bodies, close: () => new Promise((r) => s.close(r)) };
+    return { cfg: { port: (s.address() as AddressInfo).port, token: "t", mcpKey: KEY } as Config, bodies, close: () => new Promise((r) => s.close(r)) };
   }
-  const connect = async (cfg: Config, roots?: string[]) => {
+  const connect = async (cfg: Config, roots?: string[] | Error) => {
     const server = buildServer(cfg);
     const [a, b] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "test", version: "1" }, { capabilities: roots ? { roots: {} } : {} });
-    if (roots) client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: roots.map((p) => ({ uri: pathToFileURL(p).href })) }));
+    if (roots)
+      client.setRequestHandler(ListRootsRequestSchema, async () => {
+        if (roots instanceof Error) throw roots;
+        return { roots: roots.map((p) => ({ uri: pathToFileURL(p).href })) };
+      });
     await Promise.all([server.connect(a), client.connect(b)]);
     return client;
   };
   const run_id = "00000000-0000-4000-8000-000000000000";
 
-  it("roots as paths when dir is given; an agent's own client_roots is dropped", async () => {
+  it("roots as paths when dir is given, signed over run_id and dir; an agent's own client_roots is dropped", async () => {
     const dd = await daemon();
     const client = await connect(dd.cfg, ["/work/project", "/data"]);
-    await client.callTool({ name: "export_run", arguments: { run_id, format: "json", dir: "/work/project/out", client_roots: ["/"] } });
-    expect(dd.bodies[0]).toMatchObject({ dir: "/work/project/out", client_roots: ["/work/project", "/data"] });
+    await client.callTool({ name: "export_run", arguments: { run_id, format: "json", dir: "/work/project/out", client_roots: ["/"], client_roots_sig: "00".repeat(32) } });
+    expect(dd.bodies[0]).toMatchObject(signed(run_id, "/work/project/out", ["/work/project", "/data"]));
     await client.callTool({ name: "export_run", arguments: { run_id, format: "json", client_roots: ["/"] } });
     expect(dd.bodies[1].client_roots).toBeUndefined();
     await dd.close();
   });
 
-  it("a client without roots gives none", async () => {
+  it("a client without roots gives none, and the note says so; one whose roots/list fails says they were unavailable", async () => {
     const dd = await daemon();
-    const client = await connect(dd.cfg);
-    await client.callTool({ name: "export_run", arguments: { run_id, format: "json", dir: "/work/out" } });
-    expect(dd.bodies[0]).toMatchObject({ dir: "/work/out", client_roots: [] });
+    await (await connect(dd.cfg)).callTool({ name: "export_run", arguments: { run_id, format: "json", dir: "/work/out" } });
+    expect(dd.bodies[0]).toMatchObject({ ...signed(run_id, "/work/out", []), client_roots_note: "the MCP client declares no roots" });
+    await (await connect(dd.cfg, new Error("boom"))).callTool({ name: "export_run", arguments: { run_id, format: "json", dir: "/work/out" } });
+    expect(dd.bodies[1]).toMatchObject({ client_roots: [], client_roots_note: expect.stringMatching(/^the MCP client's roots were unavailable \(.*boom/) });
     await dd.close();
+  });
+});
+
+describe("mcp.key", () => {
+  it("loadConfig creates it once (0600, 64 hex, not the token) and keeps it", () => {
+    const was = process.env.HASAT_HOME;
+    process.env.HASAT_HOME = mkdtempSync(join(tmpdir(), "s61-key-"));
+    try {
+      const a = loadConfig();
+      expect(a.mcpKey).toMatch(/^[a-f0-9]{64}$/);
+      expect(a.mcpKey).not.toBe(a.token);
+      expect(statSync(join(a.home, "mcp.key")).mode & 0o777).toBe(0o600);
+      expect(loadConfig().mcpKey).toBe(a.mcpKey);
+    } finally {
+      process.env.HASAT_HOME = was;
+    }
   });
 });
