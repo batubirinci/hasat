@@ -116,6 +116,47 @@ function headersPage(seed: number): string {
   return `<table><tbody>${Array.from({ length: n }, (_, id) => rec(id)).join("")}</tbody></table>`;
 }
 
+/**
+ * Records in sections, as arXiv lists papers (a dl of dt + dd, an h3 heading before each run) or a page of div records under h2
+ * headings: one container or one per section, 1–3 rows a record (the rows after the head are detail rows, rich and built unlike it),
+ * separators of one or two rows. Adversarial: a separator of a follower's tag or of the head's tag, a separator between a head and its
+ * row, a section whose last record lacks a row, a section of 2 records in a container of its own. A separator says X.
+ */
+function sectionsPage(seed: number): string {
+  const r = rng(seed * 49979687 + 5);
+  const pick = (n: number) => Math.floor(r() * n);
+  const chance = (p: number) => r() < p;
+  const dl = chance(0.5);
+  const [H, F, S] = dl ? ["dt", "dd", "h3"] : ['div class="h"', 'div class="f"', "h2"];
+  const close = (t: string) => `</${t.split(" ")[0]}>`;
+  const k = 2 + pick(2);
+  const head = (id: number) => `<${H}><a href="/r/${id}">R${id}-0 #${id}</a> <span>R${id}-0 links</span> [<a href="/r/${id}/pdf">R${id}-0 pdf</a>]${close(H)}`;
+  const rows = [
+    (id: number) => `<${F}><div class="meta"><div class="title">R${id}-1 title of a record</div><p>R${id}-1 an abstract with some words</p></div>${close(F)}`,
+    (id: number) => `<${F.replace('"f"', '"g"')}><ul class="tags"><li>R${id}-2 tag</li><li>R${id}-2 other tag</li></ul>${close(F)}`,
+  ].slice(0, k - 1);
+  const plain = chance(0.4);
+  const mutation = plain ? -1 : pick(5); // 0 look-alike separator, 1 head-like separator, 2 inside a record, 3 short last record, 4 a short section alone
+  const sections = 1 + pick(3);
+  const perContainer = chance(0.5);
+  let id = 0;
+  const parts: string[] = [];
+  for (let s = 0; s < sections; s++) {
+    const n = mutation === 4 && s === sections - 1 ? 2 : 1 + pick(5);
+    const sep = mutation === 0 && s > 0 && chance(0.7) ? `<${F}>X section ${s}${close(F)}` : mutation === 1 && s > 0 && chance(0.7) ? `<${H}>X section ${s}${close(H)}` : `<${S}>X section ${s}</${S.split(" ")[0]}>` + (chance(0.3) ? `<p class="intro">X intro ${s}</p>` : "");
+    const recs = Array.from({ length: n }, (_, j) => {
+      const me = id++;
+      const inside = mutation === 2 && j === 0 && s > 0;
+      const short = mutation === 3 && j === n - 1 && s === 0;
+      return head(me) + (inside ? `<${S}>X inside</${S.split(" ")[0]}>` : "") + (short ? "" : rows.map((row) => row(me)).join(""));
+    }).join("");
+    parts.push((s > 0 || chance(0.7) ? sep : "") + recs);
+  }
+  const tag = dl ? "dl" : 'div class="list"';
+  const body = perContainer ? parts.map((p) => `<${tag}>${p}${close(tag)}`).join("") : `<${tag}>${parts.join("")}${close(tag)}`;
+  return `<div id="page">${body}${chance(0.4) ? `<div class="paging">X pager <a href="?p=2">next</a></div>` : ""}</div>`;
+}
+
 afterEach(() => setRowGroups(true));
 
 /** plain / grouped counts of the lists that read wrongly, and on how many pages the grouping gave a list, over `pages` pages */
@@ -169,5 +210,13 @@ describe("rows grouped into records: seeded fuzz, group on against group off", (
     report("repeated headers", c, 120);
     expect(c.worse).toEqual([]);
     expect(c.grouped).toBeLessThanOrEqual(c.plain);
+  });
+
+  it("records in sections (separators between the runs, look-alike separators, a record cut short): never a separator or another record in a row", () => {
+    const c = compare(sectionsPage, 300);
+    report("sections", c, 300);
+    expect(c.worse).toEqual([]);
+    expect(c.grouped).toBeLessThanOrEqual(c.plain);
+    expect(c.groupPages).toBeGreaterThan(30); // sections do group
   });
 });

@@ -110,7 +110,7 @@ describe("detectLists: tables are candidates (docs.python.org's built-in functio
   it("the best list stays first and a table candidate is in the answer however few it holds", () => {
     document.body.innerHTML = `<main>${grid()}${defs()}</main>`;
     const all = detectLists(document, 5);
-    expect(all[0]).toMatchObject({ list: { item: "p" } });
+    expect(all[0]).toMatchObject({ count: 80, list: { item: "dl.function.py" } }); // the definitions (their paragraphs are prose, no list)
     const two = detectLists(document, 2);
     expect(two).toHaveLength(2);
     expect(two[0].list.item).toBe(all[0].list.item); // the first is the first
@@ -125,11 +125,11 @@ describe("detectLists: tables are candidates (docs.python.org's built-in functio
     expect(items(detectLists(document, tableRank + 1))).toEqual(items(detectLists(document, 5)).slice(0, tableRank + 1));
   });
 
-  it("the table's content in the real page's shape (lines in the cells of one row, a title th) reaches the answer", () => {
+  it("the table's content in the real page's shape (lines in the cells of one row, a title th) reaches the answer on its own: a data table", () => {
     const posts = Array.from({ length: 60 }, (_, k) => `<li class="post"><a href="/post/${k}"><img src="/t${k}.png"></a><h3>A blog post with a rather long title number ${k}</h3><p>${"Words in the teaser of the post. ".repeat(12)}</p></li>`).join("");
     const col = (c: number) => `<td><div class="line-block">${Array.from({ length: 18 }, (_, k) => `<div class="line"><a class="reference internal" href="#f${c}-${k}"><code class="xref"><span class="pre">f${c}-${k}()</span></code></a></div>`).join("")}</div></td>`;
     document.body.innerHTML = `<main><table class="docutils"><thead><tr><th colspan="4"><p>Built-in Functions</p></th></tr></thead><tbody><tr>${[0, 1, 2, 3].map(col).join("")}</tr></tbody></table>${defs()}<ul>${posts}</ul></main>`;
-    expect(items(detectLists(document, 5)).findIndex((i) => i.startsWith("div.line"))).toBeGreaterThan(1); // not in the first two on its own
+    expect(items(detectLists(document, 5)).findIndex((i) => i.startsWith("div.line"))).toBeLessThan(2); // a data table (a th) counts double
     const two = detectLists(document, 2);
     expect(two.map((l) => l.list.item)).toContain("div.line");
     expect(two.find((l) => l.list.item === "div.line")).toMatchObject({ count: 72 });
@@ -308,5 +308,92 @@ describe("the lists whose fields were detected are marked auto (their columns ma
     const container = detected.list.container;
     expect(concreteList(document, { container, item: "div.card", fields: "auto" })?.auto).toBe(true);
     expect(concreteList(document, { container, item: "div.card", fields: detected.list.fields })?.auto).toBeUndefined();
+  });
+});
+
+describe("detectLists: the page's main content list comes first", () => {
+  /** docs.python.org/3/library/functions.html: the table at the top (one header row; ONE body row of 4 cells, each a line block of
+   * letter headings, function links and blank lines), then a definition per function whose prose is full of code and links */
+  const letters = "ABCDEFGHIJKL".split("");
+  const names = (l: string) => [0, 1, 2].map((j) => `${l.toLowerCase()}fn${j}`);
+  const pyLine = (inner: string) => `<div class="line">${inner}</div>`;
+  const pyColumn = (ls: string[]) =>
+    `<td><div class="line-block">${ls.map((l) => pyLine(`<strong>${l}</strong>`) + names(l).map((n) => pyLine(`<a class="reference internal" href="#${n}" title="${n}"><code class="xref py py-func docutils literal notranslate"><span class="pre">${n}()</span></code></a>`)).join("") + pyLine("<br>")).join("")}</div></td>`;
+  const pyDef = (n: string) =>
+    `<dl class="py function"><dt class="sig sig-object py" id="${n}"><span class="sig-name descname"><span class="pre">${n}</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">y</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#${n}" title="Link to this definition">¶</a></dt>` +
+    `<dd><p>Return the value of <code class="docutils literal notranslate"><span class="pre">x</span></code> as an <a class="reference internal" href="#int"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></a>, which ${n} computes in a few more words of prose.</p><p>If <em>y</em> is given, it must be a <a class="reference internal" href="#str"><code class="xref"><span class="pre">str</span></code></a>; see <a class="reference internal" href="#bytes"><code class="xref"><span class="pre">bytes</span></code></a> for the rest of the story.</p><p>Changed in version 3.${n.length}: <code class="docutils literal notranslate"><span class="pre">y</span></code> is keyword-only now.</p></dd></dl>`;
+  const pyPage = () =>
+    `<div class="document"><div class="body" role="main"><section id="built-in-functions"><h1>Built-in Functions</h1><p>The Python interpreter has a number of functions and types built into it that are always available. They are listed here in alphabetical order.</p>` +
+    `<table class="docutils align-default"><thead><tr class="row-odd"><th class="head" colspan="4"><p>Built-in Functions</p></th></tr></thead><tbody><tr class="row-even">${[0, 1, 2, 3].map((c) => pyColumn(letters.slice(c * 3, c * 3 + 3))).join("")}</tr></tbody></table>` +
+    `${letters.flatMap(names).map(pyDef).join("")}</section></div></div>`;
+
+  it("docs.python.org's built-in functions: the table at the top, as the list of its function links (no letter heading, no blank line)", () => {
+    document.body.innerHTML = pyPage();
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ count: 36, list: { item: "a.internal.reference", deep: true } });
+    const rows = extractList(document, lists[0].list);
+    expect(rows).toHaveLength(36);
+    expect(Object.values(rows[0])).toEqual(expect.arrayContaining(["afn0()", expect.stringContaining("#afn0")]));
+    expect(rows.every((r) => Object.values(r).some((v) => /^[a-l]fn\d\(\)$/.test(String(v))))).toBe(true);
+    // the prose and the words in it (code, links, parameters) are no list of their own: they come after the definitions, if at all
+    const at = (item: string) => lists.findIndex((l) => l.list.item === item);
+    expect(at("dl.function.py")).toBeGreaterThan(0);
+    for (const text of ["p", "code.docutils.literal.notranslate", "em.sig-param"]) expect(at(text) === -1 || at(text) > at("dl.function.py"), text).toBe(true);
+  });
+
+  it("a line block whose every line is a link stays a list of its lines; one link with words around it is no entry", () => {
+    document.body.innerHTML = `<main><div class="line-block">${Array.from({ length: 8 }, (_, k) => `<div class="line"><a href="#f${k}"><code><span>f${k}()</span></code></a></div>`).join("")}</div></main>`;
+    expect(detectLists(document)[0]).toMatchObject({ count: 8, list: { item: "div.line" } });
+    document.body.innerHTML = `<main><div class="line-block">${Array.from({ length: 8 }, (_, k) => (k % 3 ? `<div class="line">see <a href="#f${k}"><code><span>f${k}()</span></code></a></div>` : `<div class="line"><b>Group ${k}</b></div>`)).join("")}</div></main>`;
+    expect(detectLists(document)[0].list.item).toBe("div.line");
+  });
+
+  /** en.wikipedia.org: the data table, then more references than rows (each a citation with its backlink) */
+  const wikiPage = (rows: number, refs: number) =>
+    `<main id="content" class="mw-body"><div id="mw-content-text" class="mw-body-content"><div class="mw-parser-output">` +
+    `<section><p>This is a list of countries and dependencies by <a href="/wiki/Population">population</a>.</p></section>` +
+    `<section><h2>Sovereign states and dependencies</h2><table class="wikitable sortable"><tbody><tr><th>Location</th><th>Population</th><th>Date</th><th>Source</th></tr>${Array.from({ length: rows }, (_, k) => `<tr><td><a href="/wiki/Country_${k}">Country ${k}</a></td><td>${1_000_000 - k * 1000}</td><td>1 Jul 2025</td><td>Official estimate<sup class="reference"><a href="#cite_note-${k}">[${k}]</a></sup></td></tr>`).join("")}</tbody></table></section>` +
+    `<section><h2>References</h2><div class="mw-references-wrap mw-references-columns"><ol class="mw-references references">${Array.from({ length: refs }, (_, k) => `<li id="cite_note-${k}"><span class="mw-cite-backlink"><a href="#cite_ref-${k}">↑</a></span> <span class="reference-text"><cite class="citation web"><a href="https://stats${k}.example/report">"Population report number ${k}, a rather long title of the source"</a>. National Statistics Office ${k}. 2025. Retrieved 12 September 2025.</cite></span></li>`).join("")}</ol></div></section>` +
+    `</div></div></main>`;
+
+  it("Wikipedia: the data table is first, the references (more of them, with longer text) after it", () => {
+    document.body.innerHTML = wikiPage(40, 45);
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ count: 41, list: { item: "tr" } });
+    const refs = lists.findIndex((l) => l.count === 45);
+    expect(refs).toBeGreaterThan(0); // demoted, still offered
+  });
+
+  it("a blog's entries come before the paragraphs in them, every entry made of paragraphs or not", () => {
+    const entry = (k: number) =>
+      `<div class="entry segment"><h3><a href="/2026/Oct/${k}/post">Post title number ${k}</a></h3>${[0, 1, 2, 3].map((j) => `<p>Paragraph ${j} of post ${k}, a sentence of <em>prose</em> with a few more words and one <a href="https://ex.test/${k}/${j}">link</a> in it.</p>`).join("")}<p class="meta">Posted <a href="/2026/Oct/${k}/">23rd October 2026</a></p></div>`;
+    document.body.innerHTML = `<div id="wrapper"><div id="primary">${[0, 1, 2, 3].map((d) => `<h3 class="day">Day ${d}</h3>${[0, 1, 2].map((e) => entry(d * 3 + e)).join("")}`).join("")}</div></div>`;
+    expect(detectLists(document)[0]).toMatchObject({ count: 12, list: { item: "div.entry.segment" } });
+  });
+
+  it("lists outside the page's main region, and its chrome inside it (a navbox, a table of contents, breadcrumbs), come after its content", () => {
+    const card = (k: number) => `<li class="product"><a href="/p/${k}"><img src="/p${k}.png"></a><h3>A product with a name of some length ${k}</h3><span class="price">$${k}.99</span></li>`;
+    const links = (cls: string, n: number) => `<ul class="${cls}">${Array.from({ length: n }, (_, k) => `<li><a href="/c/${k}">A category named ${k}</a> <span>(${k * 7})</span></li>`).join("")}</ul>`;
+    document.body.innerHTML = `<div class="layout"><div class="side">${links("cats", 24)}</div><main><div class="breadcrumbs">${links("crumbs", 4)}</div><div id="toc">${links("toc", 10)}</div><ul class="products">${Array.from({ length: 12 }, (_, k) => card(k)).join("")}</ul><div class="navbox">${links("more", 24)}</div></main></div>`;
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ count: 12, list: { item: "li.product" } });
+    // with no region named (several articles are a feed, not the main region), nothing is demoted for being outside it
+    document.body.innerHTML = `<div class="feed">${Array.from({ length: 6 }, (_, k) => `<article><h2><a href="/a/${k}">Article ${k}</a></h2><p>Teaser ${k}</p></article>`).join("")}</div><div class="side">${links("cats", 4)}</div>`;
+    expect(detectLists(document)[0]).toMatchObject({ count: 6, list: { item: "article" } });
+  });
+
+  it("numpy's function tables (rows striped row-odd / row-even, one table per section) are one list of every row", () => {
+    const table = (s: number) => `<section id="s${s}"><h2>Section ${s}</h2><table class="autosummary"><tbody>${Array.from({ length: 5 + s }, (_, k) => `<tr class="row-${k % 2 ? "even" : "odd"}"><td><p><a class="reference internal" href="#f${s}-${k}"><code><span class="pre">f${s}_${k}</span></code></a>(x, /[, out])</p></td><td><p>What function ${s}-${k} does, in a line.</p></td></tr>`).join("")}</tbody></table></section>`;
+    document.body.innerHTML = `<main><article><section id="all"><h1>Mathematical functions</h1>${[0, 1, 2].map(table).join("")}</section></article></main>`;
+    expect(detectLists(document)[0]).toMatchObject({ count: 18, list: { item: "tr", deep: true } });
+  });
+
+  it("a list of lists (Wikipedia: a section per type, its heading, a note and a column of links all divs) is its sections, not a bag of divs", () => {
+    const section = (s: number) =>
+      `<section><div class="mw-heading mw-heading2"><h2>Type ${s} languages</h2><span class="mw-editsection">[<a href="/edit/${s}">edit</a>]</span></div><div role="note" class="hatnote">Main article: <a href="/wiki/T${s}"><i>Type ${s}</i></a></div><p>What the languages of type ${s} have in common, in a sentence.</p><div><div class="div-col"><ul>${Array.from({ length: 6 }, (_, k) => `<li><a href="/wiki/L${s}_${k}">Language ${s}-${k}</a></li>`).join("")}</ul></div></div></section>`;
+    document.body.innerHTML = `<main id="content"><div class="mw-parser-output">${Array.from({ length: 20 }, (_, s) => section(s)).join("")}</div></main>`;
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ count: 20, list: { item: "section" } });
+    expect(lists.some((l) => l.list.item === "div")).toBe(false);
   });
 });
