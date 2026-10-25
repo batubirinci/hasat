@@ -10,7 +10,7 @@ import { writeExport } from "./exportfile";
 import type { Hub, HubConn, RunEvent } from "./hub";
 import { importLegacy } from "./legacy";
 import { JSON_OPTIONS, recipeSchema, recipeToJob } from "./recipe";
-import { DeliveredWithWarning, deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
+import { DeliveredWithWarning, deliver, deliverAll, namedSink, slug, toImagesDir, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
 import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
@@ -718,8 +718,8 @@ export async function exportRun(d: Deps, raw: unknown) {
     return { run_id: a.run_id, sink: a.sink, result, rows: rows.length };
   }
   if (a.format === "images_dir") {
-    const result = await deliver({ type: "images_dir", template: a.template }, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(a.run_id), spec });
-    return { run_id: a.run_id, format: a.format, result, rows: rows.length };
+    const { result, path, count } = await toImagesDir({ template: a.template }, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(a.run_id), spec });
+    return { run_id: a.run_id, format: a.format, result, path, count, rows: rows.length };
   }
   const path = writeExport(rows, a.format, join(d.cfg.home, "exports"), a.path ?? `${a.run_id}.${a.format}`);
   return { run_id: a.run_id, format: a.format, path, rows: rows.length };

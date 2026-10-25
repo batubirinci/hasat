@@ -37,7 +37,7 @@ export async function deliver(def: SinkDef, t: SinkTarget): Promise<string> {
     case "sqlite":
       return toSqlite(t);
     case "images_dir":
-      return toImagesDir(def, t);
+      return (await toImagesDir(def, t)).result;
     case "webhook":
       return toWebhook(def, t);
     case "postgres":
@@ -90,8 +90,9 @@ async function startIsPrivate(spec: SinkTarget["spec"]): Promise<boolean> {
  * all) into a new folder <base>-images-<time> in the exports dir, named by template (default "{index}-{name}"). http(s) only;
  * a private address only when the run's own start URL is on one too (local development, like discover_urls sitemap).
  * Files are created with "wx". A failed or non-image response is skipped; the delivery fails only when no image could be saved.
+ * result says it in words ("N images → <folder>"), path is the folder, count the images saved.
  */
-export async function toImagesDir(def: { template?: string }, t: SinkTarget, b = BUDGET): Promise<string> {
+export async function toImagesDir(def: { template?: string }, t: SinkTarget, b = BUDGET): Promise<{ result: string; path: string; count: number }> {
   if (t.spec.mode !== "images") throw new Error(`images_dir needs an images run (this is a ${t.spec.mode ?? "list"} run)`);
   const allowPrivate = await startIsPrivate(t.spec);
   const dir = join(exportsRoot(t.exportsDir), `${t.base}-images-${stamp()}`);
@@ -130,7 +131,7 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
   await Promise.all(Array.from({ length: b.concurrency }, worker));
   const notes = [errors.length && `${errors.length} failed, e.g. ${errors[0]}`, skipped && `${skipped} skipped: over the time or size budget`].filter(Boolean);
   if (!saved && rows.length) throw new Error(`no image could be saved (${errors[0] ?? notes[0]})`);
-  return `${saved} images → ${dir}${notes.length ? ` (${notes.join("; ")})` : ""}`;
+  return { result: `${saved} images → ${dir}${notes.length ? ` (${notes.join("; ")})` : ""}`, path: dir, count: saved };
 }
 
 /** One <recipe>.db per recipe in the exports dir; each run appends (run_id, idx, data JSON, scraped_at), never twice. */
