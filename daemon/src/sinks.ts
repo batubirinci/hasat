@@ -259,8 +259,8 @@ function serial<T>(key: string, job: () => Promise<T>): Promise<T> {
  * has and the answer and the log name the columns left out. Deliveries to one sheet run one after the other in this process.
  * Another writer (a second Hasat, a person editing row 1) cannot be locked out — the Sheets API has no lock — so row 1 is read once more
  * after the rows are in: a cell this run wrote by that no longer holds its name, or Hasat's header row of an empty sheet that landed below
- * another writer's, is named in the log and in a DeliveredWithWarning (the run's sink_errors; the rows are not written again). A read-back
- * that fails is said in the answer: not checked.
+ * another writer's (or below rows of data under an empty row 1), is named in the log and in a DeliveredWithWarning (the run's sink_errors;
+ * export_run's result; the rows are not written again). A read-back that fails is such a warning too: not checked.
  */
 export function toSheets(def: { serviceAccountFile: string; spreadsheetId: string; sheet: string }, t: SinkTarget, api = "https://sheets.googleapis.com"): Promise<string> {
   return serial(`${def.spreadsheetId}\0${def.sheet}`, () => sheetsDelivery(def, t, api));
@@ -333,28 +333,31 @@ async function sheetsDelivery(def: { serviceAccountFile: string; spreadsheetId: 
     }
   // a name that is in the header twice gets the value in its first column only
   for (const r of t.rows) values.push(header.map((c, i) => (header.indexOf(c) === i ? (r[c] ?? "") : "")));
-  let firstRow: number | undefined; // where the first appended row landed (the API's updatedRange)
+  let firstRow: number | undefined; // where the first appended row landed: the row of the API's updatedRange ('Sheet!B2'!A5:F9 → 5)
   for (let i = 0; i < values.length; i += BATCH) {
     const r = await send(`${range("A1")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, "POST", { values: values.slice(i, i + BATCH) });
     if (!r.ok) throw new Error(`append failed: HTTP ${r.status}`);
-    if (!i) firstRow = Number(/![$A-Z]+(\d+)/.exec(((await r.json().catch(() => ({}))) as { updates?: { updatedRange?: string } }).updates?.updatedRange ?? "")?.[1]) || undefined;
+    if (i) continue;
+    const at = ((await r.json().catch(() => ({}))) as { updates?: { updatedRange?: string } }).updates?.updatedRange ?? "";
+    firstRow = Number(/^\$?[A-Z]+\$?(\d+)/.exec(at.slice(at.lastIndexOf("!") + 1))?.[1]) || undefined; // the sheet's name may hold a !
   }
   const notes: string[] = [];
   // row 1 once more, now the rows are in: another writer may have changed, between our read and our write, a cell this run wrote by (its
   // first place of a name: a later copy gets no value), or created the header of an empty sheet at the same time as we did
-  let after: string[] | undefined;
+  const landed = wroteHeader && firstRow && firstRow > 1 ? firstRow : undefined; // Hasat's header row is not row 1
+  const warn: string[] = [];
   if (values.length)
     try {
-      after = await readHeader();
+      const after = await readHeader();
+      const wrote = new Set(columns);
+      const below = landed && !after.length; // an empty row 1 above rows of data: the API appended after them, row 1 stays empty — no other writer
+      const changed = below ? [] : header.flatMap((c, i) => (wrote.has(c) && header.indexOf(c) === i && after[i] !== c ? [`column ${columnName(i + 1)} is now "${after[i] ?? ""}" (Hasat wrote "${c}")`] : []));
+      const race = landed && after.length ? `another writer created the header at the same time — the header row Hasat appended is row ${landed}, a data row now` : "";
+      if (changed.length || race) warn.push(`the sheet's header changed while delivering: ${[changed.length ? listed(changed) : "", race].filter(Boolean).join("; ")}`);
+      if (below) warn.push(`row 1 was empty but the sheet has rows further down: the header row Hasat appended is row ${landed}, after them, and row 1 is still empty`);
     } catch (e) {
-      notes.push(`row 1 could not be read back after the write (${e instanceof Error ? e.message : String(e)}): not checked for another writer`);
+      warn.push(`row 1 could not be read back after the write (${e instanceof Error ? e.message : String(e)}): not checked for another writer${landed ? `; the header row Hasat appended is row ${landed}, not row 1` : ""}`);
     }
-  const wrote = new Set(columns);
-  const changed = after ? header.flatMap((c, i) => (wrote.has(c) && header.indexOf(c) === i && after[i] !== c ? [`column ${columnName(i + 1)} is now "${after[i] ?? ""}" (Hasat wrote "${c}")`] : [])) : [];
-  const moved = [
-    ...(changed.length ? [listed(changed)] : []),
-    ...(wroteHeader && firstRow && firstRow > 1 ? [`another writer created the header at the same time — the header row Hasat appended is row ${firstRow}, a data row now`] : []),
-  ];
   if (added.length) {
     notes.push(`columns added to the header: ${listed(added)}`);
     console.error(`hasat: sheet ${def.sheet}: added to the header ${listed(added)} (columns of this run that it lacked)`);
@@ -363,12 +366,12 @@ async function sheetsDelivery(def: { serviceAccountFile: string; spreadsheetId: 
     notes.push(`columns not written, the header could not take them: ${listed(left.names)} (${left.why})`);
     console.error(`hasat: sheet ${def.sheet}: ${listed(left.names)} not written (${left.why}); the rows are delivered by the sheet's header`);
   }
-  if (moved.length) {
-    const why = `the sheet's header changed while delivering: ${moved.join("; ")} — the ${t.rows.length} rows just written follow the header Hasat wrote (they are in the sheet: do not deliver them again)`;
+  if (warn.length) {
+    const why = `${warn.join("; ")} — the ${t.rows.length} rows just written follow the header Hasat wrote (they are in the sheet: do not deliver them again)`;
     notes.push(why);
     console.error(`hasat: sheet ${def.sheet}: ${why}`);
   }
   const done = `${t.rows.length} rows → sheet ${def.sheet}${notes.length ? ` (${notes.join("; ")})` : ""}`;
-  if (moved.length) throw new DeliveredWithWarning(done);
+  if (warn.length) throw new DeliveredWithWarning(done); // the run's sink_errors (recipe, schedule), export_run's result
   return done;
 }

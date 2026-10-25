@@ -310,7 +310,7 @@ export const exportShape = {
   run_id: z.string().uuid(),
   format: z.enum(["csv", "json", "jsonl", "xlsx", "images_dir"]).default("csv").describe('"images_dir": download the url column of an images run into a new folder in ~/.hasat/exports/'),
   path: z.string().optional().describe("file NAME only, e.g. laptops.csv — no folders; must end with .<format>; written to ~/.hasat/exports/, never overwrites (default <run_id>.<format>)"),
-  sink: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional().describe("instead of a file: deliver to this sink from ~/.hasat/config.json (retry after sink_errors — except a sheets warning that the header changed while delivering: those rows are already in the sheet)"),
+  sink: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional().describe("instead of a file: deliver to this sink from ~/.hasat/config.json (retry after sink_errors — except a sheets entry that says the rows are in the sheet: those were delivered, a retry appends them twice)"),
   template: z.string().min(1).max(200).optional().describe('images_dir: file names, e.g. "{index}-{alt}" — {any column}, {index}, {name} (the URL\'s file name), {host}'),
 };
 export const runIdShape = { run_id: z.string().uuid() };
