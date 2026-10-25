@@ -23,6 +23,9 @@ export const slug = (s: string) =>
 /** A sink from config.json by name: own keys only, so "constructor" or "__proto__" is not a sink. */
 export const namedSink = (named: Record<string, SinkDef> | undefined, name: string) => (named && Object.hasOwn(named, name) ? named[name] : undefined);
 
+/** A delivery that wrote its rows but must be seen on the run (sink_errors): export_run answers its message as the result. */
+export class DeliveredWithWarning extends Error {}
+
 /** Writes the rows to one sink and says where they went. Throws on failure; the rows stay in the run either way. */
 export async function deliver(def: SinkDef, t: SinkTarget): Promise<string> {
   switch (def.type) {
@@ -254,8 +257,9 @@ function serial<T>(key: string, job: () => Promise<T>): Promise<T> {
  * cell: the column then goes in the next free one) and every row is written by the merged header, a name that is in the header twice
  * in its first column only. When the columns cannot be added the rows are delivered by the header the sheet
  * has and the answer and the log name the columns left out. Deliveries to one sheet run one after the other in this process.
- * ponytail: another daemon on the same sheet is only caught by the two reads, not locked out: a write of its that lands after our
- * read-back overwrites our header cell, and the values we wrote then sit under its column's name.
+ * Another writer (a second Hasat, a person editing row 1) cannot be locked out — the Sheets API has no lock — so row 1 is read once more
+ * after the rows are in: a cell that no longer holds the name the rows were written by is named in the log and in a DeliveredWithWarning
+ * (the run's sink_errors; the rows are not written again).
  */
 export function toSheets(def: { serviceAccountFile: string; spreadsheetId: string; sheet: string }, t: SinkTarget, api = "https://sheets.googleapis.com"): Promise<string> {
   return serial(`${def.spreadsheetId}\0${def.sheet}`, () => sheetsDelivery(def, t, api));
@@ -331,6 +335,9 @@ async function sheetsDelivery(def: { serviceAccountFile: string; spreadsheetId: 
     const r = await send(`${range("A1")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, "POST", { values: values.slice(i, i + BATCH) });
     if (!r.ok) throw new Error(`append failed: HTTP ${r.status}`);
   }
+  // row 1 once more, now the rows are in: another writer may have changed it between our read and our write (a read that fails is not checked)
+  const after = values.length ? await readHeader().catch(() => undefined) : undefined;
+  const moved = after ? header.flatMap((c, i) => (after[i] === c ? [] : [`column ${columnName(i + 1)} is now "${after[i] ?? ""}" (Hasat wrote "${c}")`])) : [];
   const notes: string[] = [];
   if (added.length) {
     notes.push(`columns added to the header: ${listed(added)}`);
@@ -340,5 +347,12 @@ async function sheetsDelivery(def: { serviceAccountFile: string; spreadsheetId: 
     notes.push(`columns not written, the header could not take them: ${listed(left.names)} (${left.why})`);
     console.error(`hasat: sheet ${def.sheet}: ${listed(left.names)} not written (${left.why}); the rows are delivered by the sheet's header`);
   }
-  return `${t.rows.length} rows → sheet ${def.sheet}${notes.length ? ` (${notes.join("; ")})` : ""}`;
+  if (moved.length) {
+    const why = `the sheet's header changed while delivering: ${listed(moved)} — the ${t.rows.length} rows just written follow the header Hasat wrote (they are in the sheet: do not deliver them again)`;
+    notes.push(why);
+    console.error(`hasat: sheet ${def.sheet}: ${why}`);
+  }
+  const done = `${t.rows.length} rows → sheet ${def.sheet}${notes.length ? ` (${notes.join("; ")})` : ""}`;
+  if (moved.length) throw new DeliveredWithWarning(done);
+  return done;
 }

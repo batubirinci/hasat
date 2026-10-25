@@ -10,7 +10,7 @@ import { writeExport } from "./exportfile";
 import type { Hub, HubConn, RunEvent } from "./hub";
 import { importLegacy } from "./legacy";
 import { JSON_OPTIONS, recipeSchema, recipeToJob } from "./recipe";
-import { deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
+import { DeliveredWithWarning, deliver, deliverAll, namedSink, slug, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
 import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
@@ -669,7 +669,10 @@ export async function exportRun(d: Deps, raw: unknown) {
     const def = namedSink(d.cfg.sinks, a.sink);
     if (!def) throw new Error(`no sink named "${a.sink}" in ~/.hasat/config.json`);
     const recipe = run.recipe_id ? d.store.getRecipe(run.recipe_id) : undefined;
-    const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id), spec });
+    const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id), spec }).catch((e: unknown) => {
+      if (e instanceof DeliveredWithWarning) return e.message; // delivered: the answer says what to look at, it is no failure to retry
+      throw e;
+    });
     return { run_id: a.run_id, sink: a.sink, result, rows: rows.length };
   }
   if (a.format === "images_dir") {
