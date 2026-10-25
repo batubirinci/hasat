@@ -75,6 +75,19 @@ const MAX_IMAGES = 2000;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const TYPE_EXT: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "image/avif": "avif", "image/svg+xml": "svg" };
 
+/** The image type the first bytes say (RIFF…WEBP, PNG, JPEG, GIF, ftyp avif, ICO, SVG text), else undefined: a CDN's "x.png?format=webp" is WebP. */
+export function imageExt(b: Uint8Array): string | undefined {
+  const ascii = (from: number, to: number) => Buffer.from(b.subarray(from, to)).toString("latin1");
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "webp";
+  if (ascii(0, 8) === "\x89PNG\r\n\x1a\n") return "png";
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "jpg";
+  if (/^GIF8[79]a$/.test(ascii(0, 6))) return "gif";
+  if (ascii(4, 8) === "ftyp" && /^avi[fs]$/.test(ascii(8, 12))) return "avif";
+  if (b[0] === 0 && b[1] === 0 && b[2] === 1 && b[3] === 0) return "ico";
+  if (/^\ufeff?\s*(?:<\?xml[^>]*>\s*)?(?:(?:<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)\s*)*<svg[\s>/]/i.test(Buffer.from(b.subarray(0, 1024)).toString("utf8"))) return "svg";
+  return undefined;
+}
+
 export type ImageBudget = { concurrency: number; deadlineMs: number; maxBytes: number };
 // under the MCP client's 300 s timeout, so an export_run call returns instead of being retried while it still downloads
 const BUDGET: ImageBudget = { concurrency: 4, deadlineMs: 240_000, maxBytes: 2 * 1024 ** 3 };
@@ -111,7 +124,7 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
     const { body, type } = await fetchBody(cellText(r.url), { allowPrivate, maxBytes: Math.min(MAX_IMAGE_BYTES, b.maxBytes - bytes), timeoutMs: Math.min(30_000, left) });
     const mime = type.split(";")[0].trim().toLowerCase();
     if (!mime.startsWith("image/")) throw new Error(`${r.url}: not an image (${mime || "no content-type"})`);
-    let name = imageFileName(template, r, k + 1, TYPE_EXT[mime]);
+    let name = imageFileName(template, r, k + 1, imageExt(body) ?? TYPE_EXT[mime]); // the bytes first, then the content-type, then the URL
     try {
       writeFileSync(join(dir, name), body, { flag: "wx", mode: 0o600 });
     } catch (e) {

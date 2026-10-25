@@ -68,9 +68,9 @@ const IMAGE_EXT = /\.(jpe?g|png|gif|webp|avif|svg|bmp|ico)$/i;
 /**
  * A download file name for image row `row` (1-based index) from a template: {column} is any row column (url, alt, width,
  * height, group, size, page…), plus {index}, {name} (the URL's file name without extension) and {host} (the page's host).
- * Unsafe characters become "_"; the extension comes from the URL, else ext.
+ * Unsafe characters become "_"; the extension is ext (what the downloaded bytes or their content-type say), else the URL's, else jpg.
  */
-export function imageFileName(template: string, row: Row, index: number, ext = "jpg"): string {
+export function imageFileName(template: string, row: Row, index: number, ext?: string): string {
   let file = "";
   let host = "";
   try {
@@ -85,5 +85,5 @@ export function imageFileName(template: string, row: Row, index: number, ext = "
     .replace(/[^\w.-]+/g, "_")
     .replace(/^[._]+|_+$/g, "")
     .slice(0, 120);
-  return `${base || String(index)}.${(IMAGE_EXT.exec(file)?.[1] ?? ext).toLowerCase()}`;
+  return `${base || String(index)}.${(ext ?? IMAGE_EXT.exec(file)?.[1] ?? "jpg").toLowerCase()}`;
 }
