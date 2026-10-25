@@ -12,8 +12,9 @@ export type PathSeg = string | number | PathFilter;
 
 // ponytail: a subset of JSONPath — $, .key, ['key'], [n] and [?(@.key == 'text' | number)] (the FIRST item that matches, equality only);
 // no .., [*], other filters or functions
-const SEG = /\.([^.[\]\s]+)|\[(\d+)\]|\[(['"])((?:\\.|(?!\3).)*)\3\]/y;
-const FILTER = /\[\?\(\s*@((?:\.[^.[\]\s()=!]+|\[(['"])(?:\\.|(?!\2).)*\2\])+)\s*==\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?)\s*\)\]/y;
+// the quoted parts take an escape (\x) or one other character, never a backslash both ways: no exponential backtracking on \\\\…
+const SEG = /\.([^.[\]\s]+)|\[(\d+)\]|\[(['"])((?:\\.|(?!\3)[^\\])*)\3\]/y;
+const FILTER = /\[\?\(\s*@((?:\.[^.[\]\s()=!]+|\[(['"])(?:\\.|(?!\2)[^\\])*\2\])+)\s*==\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?)\s*\)\]/y;
 const BAD_PATH = "use $.a.b, $['a b'], $.a[0] or $.a[?(@.k == 'v')] (the first item whose k is v)";
 
 /** "$.a['b c'][0]" → ["a", "b c", 0]; "[?(@['@type']=='ItemList')]" → {path: ["@type"], is: "ItemList"}; a path without $ is relative to the value ("data.items"). */
@@ -80,7 +81,8 @@ export function itemRow(item: Record<string, unknown>, fields?: PathField[]): Ro
   return Object.fromEntries(fields.map((f) => [f.name, cellOf(getPath(item, f.path))]));
 }
 
-const COND = /^\s*(\$\S*?)\s*(==|!=|>=|<=|>|<)\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?|true|false|null)\s*$/;
+// the path: a [?( … )] segment (spaces and quoted text inside it), a [ that starts no such segment, or any other non-space
+const COND = /^\s*(\$(?:\[\?\((?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^'"()])*\)\]|\[(?!\?\()|[^\s[])*?)\s*(==|!=|>=|<=|>|<)\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?|true|false|null)\s*$/;
 const BAD_FILTER = "use $.path == 'text' | number | true | false | null (also != > >= < <=), joined with &&";
 
 function literal(s: string): string | number | boolean | null {
