@@ -1,4 +1,4 @@
-import { DEFAULT_PORT, MAX_CONCURRENT_RUNS, NATIVE_HOST, type ToDaemon, type ToExtension } from "@hasat/shared";
+import { DEFAULT_PORT, MAX_CONCURRENT_RUNS, NATIVE_HOST, type RunEnd, type ToDaemon, type ToExtension } from "@hasat/shared";
 import { captureRemote } from "./capture";
 import { askCookies } from "./cookies";
 import { hmac } from "./hmac";
@@ -173,7 +173,8 @@ async function handle(m: ToExtension, out: (m: ToDaemon) => void): Promise<void>
       const end = await runRemote(m.runId, m.job, out, ac.signal);
       out({ type: "done", runId: m.runId, status: ac.signal.aborted ? "cancelled" : "completed", ...end });
     } catch (e) {
-      out({ type: "done", runId: m.runId, status: ac.signal.aborted ? "cancelled" : "failed", ...(ac.signal.aborted ? {} : { error: errorText(e) }) }); // a cancelled run says nothing of how it was cut off
+      const end = (e as { runEnd?: RunEnd } | null)?.runEnd; // a list run that failed part way: what it grew and left, for its partial rows
+      out({ type: "done", runId: m.runId, status: ac.signal.aborted ? "cancelled" : "failed", ...(ac.signal.aborted ? {} : { error: errorText(e) }), ...end }); // a cancelled run says nothing of how it was cut off
     } finally {
       runs.delete(m.runId);
     }

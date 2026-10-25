@@ -133,12 +133,18 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
     const list: ConcreteList = job.fieldsAdd?.length ? { ...plain, fields: [...base.fields, ...cssFields(job.fieldsAdd).map((f) => ({ ...f, name: unique(f.name, used) }))] } : base;
     const pagination = await pagingFor(tabId, job.pagination, firstCss(found.container));
     const lj: ListJob = { kind: "list", title: "", url: job.url, tabId, list, pagination, options: job.options, clean: false, unblocker: job.unblocker, respectRobots: respect };
-    await runList(lj, emit, signal);
-    // runList leaves on lj.list the tally of later pages' leaves that never became columns (the daemon shows it as fields_rare_later) and
-    // the columns grown on later pages: the last lj.list.grown fields (the daemon leaves them out of columns_changed)
-    const fields: Field[] = lj.list.fields;
-    const grown = lj.list.grown ? fields.slice(-lj.list.grown).map((f) => f.name) : [];
-    const end: RunEnd = { ...(lj.list.rareLater?.length ? { rareLater: lj.list.rareLater } : {}), ...(grown.length ? { grown } : {}) };
-    return end.rareLater || end.grown ? end : undefined;
+    // runList leaves on lj.list the columns grown on later pages, the last lj.list.grown fields (the daemon leaves them out of
+    // columns_changed; [] says none grew), and the tally of later leaves that never became columns (fields_rare_later). A run that
+    // fails part way carries them on its error (runEnd): its rows are in, and the bridge sends them with the failed done.
+    const end = (): RunEnd => {
+      const fields: Field[] = lj.list.fields;
+      return { grown: lj.list.grown ? fields.slice(-lj.list.grown).map((f) => f.name) : [], ...(lj.list.rareLater?.length ? { rareLater: lj.list.rareLater } : {}) };
+    };
+    try {
+      await runList(lj, emit, signal);
+    } catch (e) {
+      throw Object.assign(e instanceof Error ? e : new Error(String(e)), { runEnd: end() });
+    }
+    return end();
   });
 }

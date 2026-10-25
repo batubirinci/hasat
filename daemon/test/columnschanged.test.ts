@@ -19,7 +19,8 @@ function deps(answers: (Answer | Row[])[]): Deps {
       const a: Answer = Array.isArray(next) ? { rows: next } : next;
       setTimeout(() => {
         if (a.rows) on({ type: "rows", startIdx: 0, rows: a.rows });
-        on(a.error ? { type: "done", status: "failed", error: a.error } : { type: "done", status: "completed", ...(a.grown ? { grown: a.grown } : {}) });
+        const end = a.grown ? { grown: a.grown } : {};
+        on(a.error ? { type: "done", status: "failed", error: a.error, ...end } : { type: "done", status: "completed", ...end });
       }, a.delay ?? 0);
     },
     pick: () => conn,
@@ -89,14 +90,39 @@ describe("an automatic recipe's columns that change between runs are said, not s
     expect(await changes(d, r.id, 5)).toEqual([undefined, undefined, undefined, undefined, undefined]);
   });
 
-  it("a recipe edit is no page change: only runs started after the recipe's last save are compared", async () => {
+  it("an edit of the list (url, item, fields, pagination, mode) is no page change: only runs started after it are compared", async () => {
     const d = deps([[{ a: "1" }], [{ b: "1" }], [{ c: "1" }]]);
     const { recipe: r } = saveRecipe(d, auto);
     await runRecipe(d, { id: r.id });
     await tick();
-    saveRecipe(d, { ...auto, id: r.id, name: "HN edited" });
+    saveRecipe(d, { ...auto, id: r.id, item: "tr.other" });
     await tick();
     expect(await changes(d, r.id, 2)).toEqual([undefined, { added: ["c"], removed: ["b"] }]);
+  });
+
+  it("a save that leaves the list as it was (the same recipe again, a new name, a schedule turned on, sinks) keeps the comparison point", async () => {
+    const d = deps([[{ a: "1" }], [{ b: "1" }]]);
+    const { recipe: r } = saveRecipe(d, auto);
+    await runRecipe(d, { id: r.id });
+    await tick();
+    saveRecipe(d, r); // get_recipe → save_recipe as it is
+    saveRecipe(d, { ...auto, id: r.id, name: "HN renamed", schedule: { cron: "0 8 * * *", enabled: true }, sinks: [{ type: "csv" }] });
+    await tick();
+    expect((await runRecipe(d, { id: r.id })).columns_changed).toEqual({ added: ["b"], removed: ["a"] });
+  });
+
+  it("a run on other urls (run_recipe urls) is not compared and is no previous run: only runs of the recipe's own start url count", async () => {
+    const d = deps([[{ a: "1" }], [{ b: "1" }], [{ a: "2" }]]);
+    const { recipe: r } = saveRecipe(d, auto);
+    await runRecipe(d, { id: r.id });
+    expect(await runRecipe(d, { id: r.id, urls: ["https://other.test/"] })).toMatchObject({ columns_changed: undefined });
+    expect(await runRecipe(d, { id: r.id })).toMatchObject({ columns_changed: undefined }); // against the first run, not the other url's
+  });
+
+  it("a leaf that is a first-page column in one run and grown in another is no change either way", async () => {
+    const d = deps([[{ title: "a", badge: "new" }], { rows: [{ title: "b" }, { title: "c", badge: "sale" }], grown: ["badge"] }, { rows: [{ title: "d", badge: "x" }], grown: [] }]);
+    const { recipe: r } = saveRecipe(d, auto);
+    expect(await changes(d, r.id, 3)).toEqual([undefined, undefined, undefined]);
   });
 
   it("overlapping runs: the previous run is one that FINISHED before this one started, not one that ended meanwhile", async () => {
@@ -117,8 +143,14 @@ describe("an automatic recipe's columns that change between runs are said, not s
     expect(await changes(d, r.id, 4)).toEqual([undefined, undefined, undefined, { added: ["rank"], removed: ["title"] }]);
   });
 
+  it("a partial run whose grown columns came with its failed end leaves them out; one whose grown columns are unknown is not compared", async () => {
+    const d = deps([[{ title: "a" }], { rows: [{ title: "b" }, { title: "c", badge: "sale" }], error: "page 3: page load timeout", grown: ["badge"] }, { rows: [{ title: "d", badge: "x" }], error: "page 2: page load timeout" }]);
+    const { recipe: r } = saveRecipe(d, auto);
+    expect(await changes(d, r.id, 3)).toEqual([undefined, undefined, undefined]);
+  });
+
   it("a partial run is compared and says so", async () => {
-    const d = deps([[{ title: "a", score: "1" }], { rows: [{ title: "b" }], error: "page 2: page load timeout" }]);
+    const d = deps([[{ title: "a", score: "1" }], { rows: [{ title: "b" }], error: "page 2: page load timeout", grown: [] }]);
     const { recipe: r } = saveRecipe(d, auto);
     await runRecipe(d, { id: r.id });
     const v = await runRecipe(d, { id: r.id });

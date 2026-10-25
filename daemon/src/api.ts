@@ -14,7 +14,7 @@ import { DeliveredWithWarning, deliver, deliverAll, namedSink, slug, type SinkTa
 import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
 import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
-import type { ColumnsChanged, RunRecord, Store } from "./store";
+import type { ColumnsChanged, DataColumns, RunRecord, Store } from "./store";
 
 type Browser = "auto" | "chrome" | "headless";
 export type Deps = {
@@ -178,36 +178,40 @@ function combineRows(d: Deps, runId: string, c: Combine): string | undefined {
 /** autoColumns: an automatic list recipe's run, whose columns are compared with the recipe's previous run (noteColumns). */
 type RunOpts = { cleaning?: Partial<CleanOptions> | false; combine?: Combine; recipeId?: string; autoColumns?: boolean; after?: (runId: string) => Promise<void> };
 
-/** grown = the columns an automatic list added on later pages (by design): left out of the columns the recipe's runs compare. */
-function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, error: string | undefined, o: RunOpts, grown: string[] = []) {
+/**
+ * grown = the columns an automatic list added on later pages (by design), as the browser sent them with the run's end; undefined =
+ * not known (an end without them): such a partial run's columns are not compared.
+ */
+function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, error: string | undefined, o: RunOpts, grown?: string[]) {
   const n = d.store.countRows(runId);
   const allFailed = status !== "cancelled" && FAILABLE.has(mode) ? d.store.allFailed(runId) : undefined; // every page has _error: nothing was extracted
   // the columns as extracted, before cleaning drops or derives any (an empty column, price_amount) and before aggregate / join; the
   // ones the list grew on later pages are its design, not a change: only the columns the run started with are compared
-  const data = o.autoColumns && o.recipeId && n ? d.store.columns(runId).filter((c) => !c.startsWith("_") && !grown.includes(c)) : [];
+  const data = o.autoColumns && o.recipeId && n ? d.store.columns(runId).filter((c) => !c.startsWith("_") && !grown?.includes(c)) : [];
   if (o.cleaning !== false && n) d.store.replaceRows(runId, clean(d.store.rows(runId), { ...clean.defaults, ...o.cleaning }).rows);
   const combineError = n > 0 && allFailed === undefined && o.combine ? combineRows(d, runId, o.combine) : undefined;
   if (allFailed !== undefined) d.store.finishRun(runId, "failed", allFailed);
   else d.store.finishRun(runId, (status === "failed" && n > 0) || (combineError && status !== "cancelled") ? "partial" : status, [error, combineError].filter(Boolean).join("; ") || null);
-  if (data.length) noteColumns(d, runId, o.recipeId!, data);
+  if (data.length) noteColumns(d, runId, o.recipeId!, { columns: data, grown: grown ?? [] }, grown !== undefined);
 }
 
 /**
- * An automatic list recipe's run that ended with data columns: they are kept on the run, and when it completed (or is partial) they are
- * compared with the recipe's previous run — the latest completed one with data columns that finished before this one started and started
- * after the recipe's last save (an edit is no page change). What it lost or gained is stored on the run: such a recipe finds its columns
- * again every run, and a page change or a better name must not change them silently.
+ * An automatic list recipe's run that ended with data columns: they are kept on the run (with the ones it grew), and when it completed (or
+ * is partial and said what it grew) they are compared with the recipe's previous run — the latest completed one of the same start url with
+ * data columns that finished before this one started and started after the recipe's list last changed (an edit is no page change). A
+ * column grown in one of the two runs is no change (a leaf on the first page of one run and on a later page of the other). What it lost or
+ * gained is stored on the run: such a recipe finds its columns again every run, and a page change or a better name must not change them silently.
  */
-function noteColumns(d: Deps, runId: string, recipeId: string, data: string[]) {
-  d.store.setDataColumns(runId, data);
+function noteColumns(d: Deps, runId: string, recipeId: string, data: DataColumns, grownKnown: boolean) {
   const run = d.store.getRun(runId);
-  if (!run || (run.status !== "completed" && run.status !== "partial")) return;
-  const prev = d.store.previousDataColumns(recipeId, runId, run.started_at, d.store.recipeSavedAt(recipeId) ?? 0);
+  if (!run || (run.status !== "completed" && run.status !== "partial") || (run.status === "partial" && !grownKnown)) return;
+  d.store.setDataColumns(runId, data);
+  const prev = d.store.previousDataColumns(recipeId, runId, (JSON.parse(run.spec) as RunSpec).url, run.started_at, d.store.recipeListChangedAt(recipeId) ?? 0);
   if (!prev) return;
-  const now = new Set(data);
-  const before = new Set(prev);
-  const added = data.filter((c) => !before.has(c));
-  const removed = prev.filter((c) => !now.has(c));
+  const seenNow = new Set([...data.columns, ...data.grown]);
+  const seenBefore = new Set([...prev.columns, ...prev.grown]);
+  const added = data.columns.filter((c) => !seenBefore.has(c));
+  const removed = prev.columns.filter((c) => !seenNow.has(c));
   if (!added.length && !removed.length) return;
   d.store.setColumnsChanged(runId, {
     added: added.slice(0, 10),
@@ -259,7 +263,7 @@ function startRun(d: Deps, kind: string, exec: Exec, spec: object, o: RunOpts = 
         try {
           const later = rareFields(e.rareLater);
           if (later.length) d.store.setRareLater(runId, later);
-          finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o, Array.isArray(e.grown) ? e.grown.filter((g) => typeof g === "string") : []);
+          finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o, Array.isArray(e.grown) ? e.grown.filter((g) => typeof g === "string") : undefined);
         } finally {
           progress.delete(runId);
           resolve();
@@ -820,7 +824,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...(job.respectRobots === false ? { respect_robots: false } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
-  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r), after: (runId) => deliverSinks(d, runId, r) }, cleanup);
+  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r) && !o.urls, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
 /** After a recipe run with a result (completed or partial): every sink gets the rows; failures are recorded on the run. */
