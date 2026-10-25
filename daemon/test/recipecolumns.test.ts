@@ -59,11 +59,41 @@ describe("a custom contacts pattern named like a built-in column (a recipe from 
       hub: { run: (_c: unknown, _id: string, job: RemoteJob, on: (e: RunEvent) => void) => (jobs.push(job), on({ type: "done", status: "completed" })) },
       instance: async () => ({ id: "c1", kind: "headless" }),
     } as unknown as Deps;
-    const r = await scrape(d, { mode: "contacts", urls: ["https://a.test/"], contacts: { customPatterns: [mastodon, { name: "news", pattern: "/news" }] } });
-    expect(jobs[0]).toMatchObject({ mode: "contacts", contacts: { customPatterns: [{ name: "mastodon_custom", pattern: mastodon.pattern }, { name: "news", pattern: "/news" }] } });
-    expect(r).toMatchObject({ warnings: ['contacts custom pattern "mastodon" renamed to "mastodon_custom": "mastodon" is a built-in column'] });
+    const r = await scrape(d, { mode: "contacts", urls: ["https://a.test/"], contacts: { customPatterns: [mastodon, { name: "news", pattern: "/news" }, { name: "news", pattern: "/press" }] } });
+    expect(jobs[0]).toMatchObject({ mode: "contacts", contacts: { customPatterns: [{ name: "mastodon_custom", pattern: mastodon.pattern }, { name: "news", pattern: "/news" }, { name: "news_2", pattern: "/press" }] } });
+    expect(r).toMatchObject({
+      warnings: ['contacts custom pattern "mastodon" renamed to "mastodon_custom": "mastodon" is a built-in column', 'contacts custom pattern "news" renamed to "news_2": another pattern is already named "news"'],
+    });
     const plain = await scrape(d, { mode: "contacts", urls: ["https://a.test/"], contacts: { customPatterns: [{ name: "news", pattern: "/news" }] } });
     expect(plain).toMatchObject({ warnings: undefined });
+  });
+
+  it("the new name is never one another pattern has: x_custom taken gives x_custom_2, and the pattern the user named x_custom keeps it", () => {
+    const d = deps();
+    const { recipe, warnings } = saveRecipe(d, contactsRecipe([mastodon, { name: "mastodon_custom", pattern: "B" }, { name: "emails", pattern: "e1" }, { name: "emails", pattern: "e2" }]));
+    expect(recipe.contacts?.customPatterns?.map((c) => c.name)).toEqual(["mastodon_custom_2", "mastodon_custom", "emails_custom", "emails_custom_2"]);
+    expect(warnings).toEqual([
+      'contacts custom pattern "mastodon" renamed to "mastodon_custom_2": "mastodon" is a built-in column and another pattern is named "mastodon_custom"',
+      'contacts custom pattern "emails" renamed to "emails_custom": "emails" is a built-in column',
+      'contacts custom pattern "emails" renamed to "emails_custom_2": "emails" is a built-in column and another pattern is named "emails_custom"',
+    ]);
+  });
+
+  it("two patterns the user named alike are made unique too (one column would hold the other's links), with a warning", async () => {
+    const d = deps();
+    const { recipe, warnings } = saveRecipe(d, contactsRecipe([{ name: "news", pattern: "/news" }, { name: "news", pattern: "/press" }, { name: "news_2", pattern: "/blog" }]));
+    expect(recipe.contacts?.customPatterns?.map((c) => c.name)).toEqual(["news", "news_3", "news_2"]);
+    expect(warnings).toEqual(['contacts custom pattern "news" renamed to "news_3": another pattern is already named "news"']);
+    const old = { ...contactsRecipe([{ name: "news", pattern: "/news" }, { name: "news", pattern: "/press" }]), id: "rcp_dup", options: {} } as unknown as Recipe;
+    expect(recipeToJob(old)).toMatchObject({ contacts: { customPatterns: [{ name: "news" }, { name: "news_2" }] } }); // a stored recipe runs with unique names too
+  });
+
+  it("only a contacts recipe or scrape is looked into: a list recipe that carries a contacts object gets no rename and no warning", async () => {
+    const d = deps();
+    const list = { name: "L", mode: "list", start: { urls: ["https://a.test/l"] }, item: "div.card", contacts: { customPatterns: [mastodon] } };
+    const { recipe, warnings } = saveRecipe(d, list);
+    expect(warnings).toEqual([]);
+    expect(recipe.contacts?.customPatterns?.[0].name).toBe("mastodon");
   });
 
   it("a recipe without a collision is left as it is, and a non-contacts recipe is not looked into", () => {
