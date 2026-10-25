@@ -1,4 +1,14 @@
-export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** Resolves after ms, or at once when signal aborts. */
+export const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((r) => {
+    const done = () => {
+      clearTimeout(t);
+      signal?.removeEventListener("abort", done);
+      r();
+    };
+    const t = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+  });
 
 /** Random delay in [ms - pct%, ms + pct%]. */
 export function jitter(ms: number, pct: number, rnd: () => number = Math.random): number {

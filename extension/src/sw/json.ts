@@ -7,7 +7,8 @@ import type { Emit } from "../jobs";
 import { politeOptions, respectsRobots, robotsCheck } from "./robots";
 import { assertHttp } from "./tabs";
 
-const MAX_WAIT = 30_000;
+const MAX_WAIT = 60_000;
+const BACKOFF = 2_000; // without Retry-After: 2 s, 4 s, 8 s… ±20% — a rate limit (Cloudflare 1015) outlasts a quarter second
 // JSON first, no */*: a site that negotiates content (GitHub, Discourse) answers */* with its HTML page; every type here is named
 const ACCEPT = "application/json, text/csv;q=0.9, application/xml;q=0.8, text/xml;q=0.8, application/rss+xml;q=0.8, application/atom+xml;q=0.8";
 type Got = { body: unknown; status: number; warn?: string } | { unsupported: string; status: number } | { error: string; status?: number; robots?: boolean };
@@ -112,29 +113,61 @@ function readBody(bytes: ArrayBuffer, contentType: string, url: string): { body:
   }
 }
 
+/** A Retry-After header in ms: delta seconds or an HTTP date (from now); undefined when there is none or it is unreadable. */
+export function retryAfterMs(v: string | null, now = Date.now()): number | undefined {
+  if (!v?.trim()) return undefined;
+  if (/^\s*\d+\s*$/.test(v)) return Number(v) * 1000;
+  const at = /[a-z]/i.test(v) ? Date.parse(v) : NaN; // an HTTP date has a day or month name: "-1" or "1.5" is no date
+  return Number.isNaN(at) ? undefined : Math.max(0, at - now);
+}
+
+/** Per host, until when its requests wait (after a 429 or 503): shared by the run's lanes, so a rate limit pauses them all. */
+type Cooldowns = Map<string, number>;
+
+/** Waits until host's cooldown is over (another lane may extend it meanwhile) or the run stops; the ms waited. */
+async function cooledDown(host: string, cool: Cooldowns, signal: AbortSignal): Promise<number> {
+  let waited = 0;
+  for (let ms: number; !signal.aborted && (ms = (cool.get(host) ?? 0) - Date.now()) > 0; waited += ms) await sleep(ms, signal);
+  return waited;
+}
+
 /**
  * GET url as JSON (or CSV or XML, read as JSON items) with the browser's cookies (as a page of the site would), retrying 429, 5xx and network errors:
- * Retry-After, else delayMs × 2^attempt (at least 250 ms), at most 30 s.
+ * Retry-After (seconds or an HTTP date), else 2 s × 2^attempt ±20%, at most 60 s. A 429 or 503 puts its host in cooldown for that long, so every
+ * pending request to it waits too. A failure after retries says the tries and the time waited.
  */
-async function getJson(url: string, retries: number, o: RemoteJob["options"], signal: AbortSignal): Promise<Got> {
+async function getJson(url: string, retries: number, o: RemoteJob["options"], signal: AbortSignal, cool: Cooldowns): Promise<Got> {
+  const host = new URL(url).host;
+  let waited = 0;
   for (let attempt = 0; ; attempt++) {
-    const wait = (r?: Response) => Math.min(MAX_WAIT, r?.headers.has("retry-after") ? Number(r.headers.get("retry-after")) * 1000 || 0 : Math.max(o.delayMs, 250) * 2 ** attempt);
+    const backoff = () => Math.min(MAX_WAIT, jitter(BACKOFF * 2 ** attempt, 20));
+    const tries = () => (attempt ? ` after ${attempt + 1} tries, ${(waited / 1000).toFixed(1)} s waited` : "");
+    waited += await cooledDown(host, cool, signal);
+    signal.throwIfAborted(); // as fetch would: a stopped run requests nothing more
     let r: Response;
     try {
       r = await fetch(url, { credentials: "include", headers: { accept: ACCEPT }, signal: AbortSignal.any([signal, AbortSignal.timeout(o.timeoutMs)]) });
     } catch (e) {
       if (signal.aborted) throw e;
       if (attempt < retries) {
-        await sleep(wait());
+        const ms = backoff();
+        waited += ms;
+        await sleep(ms, signal);
         continue;
       }
-      return { error: `network: ${e instanceof Error ? e.message : String(e)}` };
+      return { error: `network${tries()}: ${e instanceof Error ? e.message : String(e)}` };
     }
-    if ((r.status === 429 || r.status >= 500) && attempt < retries) {
-      await sleep(wait(r));
+    if (r.status === 429 || r.status === 503) {
+      const until = Date.now() + Math.min(MAX_WAIT, retryAfterMs(r.headers.get("retry-after")) ?? backoff());
+      cool.set(host, Math.max(cool.get(host) ?? 0, until));
+      if (attempt < retries) continue; // the cooldown is this request's wait too
+    } else if (r.status >= 500 && attempt < retries) {
+      const ms = Math.min(MAX_WAIT, retryAfterMs(r.headers.get("retry-after")) ?? backoff());
+      waited += ms;
+      await sleep(ms, signal);
       continue;
     }
-    if (!r.ok) return { status: r.status, error: `HTTP ${r.status}: ${(await r.text()).slice(0, 200)}` }; // the body often names the missing parameter
+    if (!r.ok) return { status: r.status, error: `HTTP ${r.status}${tries()}: ${(await r.text()).slice(0, 200)}` }; // the body often names the missing parameter
     const type = r.headers.get("content-type") ?? "";
     const length = Number(r.headers.get("content-length"));
     if (length > MAX_TEXT && declared(type, new URL(url).pathname.toLowerCase())) {
@@ -155,6 +188,7 @@ const withWarning = (rows: Row[], warn?: string): Row[] => (warn && rows.length 
  */
 export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   job.requests.forEach((q) => assertHttp(q.url));
+  const cool: Cooldowns = new Map();
   const respect = await respectsRobots(job.respectRobots);
   const o = await politeOptions(job.options, job.requests[0]?.url, respect, signal);
   const ready = new Map<number, Row[]>(); // answered out of order, emitted in order
@@ -181,7 +215,7 @@ export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: E
         const base: Row = { ...q.vars, _source_url: q.url };
         const robots = respect ? await robotsCheck(q.url, signal) : { allowed: true };
         // a site that answered nothing is named as such (an error row), not as robots.txt's refusal (assertRobots does the same)
-        const r: Got = robots.allowed ? await getJson(q.url, job.json.retries, o, signal) : "down" in robots ? { error: robots.reason ?? "" } : { error: `${robots.reason} — pass respect_robots: false to take responsibility`, robots: true };
+        const r: Got = robots.allowed ? await getJson(q.url, job.json.retries, o, signal, cool) : "down" in robots ? { error: robots.reason ?? "" } : { error: `${robots.reason} — pass respect_robots: false to take responsibility`, robots: true };
         rows =
           "body" in r
             ? withWarning(jsonRows(r.body, job.json, base), r.warn)
