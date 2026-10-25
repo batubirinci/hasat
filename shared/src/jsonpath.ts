@@ -6,15 +6,28 @@ export type PathField = { name: string; path: string };
 
 export const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
-// ponytail: a subset of JSONPath — $, .key, ['key'], [n]; no .., [*], filters inside a path or functions
-const SEG = /\.([^.[\]\s]+)|\[(\d+)\]|\[(['"])((?:\\.|(?!\3).)*)\3\]/y;
-const BAD_PATH = "use $.a.b, $['a b'] or $.a[0]";
+/** A filter segment: the first item of an array whose value at path equals is. */
+export type PathFilter = { path: PathSeg[]; is: string | number };
+export type PathSeg = string | number | PathFilter;
 
-/** "$.a['b c'][0]" → ["a", "b c", 0]; a path without $ is relative to the value ("data.items"). */
-export function parsePath(p: string): (string | number)[] {
+// ponytail: a subset of JSONPath — $, .key, ['key'], [n] and [?(@.key == 'text' | number)] (the FIRST item that matches, equality only);
+// no .., [*], other filters or functions
+const SEG = /\.([^.[\]\s]+)|\[(\d+)\]|\[(['"])((?:\\.|(?!\3).)*)\3\]/y;
+const FILTER = /\[\?\(\s*@((?:\.[^.[\]\s()=!]+|\[(['"])(?:\\.|(?!\2).)*\2\])+)\s*==\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?)\s*\)\]/y;
+const BAD_PATH = "use $.a.b, $['a b'], $.a[0] or $.a[?(@.k == 'v')] (the first item whose k is v)";
+
+/** "$.a['b c'][0]" → ["a", "b c", 0]; "[?(@['@type']=='ItemList')]" → {path: ["@type"], is: "ItemList"}; a path without $ is relative to the value ("data.items"). */
+export function parsePath(p: string): PathSeg[] {
   const s = p.trim().startsWith("$") ? p.trim() : `$.${p.trim()}`;
-  const out: (string | number)[] = [];
+  const out: PathSeg[] = [];
   for (let i = 1; i < s.length; ) {
+    FILTER.lastIndex = i;
+    const f = FILTER.exec(s);
+    if (f) {
+      i = FILTER.lastIndex; // before the inner parsePath moves it
+      out.push({ path: parsePath(`$${f[1]}`), is: literal(f[3]) as string | number });
+      continue;
+    }
     SEG.lastIndex = i;
     const m = SEG.exec(s);
     if (!m) throw new Error(`bad path ${p} at "${s.slice(i)}": ${BAD_PATH}`);
@@ -24,8 +37,12 @@ export function parsePath(p: string): (string | number)[] {
   return out;
 }
 
-export const getAt = (v: unknown, segs: (string | number)[]): unknown =>
-  segs.reduce<unknown>((x, k) => (typeof k === "number" ? (Array.isArray(x) ? x[k] : undefined) : isObj(x) ? x[k] : undefined), v);
+export const getAt = (v: unknown, segs: PathSeg[]): unknown =>
+  segs.reduce<unknown>(
+    (x, k) =>
+      typeof k === "object" ? (Array.isArray(x) ? x.find((y) => holds(getAt(y, k.path), "==", k.is)) : undefined) : typeof k === "number" ? (Array.isArray(x) ? x[k] : undefined) : isObj(x) ? x[k] : undefined,
+    v,
+  );
 export const getPath = (v: unknown, path: string): unknown => getAt(v, parsePath(path));
 
 /** A value as a cell: text, numbers, booleans and null as they are; objects and arrays as JSON text; missing = null. */

@@ -86,6 +86,39 @@ describe("netapi", () => {
     expect(apiRows(recs, { urlPattern: "/api/items", itemsPath: "$.data.items" })).toHaveLength(2); // a plain substring works too
   });
 
+  it("findItemsPath goes into the nodes of a JSON-LD @graph (typed nodes of several types): Dribbble's ItemList, named by its @type", () => {
+    const shots = Array.from({ length: 48 }, (_, i) => ({
+      "@type": "ListItem",
+      position: i + 1,
+      item: { "@type": "CreativeWork", name: `Shot ${i + 1}`, url: `https://dribbble.com/shots/${i + 1}`, image: `https://cdn.dribbble.com/userupload/${i + 1}/file/a.png`, creator: { "@type": "Person", name: "D" } },
+    }));
+    const ld = {
+      "@context": "https://schema.org",
+      "@graph": [
+        { "@type": "CollectionPage", "@id": "https://dribbble.com/search/x#page", url: "https://dribbble.com/search/x", name: "Browse", isPartOf: { "@id": "https://dribbble.com/#website" } },
+        { "@type": "WebSite", "@id": "https://dribbble.com/#website", url: "https://dribbble.com", name: "Dribbble" },
+        { "@type": "Organization", "@id": "https://dribbble.com/#organization", name: "Dribbble", sameAs: ["https://x.com/dribbble"] },
+        { "@type": "ItemList", itemListElement: shots },
+      ],
+    };
+    const path = "$.@graph[?(@['@type']=='ItemList')].itemListElement";
+    expect(findItemsPath(ld)).toBe(path);
+    expect(getPath(ld, path)).toHaveLength(48);
+    expect(getPath(ld, "$.@graph[3].itemListElement")).toBe(getPath(ld, path)); // the index form keeps working
+    // two nodes of that type: the index; a graph of one type is itself the list; a list of objects is never walked into
+    const two = { "@graph": [{ "@type": "WebPage" }, { "@type": "ItemList", itemListElement: items(2) }, { "@type": "ItemList", itemListElement: items(9) }] };
+    expect(findItemsPath(two)).toBe("$.@graph[2].itemListElement");
+    expect(findItemsPath({ "@graph": [{ "@type": "Product", review: items(60) }, { "@type": "Product", review: items(1) }] })).toBe("$.@graph");
+    expect(findItemsPath({ data: Array.from({ length: 10 }, (_, i) => ({ id: i, lines: items(50) })) })).toBe("$.data");
+    expect(findItemsPath({ "@graph": [{ "@type": "WebPage" }, { "@type": "BreadcrumbList", itemListElement: items(2) }, { "@type": "WebSite" }] })).toBe("$.@graph"); // the graph is larger
+    // capture_api: the ItemList's 48 items, the next_call path, and each @graph node's @type for the detail view
+    const [e] = summarize([rec("embedded:ld_json/0", ld, "EMBED")]);
+    expect(e).toMatchObject({ url_pattern: "embedded:ld_json/0", items_path: path, item_count: 48, graph_types: ["CollectionPage", "WebSite", "Organization", "ItemList"] });
+    expect(e.sample[0]).toMatchObject({ position: 1, "item.name": "Shot 1", "item.creator.name": "D" });
+    expect(summarize([rec("https://s.test/api/items", { data: items(3) })])[0].graph_types).toBeUndefined();
+    expect(apiRows([rec("embedded:ld_json/0", ld, "EMBED")], { urlPattern: "embedded:ld_json/0", itemsPath: path, fields: [{ name: "url", path: "$.item.url" }] })).toHaveLength(48);
+  });
+
   it("summarize groups by method + pattern, most items first", () => {
     const eps = summarize([
       rec("https://s.test/api/me", { name: "x" }),

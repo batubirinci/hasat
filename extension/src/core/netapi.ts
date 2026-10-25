@@ -21,9 +21,17 @@ export function pathTemplate(url: string): string {
 export const urlMatches = (url: string, pattern: string) => pathTemplate(url) === pattern || url.includes(pattern);
 
 const isElement = (v: unknown): boolean => Array.isArray(v) && v[0] === "$";
+/** The nodes of a JSON-LD @graph: objects that all have a @type, of two types or more (a list of one type is itself the list). */
+const graphNodes = (v: unknown[]): v is Record<string, unknown>[] => v.length > 1 && v.every((x) => isObj(x) && x["@type"] !== undefined) && new Set(v.map((x) => JSON.stringify((x as Record<string, unknown>)["@type"]))).size > 1;
+/** A @graph node by its @type when no other node has it (a node added before it does not move it), else by its index. */
+const nodeSeg = (v: Record<string, unknown>[], i: number) => {
+  const t = v[i]["@type"];
+  return typeof t === "string" && /^[\w:.-]+$/.test(t) && v.filter((x) => x["@type"] === t).length === 1 ? `[?(@['@type']=='${t}')]` : `[${i}]`;
+};
 /**
- * The path of the largest array of objects in body (≤ 5 levels deep, or null): through objects, and through RSC's React
- * elements (["$", "$L1b", null, {props}]) and lists of them (children) — never into any other array, nor the items of a list.
+ * The path of the largest array of objects in body (≤ 5 levels deep, or null): through objects, through the nodes of a JSON-LD @graph
+ * (Dribbble's ItemList: $.@graph[?(@['@type']=='ItemList')].itemListElement), and through RSC's React elements (["$", "$L1b", null, {props}])
+ * and lists of them (children) — never into any other array, nor the items of a list.
  */
 export function findItemsPath(body: unknown): string | null {
   const best = { path: null as string | null, n: 0 };
@@ -32,6 +40,7 @@ export function findItemsPath(body: unknown): string | null {
       const n = v.filter(isObj).length;
       if (n > best.n && n >= v.length / 2) Object.assign(best, { path, n });
       else if (n < v.length / 2 && depth < 5 && (isElement(v) || v.every(isElement))) v.forEach((x, i) => (isObj(x) || Array.isArray(x)) && walk(x, `${path}[${i}]`, depth + 1));
+      if (depth < 5 && graphNodes(v)) v.forEach((x, i) => walk(x, path + nodeSeg(v, i), depth + 1));
     } else if (isObj(v) && depth < 5) for (const [k, x] of Object.entries(v)) if (!k.includes(".")) walk(x, `${path}.${k}`, depth + 1);
   };
   walk(body, "$", 0);
@@ -219,6 +228,7 @@ export function summarize(records: NetRecord[], page?: { url: string; text: stri
           page?.url,
         ),
         page_text_match: words.length ? textMatch(words, r.body) : undefined,
+        ...(isObj(r.body) && Array.isArray(r.body["@graph"]) ? { graph_types: r.body["@graph"].map((n) => (isObj(n) ? String(n["@type"] ?? "") : typeof n)) } : {}),
       };
       return { e, rows };
     });

@@ -70,7 +70,7 @@ export const pathFields = z
   .array(z.object({ name: z.string().min(1).max(100), path: jsonPath }).strict())
   .min(1)
   .max(100)
-  .describe('pick columns by JSONPath instead of every field, typed: [{name: "intel", path: "$.benchmark_data.evaluations.artificial_analysis_intelligence_index"}] ($.a.b, $[\'a b\'], $.a[0])');
+  .describe('pick columns by JSONPath instead of every field, typed: [{name: "intel", path: "$.benchmark_data.evaluations.artificial_analysis_intelligence_index"}] ($.a.b, $[\'a b\'], $.a[0], $.a[?(@.k==\'v\')] = the first item of a whose k is v)');
 export const itemFilter = z
   .string()
   .min(1)

@@ -93,6 +93,8 @@ export type Endpoint = {
   page_params?: string[];
   /** 0–1: the share of the page's distinctive words in the response's text values */
   page_text_match?: number;
+  /** a JSON-LD body's @graph: each node's @type, in order (which index or @type filter holds the list) */
+  graph_types?: string[];
   /**
    * a query param whose value other responses' items hold (permaslug from the model list): where its values come from — the
    * field with the most distinct values first (a list of some models only would cover only those), the next two as
