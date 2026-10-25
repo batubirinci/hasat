@@ -11,6 +11,8 @@ describe("images options (min_width, largest_only, exclude)", () => {
     expect(assetKey(up(7, "400x300"))).not.toBe(assetKey(up(8, "400x300")));
     expect(assetKey("https://s.test/img/400x300/a.jpg")).toBe(assetKey("https://s.test/img/1200x900/a.jpg"));
     expect(assetKey("https://s.test/wp-content/uploads/a-300x200.jpg")).toBe(assetKey("https://s.test/wp-content/uploads/a.jpg"));
+    const wiki = (px: number) => `https://upload.wikimedia.org/wikipedia/commons/thumb/a/a8/Tour_Eiffel.jpg/${px}px-Tour_Eiffel.jpg`;
+    expect(assetKey(wiki(250))).toBe(assetKey(wiki(500))); // a Wikimedia thumb's NNNpx- prefix
     expect(assetKey("https://s.test/img?id=1&w=400")).toBe(assetKey("https://s.test/img?w=800&id=1"));
     expect(assetKey("https://s.test/img?id=1&w=400")).not.toBe(assetKey("https://s.test/img?id=2&w=400"));
   });

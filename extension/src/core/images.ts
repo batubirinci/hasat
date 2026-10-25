@@ -126,7 +126,10 @@ const widthOf = (i: FoundImage) => i.width || i.declared || 0;
 // ponytail: the query params CDNs size and convert by (imgix, Cloudinary's fetch, Shopify, WordPress, Dribbble) — a path-based transform
 // other than /WxH/ (Cloudinary's /w_400,c_fill/) keeps its variants apart; add its pattern when a site needs it
 const SIZE_PARAM = /^(?:w|h|s|sz|size|width|height|wid|hei|resize|format|fm|fmt|auto|fit|crop|q|quality|qlt|dpr|scale|compress|cs|vertical|ar)$/i;
-/** An image URL without its size and format — the query params that set them, a WxH path segment (/400x300/), WordPress's -WxH file suffix: the key of one image's variants. */
+/**
+ * An image URL without its size and format — the query params that set them, a WxH path segment (/400x300/), WordPress's -WxH file suffix,
+ * a Wikimedia thumb's NNNpx- prefix: the key of one image's variants.
+ */
 export function assetKey(url: string): string {
   try {
     const u = new URL(url);
@@ -136,7 +139,8 @@ export function assetKey(url: string): string {
       .split("/")
       .filter((seg) => !/^\d+x\d+$/i.test(seg))
       .join("/")
-      .replace(/-\d+x\d+(?=\.\w+$)/, "");
+      .replace(/-\d+x\d+(?=\.\w+$)/, "")
+      .replace(/\/\d+px-(?=[^/]+$)/, "/");
     u.hash = "";
     return u.href;
   } catch {
