@@ -1,5 +1,5 @@
-import { DEFAULT_DELAYS, type CaptureAction, type CaptureResult, type RemoteJob } from "@hasat/shared";
-import { apiEmptyReason, apiRows, summarize, type NetRecord } from "../core/netapi";
+import { CAPTURE_WINDOW_MS, DEFAULT_DELAYS, leftBehind, type CaptureAction, type CaptureResult, type PageInfo, type RemoteJob } from "@hasat/shared";
+import { apiEmptyReason, apiHints, apiRows, summarize, type NetRecord } from "../core/netapi";
 import { sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { paginate } from "./list";
@@ -10,7 +10,9 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
 
 const MAX_RECORDS = 200;
 const PREFIX = "s61net-";
-const CAPTURE_MS = 90_000; // under the daemon's 120 s request timeout
+/** After the last load a capture always gets this long: the replay's own settle (the first requests land after load) and 5 s more, whatever the robots.txt check and the loads cost. */
+export const MIN_SETTLE_MS = DEFAULT_DELAYS.pageLoadMs + 5000;
+const CAPTURE_MS = CAPTURE_WINDOW_MS; // the actions stop this long after the call started: the daemon's request timeout adds the robots.txt probe and the page load (captureTimeoutMs)
 const buffers = new Map<number, NetRecord[]>();
 
 /** {type: "net"} from the relay: kept only for tabs under capture (other tabs on the same host are ignored). */
@@ -70,24 +72,33 @@ export async function withCapture<T>(url: string, timeoutMs: number, fn: (tabId:
 }
 
 /**
- * capture_api: load the page, replay the actions, summarise the JSON endpoints it called. The whole capture is capped at
- * budgetMs: past it the remaining actions are dropped and what was recorded so far is summarised.
+ * capture_api: load the page, replay the actions, summarise the JSON endpoints it called. The actions are capped at budgetMs from the start of
+ * the call (the robots.txt check and the page loads count in it) but never end sooner than minSettleMs after the last load: past that the
+ * remaining actions are dropped and what was recorded so far is summarised, and the answer says window_cut.
  */
-export async function captureRemote(url: string, actions: CaptureAction[], budgetMs = CAPTURE_MS, respectRobots = true): Promise<CaptureResult> {
+export async function captureRemote(url: string, actions: CaptureAction[], budgetMs = CAPTURE_MS, respectRobots = true, timeoutMs?: number, minSettleMs = MIN_SETTLE_MS): Promise<CaptureResult> {
   assertHttp(url);
+  const end = Date.now() + budgetMs; // from the start of the call: the robots.txt check and the page load use the budget up, they are not given on top
   await assertRobots(url, respectRobots);
-  const end = Date.now() + budgetMs;
-  return withCapture(url, Math.min(30000, budgetMs), async (tabId, take) => {
+  return withCapture(url, timeoutMs ?? Math.min(30000, budgetMs), async (tabId, take) => {
+    // the window ends with the budget, but not before the floor after this (the last) load: a slow check and slow loads must not leave the page no time to be seen
+    const stop = Math.max(end, Date.now() + minSettleMs);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeUp = new Promise<void>((r) => (timer = setTimeout(r, Math.max(0, end - Date.now()))));
-    await Promise.race([replay(tabId, actions, end), timeUp]).finally(() => clearTimeout(timer));
+    const timeUp = new Promise<false>((r) => (timer = setTimeout(() => r(false), Math.max(0, stop - Date.now()))));
+    const complete = await Promise.race([replay(tabId, actions, stop), timeUp]).finally(() => clearTimeout(timer));
     const page = await pageOf(tabId);
+    const doc = await send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch(() => undefined); // how the document answered; none when it navigated away
     const recs = take();
-    const big = recs.filter((r) => r.skipped === "too_large").sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0));
+    // only a response that could be JSON counts as content left behind: a big image, font or video is not
+    const big = recs.filter((r) => r.skipped === "too_large" && leftBehind(r)).sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0));
     return {
       endpoints: summarize([...recs, ...(await embeddedOf(tabId))], page),
       page_words: page?.text.match(/\p{L}+/gu)?.length ?? 0,
       skipped: { too_large: big.length, not_json: recs.filter((r) => r.skipped === "not_json").length, largest: big[0]?.url },
+      public_api_hints: page ? apiHints(page.links, page.url || url) : [],
+      ...(doc?.httpStatus ? { page_status: doc.httpStatus } : {}),
+      ...(doc?.title ? { page_title: doc.title } : {}),
+      ...(complete ? {} : { window_cut: true as const }),
     };
   });
 }
@@ -103,20 +114,25 @@ async function embeddedOf(tabId: number): Promise<NetRecord[]> {
   }
 }
 
-/** The page as the user would see it after the actions: its URL (page_params) and visible text (page_text_match). */
-async function pageOf(tabId: number): Promise<{ url: string; text: string } | undefined> {
+/** The page as the user would see it after the actions: its URL (page_params), visible text (page_text_match) and links (public_api_hints). */
+async function pageOf(tabId: number): Promise<{ url: string; text: string; links: string[] } | undefined> {
   try {
-    const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: () => document.body?.innerText ?? "" });
-    return { url: (await chrome.tabs.get(tabId)).url ?? "", text: String(r?.result ?? "") };
+    const [r] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => ({ text: document.body?.innerText ?? "", links: [...document.querySelectorAll("a[href]")].map((a) => (a as HTMLAnchorElement).href).filter((h) => /doc|api|developer|reference|llms/i.test(h)).slice(0, 200) }), // footers hold the docs links: filter before capping
+    });
+    const res = (r?.result ?? {}) as { text?: string; links?: string[] };
+    return { url: (await chrome.tabs.get(tabId)).url ?? "", text: String(res.text ?? ""), links: Array.isArray(res.links) ? res.links : [] };
   } catch {
     return undefined; // a page that navigated away or closed: the endpoints without page matching
   }
 }
 
-async function replay(tabId: number, actions: CaptureAction[], end: number): Promise<void> {
+/** Runs the actions until `end`; whether every one of them ran. */
+async function replay(tabId: number, actions: CaptureAction[], end: number): Promise<boolean> {
   await sleep(DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
   for (const a of actions) {
-    if (Date.now() >= end) return; // the budget ran out: the tab is closed already
+    if (Date.now() >= end) return false; // the window ran out: the tab is closed already
     if (a.type === "wait") await sleep(Math.min(a.ms, 10000));
     else {
       await inject(tabId); // a click may have navigated
@@ -125,6 +141,7 @@ async function replay(tabId: number, actions: CaptureAction[], end: number): Pro
     }
     await sleep(DEFAULT_DELAYS.contentLoadMs);
   }
+  return true;
 }
 
 /** mode "api": the items of the page's JSON responses that match api.urlPattern, paged like a list (scroll / click / navigate). */
@@ -132,11 +149,12 @@ export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emi
   const policy = await unblockerPolicy(job.unblocker);
   assertHttp(job.url);
   const respect = await respectsRobots(job.respectRobots);
-  await assertRobots(job.url, respect);
+  await assertRobots(job.url, respect, signal);
   await withCapture(job.url, job.options.timeoutMs, async (tabId, take) => {
     await sleep(job.pagination.delays?.pageLoadMs ?? DEFAULT_DELAYS.pageLoadMs); // the first requests land after load
     const pagination = await pagingFor(tabId, job.pagination);
     const seen = new Set<string>(); // embedded data: a scroll re-reads the same document
+    const earlier = new Set<string>(); // rows of earlier responses: an overlapping page, or a page that fetched the same thing twice, repeats them
     const all: NetRecord[] = []; // what the page answered, to say why a run made no rows
     let made = 0;
     const counting: Emit = { ...emit, rows: (rows, start) => ((made += rows.length), emit.rows(rows, start)) };
@@ -151,7 +169,14 @@ export async function runApi(job: Extract<RemoteJob, { mode: "api" }>, emit: Emi
           seen.add(k);
           recs.push(r);
         }
-      return apiRows(recs, job.api);
+      // a record is identified by all of it, but only against other responses: identical items inside one response are separate items
+      return recs.flatMap((rec) => {
+        const rows = apiRows([rec], job.api);
+        const keys = rows.map((r) => JSON.stringify(r));
+        const fresh = rows.filter((_, i) => !earlier.has(keys[i]));
+        for (const k of keys) earlier.add(k);
+        return fresh;
+      });
     };
     await paginate(tabId, pagination, job.options, read, counting, signal, respect);
     if (!made && !signal.aborted) throw new Error(apiEmptyReason(all, job.api));

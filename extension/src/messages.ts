@@ -6,7 +6,8 @@ export type PickKind = "list" | "button" | "field";
 export type ContentMsg =
   | { cmd: "pick"; kind: PickKind; id: string }
   | { cmd: "cancelPick" }
-  | { cmd: "extractList"; list: ConcreteList }
+  /** grow: an automatic list may add the columns a series needs (readList); a run's first read leaves it false */
+  | { cmd: "extractList"; list: ConcreteList; grow?: boolean }
   | { cmd: "scrollBottom" }
   | { cmd: "netIdle" }
   | { cmd: "click"; target: SelectorSet }

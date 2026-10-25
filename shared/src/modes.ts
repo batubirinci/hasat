@@ -1,13 +1,14 @@
 import { cellText } from "./cell";
 import type { Row } from "./index";
 
-export const SOCIAL_PLATFORMS = ["linkedin", "twitter", "facebook", "instagram", "youtube", "tiktok", "github", "pinterest"] as const;
+export const SOCIAL_PLATFORMS = ["linkedin", "twitter", "facebook", "instagram", "youtube", "tiktok", "github", "pinterest", "bluesky", "mastodon"] as const;
 export type SocialPlatform = (typeof SOCIAL_PLATFORMS)[number];
 
 /**
  * mode "contacts": emails (5 patterns incl. obfuscations, plus mailto:) and social profile links of each start URL and of
- * its sub-pages (maxDepth link hops, maxLinksPerPage per page). platforms default to all 8; customPatterns are extra
- * {name, regex} columns matched against links; domainFilters keep only emails at those domains.
+ * its sub-pages (maxDepth link hops, maxLinksPerPage per page). platforms default to all 10 (and only run when social is
+ * on); customPatterns are extra {name, regex} columns of the whole links matching, run with or without social;
+ * domainFilters keep only emails at those domains.
  */
 export type ContactsOptions = {
   emails: boolean;

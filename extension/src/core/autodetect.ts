@@ -1,18 +1,21 @@
-import type { RecipeList, Row, SelectorSet } from "@hasat/shared";
-import { deepItemsOf, isRich, itemsOf, levelAt, type ListPick } from "./detect";
+import type { RareField, RecipeList, Row, SelectorSet } from "@hasat/shared";
+import { deepItemsOf, groupRows, hasContent, isRich, itemsOf, levelAt, rowGroupSpan, type ListPick } from "./detect";
 import { norm } from "./dom";
 import { extractRow, type ConcreteList } from "./extract";
-import { autoFields } from "./fields";
-import { queryAll, resolve, selectorSetFor } from "./selectors";
+import { autoFields, autoFieldsReport, cellsOf, tableRows } from "./fields";
+import { queryAll, resolve, selectorSetFor, signature } from "./selectors";
 
-export type DetectedList = { list: ConcreteList; count: number; sample: Row[] };
+/** rare: the leaves of the items that the fields left out (fewer than 20% of the items have them), rareMore how many more there are than shown. */
+export type DetectedList = { list: ConcreteList; count: number; sample: Row[]; rare: RareField[]; rareMore: number };
 export type NextButton = { selector: SelectorSet; navigates: boolean };
 
 // no "form": ASP.NET wraps the whole page in one
 const SKIP_ZONES = "nav,header,footer,aside,select,[role=navigation],[role=menu],[role=menubar],.pagination,script,style,noscript,template,svg";
-const avgText = (items: Element[]) => items.reduce((n, e) => n + Math.min(norm(e.textContent).length, 300), 0) / items.length;
+/** members: the elements of each record (one, or the rows of a group) */
+const avgText = (members: Element[][]) => members.reduce((n, m) => n + Math.min(m.reduce((t, e) => t + norm(e.textContent).length, 0), 300), 0) / members.length;
 
-type Found = ListPick & { deep?: boolean; score: number; demoted?: boolean };
+/** rows, span: for a row group (rowGroupSpan), every row of it and the period — the items are its heads. */
+type Found = ListPick & { deep?: boolean; score: number; demoted?: boolean; rows?: Element[][]; span?: number };
 
 /**
  * One item signature in several containers (10 shelves × 8 products) is one list: its items are the deep matches under the
@@ -20,10 +23,18 @@ type Found = ListPick & { deep?: boolean; score: number; demoted?: boolean };
  * "div" signature whose matches nest), otherwise the parts stay separate.
  */
 function merge(picks: ListPick[]): (ListPick & { deep?: boolean })[] {
+  // the cells of a grid are merged within their table only: a page-wide deep query for "td" would take in the cells of every other
+  // table between them, and fail (hence flood the answer with one-row lists) where the tables sit inside the cells of a layout table
+  const tables = new Map<Element, number>();
+  const keyOf = (p: ListPick) => {
+    const table = p.items[0].localName === "td" ? p.container.closest("table") : null;
+    return table ? `${p.item}\0${tables.get(table) ?? tables.set(table, tables.size).get(table)}` : p.item;
+  };
   const groups = new Map<string, ListPick[]>();
-  for (const p of picks) groups.set(p.item, [...(groups.get(p.item) ?? []), p]);
+  for (const p of picks) groups.set(keyOf(p), [...(groups.get(keyOf(p)) ?? []), p]);
   const out: (ListPick & { deep?: boolean })[] = [];
-  for (const [item, parts] of groups) {
+  for (const parts of groups.values()) {
+    const item = parts[0].item;
     if (parts.length < 2) {
       out.push(...parts);
       continue;
@@ -66,46 +77,123 @@ function demoteNested(found: Found[]): void {
 }
 
 /**
+ * A table without any header whose rows hold several cells of one kind that are links or images (the index of links on
+ * docs.python.org: 14 rows of 5, each cell a link around code) is a grid of records: each cell is an item, the row only wraps them.
+ * Any th (a header, a row header) or a thead makes the table one of rows, as do cells of different kinds (name | price | image),
+ * cells of plain text (a Docs export, td > p > span, is a table of rows whatever wraps its text) and fewer than 3 rows.
+ */
+function isCellGrid(table: Element): boolean {
+  if (table.querySelector(":scope > thead")) return false;
+  const rows = tableRows(table);
+  const kinds = new Map<string, number>();
+  let wide = 0;
+  let cells = 0;
+  let linked = 0;
+  for (const row of rows) {
+    const cs = cellsOf(row);
+    if (cs.some((c) => c.localName === "th")) return false;
+    if (cs.length >= 2) wide++;
+    for (const c of cs) {
+      if (!norm(c.textContent) && !c.querySelector("img")) continue; // an empty cell
+      const kind = c.firstElementChild ? signature(c.firstElementChild) : "";
+      kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+      cells++;
+      if (c.querySelector("a[href],img")) linked++;
+    }
+  }
+  const [kind, n] = [...kinds].sort((a, b) => b[1] - a[1])[0] ?? ["", 0];
+  return rows.length >= 3 && wide >= Math.max(3, rows.length * 0.8) && kind !== "" && n >= cells * 0.9 && linked >= cells * 0.9;
+}
+
+/** Items that sit inside a table: the rows of one, its cells, or what the cells hold (the lines of a line block). */
+const inTable = (f: { items: Element[] }) => f.items.every((i) => i.closest("table"));
+
+/**
  * Finds repeating, content-rich sibling groups without a click and ranks them best-first.
  * ponytail: score = count × log2(2 + avg text) × (0.5 + share of items with a link/image); tune on real pages if the wrong list wins.
+ * Rows that make one record (rowGroupSpan) are one list, scored on all their rows; heads of several parents merged into one deep
+ * list are not a group (it reads the heads alone, and the plain list competes). A table keeps a place in the answer (see the end).
  */
 export function detectLists(doc: Document, max = 5): DetectedList[] {
   const picks: ListPick[] = [];
-  for (const parent of doc.body.querySelectorAll("*")) {
+  const grids = new Map<Element, boolean>();
+  let skipped = 0;
+  for (const parent of (doc.body ?? doc.documentElement).querySelectorAll("*")) {
     if (parent.children.length < 3 || parent.closest(SKIP_ZONES)) continue;
     const tried: string[] = [];
     for (const child of parent.children) {
-      // a row's cells are its fields, never records
-      if (child.tagName === "TD" || child.tagName === "TH" || tried.some((sel) => child.matches(sel))) continue;
-      const pick = levelAt(child);
+      // a row's cells are its fields, never records — unless the table is a grid of same-kind cells (isCellGrid)
+      if (child.tagName === "TH") continue;
+      if (child.tagName === "TD") {
+        const table = parent.closest("table");
+        if (!table) continue;
+        if (!grids.has(table)) grids.set(table, isCellGrid(table));
+        if (!grids.get(table)) continue;
+      }
+      let pick: ListPick | null;
+      try {
+        if (tried.some((sel) => child.matches(sel))) continue;
+        pick = levelAt(child);
+      } catch (e) {
+        // a signature the page makes an invalid selector is no candidate and never fails the whole detect; any other error is a bug
+        if ((e as { name?: string } | null)?.name !== "SyntaxError") throw e;
+        skipped++;
+        continue;
+      }
       if (!pick) continue;
       tried.push(pick.item);
       if (pick.items.length < 3 || !isRich(pick.items)) continue;
       picks.push(pick);
     }
   }
+  if (skipped) console.warn(`hasat: detectLists skipped ${skipped} candidate(s) whose selector the page makes invalid`);
+  // rows that make one record (HN: a story is three rows) are one list, headed by the first row. It competes with the plain list of
+  // the same rows under the overlap rule below, by score: both count the rows that hold something (a spacer covers nothing) on the
+  // text of the whole record — so a real group wins (more text per record) and a look-alike that rowGroupSpan let through loses to
+  // a bigger list. Only a pick that stays a single list is a group (heads merged across parents are read as heads, and the plain
+  // list competes), and only when its heads are every match of its item on the page: the periodic part of a page must not take the
+  // records of the rest with it. rowGroupSpan runs once per pick, and the chosen ones are read with that span.
+  const body = doc.body ?? doc.documentElement;
+  const groups = new Map<ListPick, { span: number; rows: Element[][] }>();
+  for (const p of picks) {
+    const span = rowGroupSpan(p.items);
+    if (span > 1 && body.querySelectorAll(p.item).length === p.items.length) groups.set(p, { span, rows: p.items.map((i) => groupRows(i, span)) });
+  }
   const found: Found[] = merge(picks).map((p) => {
-    const media = p.items.filter((e) => e.querySelector("a[href],img")).length / p.items.length;
-    return { ...p, score: p.items.length * Math.log2(2 + avgText(p.items)) * (0.5 + media) };
+    const g = groups.get(p);
+    const members = g?.rows ?? p.items.map((i) => [i]);
+    const media = members.filter((m) => m.some((e) => e.querySelector("a[href],img"))).length / members.length;
+    const covered = members.reduce((n, m) => n + m.filter(hasContent).length, 0); // the rows that hold something
+    return { ...p, ...(g ? g : {}), score: covered * Math.log2(2 + avgText(members)) * (0.5 + media) };
   });
   demoteNested(found);
   found.sort((a, b) => b.score - a.score);
   const chosen: Found[] = [];
   const taken = new Set<Element>();
+  const all = (f: Found) => f.rows?.flat() ?? f.items;
   for (const f of found) {
-    if (f.items.some((i) => taken.has(i))) continue; // shares items with a better list: same data
-    for (const i of f.items) taken.add(i);
+    if (all(f).some((i) => taken.has(i))) continue; // shares items with a better list: same data
+    for (const i of all(f)) taken.add(i);
     chosen.push(f);
     if (chosen.length >= max) break;
   }
+  // a table is what a question about "the table" is about, however much prose outweighs it: the last slot goes to the best candidate
+  // in a table when no other of the answer is in one (the first slots, and one slot alone, are the ranking's)
+  if (max > 1 && chosen.length === max && !chosen.some(inTable)) {
+    const rest = new Set(chosen.slice(0, -1).flatMap(all));
+    const table = found.find((f) => inTable(f) && !all(f).some((i) => rest.has(i)));
+    if (table) chosen[max - 1] = table;
+  }
   return chosen.map((p) => {
-    const fields = autoFields(p.items);
-    const list: ConcreteList = { container: selectorSetFor(p.container), item: p.item, fields, ...(p.deep ? { deep: true } : {}) };
-    return { list, count: p.items.length, sample: p.items.slice(0, 3).map((i) => extractRow(i, fields)) };
+    const { fields, rare, rareMore } = autoFieldsReport(p.items, p.span ?? 1);
+    const list: ConcreteList = { container: selectorSetFor(p.container), item: p.item, fields, auto: true, ...(p.deep ? { deep: true } : {}) };
+    return { list, count: p.items.length, sample: p.items.slice(0, 3).map((i) => extractRow(i, fields)), rare, rareMore };
   });
 }
 
 const NEXT_TEXT = /^(next|next page|›|»|>|→|load more|show more|more|sonraki|daha fazla|weiter|suivant|siguiente|avanti|próximo)$/i;
+/** "Next →", "« Next page", "Load more ↓": the label without the arrows and punctuation around it (a bare "›" is in NEXT_TEXT itself). */
+const nextLabel = (t: string) => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
 // slide arrows, site header and menus also say "next"/"more"/"›"; nav stays allowed, pagination often lives there
 const NOT_PAGER = ["carousel", "slider", "swiper", "slick", "glide"]
   .flatMap((w) => [`[class*=${w}]`, `[id*=${w}]`])
@@ -126,7 +214,10 @@ export function findNextButton(doc: Document, container?: Element | null, visibl
   const hit =
     ordered.find((e) => (e as HTMLAnchorElement).relList?.contains("next")) ??
     ordered.find((e) => /\bnext\b/i.test(e.getAttribute("aria-label") ?? "")) ??
-    ordered.find((e) => NEXT_TEXT.test(norm(e.textContent)));
+    ordered.find((e) => {
+      const t = norm(e.textContent);
+      return NEXT_TEXT.test(t) || NEXT_TEXT.test(nextLabel(t));
+    });
   if (!hit) return null;
   const href = hit.getAttribute("href") ?? "";
   const selector = selectorSetFor(hit, { button: true });
@@ -146,5 +237,5 @@ export function concreteList(doc: Document, l: RecipeList): ConcreteList | null 
   if (!item) return null;
   const items = l.deep ? deepItemsOf(container, item) : itemsOf(container, item);
   if (!items.length) return null;
-  return { container: l.container, item, fields: l.fields === "auto" ? autoFields(items) : l.fields, ...(l.deep ? { deep: true } : {}) };
+  return { container: l.container, item, fields: l.fields === "auto" ? autoFields(items) : l.fields, ...(l.fields === "auto" ? { auto: true as const } : {}), ...(l.deep ? { deep: true } : {}) };
 }

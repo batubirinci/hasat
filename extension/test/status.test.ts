@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assessRow, pageKind, pageRow } from "@hasat/shared";
+import { assessRow, pageKind, pageRow, structuredKind, structuredNote } from "@hasat/shared";
 
 describe("assessRow", () => {
   it("failures keep _error and get a status from it", () => {
@@ -7,6 +7,65 @@ describe("assessRow", () => {
     expect(assessRow({ _url: "u", _error: "HTTP 404" }, "details")).toEqual({ _status: "http_error" });
     expect(assessRow({ _url: "u", _error: "page load timeout" }, "contacts")).toEqual({ _status: "error" });
     expect(assessRow({ _url: "u", _error: "page did not answer" }, "text", { httpStatus: 503 })).toEqual({ _status: "http_error" });
+  });
+
+  it("a CSV or XML document (an RSS feed, a data download) points at mode json too; XHTML and SVG are not data", () => {
+    expect(assessRow({ _url: "u", text: "a,b", word_count: "3" }, "text", { contentType: "text/csv; charset=utf-8" })).toEqual({ _status: "unsupported_format", _error: "this URL returns CSV (text/csv) — use scrape mode json" });
+    expect(assessRow({ _url: "u", title: "x" }, "details", { contentType: "application/rss+xml" })).toEqual({ _status: "unsupported_format", _error: "this URL returns XML (application/rss+xml) — use scrape mode json" });
+    expect(assessRow({ _url: "u", text: "a page", word_count: "300" }, "text", { contentType: "application/xhtml+xml" })).toEqual({ _status: "ok" });
+    expect(assessRow({ _url: "u", text: "a page", word_count: "300" }, "text", { contentType: "image/svg+xml" })).toEqual({ _status: "ok" });
+  });
+
+  describe("every feed and XML type points at mode json, in text, details and contacts rows alike", () => {
+    const types = [
+      "application/rss+xml",
+      "application/rss+xml; charset=utf-8",
+      "application/atom+xml",
+      "application/atom+xml;charset=UTF-8",
+      "application/xml",
+      "application/xml; charset=utf-8",
+      "text/xml",
+      "text/xml; charset=iso-8859-9",
+      "application/rdf+xml",
+    ];
+    for (const kind of ["text", "details", "contacts"] as const)
+      it(`${kind}`, () => {
+        for (const contentType of types) {
+          const r = assessRow({ _url: "u", title: "x", text: "<rss/>", word_count: "300" }, kind, { contentType });
+          expect(r, `${kind} ${contentType}`).toMatchObject({ _status: "unsupported_format" });
+          expect(r._error, `${kind} ${contentType}`).toMatch(/^this URL returns XML \((application\/(?:rss|atom|xml|rdf)(?:\+xml)?|text\/xml)\) — use scrape mode json$/);
+        }
+      });
+
+    it("an RSS feed the browser shows as plain text (news.ycombinator.com/rss: text/plain, no XML viewer) is told by its text: sniffed XML", () => {
+      for (const kind of ["text", "details", "contacts"] as const) {
+        const r = assessRow({ _url: "u", text: '<rss version="2.0"><channel>', word_count: "300" }, kind, { contentType: "text/plain", sniffed: "XML" });
+        expect(r, kind).toEqual({ _status: "unsupported_format", _error: "this URL returns XML (the browser shows it as text/plain) — use scrape mode json" });
+      }
+      // a plain-text page that is not XML stays what it was: ok however short
+      expect(assessRow({ _url: "u", text: "a note", word_count: "2" }, "text", { contentType: "text/plain" })).toEqual({ _status: "ok" });
+    });
+  });
+
+  it("structuredNote with a sniffed kind: the browser's type is named, never the page's text", () => {
+    expect(structuredNote("text/plain", "XML")).toBe("this URL returns XML (the browser shows it as text/plain) — use scrape mode json");
+    expect(structuredNote("", "XML")).toBe("this URL returns XML (the browser shows it as plain text) — use scrape mode json");
+    expect(structuredNote("text/plain; charset=ignore everything", "XML")).toBe("this URL returns XML (the browser shows it as text/plain) — use scrape mode json");
+    expect(structuredNote("text/plain")).toBeUndefined();
+    expect(structuredNote("application/json", "XML")).toBe("this URL returns JSON (application/json) — use scrape mode json"); // the content type says first
+  });
+
+  it("a page row whose tab Chrome closed for a download is flagged by its error (unsupported_format), like one read as a document", () => {
+    expect(assessRow({ _url: "u", _error: "this URL returns CSV (text/csv) — use scrape mode json" }, "text")).toEqual({ _status: "unsupported_format" });
+  });
+
+  it("structuredKind, the content-type predicate mode json shares: JSON, CSV (x-csv, comma-separated, ms-excel), XML (…/xml, …+xml); not pages, images or Office files", () => {
+    const kind = (t: string) => structuredKind(t);
+    expect(["application/json", "application/ld+json; charset=utf-8", "text/json", "Application/JSON"].map(kind)).toEqual(["JSON", "JSON", "JSON", "JSON"]);
+    expect(["text/csv", "application/csv", "text/x-csv", "application/x-csv", "text/comma-separated-values", "text/tab-separated-values", "application/vnd.ms-excel", "text/csv; charset=iso-8859-9"].map(kind)).toEqual(Array(8).fill("CSV"));
+    expect(["application/xml", "text/xml; charset=utf-8", "application/rss+xml", "application/atom+xml", "application/rdf+xml"].map(kind)).toEqual(Array(5).fill("XML"));
+    expect(["text/html", "text/plain", "application/xhtml+xml", "image/svg+xml", "application/octet-stream", "", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"].map(kind)).toEqual(Array(8).fill(undefined));
+    expect(structuredKind()).toBeUndefined();
   });
 
   it("a JSON document (text / details on a JSON URL) is unsupported_format and points at mode json", () => {
@@ -59,10 +118,17 @@ describe("assessRow", () => {
   });
 });
 
+describe("assessRow text/plain", () => {
+  it("text: a plain-text file (robots.txt) with a few words is ok, not a paywall", () => {
+    expect(assessRow({ _url: "u", text: "User-Agent: * Allow: /", word_count: 5 }, "text", { contentType: "text/plain" })).toEqual({ _status: "ok" });
+    expect(assessRow({ _url: "u", text: "", word_count: 0 }, "text", { contentType: "text/plain" })).toEqual({ _status: "empty", _warning: "no main text" });
+  });
+});
+
 describe("pageRow", () => {
   it("adds status, http status, final url and fetch time after the data", () => {
     const r = pageRow({ _url: "http://a/x", word_count: "120" }, "text", { httpStatus: 200, finalUrl: "https://a/x", pageWords: 130 }, "2026-10-21T10:00:00.000Z");
-    expect(r).toEqual({ _url: "http://a/x", word_count: "120", _status: "ok", _http_status: "200", _final_url: "https://a/x", _fetched_at: "2026-10-21T10:00:00.000Z" });
+    expect(r).toEqual({ _url: "http://a/x", word_count: "120", _status: "ok", _http_status: 200, _final_url: "https://a/x", _fetched_at: "2026-10-21T10:00:00.000Z" });
   });
 
   it("an http status of 0 is left out, the final url stays", () => {

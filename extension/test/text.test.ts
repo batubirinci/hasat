@@ -19,7 +19,7 @@ describe("mainText", () => {
   it("the main content without navigation, ads and scripts; word count; metadata", () => {
     const r = mainText(parse(article), DEFAULT_TEXT);
     expect(r.text).toBe("The post\nFirst paragraph of the article with enough words to count as content.\nSecond paragraph, spread over lines, still part of the article body.");
-    expect(r.word_count).toBe("25");
+    expect(r.word_count).toBe(25);
     expect(r).toMatchObject({ title: "Post", description: "About things", language: "en" });
   });
 
@@ -53,7 +53,7 @@ describe("mainText", () => {
     const links = '<a href="/x">another story link here</a> '.repeat(80);
     const doc = parse(`<body><nav>Home Blog</nav><div class="story">${para}</div><div class="more">${links}</div><script>var x</script></body>`);
     const { row, pageWords } = mainTextPage(doc, DEFAULT_TEXT);
-    expect(row.word_count).toBe("15");
+    expect(row.word_count).toBe(15);
     expect(pageWords).toBeGreaterThan(300);
     expect(mainText(doc, DEFAULT_TEXT)).toEqual(row);
   });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { flatten, getPath } from "@hasat/shared";
-import { apiEmptyReason, apiRows, findItemsPath, netRecord, pathTemplate, summarize, type NetRecord } from "../src/core/netapi";
+import { apiEmptyReason, apiHints, apiRows, findItemsPath, netRecord, pathTemplate, summarize, type NetRecord } from "../src/core/netapi";
 
 const rec = (url: string, body: unknown, method = "GET"): NetRecord => ({ url, method, status: 200, body });
 const items = (n: number, from = 1) => Array.from({ length: n }, (_, k) => ({ id: from + k, name: `Item ${from + k}`, meta: { sku: `S${from + k}`, tags: ["a"] }, price: null }));
@@ -16,6 +16,60 @@ describe("netapi", () => {
     expect(findItemsPath(items(2))).toBe("$");
     expect(findItemsPath({ ids: [1, 2, 3] })).toBeNull();
     expect(getPath({ data: { items: [1] } }, "$.data.items")).toEqual([1]);
+  });
+
+  it("findItemsPath goes into React element arrays, never into a list of objects", () => {
+    expect(findItemsPath(["$", "$L1b", null, { initialListing: { models: [{ a: 1 }, { a: 2 }, { a: 3 }] } }])).toBe("$[3].initialListing.models");
+    // a list of 2 products whose first has 5 variants stays the products
+    expect(findItemsPath({ items: [{ id: 1, variants: [{ v: 1 }, { v: 2 }, { v: 3 }, { v: 4 }, { v: 5 }] }, { id: 2 }] })).toBe("$.items");
+  });
+
+  it("findItemsPath descends only into React elements (and lists of them), nothing else changes", () => {
+    expect(findItemsPath([["$", "$L1", null, { m: [{ a: 1 }, { a: 2 }, { a: 3 }] }]])).toBe("$[0][3].m"); // a children list
+    expect(findItemsPath([[{ a: 1 }, { a: 2 }], [{ a: 3 }]])).toBeNull(); // pages of a list
+    expect(findItemsPath({ results: [[{ a: 1 }], [{ a: 2 }]], related: [{ b: 1 }] })).toBe("$.related");
+    expect(findItemsPath({ id: 1, attrs: ["red", "blue", { stock: [{ s: 1 }, { s: 2 }, { s: 3 }] }] })).toBeNull();
+  });
+
+  it("apiHints: the site is the registrable domain (co.uk, com.tr), and only real doc paths count", () => {
+    expect(apiHints(["https://docs.other.co.uk/", "https://www.bbc.co.uk/developer/", "https://developer.bbc.co.uk/"], "https://www.bbc.co.uk/news")).toEqual([
+      "https://www.bbc.co.uk/developer/",
+      "https://developer.bbc.co.uk/",
+    ]);
+    expect(apiHints(["https://docs.abc.com/"], "https://www.abc.com/")).toEqual(["https://docs.abc.com/"]); // a 3-letter name is not a suffix
+    expect(
+      apiHints(
+        ["https://shop.test/api/auth/signin", "https://shop.test/api/og", "https://shop.test/api-keys", "https://shop.test/docs", "https://shop.test/docs?ref=nav", "https://shop.test/p/doc-martens-1460", "https://shop.test/settings/api"],
+        "https://shop.test/",
+      ),
+    ).toEqual(["https://shop.test/docs", "https://shop.test/settings/api"]);
+  });
+
+  it("apiHints: same-site links to docs, an API reference, developers or llms.txt — at most 5, each once, no other site", () => {
+    const page = "https://openrouter.ai/models";
+    expect(
+      apiHints(
+        [
+          "https://openrouter.ai/docs/quickstart",
+          "https://openrouter.ai/docs/quickstart#top",
+          "https://openrouter.ai/docs/api-reference/list-available-models",
+          "https://openrouter.ai/llms.txt",
+          "https://openrouter.ai/models/anthropic/claude",
+          "https://docs.openrouter.ai/",
+          "https://github.com/OpenRouterTeam/docs",
+          "https://openrouter.ai/developers",
+          "https://openrouter.ai/api/v1/models",
+          "mailto:hi@openrouter.ai",
+        ],
+        page,
+      ),
+    ).toEqual([
+      "https://openrouter.ai/docs/quickstart",
+      "https://openrouter.ai/docs/api-reference/list-available-models",
+      "https://openrouter.ai/llms.txt",
+      "https://docs.openrouter.ai/",
+      "https://openrouter.ai/developers",
+    ]);
   });
 
   it("flatten keeps JSON types and opens nested objects as a.b.c, four levels deep; arrays and deeper objects are JSON text", () => {
@@ -91,8 +145,38 @@ describe("netapi", () => {
       ],
       { url: "https://s.test/lab/m1", text: "M1" },
     );
-    expect(eps.find((e) => e.url_pattern === "https://s.test/stats")?.values_from).toEqual({ param: "permaslug", url_pattern: "https://s.test/author-models", items_path: "$.data.models", path: "$.permaslug" });
+    expect(eps.find((e) => e.url_pattern === "https://s.test/stats")?.values_from).toEqual({
+      param: "permaslug",
+      url_pattern: "https://s.test/author-models",
+      items_path: "$.data.models",
+      path: "$.permaslug",
+      distinct: 5,
+      alternatives: [{ url_pattern: "https://s.test/featured", items_path: "$.data", path: "$.permaslug", distinct: 2 }],
+    });
     expect(eps.find((e) => e.url_pattern === "https://s.test/author-models")?.values_from).toBeUndefined();
+  });
+
+  it("summarize: values_from takes the list with the most distinct values, not the most rows; the next ones are alternatives", () => {
+    // AA's benchmarks: 616 rows but 355 models; the catalog: fewer rows, 382 models — a fan-out over AA would miss 27
+    const aa = Array.from({ length: 616 }, (_, k) => ({ permaslug: `lab/m${k % 355}-2026`, score: k }));
+    const catalog = Array.from({ length: 400 }, (_, k) => ({ permaslug: `lab/m${k % 382}-2026`, provider: k }));
+    const eps = summarize(
+      [
+        rec("https://s.test/stats?permaslug=lab%2Fm1-2026&range=1w", { data: [{ x: "d1", y: 1 }] }),
+        rec("https://s.test/aa/all", { data: aa }),
+        rec("https://s.test/catalog", { data: catalog }),
+        rec("https://s.test/this-model", { data: Array.from({ length: 700 }, (_, k) => ({ permaslug: "lab/m1-2026", day: k })) }), // one value only: no source
+      ],
+      { url: "https://s.test/lab/m1", text: "M1" },
+    );
+    expect(eps.find((e) => e.url_pattern === "https://s.test/stats")?.values_from).toEqual({
+      param: "permaslug",
+      url_pattern: "https://s.test/catalog",
+      items_path: "$.data",
+      path: "$.permaslug",
+      distinct: 382,
+      alternatives: [{ url_pattern: "https://s.test/aa/all", items_path: "$.data", path: "$.permaslug", distinct: 355 }],
+    });
   });
 
   it("apiEmptyReason: no response matched (naming what the page called), the path holds no list (naming candidates), or the filter kept none", () => {
@@ -109,5 +193,13 @@ describe("netapi", () => {
     expect(netRecord({ url: "u", method: "GET", status: 200, body: [1] })).not.toBeNull();
     for (const body of ["str", 1, null, { a: "x".repeat(1_000_001) }]) expect(netRecord({ url: "u", method: "GET", status: 200, body })).toBeNull();
     expect(netRecord(null)).toBeNull();
+  });
+
+  it("netRecord: a too_large stub keeps json_like as jsonLike when it is a boolean, and nothing else", () => {
+    const stub = { url: "https://s.test/b", method: "GET", status: 200, skipped: "too_large", bytes: 2_000_000, content_type: "text/html" };
+    expect(netRecord({ ...stub, json_like: true })).toMatchObject({ skipped: "too_large", jsonLike: true, content_type: "text/html" });
+    expect(netRecord({ ...stub, json_like: false })).toMatchObject({ jsonLike: false });
+    expect(netRecord(stub)).not.toHaveProperty("jsonLike");
+    expect(netRecord({ ...stub, json_like: "yes" })).not.toHaveProperty("jsonLike"); // the page can post anything
   });
 });

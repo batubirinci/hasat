@@ -9,6 +9,11 @@ describe("cssFields", () => {
     ]);
   });
 
+  it(":scope alone is the list item itself (a field on the root of the item)", () => {
+    expect(cssFields([{ name: "self", css: ":scope", attr: "data-id" }])).toEqual([{ name: "self", selector: null, attr: "data-id", type: "text" }]);
+    expect(() => checkCss(cssFields([{ name: "self", css: ":scope" }]))).not.toThrow();
+  });
+
   it("checkCss names the field whose CSS does not parse", () => {
     expect(() => checkCss(cssFields([{ name: "ok", css: ":scope > a.title" }]))).not.toThrow();
     expect(() => checkCss(cssFields([{ name: "ok", css: "a" }, { name: "bad", css: "a[" }]))).toThrow("invalid css for field bad: a[");

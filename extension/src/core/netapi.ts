@@ -1,8 +1,8 @@
 import { cellText, flatten, getPath, isObj, itemRow, parseFilter, type Endpoint, type PathField, type Row } from "@hasat/shared";
 import { MAX_BODY } from "./nethook";
 
-/** A JSON response recorded on a page by the MAIN-world hook; skipped = a response it did not keep (no body). */
-export type NetRecord = { url: string; method: string; status: number; body: unknown; skipped?: "too_large" | "not_json"; bytes?: number; content_type?: string };
+/** A JSON response recorded on a page by the MAIN-world hook; skipped = a response it did not keep (no body); jsonLike (too_large only) = its body starts with { or [, undefined when that could not be seen. */
+export type NetRecord = { url: string; method: string; status: number; body: unknown; skipped?: "too_large" | "not_json"; bytes?: number; content_type?: string; jsonLike?: boolean };
 
 const ID = /^(\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
@@ -20,17 +20,47 @@ export function pathTemplate(url: string): string {
 /** A capture_api url_pattern, or any substring of the URL. */
 export const urlMatches = (url: string, pattern: string) => pathTemplate(url) === pattern || url.includes(pattern);
 
-/** The path of the largest array of objects in body (≤ 5 levels deep, through objects only), or null. */
+const isElement = (v: unknown): boolean => Array.isArray(v) && v[0] === "$";
+/**
+ * The path of the largest array of objects in body (≤ 5 levels deep, or null): through objects, and through RSC's React
+ * elements (["$", "$L1b", null, {props}]) and lists of them (children) — never into any other array, nor the items of a list.
+ */
 export function findItemsPath(body: unknown): string | null {
   const best = { path: null as string | null, n: 0 };
   const walk = (v: unknown, path: string, depth: number) => {
     if (Array.isArray(v)) {
       const n = v.filter(isObj).length;
       if (n > best.n && n >= v.length / 2) Object.assign(best, { path, n });
+      else if (n < v.length / 2 && depth < 5 && (isElement(v) || v.every(isElement))) v.forEach((x, i) => (isObj(x) || Array.isArray(x)) && walk(x, `${path}[${i}]`, depth + 1));
     } else if (isObj(v) && depth < 5) for (const [k, x] of Object.entries(v)) if (!k.includes(".")) walk(x, `${path}.${k}`, depth + 1);
   };
   walk(body, "$", 0);
   return best.path;
+}
+
+const DOC_PATH = /(^|[/.])(docs?|developers?|reference)([/.]|$)|\/api\/?$|\/llms(-full)?\.txt$/i; // "api" only as the last segment: /api/auth/signin is the site's own
+const DOC_HOST = /(^|\.)(docs?|developers?|reference|api)\./i;
+/**
+ * The page's links that point at the site's API documentation (docs, developers, reference, an api page or subdomain,
+ * llms.txt) — on its own host or a subdomain of the same site — at most 5, each once (no #hash or ?query): where a public
+ * API may be described. Links only; nothing is fetched.
+ */
+export function apiHints(links: string[], page: string): string[] {
+  const labels = new URL(page).hostname.split(".");
+  // ponytail: a guess at the public suffix list — a generic second level (co.uk, com.tr) makes the site three labels; add the list when a real site needs it
+  const site = labels.slice(labels.length > 2 && /^(com?|org?|net|gov|edu|ac)$/.test(labels[labels.length - 2]) ? -3 : -2).join(".");
+  const out = new Set<string>();
+  for (const l of links) {
+    if (!URL.canParse(l)) continue;
+    const u = new URL(l);
+    if (!/^https?:$/.test(u.protocol) || !(u.hostname === site || u.hostname.endsWith(`.${site}`))) continue;
+    if (!DOC_HOST.test(u.hostname.slice(0, -site.length)) && !DOC_PATH.test(u.pathname)) continue;
+    u.hash = "";
+    u.search = "";
+    out.add(u.href);
+    if (out.size === 5) break;
+  }
+  return [...out];
 }
 
 /** mode "api": the items at itemsPath of the responses matching urlPattern that pass filter, as rows (fields, else flattened). */
@@ -53,13 +83,13 @@ export function apiEmptyReason(recs: NetRecord[], api: { urlPattern: string; ite
   if (api.filter && hit.some((r) => Array.isArray(getPath(r.body, api.itemsPath)))) return `no rows: filter ${api.filter} kept none of the items at ${api.itemsPath}`;
   const lists = [...new Set(hit.map((r) => findItemsPath(r.body)).filter((p): p is string => !!p))];
   const n = `${hit.length} response${hit.length > 1 ? "s" : ""}`;
-  return `no rows: url_pattern matched ${n} but items_path ${api.itemsPath} holds no list of objects — ${lists.length ? `try items_path ${lists.join(" or ")}` : "they hold no list (mode json reads an object as one row)"}`;
+  return `no rows: url_pattern matched ${n} but items_path ${api.itemsPath} holds no list of objects — ${lists.length ? `try items_path ${lists.join(" or ")}` : 'they hold no list (mode json reads an object as one row: items_path "$")'}`;
 }
 
 /** The relay's check on a posted hook record (the page can post anything): a JSON object or array of ≤ 1 MB, else null. */
 export function netRecord(d: unknown): NetRecord | null {
   if (isObj(d) && (d.skipped === "too_large" || d.skipped === "not_json"))
-    return { url: String(d.url), method: String(d.method), status: Number(d.status), body: undefined, skipped: d.skipped, bytes: Number(d.bytes) || 0, content_type: String(d.content_type ?? "") };
+    return { url: String(d.url), method: String(d.method), status: Number(d.status), body: undefined, skipped: d.skipped, bytes: Number(d.bytes) || 0, content_type: String(d.content_type ?? ""), ...(typeof d.json_like === "boolean" ? { jsonLike: d.json_like } : {}) };
   if (!isObj(d) || !d.body || typeof d.body !== "object") return null;
   try {
     if (JSON.stringify(d.body).length > MAX_BODY) return null;
@@ -131,19 +161,24 @@ const rank = (e: Endpoint) => (e.page_text_match ?? 0) + (e.item_count >= 3 ? 0.
 
 type List = { e: Endpoint; rows: Row[] };
 /**
- * For a query value the page URL does not hold (permaslug=lab/model-20260921 on /lab/model): the field of another
- * endpoint's items that holds it, in the list with the most items — where a fan-out over that param gets its values.
+ * For a query value the page URL does not hold (permaslug=lab/model-20260921 on /lab/model): the fields of other endpoints'
+ * items that hold it, the one with the most distinct values first — where a fan-out over that param gets its values. A list
+ * of only some models (benchmarked ones) has many rows but fewer values; alternatives names the next two. A list whose rows
+ * all carry this one value (a sibling stats endpoint of this model) is no source.
+ * ponytail: distinct counts one response per URL pattern (the one with most items), so a paginated list is judged by its first page.
  */
 function valuesFrom(e: Endpoint, lists: List[]): Endpoint["values_from"] {
   for (const [k, v] of Object.entries(e.query_params ?? {})) {
     if (v.length < 3 || v === MASK || e.page_params?.includes(k)) continue;
-    let best: { l: List; f: string } | undefined;
-    for (const l of lists) {
-      if (l.e === e || !l.e.items_path || (best && best.l.rows.length >= l.rows.length)) continue;
-      const f = l.rows.map((r) => Object.keys(r).find((c) => cellText(r[c]) === v)).find(Boolean);
-      if (f) best = { l, f };
-    }
-    if (best) return { param: k, url_pattern: best.l.e.url_pattern, items_path: best.l.e.items_path!, path: `$.${best.f}` };
+    const found = lists
+      .filter((l) => l.e !== e && l.e.items_path)
+      .flatMap((l) => {
+        const f = l.rows.map((r) => Object.keys(r).find((c) => cellText(r[c]) === v)).find(Boolean);
+        return f ? [{ url_pattern: l.e.url_pattern, items_path: l.e.items_path!, path: `$.${f}`, distinct: new Set(l.rows.map((r) => cellText(r[f])).filter(Boolean)).size }] : [];
+      })
+      .filter((c) => c.distinct > 1)
+      .sort((a, b) => b.distinct - a.distinct);
+    if (found.length) return { param: k, ...found[0], ...(found.length > 1 ? { alternatives: found.slice(1, 3) } : {}) };
   }
   return undefined;
 }

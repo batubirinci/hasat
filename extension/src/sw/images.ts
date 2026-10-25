@@ -1,8 +1,8 @@
-import type { RemoteJob, Row } from "@hasat/shared";
+import { structuredNote, type RemoteJob, type Row } from "@hasat/shared";
 import { imageRow, type FoundImage } from "../core/images";
 import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";
-import { assertHttp, inject, laneTabs, send } from "./tabs";
+import { assertHttp, inject, laneTabs, pageInfo, send } from "./tabs";
 import { politeOptions, respectsRobots } from "./robots";
 import { clearBlockers, unblockerPolicy } from "./unblock";
 
@@ -13,8 +13,8 @@ import { clearBlockers, unblockerPolicy } from "./unblock";
 export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emit: Emit, signal: AbortSignal): Promise<void> {
   job.urls.forEach(assertHttp);
   const respect = await respectsRobots(job.respectRobots);
-  const o = await politeOptions(job.options, job.urls[0], respect);
-  const tabs = laneTabs(o.timeoutMs, respect);
+  const o = await politeOptions(job.options, job.urls[0], respect, signal);
+  const tabs = laneTabs(o, respect, signal);
   const policy = await unblockerPolicy(job.unblocker);
   const reps: [number, number][] = [];
   const seen = new Set<string>();
@@ -30,9 +30,13 @@ export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emi
           const tabId = await tabs.load(w, url);
           await inject(tabId);
           await clearBlockers(tabId, policy, signal);
+          const page = await pageInfo(tabId);
+          const note = structuredNote(page.contentType, page.sniffed); // a JSON, CSV or XML document shown as a page has no images: say so
+          if (note) throw new Error(note);
           const { images } = await send<{ images: FoundImage[] }>(tabId, { cmd: "images" });
           rows = images.filter((i) => !seen.has(i.url) && seen.add(i.url)).map((i) => imageRow(i, url, reps));
         } catch (e) {
+          if (signal.aborted) return; // a stopped run: no row for the page it did not get to
           await tabs.reset(w);
           rows = [{ _url: url, _error: e instanceof Error ? e.message : String(e) }];
         }

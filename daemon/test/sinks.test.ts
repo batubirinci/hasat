@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sinkDef } from "../src/config";
 import { deliver, deliverAll, slug, toImagesDir, toPostgres, toSheets, type SinkTarget } from "../src/sinks";
 
@@ -57,6 +57,26 @@ describe("file sinks", () => {
     writeFileSync(victim, "");
     symlinkSync(victim, join(t.exportsDir, "evil.db"));
     await expect(deliver({ type: "sqlite" }, { ...t, base: "evil" })).rejects.toThrow(/regular file/);
+  });
+
+  it("a run whose columns were renamed is no problem for the sinks that hold whole rows: each keeps its own keys, nothing is blanked", async () => {
+    const t = { ...target(), rows: [{ number: "1", td: "x" }] };
+    const renamed = { ...t, runId: "run-2", rows: [{ population: "1", location: "x" }] };
+    // sqlite: the row is one JSON text, whatever its keys
+    const file = await deliver({ type: "sqlite" }, t);
+    await deliver({ type: "sqlite" }, renamed);
+    const db = new DatabaseSync(file);
+    expect(db.prepare("SELECT run_id, data FROM rows ORDER BY run_id").all()).toEqual([
+      { run_id: "run-1", data: '{"number":"1","td":"x"}' },
+      { run_id: "run-2", data: '{"population":"1","location":"x"}' },
+    ]);
+    db.close();
+    // csv: every delivery is a new file with the run's own header, an existing file is never extended (it would fail, not mix)
+    const a = await deliver({ type: "csv" }, t);
+    await new Promise((r) => setTimeout(r, 5)); // the file name carries the time
+    const b = await deliver({ type: "csv" }, renamed);
+    expect(readFileSync(a, "utf8")).toContain("number,td");
+    expect(readFileSync(b, "utf8")).toContain("population,location");
   });
 
   it("slug keeps file names plain", () => {
@@ -124,11 +144,17 @@ describe("sheets sink", () => {
     expect(err).toBe("service account file is not valid JSON");
   });
 
-  it("signs a service-account JWT, writes the header once and appends rows in the sheet's column order", async () => {
+  /**
+   * a fake Google: token endpoint, the sheet's properties, batchUpdate (appendDimension), values get / put (header cells) / append.
+   * `header` is the sheet's first row. Like the real API a put beyond the grid is a 400 (append and appendDimension grow it); a sheet
+   * starts with 26 columns. `slow`: the header read waits (two deliveries then overlap); `clobber`: another writer takes the cell of
+   * the first header put; `noGrow`: batchUpdate is refused.
+   */
+  async function fakeSheets(header: string[] = [], opts: { slow?: number; clobber?: boolean; noGrow?: boolean; sheet?: string; rival?: boolean; columnCount?: number } = {}) {
     const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    let header: string[] = [];
-    const appended: string[][][] = [];
-    // a fake Google: token endpoint + values get/append
+    const sheet = opts.sheet ?? "Data";
+    const state = { header, columnCount: opts.columnCount ?? 26, grows: [] as number[], appended: [] as string[][][], headerWrites: [] as { range: string; values: string[][] }[], clobbered: false, ranges: [] as string[], rivaled: false };
+    const colIndex = (letters: string) => [...letters].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
     const fake = createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (c: Buffer) => chunks.push(c));
@@ -137,19 +163,58 @@ describe("sheets sink", () => {
         const path = decodeURIComponent(new URL(req.url ?? "/", "http://x").pathname);
         res.setHeader("content-type", "application/json");
         if (path === "/token") {
-          const [h, c, s] = (new URLSearchParams(body).get("assertion") ?? "").split(".");
-          const signed = createVerify("RSA-SHA256").update(`${h}.${c}`).verify(publicKey, Buffer.from(s, "base64url"));
+          const [h, c, sig] = (new URLSearchParams(body).get("assertion") ?? "").split(".");
+          const signed = createVerify("RSA-SHA256").update(`${h}.${c}`).verify(publicKey, Buffer.from(sig, "base64url"));
           const claims = JSON.parse(Buffer.from(c, "base64url").toString("utf8"));
           if (!signed || claims.iss !== "bot@p.iam.gserviceaccount.com" || claims.scope !== "https://www.googleapis.com/auth/spreadsheets") return void res.writeHead(401).end("{}");
           return void res.end(JSON.stringify({ access_token: "tok" }));
         }
         if (req.headers.authorization !== "Bearer tok") return void res.writeHead(401).end("{}");
-        if (path === "/v4/spreadsheets/sheet_id_123/values/Data!1:1") return void res.end(JSON.stringify(header.length ? { values: [header] } : {}));
-        if (path === "/v4/spreadsheets/sheet_id_123/values/Data!A1:append") {
-          const values = JSON.parse(body).values as string[][];
-          if (!header.length) header = values[0];
-          appended.push(values);
+        if (path === "/v4/spreadsheets/sheet_id_123") {
+          if (opts.rival && !state.rivaled) {
+            state.rivaled = true;
+            state.header = [...state.header, "rival"]; // another writer adds a column while this delivery gets its sheet ready
+          }
+          return void res.end(JSON.stringify({ sheets: [{ properties: { sheetId: 7, title: sheet, gridProperties: { columnCount: state.columnCount } } }] }));
+        }
+        if (path === "/v4/spreadsheets/sheet_id_123:batchUpdate") {
+          const r = (JSON.parse(body).requests as { appendDimension: { sheetId: number; dimension: string; length: number } }[])[0].appendDimension;
+          if (opts.noGrow || r.sheetId !== 7 || r.dimension !== "COLUMNS") return void res.writeHead(400).end("{}");
+          state.columnCount += r.length;
+          state.grows.push(r.length);
           return void res.end("{}");
+        }
+        const values = /^\/v4\/spreadsheets\/sheet_id_123\/values\/(.*)$/.exec(path);
+        if (values) {
+          // like the real API, a name that is not quoted when it needs to be is a range it cannot parse: the sink always quotes
+          const a1 = /^'((?:[^']|'')*)'!(.+)$/.exec(values[1]);
+          state.ranges.push(values[1]);
+          if (!a1 || a1[1].replace(/''/g, "'") !== sheet) return void res.writeHead(400).end(JSON.stringify({ error: { message: "Unable to parse range" } }));
+          const cells = a1[2];
+          if (cells === "1:1") {
+            const answer = JSON.stringify(state.header.length ? { values: [state.header] } : {});
+            return void (opts.slow ? setTimeout(() => res.end(answer), opts.slow) : res.end(answer));
+          }
+          const put = /^([A-Z]+)1$/.exec(cells);
+          if (req.method === "PUT" && put) {
+            let given = JSON.parse(body).values as string[][];
+            const start = colIndex(put[1]);
+            if (start + given[0].length - 1 > state.columnCount) return void res.writeHead(400).end(JSON.stringify({ error: { message: "Range exceeds grid limits" } }));
+            if (opts.clobber && !state.clobbered) {
+              state.clobbered = true;
+              given = [["taken_by_another"]]; // another process won the cell
+            }
+            state.headerWrites.push({ range: put[1] + "1", values: given });
+            state.header = [...state.header.slice(0, start - 1), ...given[0]];
+            return void res.end("{}");
+          }
+          if (cells === "A1:append") {
+            const given = JSON.parse(body).values as string[][];
+            if (!state.header.length) state.header = given[0];
+            state.columnCount = Math.max(state.columnCount, ...given.map((v) => v.length)); // append grows the grid
+            state.appended.push(given);
+            return void res.end("{}");
+          }
         }
         res.writeHead(404).end("{}");
       });
@@ -158,13 +223,190 @@ describe("sheets sink", () => {
     const api = `http://127.0.0.1:${(fake.address() as AddressInfo).port}`;
     const keyFile = join(mkdtempSync(join(tmpdir(), "s61-sa-")), "sa.json");
     writeFileSync(keyFile, JSON.stringify({ client_email: "bot@p.iam.gserviceaccount.com", private_key: privateKey.export({ type: "pkcs8", format: "pem" }), token_uri: `${api}/token` }));
-    const def = { serviceAccountFile: keyFile, spreadsheetId: "sheet_id_123", sheet: "Data" };
+    return { api, state, def: { serviceAccountFile: keyFile, spreadsheetId: "sheet_id_123", sheet }, close: () => new Promise<void>((r) => fake.close(() => r())) };
+  }
+  const quiet = () => vi.spyOn(console, "error").mockImplementation(() => {});
+
+  it("signs a service-account JWT, writes the header once, appends a later run's new columns to it and its rows by the merged header", async () => {
+    const f = await fakeSheets();
+    const log = quiet();
     try {
-      expect(await toSheets(def, { ...target(), rows: [{ a: "1", b: "=2" }] }, api)).toBe("1 rows → sheet Data");
-      await toSheets(def, { ...target(), rows: [{ b: "3", a: "4", c: "new" }] }, api);
-      expect(appended).toEqual([[["a", "b"], ["1", "=2"]], [["4", "3"]]]);
+      expect(await toSheets(f.def, { ...target(), rows: [{ a: "1", b: "=2" }] }, f.api)).toBe("1 rows → sheet Data");
+      expect(log).not.toHaveBeenCalled();
+      // the next run has the columns in another order and one more: c is appended to the header, never dropped
+      expect(await toSheets(f.def, { ...target(), rows: [{ b: "3", a: "4", c: "new" }] }, f.api)).toBe("1 rows → sheet Data (columns added to the header: c)");
+      expect(f.state.appended).toEqual([[["a", "b"], ["1", "=2"]], [["4", "3", "new"]]]);
+      expect(f.state.headerWrites).toEqual([{ range: "C1", values: [["c"]] }]);
+      expect(f.state.header).toEqual(["a", "b", "c"]);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls[0][0]).toMatch(/sheet Data.*added.*\bc\b/);
     } finally {
-      await new Promise<void>((r) => fake.close(() => r()));
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("columns a run renamed are added next to the old ones: nothing is renamed, deleted or written blank into the wrong column", async () => {
+    const old = ["number", "td", "number_2", "date"]; // a saved auto recipe's first runs
+    const f = await fakeSheets(old);
+    const log = quiet();
+    try {
+      const msg = await toSheets(f.def, { ...target(), rows: [{ population: "1,429", location: "India", of_world: "17.8%", date: "1 Jul 2023" }] }, f.api);
+      expect(msg).toBe("1 rows → sheet Data (columns added to the header: population, location, of_world)");
+      expect(f.state.header).toEqual([...old, "population", "location", "of_world"]);
+      expect(f.state.appended).toEqual([[["", "", "", "1 Jul 2023", "1,429", "India", "17.8%"]]]); // old columns blank for this run, the shared one kept
+      expect(f.state.headerWrites).toEqual([{ range: "E1", values: [["population", "location", "of_world"]] }]);
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("a sheet of 26 columns is grown before the header takes a 27th (a put beyond the grid is a 400); the rows follow the header", async () => {
+    const wide = Array.from({ length: 26 }, (_, i) => `c${i}`);
+    const f = await fakeSheets(wide);
+    const log = quiet();
+    try {
+      const msg = await toSheets(f.def, { ...target(), rows: [{ c0: "x", extra: "y", more: "z" }] }, f.api);
+      expect(msg).toBe("1 rows → sheet Data (columns added to the header: extra, more)");
+      expect(f.state.grows).toEqual([2]); // two more columns, to 28
+      expect(f.state.headerWrites).toEqual([{ range: "AA1", values: [["extra", "more"]] }]);
+      expect(f.state.appended[0][0].slice(0, 1).concat(f.state.appended[0][0].slice(-2))).toEqual(["x", "y", "z"]);
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("when the sheet cannot be grown the rows are still delivered, by the old header, and the answer names the columns left out", async () => {
+    const wide = Array.from({ length: 26 }, (_, i) => `c${i}`);
+    const f = await fakeSheets(wide, { noGrow: true });
+    const log = quiet();
+    try {
+      const msg = await toSheets(f.def, { ...target(), rows: [{ c0: "x", c25: "last", extra: "y" }] }, f.api);
+      expect(msg).toMatch(/^1 rows → sheet Data \(columns not written, the header could not take them: extra \(growing the sheet failed: HTTP 400\)\)$/);
+      expect(f.state.header).toEqual(wide); // untouched
+      expect(f.state.appended).toHaveLength(1);
+      expect(f.state.appended[0][0]).toHaveLength(26);
+      expect(f.state.appended[0][0][0]).toBe("x");
+      expect(f.state.appended[0][0][25]).toBe("last");
+      expect(log.mock.calls.some((c) => /extra.*not written/.test(String(c[0])))).toBe(true);
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("two deliveries at once that add different columns do not share a header cell: one after the other, each by the merged header", async () => {
+    const f = await fakeSheets(["id"], { slow: 40 });
+    const log = quiet();
+    try {
+      await Promise.all([toSheets(f.def, { ...target(), rows: [{ id: "1", alpha: "a" }] }, f.api), toSheets(f.def, { ...target(), rows: [{ id: "2", beta: "b" }] }, f.api)]);
+      expect(f.state.header).toEqual(["id", "alpha", "beta"]);
+      expect(f.state.headerWrites.map((w) => w.range)).toEqual(["B1", "C1"]);
+      expect(f.state.appended).toEqual([[["1", "a"]], [["2", "", "b"]]]); // the first by the header it had, the second by the merged one
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("a header cell another process took first is read back and the column goes in the next free cell", async () => {
+    const f = await fakeSheets(["id"], { clobber: true });
+    const log = quiet();
+    try {
+      const msg = await toSheets(f.def, { ...target(), rows: [{ id: "1", alpha: "a" }] }, f.api);
+      expect(f.state.header).toEqual(["id", "taken_by_another", "alpha"]);
+      expect(f.state.appended).toEqual([[["1", "", "a"]]]); // alpha in alpha's column, the other writer's column blank
+      expect(msg).toBe("1 rows → sheet Data (columns added to the header: alpha)");
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("the sheet's name is always quoted in a range: spaces, quotes, digits only, A1, !", async () => {
+    for (const sheet of ["Data", "Q3 'Draft'", "2024", "Q1", "A1", "Sales!2024", "it's"]) {
+      const f = await fakeSheets(["id"], { sheet });
+      const log = quiet();
+      try {
+        const msg = await toSheets(f.def, { ...target(), rows: [{ id: "1", extra: "e" }] }, f.api);
+        expect(msg, sheet).toBe(`1 rows → sheet ${sheet} (columns added to the header: extra)`);
+        const quoted = `'${sheet.replace(/'/g, "''")}'!`;
+        expect(f.state.ranges.length, sheet).toBeGreaterThanOrEqual(4); // header read, read before the write, the write, the read back, the append
+        expect(f.state.ranges.every((r) => r.startsWith(quoted)), `${sheet}: ${f.state.ranges.join(" | ")}`).toBe(true);
+        expect(f.state.headerWrites, sheet).toEqual([{ range: "B1", values: [["extra"]] }]);
+        expect(f.state.appended, sheet).toEqual([[["1", "e"]]]);
+      } finally {
+        log.mockRestore();
+        await f.close();
+      }
+    }
+  });
+
+  it("the header is read again right before the write: a column another writer added meanwhile is merged, not written over", async () => {
+    const f = await fakeSheets(["id"], { rival: true });
+    const log = quiet();
+    try {
+      const msg = await toSheets(f.def, { ...target(), rows: [{ id: "1", alpha: "a" }] }, f.api);
+      expect(f.state.header).toEqual(["id", "rival", "alpha"]);
+      expect(f.state.headerWrites).toEqual([{ range: "C1", values: [["alpha"]] }]); // one write, in the next free cell
+      expect(f.state.appended).toEqual([[["1", "", "a"]]]);
+      expect(msg).toBe("1 rows → sheet Data (columns added to the header: alpha)");
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("a name that is twice in the header gets the value in its first column only, the later one stays blank", async () => {
+    const f = await fakeSheets(["a", "", "a", "c"]);
+    const log = quiet();
+    try {
+      await toSheets(f.def, { ...target(), rows: [{ a: "1", c: "3" }] }, f.api);
+      expect(f.state.appended).toEqual([[["1", "", "", "3"]]]);
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("past the 18,278 columns of a Google sheet the answer says so, and the rows are delivered by the header it has", async () => {
+    const full = Array.from({ length: 18_278 }, (_, i) => `c${i}`);
+    const f = await fakeSheets(full, { columnCount: 18_278 });
+    const log = quiet();
+    try {
+      const msg = await toSheets(f.def, { ...target(), rows: [{ c0: "x", extra: "y" }] }, f.api);
+      expect(msg).toBe("1 rows → sheet Data (columns not written, the header could not take them: extra (a Google sheet has 18,278 columns at most, ZZZ))");
+      expect(f.state.grows).toEqual([]);
+      expect(f.state.headerWrites).toEqual([]);
+      expect(f.state.appended[0][0]).toHaveLength(18_278);
+      // an empty sheet and a run with more columns than that: an error that names the cap, not a bare HTTP 400
+      const empty = await fakeSheets([]);
+      const wide = Object.fromEntries(Array.from({ length: 18_279 }, (_, i) => [`k${i}`, "v"]));
+      await expect(toSheets(empty.def, { ...target(), rows: [wide] }, empty.api)).rejects.toThrow("the run has 18279 columns, a Google sheet has 18,278 columns at most, ZZZ");
+      await empty.close();
+    } finally {
+      log.mockRestore();
+      await f.close();
+    }
+  });
+
+  it("the added columns are listed ten at most in the log and the answer, control characters out of a name from a page", async () => {
+    const f = await fakeSheets(["id"]);
+    const log = quiet();
+    try {
+      const row: Record<string, string> = { id: "1" };
+      for (let i = 0; i < 14; i++) row[`col${i}${i === 0 ? "\u001b[31m\n" : ""}`] = "v";
+      const msg = await toSheets(f.def, { ...target(), rows: [row] }, f.api);
+      expect(msg).toMatch(/\(columns added to the header: col0 \[31m, col1, .*, col9 and 4 more\)$/);
+      expect(msg).not.toMatch(/[\u0000-\u001f]/);
+      expect(String(log.mock.calls[0][0])).not.toMatch(/[\u0000-\u001f]/);
+      expect(String(log.mock.calls[0][0])).toMatch(/and 4 more/);
+      expect(f.state.header).toHaveLength(15); // the header itself got every column, with the name as it is
+    } finally {
+      log.mockRestore();
+      await f.close();
     }
   });
 });

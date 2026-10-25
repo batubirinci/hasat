@@ -1,6 +1,6 @@
 import { assertRobots } from "./robots";
-import type { PageInfo } from "@hasat/shared";
-import { sleep } from "../core/pool";
+import { structuredNote, type PageInfo, type RunOptions } from "@hasat/shared";
+import { jitter, sleep } from "../core/pool";
 import type { ContentMsg } from "../messages";
 
 /** Background tab for a run, tracked in session storage so a restarted worker can close what a dead one left open. */
@@ -38,6 +38,35 @@ export async function send<T>(tabId: number, msg: ContentMsg, timeoutMs = 60000)
   return r as T;
 }
 
+const TIMEOUT = "page load timeout";
+const LONGER = " — pass timeout_seconds (up to 120) to wait longer";
+const timedOut = (e: unknown) => e instanceof Error && e.message.startsWith(TIMEOUT);
+
+/**
+ * A URL Chrome downloads instead of showing (a CSV, a file) fails its load in one of two ways: a new tab is closed ("No tab with id"), and a tab that
+ * already shows a page is not navigated at all ("navigation did not start": no event, it stays on the old page — observed in the headless Chromium).
+ * Neither says what the URL is, so the error is replaced by the URL's own answer: a header read (no cookies, one byte asked for, aborted with the
+ * run and after 10 s, asking as a browser navigating asks) whose content type, on a 2xx answer (or a 416, an empty file), is JSON, CSV or XML — "use scrape mode json". Anything else stays as it was.
+ * chrome.downloads.onCreated would name the file without a request, but `downloads` is an optional permission nobody grants in the daemon's
+ * headless profile (chrome.downloads is undefined there), so it cannot be relied on. Limits: a file behind a login (no cookies are sent) keeps
+ * the original error, and the user's own Chrome still saves the file to its Downloads folder, which the extension cannot cancel without that permission.
+ */
+export async function explainDownload(e: unknown, url: string, signal?: AbortSignal): Promise<unknown> {
+  if (!(e instanceof Error) || !/No tab with id|navigation did not start/.test(e.message) || signal?.aborted) return e;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 10_000);
+  try {
+    const r = await fetch(url, { credentials: "omit", headers: { range: "bytes=0-0", accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" }, signal: signal ? AbortSignal.any([signal, ac.signal]) : ac.signal });
+    const note = r.ok || r.status === 416 ? structuredNote(r.headers.get("content-type") ?? "") : undefined; // 416: an empty file cannot give byte 0
+    return note ? new Error(note) : e;
+  } catch {
+    return e;
+  } finally {
+    clearTimeout(timer);
+    ac.abort(); // the headers are enough: the body is never read
+  }
+}
+
 /**
  * Polls until the tab is "complete". With fromUrl, first waits up to urlChangeTimeoutMs for the URL to change or loading to start.
  * Returns whether a navigation was seen (false = same-document update, e.g. AJAX pagination).
@@ -55,7 +84,7 @@ export async function waitLoaded(tabId: number, timeoutMs: number, fromUrl?: str
     if ((await chrome.tabs.get(tabId)).status === "complete") return navigated;
     await sleep(200);
   }
-  throw new Error("page load timeout");
+  throw new Error(`${TIMEOUT} after ${timeoutMs / 1000} s${LONGER}`);
 }
 
 export async function navigateTo(tabId: number, url: string, timeoutMs: number): Promise<void> {
@@ -67,22 +96,45 @@ export async function navigateTo(tabId: number, url: string, timeoutMs: number):
 
 /**
  * One background tab per pool lane: load(w, url) opens lane w's tab or navigates it; after a failure, reset(w) forgets a
- * tab that got closed, so the lane's next URL opens a new one; close() closes them all.
+ * tab that got closed, so the lane's next URL opens a new one; close() closes them all. A load that timed out is tried
+ * once more in a new tab after the run's delay (retry false: not at all — a sub-page that hangs is skipped); any other
+ * error, a robots.txt refusal first, is final. A cancelled run does not retry.
  */
-export function laneTabs(timeoutMs: number, respectRobots = false) {
+export function laneTabs(o: Pick<RunOptions, "timeoutMs" | "delayMs" | "jitterPct">, respectRobots = false, signal?: AbortSignal) {
   const tabs: (number | undefined)[] = [];
+  const open = async (w: number, url: string): Promise<number> => {
+    const t = tabs[w];
+    if (t !== undefined) {
+      await navigateTo(t, url, o.timeoutMs);
+      return t;
+    }
+    const id = (tabs[w] = await openTab(url));
+    await waitLoaded(id, o.timeoutMs);
+    return id;
+  };
+  const load = async (w: number, url: string, retry: boolean): Promise<number> => {
+    await assertRobots(url, respectRobots, signal); // before the page is fetched: a disallowed URL becomes its row's error
+    try {
+      return await open(w, url);
+    } catch (e) {
+      if (!retry || !timedOut(e) || signal?.aborted) throw e;
+    }
+    const stuck = tabs[w];
+    tabs[w] = undefined;
+    if (stuck !== undefined) await closeTab(stuck);
+    await sleep(jitter(Math.min(o.delayMs, 10000), o.jitterPct));
+    if (signal?.aborted) throw new Error(`${TIMEOUT} after ${o.timeoutMs / 1000} s${LONGER}`);
+    try {
+      return await open(w, url);
+    } catch (e) {
+      throw timedOut(e) ? new Error(`${TIMEOUT} after 2 tries of ${o.timeoutMs / 1000} s each${LONGER}`) : e;
+    }
+  };
   return {
-    async load(w: number, url: string): Promise<number> {
-      await assertRobots(url, respectRobots); // before the page is fetched: a disallowed URL becomes its row's error
-      const t = tabs[w];
-      if (t !== undefined) {
-        await navigateTo(t, url, timeoutMs);
-        return t;
-      }
-      const id = (tabs[w] = await openTab(url));
-      await waitLoaded(id, timeoutMs);
-      return id;
-    },
+    load: (w: number, url: string, retry = true) =>
+      load(w, url, retry).catch(async (e) => {
+        throw await explainDownload(e, url, signal);
+      }),
     async reset(w: number): Promise<void> {
       const t = tabs[w];
       if (t !== undefined && !(await chrome.tabs.get(t).catch(() => null))) tabs[w] = undefined;

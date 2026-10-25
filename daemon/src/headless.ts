@@ -51,16 +51,102 @@ export function sessionCookies(context: () => CookieContext | null) {
   };
 }
 
+/** Chromium's user agent says `HeadlessChrome/156…` in headless mode; sites key on that token (a 500 for robots.txt, a 403). Chromium's client hints already say "Chromium". */
+export const withoutHeadless = (ua: string) => ua.replace(/Headless/g, "");
+
+/** What chromeUserAgent needs of a browser (Playwright's Browser has it); a parameter so a test can stand in for Chromium. */
+export type UaBrowser = { newBrowserCDPSession(): Promise<{ send(method: "Browser.getVersion"): Promise<{ userAgent: string }> }>; close(): Promise<void> };
+const launchThrowAway = (): Promise<UaBrowser> => chromium.launch({ channel: "chromium", headless: true, chromiumSandbox: true });
+const UA_READ_MS = 15_000;
+
+async function readUserAgent(launch: () => Promise<UaBrowser>, ms: number): Promise<string | undefined> {
+  let b: UaBrowser | undefined;
+  let over = false;
+  const read = (async () => {
+    const opened = await launch();
+    if (over) {
+      await opened.close().catch(() => {}); // came up after the limit: nobody waits for it any more
+      return undefined;
+    }
+    b = opened;
+    const { userAgent } = await (await opened.newBrowserCDPSession()).send("Browser.getVersion");
+    return userAgent.includes("Headless") ? withoutHeadless(userAgent) : undefined;
+  })();
+  read.catch(() => {}); // after the limit a late failure is nobody's
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error(`no answer in ${ms / 1000} s`)), ms)));
+  try {
+    const ua = await Promise.race([read, limit]);
+    await b?.close().catch(() => {});
+    return ua;
+  } catch (e) {
+    over = true;
+    void b?.close().catch(() => {}); // a hung browser is closed in the background, never waited for
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+let chromeUA: Promise<string | undefined> | undefined;
+/**
+ * The user agent the headless browser sends, with Headless taken out: asked once per daemon of a throw-away Chromium (CDP
+ * Browser.getVersion), so it carries the real version and platform. undefined when Chromium needs no change (remembered), or when
+ * the read failed or took longer than 15 s (one line to stderr; not remembered, the next headless launch asks again): the browser
+ * then keeps its own user agent.
+ */
+export function chromeUserAgent(launch: () => Promise<UaBrowser> = launchThrowAway, ms = UA_READ_MS): Promise<string | undefined> {
+  if (chromeUA) return chromeUA;
+  const p: Promise<string | undefined> = readUserAgent(launch, ms).catch((e) => {
+    if (chromeUA === p) chromeUA = undefined;
+    console.error(`hasat: could not read Chromium's user agent (${(e instanceof Error ? e.message : String(e)).split("\n")[0]}); the headless browser keeps its own, which says Headless`);
+    return undefined;
+  });
+  return (chromeUA = p);
+}
+
+/**
+ * The language of the headless browser: en-US, not the OS locale. HASAT_HEADLESS_LANG names another BCP-47 tag; an invalid one is
+ * ignored with a line to the daemon log. launchOptions passes it as --lang (the UI language) and --accept-lang (see acceptLanguages:
+ * the Accept-Language header of every request, service worker fetches included, and navigator.language / navigator.languages): on
+ * macOS --lang alone leaves those on the OS locale. This sets what the browser asks for, not what a site answers (geo-IP, cookies
+ * and a profile that remembers a choice can still win). The user's own Chrome is never touched.
+ */
+export function headlessLang(raw: string | undefined = env("HEADLESS_LANG"), warn: (msg: string) => void = console.error): string {
+  if (raw === undefined) return "en-US";
+  try {
+    // a 2–3 letter language first: getCanonicalLocales alone also takes "english" (a registered 5–8 letter subtag)
+    if (/^[A-Za-z]{2,3}(-|$)/.test(raw)) return Intl.getCanonicalLocales(raw)[0];
+  } catch {
+    // falls through to the warning
+  }
+  warn(`hasat: HASAT_HEADLESS_LANG "${raw}" is not a BCP-47 tag (de-DE, fr, zh-Hant-TW); the headless browser uses en-US`);
+  return "en-US";
+}
+
+/** What --accept-lang carries: the tag, then its language subtag, as Chrome lists a user's languages (en-US → en-US,en; fr stays fr). */
+export function acceptLanguages(tag: string): string {
+  const language = tag.split("-")[0];
+  return language === tag ? tag : `${tag},${language}`;
+}
+
+let configured: string | undefined;
+/** The configured language, read once per process: the environment does not change under a daemon, and a bad value is warned about once. */
+const configuredLang = () => (configured ??= headlessLang());
+
 /**
  * Playwright options for the headless profile. The proxy (config.json headless.proxy) is read when the daemon starts, so
- * changing it needs `hasat stop`. Chromium sends loopback (the daemon's WebSocket) around the proxy.
+ * changing it needs `hasat stop`. Chromium sends loopback (the daemon's WebSocket) around the proxy. `userAgent` (see
+ * chromeUserAgent) goes in as --user-agent: the one switch that reaches every request, the extension's service worker included.
+ * The price: Chromium then sends the detailed client hints (architecture, platform version, bitness, full version list) empty and
+ * getHighEntropyValues answers empty strings; the brands and the user agent itself are intact.
  */
-export function launchOptions(cfg: Config) {
+export function launchOptions(cfg: Config, userAgent?: string, lang = configuredLang()) {
   return {
     channel: "chromium", // full Chromium in new headless mode: the headless shell cannot load extensions
     headless: true,
     chromiumSandbox: true,
-    args: [`--disable-extensions-except=${cfg.extensionDir}`, `--load-extension=${cfg.extensionDir}`],
+    args: [`--disable-extensions-except=${cfg.extensionDir}`, `--load-extension=${cfg.extensionDir}`, `--lang=${lang}`, `--accept-lang=${acceptLanguages(lang)}`, ...(userAgent ? [`--user-agent=${userAgent}`] : [])],
     ...(cfg.proxy ? { proxy: cfg.proxy } : {}),
   };
 }
@@ -81,7 +167,7 @@ export function createHeadless(cfg: Config, hub: Hub) {
 
   async function launch(): Promise<HubConn> {
     if (!existsSync(join(cfg.extensionDir, "manifest.json"))) throw new Error(`extension build not found at ${cfg.extensionDir} — run npm run build`);
-    const c = await chromium.launchPersistentContext(join(cfg.home, "headless-profile"), launchOptions(cfg));
+    const c = await chromium.launchPersistentContext(join(cfg.home, "headless-profile"), launchOptions(cfg, await chromeUserAgent()));
     ctx = c;
     c.on("close", () => {
       if (ctx === c) ctx = null;

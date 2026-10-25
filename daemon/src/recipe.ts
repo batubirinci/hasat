@@ -1,7 +1,7 @@
 import { Cron } from "croner";
 import { z } from "zod";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@hasat/shared";
-import { aggregateSpec, contactsOptions, field as cssField, httpUrl, itemFilter, joinOptions, jsonPath, pathFields, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
+import { aggregateSpec, contactsOptions, field as cssField, httpUrl, itemFilter, joinOptions, jsonPath, pathFields, renameReservedPatterns, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
 import { capped, jsonRequests, urlValues } from "./urls";
 import type { Row } from "@hasat/shared";
 
@@ -33,7 +33,7 @@ export const recipeObject = z.object({
   schemaVersion: z.literal(1).default(1),
   id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, _ and - only").optional().describe("omit to create; pass an existing id to replace that recipe"),
   name: z.string().min(1).max(200),
-  mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps"]),
+  mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]),
   start: z
     .object({ urls: z.array(httpUrl).min(1).max(5000).optional() })
     .default({})
@@ -47,10 +47,10 @@ export const recipeObject = z.object({
   fields: z.array(cssField).optional().describe("CSS fields: relative to each list item (list) or to the page (details)"),
   pagination: z
     .object({
-      method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]),
+      method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]).describe("auto: follows a rel=next link, an aria-label next or a control whose text is Next / Next page / Load more / Show more (arrows and punctuation around it are ignored), else scrolls; navigate and click_button need next or nextCss"),
       next: selectorSet.optional(),
       nextCss: z.string().min(1).optional(),
-      maxPages: z.number().int().positive().optional(),
+      maxPages: z.number().int().positive().optional().describe("the most pages to read; pagination also stops when a page comes back that was already read (a Next that wraps to page 1)"),
       delays: z.object({ navigationMs: ms, pageLoadMs: ms, contentLoadMs: ms }).partial().optional(),
     })
     .optional(),
@@ -69,20 +69,25 @@ export const recipeObject = z.object({
     .object({ itemsPath: jsonPath.optional(), urlTemplate: z.string().min(1).optional(), fields: pathFields.optional(), filter: itemFilter.optional(), retries: z.number().int().min(0).max(5).optional() })
     .strict()
     .optional()
-    .describe("json mode: itemsPath (default: the largest array of objects), urlTemplate with {column} slots filled from urlsFrom's rows, retries (default 2)"),
+    .describe("json mode (reads JSON, CSV and XML): itemsPath (an array gives its objects, an object is one row, $ makes the whole response object one row and fields are then paths relative to it, $.feed.entry the entries of an Atom feed; default: the items of a feed - $.rss.channel.item, then $.feed.entry, then $.rdf:RDF.item, one item is one row - else the largest array of objects, else the response object), urlTemplate with {column} slots filled from urlsFrom's rows, retries (default 2)"),
   urlsFrom: z
     .object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), column: z.string().min(1).optional() })
     .strict()
     .optional()
     .describe("json, details, text, contacts, images: the urls (column, default url) or urlTemplate's values come from this recipe's last completed run at each run"),
+  base: z
+    .object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/) })
+    .strict()
+    .optional()
+    .describe("join mode: the recipe whose last completed run the table starts from (one still running is waited for; join adds the others); no pages are opened"),
   aggregate: aggregateSpec.optional(),
   join: z
     .array(z.object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), ...joinOptions }).strict())
     .min(1)
     .max(10)
     .optional()
-    .describe("like scrape's join, from these recipes' last completed runs at every run (schedule them earlier)"),
-  contacts: contactsOptions.optional().describe("contacts mode options"),
+    .describe("like scrape's join, from these recipes' last completed runs at every run (schedule them earlier; only a mode join recipe waits for one still running, in other recipes the run fails)"),
+  contacts: contactsOptions.optional().describe("contacts mode options; a custom pattern must not be named like a built-in column (a platform, emails, pages_scanned): import_recipe renames it <name>_custom with a warning, a recipe stored with such a name runs with the renamed column"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
   options: z
@@ -94,7 +99,8 @@ export const recipeObject = z.object({
       maxItems: z.number().int().positive(),
     })
     .partial()
-    .default({}),
+    .default({})
+    .describe("run options as in scrape: concurrency, delayMs, jitterPct, timeoutMs (a page load, 1000–120000 ms: scrape timeout_seconds), maxItems"),
   cleaning: z
     .union([
       z.literal(false),
@@ -144,12 +150,17 @@ export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   if (r.json?.urlTemplate && !r.urlsFrom) bad("json.urlTemplate needs urlsFrom (the recipe whose last run fills its {column} slots)");
   if (r.mode === "json" && !r.start.urls?.length && !r.urlsFrom) bad("json recipes need start.urls or urlsFrom");
   if (r.urlsFrom && single) bad("urlsFrom feeds json, details, text, contacts and images recipes");
+  if (r.mode === "join" && !r.base) bad("join recipes need base {recipeId}: the recipe whose last completed run (or running one, waited for) the table starts from");
+  if (r.mode === "join" && !r.join?.length) bad("join recipes need join [{recipeId, on}]: the recipes to add by key");
+  if (r.mode === "join" && (r.start.urls?.length || r.urlsFrom)) bad("join recipes take no start.urls or urlsFrom — they read runs only");
+  if (r.mode === "join" && (r.browser || r.requiresSession)) bad("join recipes open no page — drop browser and requiresSession");
+  if (r.base && r.mode !== "join") bad('base is for join recipes (mode "join")');
   const p = r.pagination;
   if (p && (p.method === "navigate" || p.method === "click_button") && !p.next && !p.nextCss) bad(`pagination ${p.method} needs next (picked) or nextCss`);
   if (r.list && (r.item !== undefined || r.candidate !== undefined)) bad("give either list (picked) or item/candidate (detect_lists), not both");
   if (r.mode !== "list" && r.mode !== "api" && (r.list || r.item !== undefined || r.candidate !== undefined || p)) bad(`${r.mode} recipes take no list, item, candidate or pagination`);
   if (r.mode !== "images" && r.sinks?.some((s) => typeof s === "object" && s.type === "images_dir")) bad("images_dir sinks need an images recipe");
-  if (r.schedule?.enabled && !r.start.urls?.length && !r.urlsFrom) bad("a scheduled recipe needs start.urls (urls given to run_recipe apply to that run only)");
+  if (r.schedule?.enabled && r.mode !== "join" && !r.start.urls?.length && !r.urlsFrom) bad("a scheduled recipe needs start.urls (urls given to run_recipe apply to that run only)");
 }).transform((r) => ({ ...r, options: { ...DEFAULT_OPTIONS, ...(r.mode === "json" ? JSON_OPTIONS : {}), ...r.options } }));
 
 /** mode json's defaults, scrape and recipes alike: requests, not tabs, so more at once and a shorter pause. */
@@ -176,7 +187,7 @@ function jobOf(r: Recipe, urls?: string[], source?: Row[]): RemoteJob {
     return { mode: "details", urls: u, fields: r.fields, actions, steps: r.details?.steps, options: r.options };
   }
   if (r.mode === "text") return { mode: "details", urls: u, actions: [], steps: [{ kind: "text", options: r.text ?? DEFAULT_TEXT }], options: r.options };
-  if (r.mode === "contacts") return { mode: "contacts", urls: u, contacts: r.contacts ?? DEFAULT_CONTACTS, options: r.options };
+  if (r.mode === "contacts") return { mode: "contacts", urls: u, contacts: r.contacts ? renameReservedPatterns(r.contacts).contacts : DEFAULT_CONTACTS, options: r.options }; // an old stored recipe may name a pattern like a platform
   if (r.mode === "images") return { mode: "images", urls: u, options: r.options };
   if (u.length !== 1) throw new Error(`${r.mode} recipes run on one url (got ${u.length})`);
   if (r.mode === "shopify") return { mode: "shopify", url: u[0], shopify: r.shopify ?? DEFAULT_SHOPIFY, options: r.options };

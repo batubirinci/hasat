@@ -57,7 +57,7 @@ function groupRow(g: Row[], a: Aggregate): Row {
 /**
  * One row per value of a.by, in order of first appearance: the columns that hold one value across the group, the group's
  * greatest a.last, and per column fn over the numbers of `of` — in the rows at that greatest a.last only (the last day of a
- * series), else in every row of the group. A failed or empty URL's row (_status) and a row without a.by pass through as they are.
+ * series), else in every row of the group. A failed or empty URL's row (_status) passes through without the of columns, a row without a.by as it is.
  */
 export function aggregate(rows: Row[], a: Aggregate): Row[] {
   for (const [what, c] of [["by", a.by], ["last", a.last]] as const)
@@ -70,7 +70,7 @@ export function aggregate(rows: Row[], a: Aggregate): Row[] {
   for (const r of rows) {
     const k = cellText(r[a.by]);
     if (failed(r) || !k) {
-      order.push(r);
+      order.push(failed(r) ? Object.fromEntries(Object.entries(r).filter(([key]) => !a.columns.some((c) => reads(key, c.of)))) : r); // the map a failed URL never had
       continue;
     }
     if (!groups.has(k)) {
@@ -82,8 +82,11 @@ export function aggregate(rows: Row[], a: Aggregate): Row[] {
   return order.map((x) => (typeof x === "string" ? groupRow(groups.get(x)!, a) : x));
 }
 
-/** What a join did, on the run for every answer. duplicate_keys counts the extra rows of repeated keys; skipped_columns are the other run's column names. */
-export type JoinCounts = { matched: number; unmatched: number; duplicate_keys: number; skipped_columns?: string[] };
+/**
+ * What a join did, on the run for every answer. duplicate_keys counts the extra rows of repeated keys, picked says how the
+ * kept row was chosen (only when there were any); skipped_columns are the other run's column names.
+ */
+export type JoinCounts = { matched: number; unmatched: number; duplicate_keys: number; picked?: string; skipped_columns?: string[] };
 
 function need(rows: Row[], cols: string[], which: string) {
   const have = columnsOf(rows);
@@ -91,30 +94,50 @@ function need(rows: Row[], cols: string[], which: string) {
   if (missing.length) throw new Error(`${which} has no column ${missing.join(", ")}; columns: ${listed(have)}`);
 }
 
+/** A cell as a number (numbers written as text too), else undefined: such a row never wins a pick. */
+const num = (v: Cell | undefined) => {
+  const t = cellText(v).trim();
+  return t && NUMERIC.test(t) ? Number(t) : undefined;
+};
+
 /**
  * A left join of `other` onto `base` by the on columns (base column → other's column; values compared as text): every base row
- * in order, plus `columns` (default: other's columns but its key and _ columns) of the first other row with the same key — null
- * when none has it or the key is empty. A repeated key in other is counted (duplicate_keys), never multiplies base rows; a column
- * base already has is never overwritten (skipped_columns lists the other run's column names; prefix renames the added ones). A
- * failed / empty row of the other run (_status) never matches.
+ * in order, plus `columns` (default: other's columns but its key and _ columns) of the other row with the same key — null
+ * when none has it or the key is empty. A repeated key in other is counted (duplicate_keys) and never multiplies base rows:
+ * the first row is used, or with pick the one whose pick column holds the greatest (max) / least (min) number (a tie keeps
+ * the first; a row without a number never wins); picked says which. A column base already has is never overwritten
+ * (skipped_columns lists the other run's column names; prefix renames the added ones). A failed / empty row of the other run
+ * (_status) never matches.
  */
 export function joinRows(base: Row[], other: Row[], j: JoinSpec): { rows: Row[]; stat: JoinCounts } {
   const left = Object.keys(j.on);
   const right = Object.values(j.on);
+  const [sign, by]: [number, string] = !j.pick ? [0, ""] : "max" in j.pick ? [1, j.pick.max] : [-1, j.pick.min];
   need(base, left, "this run");
   need(other, right, "the other run");
   if (j.columns) need(other, j.columns, "the other run");
+  if (by) need(other, [by], "the other run");
   const keyOf = (r: Row, cols: string[]) => {
     const v = cols.map((c) => cellText(r[c]));
     return v.some((x) => !x) ? undefined : JSON.stringify(v);
+  };
+  /** r beats the row kept so far: its pick number is greater (max) / less (min), or the kept one has none. */
+  const beats = (r: Row, kept: Row) => {
+    const x = num(r[by]);
+    const y = num(kept[by]);
+    return x !== undefined && (y === undefined || sign * (x - y) > 0);
   };
   const index = new Map<string, Row>();
   let duplicates = 0;
   for (const r of other) {
     const k = keyOf(r, right);
     if (k === undefined || failed(r)) continue;
-    if (index.has(k)) duplicates++;
-    else index.set(k, r);
+    const kept = index.get(k);
+    if (!kept) index.set(k, r);
+    else {
+      duplicates++;
+      if (sign && beats(r, kept)) index.set(k, r);
+    }
   }
   const have = new Set(columnsOf(base));
   const named = (j.columns ?? columnsOf(other).filter((c) => !c.startsWith("_") && !right.includes(c))).map((c) => [c, `${j.prefix ?? ""}${c}`] as const);
@@ -127,5 +150,6 @@ export function joinRows(base: Row[], other: Row[], j: JoinSpec): { rows: Row[];
     if (m) matched++;
     return { ...r, ...Object.fromEntries(add.map(([c, n]) => [n, m?.[c] ?? null])) };
   });
-  return { rows, stat: { matched, unmatched: base.length - matched, duplicate_keys: duplicates, ...(skipped.length ? { skipped_columns: skipped } : {}) } };
+  const picked = duplicates ? { picked: by ? `${sign > 0 ? "max" : "min"}:${by}` : "first" } : {};
+  return { rows, stat: { matched, unmatched: base.length - matched, duplicate_keys: duplicates, ...picked, ...(skipped.length ? { skipped_columns: skipped } : {}) } };
 }

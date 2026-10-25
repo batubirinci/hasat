@@ -9,6 +9,9 @@ export type PageInfo = {
   finalUrl?: string;
   pageWords?: number;
   contentType?: string;
+  /** what the page's text says it is when the browser shows it as plain text: an RSS feed served so is shown as text/plain, with no XML viewer */
+  sniffed?: "XML";
+  title?: string;
   /** the page's biggest embedded list (__NEXT_DATA__, JSON-LD…): an empty row says how to read it */
   embedded?: { url_pattern: string; items_path: string; count: number };
 };
@@ -30,19 +33,48 @@ const embeddedTip = (page: PageInfo) =>
     ? `; the page embeds a list of ${page.embedded.count}: scrape mode api with url this page and api {url_pattern: "${page.embedded.url_pattern}", items_path: "${page.embedded.items_path}"}`
     : "";
 
+/**
+ * What a content type carries that mode json reads, else undefined: JSON; CSV (text/csv, x-csv, comma- or tab-separated-values, and
+ * application/vnd.ms-excel, which servers use for a CSV download); XML (…/xml, …+xml: RSS, Atom, RDF). Not XHTML or SVG (pages
+ * and images) nor Office files (…openxmlformats…, zips). The one predicate of the page modes (a pointer to mode json) and of mode json itself.
+ */
+export function structuredKind(contentType = ""): "JSON" | "CSV" | "XML" | undefined {
+  const t = contentType.split(";")[0].trim().toLowerCase();
+  if (/xhtml|svg|openxmlformats/.test(t)) return undefined;
+  if (/\bjson\b/.test(t)) return "JSON";
+  if (/(?:^|[/+-])(?:csv|tab-separated-values|comma-separated-values)$|^application\/vnd\.ms-excel$/.test(t)) return "CSV";
+  return /(?:\/|\+)(?:x-)?xml$/.test(t) ? "XML" : undefined;
+}
+
+/** The start of an XML document (a declaration, or the root of an RSS 2.0, Atom or RSS 1.0 feed): json mode tells XML by it when the content type says text, and so do the page modes. */
+export const XML_START = /^[\s\uFEFF]*<(?:\?xml|rss|feed|rdf:RDF)\b/;
+
+/**
+ * What to say of a document that is JSON, CSV or XML instead of a page ("this URL returns XML (…) — use scrape mode json"); undefined for anything else.
+ * sniffed: the page's text says XML while the browser shows it as plain text (its content type is then text/plain): named as that, not as an XML type.
+ */
+export function structuredNote(contentType = "", sniffed?: "XML"): string | undefined {
+  const kind = structuredKind(contentType);
+  const type = contentType.split(";")[0].trim(); // the media type only: the header's parameters and anything else it says are the server's text
+  const named = /^[\w.+-]{1,60}\/[\w.+-]{1,60}$/.test(type);
+  if (kind) return `this URL returns ${kind}${named ? ` (${type})` : ""} — use scrape mode json`;
+  return sniffed ? `this URL returns ${sniffed} (the browser shows it as ${named ? type : "plain text"}) — use scrape mode json` : undefined;
+}
+
 /** _status of a page row, with _warning when content came but is suspect. A failed row keeps its _error. */
 export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _status: RowStatus; _warning?: string; _error?: string } {
   const err = cellText(row._error);
-  // Chrome shows a JSON response as a page: its "text" is the raw document, not content to read
-  if (!err && /\bjson\b/.test(page.contentType ?? "")) return { _status: "unsupported_format", _error: `this URL returns JSON (${page.contentType}) — use scrape mode json` };
+  // Chrome shows a JSON, CSV or XML response as a page (or a download): its "text" is the raw document, not content to read
+  const note = structuredNote(page.contentType, page.sniffed);
+  if (!err && note) return { _status: "unsupported_format", _error: note };
   if (err)
     return {
-      _status: err.startsWith("blocked:") ? "blocked" : err.startsWith("robots.txt") ? "robots_disallowed" : /^HTTP \d{3}$/.test(err) || (page.httpStatus ?? 0) >= 400 ? "http_error" : "error",
+      _status: err.startsWith("blocked:") ? "blocked" : err.startsWith("robots.txt") ? "robots_disallowed" : err.startsWith("this URL returns") ? "unsupported_format" : /^HTTP \d{3}$/.test(err) || (page.httpStatus ?? 0) >= 400 ? "http_error" : "error",
     };
   if (kind === "text") {
     const words = Number(row.word_count) || 0;
     if (!words) return { _status: "empty", _warning: `no main text${embeddedTip(page)}` };
-    if (words >= THIN_WORDS) return { _status: "ok" };
+    if (words >= THIN_WORDS || /^text\/plain\b/.test(page.contentType ?? "")) return { _status: "ok" };
     const shown = page.pageWords ?? words;
     return {
       _status: "partial",
@@ -59,7 +91,7 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
 /** The row stamped for the run: its data, then _status (+ _warning), _http_status and _final_url when known, _fetched_at. */
 export function pageRow(row: Row, kind: PageKind, page: PageInfo, fetchedAt: string): Row {
   const out: Row = { ...row, ...assessRow(row, kind, page) };
-  if (page.httpStatus) out._http_status = String(page.httpStatus);
+  if (page.httpStatus) out._http_status = page.httpStatus;
   if (page.finalUrl) out._final_url = page.finalUrl;
   out._fetched_at = fetchedAt;
   return out;

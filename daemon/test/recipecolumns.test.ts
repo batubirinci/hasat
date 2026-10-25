@@ -1,0 +1,51 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { Recipe } from "@hasat/shared";
+import { getRecipe, importRecipe, saveRecipe, type Deps } from "../src/api";
+import { recipeToJob } from "../src/recipe";
+import { openStore } from "../src/store";
+
+function deps(): Deps {
+  const home = mkdtempSync(join(tmpdir(), "s61-rcols-"));
+  return { cfg: { home, port: 0, token: "t", extensionDir: "" }, store: openStore(join(home, "t.db")) } as unknown as Deps;
+}
+const contactsRecipe = (customPatterns: unknown) => ({ name: "Contacts", mode: "contacts", start: { urls: ["https://a.test/"] }, contacts: { customPatterns } });
+const mastodon = { name: "mastodon", pattern: "^https://social\\.example/@" };
+
+describe("a custom contacts pattern named like a built-in column (a recipe from before bluesky and mastodon were platforms)", () => {
+  it("saves with a warning and a renamed column; other patterns are untouched", () => {
+    const d = deps();
+    const { recipe, warnings } = saveRecipe(d, contactsRecipe([mastodon, { name: "news", pattern: "/news" }, { name: "bluesky", pattern: "bsky" }]));
+    expect(recipe.contacts?.customPatterns?.map((c) => c.name)).toEqual(["mastodon_custom", "news", "bluesky_custom"]);
+    expect(warnings).toEqual([expect.stringContaining('"mastodon" renamed to "mastodon_custom"'), expect.stringContaining('"bluesky" renamed to "bluesky_custom"')]);
+    expect(getRecipe(d, { id: recipe.id }).recipe.contacts?.customPatterns?.[0]).toEqual({ name: "mastodon_custom", pattern: mastodon.pattern });
+  });
+
+  it("an old stored recipe copies on: get_recipe → save_recipe works, and import_recipe returns the warning", () => {
+    const d = deps();
+    const old = { ...contactsRecipe([mastodon]), id: "rcp_old", kind: "hasat/recipe", schemaVersion: 1 };
+    d.store.saveRecipe(old as unknown as Recipe); // stored before the names were reserved: never re-validated
+    const copy = getRecipe(d, { id: "rcp_old" }).recipe;
+    expect(copy.contacts?.customPatterns?.[0].name).toBe("mastodon");
+    expect(saveRecipe(d, copy).recipe.contacts?.customPatterns?.[0].name).toBe("mastodon_custom");
+    const imported = importRecipe(d, { json: { ...old, id: undefined } });
+    expect(imported.recipe.contacts?.customPatterns?.[0].name).toBe("mastodon_custom");
+    expect(imported.warnings).toEqual([expect.stringContaining("mastodon_custom")]);
+  });
+
+  it("an old stored recipe runs with the renamed column, never over the built-in one", () => {
+    const old = { ...contactsRecipe([mastodon]), id: "rcp_old", options: {} } as unknown as Recipe;
+    const job = recipeToJob(old);
+    expect(job).toMatchObject({ mode: "contacts", contacts: { customPatterns: [{ name: "mastodon_custom", pattern: mastodon.pattern }] } });
+    expect(old.contacts?.customPatterns?.[0].name).toBe("mastodon"); // the stored recipe itself is not touched
+  });
+
+  it("a recipe without a collision is left as it is, and a non-contacts recipe is not looked into", () => {
+    const d = deps();
+    expect(saveRecipe(d, contactsRecipe([{ name: "news", pattern: "/news" }])).warnings).toEqual([]);
+    expect(saveRecipe(d, { name: "L", mode: "list", start: { urls: ["https://a.test/l"] }, item: "div.card" }).warnings).toEqual([]);
+    expect(() => saveRecipe(d, contactsRecipe([{ name: "Bad Name", pattern: "x" }]))).toThrow(/lowercase column name/);
+  });
+});

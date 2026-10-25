@@ -38,23 +38,53 @@ export function countPending(event: string): void {
 export const MAX_BODY = 1_000_000;
 const MAX_RECORDS = 200;
 
-/** The body as text, or null with the bytes read once it passes MAX_BODY (the read is cancelled: a tee'd clone must not buffer the rest). */
-async function cappedText(body: ReadableStream<Uint8Array> | null): Promise<{ text: string | null; bytes: number }> {
+/**
+ * Does a body start like JSON: its first byte that is not white space (nor a UTF-8 BOM) is { or [ (true), anything else (false), or only
+ * white space so far (undefined)? One chunk is enough to tell a JSON document from an image, a segment or a page.
+ */
+export function startsLikeJson(bytes: Uint8Array): boolean | undefined {
+  let i = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  while (i < bytes.length && (bytes[i] === 0x20 || bytes[i] === 0x09 || bytes[i] === 0x0a || bytes[i] === 0x0d)) i++;
+  return i < bytes.length ? bytes[i] === 0x7b || bytes[i] === 0x5b : undefined;
+}
+
+/** The body as text, or null with the bytes read once it passes MAX_BODY and whether it started like JSON (the read is cancelled: a tee'd clone must not buffer the rest). */
+async function cappedText(body: ReadableStream<Uint8Array> | null): Promise<{ text: string | null; bytes: number; jsonLike?: boolean }> {
   if (!body) return { text: "", bytes: 0 };
   const reader = body.getReader();
   const dec = new TextDecoder();
   let text = "";
   let size = 0;
+  let jsonLike: boolean | undefined;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) return { text: text + dec.decode(), bytes: size };
     size += value.length;
+    jsonLike ??= startsLikeJson(value);
     if (size > MAX_BODY) {
       // not awaited: a tee'd branch's cancel settles only once the page's branch is done too
       reader.cancel().catch(() => {});
-      return { text: null, bytes: size };
+      return { text: null, bytes: size, jsonLike };
     }
     text += dec.decode(value, { stream: true });
+  }
+}
+
+/** Whether a body that is not read (its content-length is over the cap) starts like JSON: its first chunk, then the read is cancelled. undefined when it cannot be peeked. */
+async function peekJsonLike(body: ReadableStream<Uint8Array> | null): Promise<boolean | undefined> {
+  if (!body) return undefined;
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return undefined;
+      const j = startsLikeJson(value);
+      if (j !== undefined) return j;
+    }
+  } catch {
+    return undefined;
+  } finally {
+    reader.cancel().catch(() => {}); // not awaited, as above
   }
 }
 
@@ -71,12 +101,13 @@ export function installNetHook(win: Window & typeof globalThis): void {
   flags[NET_TAG] = true;
   let n = 0;
   let stubs = 0;
-  const stub = (url: string, method: string, status: number, skipped: "too_large" | "not_json", bytes: number, type: string) => {
-    if (stubs++ < MAX_RECORDS) win.postMessage({ [NET_TAG]: true, url, method, status, skipped, bytes, content_type: type }, "*");
+  /** jsonLike (a too_large stub only): the body starts with { or [ — capture_api counts a big response as left-behind content only when it could be JSON */
+  const stub = (url: string, method: string, status: number, skipped: "too_large" | "not_json", bytes: number, type: string, jsonLike?: boolean) => {
+    if (stubs++ < MAX_RECORDS) win.postMessage({ [NET_TAG]: true, url, method, status, skipped, bytes, content_type: type, ...(jsonLike === undefined ? {} : { json_like: jsonLike }) }, "*");
   };
-  /** text null = cut off past MAX_BODY after bytes */
-  const report = (url: string, method: string, status: number, text: string | null, type: string, bytes = text?.length ?? 0) => {
-    if (text === null || text.length > MAX_BODY) return stub(url, method, status, "too_large", bytes, type);
+  /** text null = cut off past MAX_BODY after bytes; jsonLike = what the read saw of its start then */
+  const report = (url: string, method: string, status: number, text: string | null, type: string, bytes = text?.length ?? 0, jsonLike?: boolean) => {
+    if (text === null || text.length > MAX_BODY) return stub(url, method, status, "too_large", bytes, type, jsonLike ?? (text === null ? undefined : /^\uFEFF?\s*[[{]/.test(text.slice(0, 1024))));
     let body: unknown;
     try {
       body = /^\s*[[{]/.test(text) ? JSON.parse(text) : undefined;
@@ -102,8 +133,8 @@ export function installNetHook(win: Window & typeof globalThis): void {
     const url = res.url || abs(typeof input === "string" ? input : req ? req.url : String(input));
     const type = res.headers.get("content-type") ?? "";
     const length = Number(res.headers.get("content-length") ?? 0);
-    if (length > MAX_BODY) stub(url, method, res.status, "too_large", length, type);
-    else cappedText(res.clone().body).then((t) => report(url, method, res.status, t.text, type, t.bytes), () => {});
+    if (length > MAX_BODY) peekJsonLike(res.clone().body).then((j) => stub(url, method, res.status, "too_large", length, type, j), () => stub(url, method, res.status, "too_large", length, type));
+    else cappedText(res.clone().body).then((t) => report(url, method, res.status, t.text, type, t.bytes, t.jsonLike), () => {});
     return res;
   }) as typeof fetch;
 

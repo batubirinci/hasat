@@ -47,6 +47,27 @@ export function openStore(file: string) {
       throw e;
     }
   };
+  // Where each column of a run first appears: row * 1e6 + its place in the row. Kept as rows are added, so the columns of a run
+  // are all of them however long it is; a run this process did not write (an older one) is scanned once, when first asked.
+  const places = new Map<string, Map<string, number>>();
+  const note = (runId: string, idx: number, r: Row) => {
+    const m = places.get(runId);
+    if (m) Object.keys(r).forEach((k, p) => m.set(k, Math.min(m.get(k) ?? Infinity, idx * 1_000_000 + p)));
+  };
+  const placesOf = (runId: string) => {
+    let m = places.get(runId);
+    if (!m) {
+      places.set(runId, (m = new Map()));
+      for (let at = 0; ; at += 2000) {
+        const chunk = db.prepare("SELECT idx, data FROM rows WHERE run_id = ? ORDER BY idx LIMIT 2000 OFFSET ?").all(runId, at) as { idx: number; data: string }[];
+        for (const r of chunk) note(runId, Number(r.idx), JSON.parse(r.data));
+        if (chunk.length < 2000) break;
+      }
+    }
+    return m;
+  };
+  /** The columns' types are read from the first rows and the row each later column first appears in. */
+  const SAMPLE = 5000;
   const countRows = (runId: string) => Number((db.prepare("SELECT count(*) AS n FROM rows WHERE run_id = ?").get(runId) as { n: number }).n);
   const rows = (runId: string, offset = 0, limit = -1): Row[] =>
     (db.prepare("SELECT data FROM rows WHERE run_id = ? ORDER BY idx LIMIT ? OFFSET ?").all(runId, limit, offset) as { data: string }[]).map((r) => JSON.parse(r.data));
@@ -62,15 +83,19 @@ export function openStore(file: string) {
     },
     createRun(id: string, browser: string, spec: string, recipeId: string | null = null) {
       db.prepare("INSERT INTO runs (id, status, browser, started_at, spec, recipe_id) VALUES (?, 'running', ?, ?, ?, ?)").run(id, browser, Date.now(), spec, recipeId);
+      places.set(id, new Map());
     },
     addRows(runId: string, startIdx: number, batch: Row[]) {
       tx(() => batch.forEach((r, k) => insert.run(runId, startIdx + k, JSON.stringify(r))));
+      batch.forEach((r, k) => note(runId, startIdx + k, r));
     },
     replaceRows(runId: string, all: Row[]) {
       tx(() => {
         db.prepare("DELETE FROM rows WHERE run_id = ?").run(runId);
         all.forEach((r, k) => insert.run(runId, k, JSON.stringify(r)));
       });
+      places.set(runId, new Map());
+      all.forEach((r, k) => note(runId, k, r));
     },
     rows,
     countRows,
@@ -84,14 +109,15 @@ export function openStore(file: string) {
     /**
      * The JSON type of each column that holds something besides text: number, boolean, null, or mixed. Empty text and
      * null do not count when the column has other values (a field one item lacks).
-     * ponytail: read from the first 5000 rows; a type that appears only later is not seen.
+     * ponytail: read from the first 5000 rows and, for a column that first appears later, the row it appears in; a type that shows only later is not seen.
      */
     columnTypes(runId: string): Record<string, string> {
+      const late = [...new Set([...placesOf(runId).values()].map((at) => Math.floor(at / 1_000_000)).filter((i) => i >= SAMPLE))];
       const rs = db
         .prepare(
-          "SELECT j.key AS k, j.type AS t FROM (SELECT data FROM rows WHERE run_id = ? ORDER BY idx LIMIT 5000) r, json_each(r.data) j WHERE NOT (j.type = 'text' AND j.atom = '') GROUP BY k, t",
+          `SELECT j.key AS k, j.type AS t FROM (SELECT data FROM rows WHERE run_id = ? AND (idx IN (SELECT idx FROM rows WHERE run_id = ? ORDER BY idx LIMIT ${SAMPLE}) OR idx IN (SELECT value FROM json_each(?)))) r, json_each(r.data) j WHERE NOT (j.type = 'text' AND j.atom = '') GROUP BY k, t`,
         )
-        .all(runId) as { k: string; t: string }[];
+        .all(runId, runId, JSON.stringify(late)) as { k: string; t: string }[];
       const NAME: Record<string, string> = { integer: "number", real: "number", true: "boolean", false: "boolean", text: "string", null: "null", array: "json", object: "json" };
       const types = new Map<string, Set<string>>();
       for (const r of rs) types.set(r.k, (types.get(r.k) ?? new Set()).add(NAME[r.t] ?? r.t));
@@ -103,12 +129,13 @@ export function openStore(file: string) {
       }
       return out;
     },
-    /** The columns of the run in the order they first appear (row, then place in the row). ponytail: the first 5000 rows, as columnTypes. */
+    /** The columns of the run in the order they first appear (row, then place in the row), every row counted. */
     columns(runId: string): string[] {
-      const rs = db
-        .prepare("SELECT j.key AS k FROM (SELECT idx, data FROM rows WHERE run_id = ? ORDER BY idx LIMIT 5000) r, json_each(r.data) j GROUP BY k ORDER BY min(r.idx * 1000000 + j.id)")
-        .all(runId) as { k: string }[];
-      return rs.map((r) => r.k);
+      return [...placesOf(runId)].sort((a, b) => a[1] - b[1]).map(([k]) => k);
+    },
+    /** How many of the run's rows are robots.txt that did not answer (not a page it disallows): the pages may be fine. */
+    robotsUnreachable(runId: string): number {
+      return Number((db.prepare("SELECT count(*) AS n FROM rows WHERE run_id = ? AND json_extract(data, '$._status') = 'robots_disallowed' AND json_extract(data, '$._error') LIKE 'robots.txt unreachable%'").get(runId) as { n: number }).n);
     },
     /** The first row's _error when the run has rows and every one of them failed, else undefined. */
     allFailed(runId: string): string | undefined {
