@@ -477,7 +477,7 @@ function summary(d: Deps, r: RunRecord) {
     url_count: spec.url_count ?? spec.urls?.length,
     recipe_id: r.recipe_id ?? undefined,
     recipe_name: r.recipe_id ? spec.recipe : undefined,
-    robots_override: spec.respect_robots === false && spec.robots_reason ? { reason: spec.robots_reason } : undefined,
+    robots_override: spec.respect_robots === false ? { reason: spec.robots_reason ?? null } : undefined, // null: turned off without saying why
     columns_changed: r.columns_changed ? (true as const) : undefined,
   };
 }

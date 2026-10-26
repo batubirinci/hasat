@@ -1260,14 +1260,17 @@ describe("robots.txt", () => {
       expect((await runRecipe(d, { id: recipe.id, respect_robots: false, robots_reason: why })).warnings).toBeUndefined();
     });
 
-    it("is kept in the run spec and shown by get_run and list_runs as robots_override; a run without it has none", async () => {
+    it("is kept in the run spec and shown by get_run and list_runs as robots_override; an override without it is robots_override {reason: null}", async () => {
       const d = done();
       const r = await scrape(d, { url: "https://a.test/x", respect_robots: false, robots_reason: why });
       expect(JSON.parse(d.store.getRun(r.run_id)!.spec)).toMatchObject({ respect_robots: false, robots_reason: why });
       expect(await getRun(d, { run_id: r.run_id })).toMatchObject({ robots: "not checked (respect_robots: false)", robots_override: { reason: why } });
       expect(listRuns(d, {}).runs.find((x) => x.run_id === r.run_id)).toMatchObject({ robots_override: { reason: why } });
       const plain = await scrape(d, { url: "https://a.test/x", respect_robots: false });
-      expect(await getRun(d, { run_id: plain.run_id })).not.toHaveProperty("robots_override", expect.anything());
+      expect(await getRun(d, { run_id: plain.run_id })).toMatchObject({ robots_override: { reason: null } });
+      expect(listRuns(d, {}).runs.find((x) => x.run_id === plain.run_id)).toMatchObject({ robots_override: { reason: null } });
+      const followed = await scrape(d, { url: "https://a.test/x" });
+      expect(await getRun(d, { run_id: followed.run_id })).not.toHaveProperty("robots_override", expect.anything());
       // a reason without respect_robots false overrides nothing
       const kept = await scrape(d, { url: "https://a.test/x", robots_reason: why });
       expect(await getRun(d, { run_id: kept.run_id })).not.toHaveProperty("robots_override", expect.anything());
