@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, siteDown, type Endpoint, type RemoteJob, type Row } from "@hasat/shared";
 import {
@@ -29,7 +30,8 @@ import {
   defaultCleaning,
 } from "../src/api";
 import { createHub, type Hub, type HubConn, type RunEvent } from "../src/hub";
-import { detectArgs, scrapeArgs } from "../src/schemas";
+import { recipeSchema } from "../src/recipe";
+import { captureShape, detectArgs, detectShape, discoverShape, runRecipeShape, scrapeArgs, scrapeShape } from "../src/schemas";
 import { openStore } from "../src/store";
 
 const cancelled: string[] = [];
@@ -1077,6 +1079,72 @@ describe("robots.txt", () => {
     const { recipe: r2 } = saveRecipe(d, { ...listRecipe });
     await runRecipe(d, { id: r2.id, respect_robots: false });
     expect(jobs.at(-1)).toMatchObject({ respectRobots: false });
+  });
+
+  describe("robots_reason: why robots.txt is not followed (the user's permission)", () => {
+    const NO_REASON = "respect_robots false without robots_reason — say why (the user's permission); it will be required in a later version";
+    const why = "the user owns the site";
+    const done = () => deps([{ type: "done", status: "completed" }]);
+
+    it("is a string of 3 to 300 characters on every tool that takes respect_robots, and robotsReason on a recipe", () => {
+      for (const shape of [detectShape, scrapeShape, runRecipeShape, captureShape, discoverShape]) {
+        const s = z.object({ robots_reason: shape.robots_reason });
+        expect(s.parse({ robots_reason: why })).toEqual({ robots_reason: why });
+        expect(s.safeParse({ robots_reason: "ok" }).success).toBe(false);
+        expect(s.safeParse({ robots_reason: "x".repeat(301) }).success).toBe(false);
+      }
+      expect(recipeSchema.safeParse({ ...listRecipe, respectRobots: false, robotsReason: "no" }).success).toBe(false);
+      expect(recipeSchema.parse({ ...listRecipe, respectRobots: false, robotsReason: why })).toMatchObject({ respectRobots: false, robotsReason: why });
+    });
+
+    it("respect_robots false without it still works, with a warning in the answer; with it, no warning", async () => {
+      const off = await scrape(done(), { url: "https://a.test/x", respect_robots: false });
+      expect(off).toMatchObject({ status: "completed", warnings: [NO_REASON] });
+      expect(await scrape(done(), { url: "https://a.test/x", respect_robots: false, robots_reason: why })).not.toHaveProperty("warnings", expect.anything());
+      expect(await scrape(done(), { url: "https://a.test/x" })).not.toHaveProperty("warnings", expect.anything());
+      expect(await detectLists(done(), { url: "https://a.test/x", respect_robots: false })).toMatchObject({ warnings: [NO_REASON] });
+      expect(await detectLists(done(), { url: "https://a.test/x", respect_robots: false, robots_reason: why })).not.toHaveProperty("warnings", expect.anything());
+      const cap = deps([], 0, { request: async () => [] });
+      expect(await captureApi(cap, { url: "https://a.test/spa", respect_robots: false })).toMatchObject({ warnings: [NO_REASON] });
+      expect((await captureApi(cap, { url: "https://a.test/spa", respect_robots: false, robots_reason: why })).warnings).toBeUndefined();
+      expect(await discoverUrls(done(), { url: "https://a.test/", source: "crawl", respect_robots: false })).toMatchObject({ warnings: [NO_REASON] });
+      expect((await discoverUrls(done(), { url: "https://a.test/", source: "crawl", respect_robots: false, robots_reason: why })).warnings).toBeUndefined();
+      const d = done();
+      const { recipe } = saveRecipe(d, listRecipe);
+      expect(await runRecipe(d, { id: recipe.id, respect_robots: false })).toMatchObject({ warnings: [NO_REASON] });
+      expect((await runRecipe(d, { id: recipe.id, respect_robots: false, robots_reason: why })).warnings).toBeUndefined();
+    });
+
+    it("is kept in the run spec and shown by get_run and list_runs as robots_override; a run without it has none", async () => {
+      const d = done();
+      const r = await scrape(d, { url: "https://a.test/x", respect_robots: false, robots_reason: why });
+      expect(JSON.parse(d.store.getRun(r.run_id)!.spec)).toMatchObject({ respect_robots: false, robots_reason: why });
+      expect(await getRun(d, { run_id: r.run_id })).toMatchObject({ robots: "not checked (respect_robots: false)", robots_override: { reason: why } });
+      expect(listRuns(d, {}).runs.find((x) => x.run_id === r.run_id)).toMatchObject({ robots_override: { reason: why } });
+      const plain = await scrape(d, { url: "https://a.test/x", respect_robots: false });
+      expect(await getRun(d, { run_id: plain.run_id })).not.toHaveProperty("robots_override", expect.anything());
+      // a reason without respect_robots false overrides nothing
+      const kept = await scrape(d, { url: "https://a.test/x", robots_reason: why });
+      expect(await getRun(d, { run_id: kept.run_id })).not.toHaveProperty("robots_override", expect.anything());
+      const crawl = await discoverUrls(d, { url: "https://a.test/", source: "crawl", respect_robots: false, robots_reason: why });
+      expect(await getRun(d, { run_id: crawl.run_id })).toMatchObject({ robots_override: { reason: why } });
+    });
+
+    it("a recipe stores robotsReason (save, get, import) and every run of it records the reason; without it save_recipe warns", async () => {
+      const d = done();
+      const saved = saveRecipe(d, { ...listRecipe, respectRobots: false, robotsReason: why });
+      expect(saved.warnings).toEqual([]);
+      const { recipe } = getRecipe(d, { id: saved.recipe.id });
+      expect(recipe).toMatchObject({ respectRobots: false, robotsReason: why });
+      const imported = importRecipe(d, { json: JSON.stringify({ ...recipe, id: undefined, kind: "hasat/recipe" }) });
+      expect(imported.recipe).toMatchObject({ respectRobots: false, robotsReason: why });
+      const run = await runRecipe(d, { id: recipe.id });
+      expect(run).toMatchObject({ robots_override: { reason: why } });
+      expect(run.warnings).toBeUndefined();
+      await runScheduled(d, recipe.id);
+      expect(JSON.parse(d.store.recipeRuns(recipe.id, 1)[0].spec)).toMatchObject({ scheduled: true, respect_robots: false, robots_reason: why });
+      expect(saveRecipe(d, { ...listRecipe, respectRobots: false }).warnings).toEqual(["respectRobots false without robotsReason — say why (the user's permission); it will be required in a later version"]);
+    });
   });
 
   it("a run's robots summary tells robots.txt unreachable (a transient outage, the pages may be fine) from a page it disallows; rows keep the status robots_disallowed", async () => {

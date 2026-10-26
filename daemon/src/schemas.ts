@@ -35,7 +35,13 @@ const previewRows = z.number().int().min(0).max(100).default(10).describe("rows 
 const respectRobots = z
   .boolean()
   .optional()
-  .describe("follow robots.txt (default true): a disallowed page is not opened — its row is _status robots_disallowed, a single-page job fails. false only when the user takes responsibility");
+  .describe("follow robots.txt (default true): a disallowed page is not opened — its row is _status robots_disallowed, a single-page job fails. false only when the user takes responsibility, with robots_reason");
+const robotsReason = z
+  .string()
+  .min(3)
+  .max(300)
+  .optional()
+  .describe('with respect_robots false: why, in a few words — the user\'s permission (e.g. "the user owns the site"); kept with the run, get_run and list_runs show it as robots_override. Without it the answer warns; a later version will require it');
 const timeoutSeconds = z
   .number()
   .int()
@@ -209,7 +215,7 @@ export const unblockerOptions = z
     "per blocker category: handle | warn | error, over the extension's settings. Defaults: consent_banner, age_verification, cloudflare_turnstile, waf_challenge handle (the two bot checks that pass by themselves get 15 s; error fails the page at once, warn goes on); newsletter_popup, other_popup, country_chooser warn; recaptcha_v2, hcaptcha, recaptcha_v3, datadome, custom_captcha error (a page that stays blocked gets _error \"blocked:<category>\"). The captcha solver is a setting of the user's extension only.",
   );
 
-export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots, timeout_seconds: timeoutSeconds.describe("how long the page may take to load, in seconds (5–120, default 30)") };
+export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots, robots_reason: robotsReason, timeout_seconds: timeoutSeconds.describe("how long the page may take to load, in seconds (5–120, default 30)") };
 export const scrapeShape = {
   mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]).default("list"),
   url: httpUrl.optional().describe("list/api: the page; json: the JSON, CSV or XML URL; shopify: the store; maps: a Google Maps search of a category word at a map position, e.g. https://www.google.com/maps/search/restaurants/@41.9981,21.4254,13z"),
@@ -308,6 +314,7 @@ export const scrapeShape = {
   use_session: useSession,
   wait_seconds: waitSeconds,
   respect_robots: respectRobots,
+  robots_reason: robotsReason,
   preview_rows: previewRows,
   max_cell_chars: maxCellChars,
   max_response_chars: maxResponseChars,
@@ -344,6 +351,7 @@ export const runRecipeShape = {
   use_session: useSession,
   wait_seconds: waitSeconds,
   respect_robots: respectRobots.describe("override the recipe's respectRobots for this run (default: the recipe's, else true)"),
+  robots_reason: robotsReason.describe("with respect_robots false: why, in a few words — the user's permission (default: the recipe's robotsReason); kept with the run as robots_override"),
   preview_rows: previewRows,
   max_cell_chars: maxCellChars,
   max_response_chars: maxResponseChars,
@@ -369,6 +377,7 @@ export const captureShape = {
   detail: z.boolean().default(false).describe("also each endpoint's item_shape and 2 sample items (cells cut at 200 characters)"),
   endpoint: z.string().min(1).optional().describe("only this url_pattern, in detail"),
   respect_robots: respectRobots,
+  robots_reason: robotsReason,
   timeout_seconds: timeoutSeconds.describe("how long the page may take to load, in seconds (5–120, default 30); the actions stop 90 s after the call started, the robots.txt check and the page loads included (so a slow load leaves them less time), but the page always gets 6.5 s after its last load; the answer says window_cut when they did not all run"),
   include_noise: z.boolean().default(false).describe("also list sign-in, analytics, feature-flag, newsletter and cookie-consent calls (hidden by default; hidden_noise counts them)"),
   browser,
@@ -381,6 +390,7 @@ export const discoverShape = {
   max: z.number().int().min(1).max(10_000).optional().describe("max URLs (sitemap: default 1000; crawl: default 200, at most 500)"),
   depth: z.number().int().min(1).max(2).optional().describe("crawl: link hops from url (default 1)"),
   respect_robots: respectRobots.describe("leave out the URLs robots.txt disallows (default true): sitemap URLs are filtered, a crawl neither opens nor lists them"),
+  robots_reason: robotsReason,
   timeout_seconds: timeoutSeconds.describe("crawl: how long one page may take to load, in seconds (5–120, default 30)"),
   browser,
   wait_seconds: waitSeconds,

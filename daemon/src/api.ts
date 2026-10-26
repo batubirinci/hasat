@@ -395,9 +395,15 @@ async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Bud
   return view(d, s.runId, 0, rows, b);
 }
 
-type RunSpec = { mode?: string; url?: string; urls?: string[]; urls_skipped?: UrlsSkipped; recipe?: string; scheduled?: boolean; respect_robots?: boolean; picked?: boolean; aggregate?: unknown; api?: { fields?: unknown[] }; json?: { fields?: unknown[] } };
+type RunSpec = { mode?: string; url?: string; urls?: string[]; urls_skipped?: UrlsSkipped; recipe?: string; scheduled?: boolean; respect_robots?: boolean; robots_reason?: string; picked?: boolean; aggregate?: unknown; api?: { fields?: unknown[] }; json?: { fields?: unknown[] } };
 /** The run's columns were picked by path (api / json fields): its rows have no item shapes of their own, only empty cells. */
 const picked = (spec: RunSpec) => !!(spec.picked || spec.aggregate || spec.api?.fields?.length || spec.json?.fields?.length);
+
+/** respect_robots false wants the user's word for it (robots_reason): for one release its absence is a warning, later an error. */
+const noReason = (respect: boolean | undefined, reason: string | undefined, [flag, field] = ["respect_robots", "robots_reason"]) =>
+  respect === false && !reason ? [`${flag} false without ${field} — say why (the user's permission); it will be required in a later version`] : [];
+/** What a run spec keeps of robots.txt turned off: respect_robots false, and the reason when given. */
+const robotsSpec = (respect: boolean | undefined, reason: string | undefined) => (respect === false ? { respect_robots: false, ...(reason ? { robots_reason: reason } : {}) } : {});
 
 /**
  * What robots.txt did to a run: allowed, how many pages it disallowed, how many it could not read (robots.txt unreachable: a transient outage,
@@ -440,6 +446,7 @@ function summary(d: Deps, r: RunRecord) {
     url_count: spec.urls?.length,
     recipe_id: r.recipe_id ?? undefined,
     recipe_name: r.recipe_id ? spec.recipe : undefined,
+    robots_override: spec.respect_robots === false && spec.robots_reason ? { reason: spec.robots_reason } : undefined,
     columns_changed: r.columns_changed ? (true as const) : undefined,
   };
 }
@@ -644,7 +651,8 @@ export async function detectLists(d: Deps, raw: unknown) {
   candidates.forEach((c, i) => {
     if (total[i]) c.fields_rare_more = total[i];
   });
-  const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined, hint: blocked ? detectHint(blocked, candidates.length, conn.kind) : undefined };
+  const warnings = noReason(a.respect_robots, a.robots_reason);
+  const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined, hint: blocked ? detectHint(blocked, candidates.length, conn.kind) : undefined, warnings: warnings.length ? warnings : undefined };
   let dropped = fit(res, ["candidates"], BUDGET.responseChars, 1).candidates;
   if (dropped) {
     res.candidates_more = dropped; // the count is part of the answer: fit again with it in
@@ -695,7 +703,8 @@ export async function scrape(d: Deps, given: unknown) {
   const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
   const spec = skipped ? { ...a, urls_skipped: skipped } : a;
   const v = await waitView(d, await startWithSession(d, conn, job, spec, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
-  return { ...v, warnings: warnings.length ? warnings : undefined };
+  const said = [...warnings, ...noReason(a.respect_robots, a.robots_reason)];
+  return { ...v, warnings: said.length ? said : undefined };
 }
 
 /** A page of a run; wait_seconds first waits for a run this daemon is running to end (one call instead of polling). */
@@ -761,6 +770,7 @@ export function saveRecipe(d: Deps, given: unknown) {
   d.scheduler?.sync(recipe.id, recipe);
   const warnings = [
     ...renamed,
+    ...noReason(recipe.respectRobots, recipe.robotsReason, ["respectRobots", "robotsReason"]),
     ...(recipe.sinks ?? [])
       .filter((s): s is string => typeof s === "string" && !namedSink(d.cfg.sinks, s))
       .map((s) => `sink "${s}" is not defined (edit ~/.hasat/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)`), // config.json is read at start
@@ -836,7 +846,7 @@ export function importRecipe(d: Deps, raw: unknown) {
  * One run of r (run_recipe, the scheduler). A recipe that needs a session runs in the user's Chrome, or, when told to run
  * headless, with the user's cookies for the site (use_session: the user is asked).
  */
-export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean; respectRobots?: boolean } = {}): Promise<Started> {
+export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean; respectRobots?: boolean; robotsReason?: string } = {}): Promise<Started> {
   if (r.mode === "join") {
     if (o.urls) throw new Error("a join recipe opens no page — run_recipe takes no urls for it");
     // a source recipe still running (a fan-out late for its 06:30 join) is waited for, never replaced by its previous run
@@ -848,7 +858,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...(job.respectRobots === false ? { respect_robots: false } : {}), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
+  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...robotsSpec(job.respectRobots, o.robotsReason ?? r.robotsReason), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
   return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r) && !o.urls, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
@@ -895,7 +905,9 @@ export async function runScheduled(d: Deps, id: string): Promise<void> {
 export async function runRecipe(d: Deps, raw: unknown) {
   const a = runRecipeArgs.parse(raw);
   const { recipe } = getRecipe(d, { id: a.id });
-  return waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session, respectRobots: a.respect_robots }), a.wait_seconds, a.preview_rows, budgetOf(a));
+  const v = await waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session, respectRobots: a.respect_robots, robotsReason: a.robots_reason }), a.wait_seconds, a.preview_rows, budgetOf(a));
+  const warnings = noReason(a.respect_robots ?? recipe.respectRobots, a.robots_reason ?? recipe.robotsReason);
+  return { ...v, warnings: warnings.length ? warnings : undefined };
 }
 
 const MAX_FIELDS = 30;
@@ -1032,6 +1044,7 @@ export async function captureApi(d: Deps, raw: unknown) {
     page_words: got.page_words || undefined,
     public_api_hints: got.public_api_hints?.length ? got.public_api_hints : undefined, // links to the site's API docs on the page: nothing was fetched
     robots: a.respect_robots === false ? "not checked (respect_robots: false)" : "allowed", // a disallowed page is an error
+    warnings: noReason(a.respect_robots, a.robots_reason).length ? noReason(a.respect_robots, a.robots_reason) : undefined,
     window_cut: got.window_cut ? (true as const) : undefined,
     hint: [a.endpoint && !found ? `no endpoint ${a.endpoint} on this load; it called: ${all.map((e) => e.url_pattern).join(", ") || "nothing"}` : "", got.window_cut ? WINDOW_CUT : ""].filter(Boolean).join("; ") || undefined,
   };
@@ -1055,20 +1068,22 @@ export async function discoverUrls(d: Deps, raw: unknown) {
   if (a.source === "sitemap") {
     const r = await sitemapUrls(a.url, a.max ?? 1000, a.pattern ? new RegExp(a.pattern) : undefined, a.respect_robots !== false);
     const runId = randomUUID();
-    d.store.createRun(runId, "daemon", JSON.stringify({ mode: "sitemap", url: a.url }));
+    d.store.createRun(runId, "daemon", JSON.stringify({ mode: "sitemap", url: a.url, ...robotsSpec(a.respect_robots, a.robots_reason) }));
     d.store.addRows(runId, 0, r.urls.map((url) => ({ url })));
     d.store.finishRun(runId, "completed", null);
     const robots = a.respect_robots === false ? "not checked (respect_robots: false)" : r.disallowed ? `${r.disallowed} sitemap URLs left out: robots.txt disallows them` : "allowed";
-    return urlsAnswer({ url: a.url, source: a.source, run_id: runId, count: r.urls.length, robots, tree: pathTree(r.urls), sitemaps: r.sitemaps, warnings: r.warnings.length ? r.warnings : undefined, urls: r.urls });
+    const warnings = [...r.warnings, ...noReason(a.respect_robots, a.robots_reason)];
+    return urlsAnswer({ url: a.url, source: a.source, run_id: runId, count: r.urls.length, robots, tree: pathTree(r.urls), sitemaps: r.sitemaps, warnings: warnings.length ? warnings : undefined, urls: r.urls });
   }
   const max = a.max ?? 200;
   if (max > 500) throw new Error("crawl max is 500 — use source sitemap for more");
   const conn = await d.instance(a.browser ?? "auto");
   const job: RemoteJob = { mode: "crawl", url: a.url, depth: a.depth ?? 1, max, pattern: a.pattern, options: { ...DEFAULT_OPTIONS, delayMs: 500, ...(a.timeout_seconds ? { timeoutMs: loadMs(a) } : {}) }, ...(a.respect_robots === false ? { respectRobots: false } : {}) };
-  const v = await waitView(d, startRun(d, conn.kind, viaHub(d, conn, job), { mode: "crawl", url: a.url }, { cleaning: false }), a.wait_seconds);
+  const v = await waitView(d, startRun(d, conn.kind, viaHub(d, conn, job), { mode: "crawl", url: a.url, ...robotsSpec(a.respect_robots, a.robots_reason) }, { cleaning: false }), a.wait_seconds);
   const urls = d.store.rows(v.run_id).map((r) => cellText(r.url));
   const robots = a.respect_robots === false ? "not checked (respect_robots: false)" : "followed: links robots.txt disallows were neither opened nor listed";
-  return urlsAnswer({ url: a.url, source: a.source, run_id: v.run_id, status: v.status, count: urls.length, robots, tree: pathTree(urls), urls });
+  const warnings = noReason(a.respect_robots, a.robots_reason);
+  return urlsAnswer({ url: a.url, source: a.source, run_id: v.run_id, status: v.status, count: urls.length, robots, tree: pathTree(urls), warnings: warnings.length ? warnings : undefined, urls });
 }
 
 /** What changed between two runs, by a key column (the recipe's key unless given). */

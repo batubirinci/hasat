@@ -130,7 +130,8 @@ export const recipeObject = z.object({
   unblocker: unblockerOptions.optional(),
   key: z.string().min(1).optional().describe("the column that identifies an item, for diff_runs (e.g. title_url)"),
   requiresSession: z.boolean().optional().describe("needs the user's logged-in Chrome"),
-  respectRobots: z.boolean().optional().describe("false: do not follow robots.txt (the user takes responsibility); default true"),
+  respectRobots: z.boolean().optional().describe("false: do not follow robots.txt (the user takes responsibility, with robotsReason); default true"),
+  robotsReason: z.string().min(3).max(300).optional().describe("with respectRobots false: why, in a few words — the user's permission; every run of the recipe keeps it (robots_override). Without it save_recipe warns; a later version will require it"),
   browser: z.enum(["auto", "chrome", "headless"]).optional(),
   // a name refers to ~/.hasat/config.json (secrets live only there); an inline sink is a secret-free file (strict: no url/secret/path keys)
   sinks: z
