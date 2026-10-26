@@ -837,6 +837,8 @@ describe("bot checks and sign-in walls over MCP (headless)", () => {
     const r = await call("detect_lists", { url: `${base}/waf/stuck`, browser: "headless" });
     expect(r).toMatchObject({ candidates: [], hint: expect.stringContaining("the page is still the site's bot check (AWS WAF)") });
     expect(r.hint).toContain('browser "chrome"');
+    // the same word as a row would carry: a bot check, not an empty page
+    expect(r).toMatchObject({ reason: "waf_challenge", next: expect.stringContaining('browser: "chrome"') });
   });
 
   it("a list that ends at a sign-up wall: the run says pagination stopped there and how to see more", async () => {
@@ -845,6 +847,26 @@ describe("bot checks and sign-in walls over MCP (headless)", () => {
     expect(r.hint).toContain("pagination stopped at a sign-in wall (login_required)");
     const plain = await call("scrape", { url: `${base}/scroll`, pagination: { method: "scroll" }, browser: "headless" }); // a list that simply ends: no word of a wall
     expect(plain.hint ?? "").not.toContain("sign-in wall");
+  });
+});
+
+describe("one vocabulary of reasons over MCP (headless)", () => {
+  it("each page that is not ok says why in _reason and what to do in _next, reasons counts them; _status, quality and _error stay; a run that failed says run_reason", async () => {
+    const urls = [`${base}/article`, `${base}/missing`, `${base}/seo/x`, `${base}/blocked/captcha`];
+    const r = await call("scrape", { mode: "text", urls, delay_ms: 0, browser: "headless" });
+    expect(r).toMatchObject({ status: "completed", quality: { partial: 1, http_error: 1, robots_disallowed: 1, blocked: 1 }, reasons: { empty: 1, not_found: 1, robots_disallowed: 1, captcha: 1 } });
+    const byUrl = Object.fromEntries((r.rows as Record<string, unknown>[]).map((x) => [x._url, x]));
+    expect(byUrl[urls[0]]).toMatchObject({ _status: "partial", _reason: "empty", _next: expect.stringContaining("detect_lists and capture_api") }); // 17 words: the page loaded, little came
+    expect(byUrl[urls[1]]).toMatchObject({ _status: "http_error", _error: "HTTP 404", _reason: "not_found", _next: "the URL does not exist (HTTP 404): check it" });
+    expect(byUrl[urls[2]]).toMatchObject({ _status: "robots_disallowed", _reason: "robots_disallowed", _next: expect.stringContaining("respect_robots: false with robots_reason only if the user gives permission") });
+    expect(byUrl[urls[3]]).toMatchObject({ _status: "blocked", _error: "blocked:recaptcha_v2", _reason: "captcha", _next: expect.stringContaining('browser: "chrome"') });
+    const healthy = await call("scrape", { mode: "text", urls: [`${base}/blocked/overlays`], unblocker: { minDelayBetweenAttempts: 300 }, browser: "headless" });
+    expect(healthy.rows[0]._status).toBe("ok");
+    expect(healthy.rows[0]._reason).toBeUndefined();
+    expect(healthy.reasons).toBeUndefined();
+
+    const list = await call("scrape", { url: `${base}/seo/`, browser: "headless" });
+    expect(list).toMatchObject({ status: "failed", run_reason: "robots_disallowed", run_next: expect.stringContaining("only if the user gives permission") });
   });
 });
 

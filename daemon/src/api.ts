@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { SITE_DOWN, blockedAdvice, captureTimeoutMs, captureVerdict, pageBlocked, structuredNote, type Instance, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
+import { SITE_DOWN, blockedAdvice, captureTimeoutMs, captureVerdict, failureReason, nextStep, pageBlocked, pageReason, rowReason, structuredNote, type Instance, type ReasonContext, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import { mcpKey, signedRoots, type Config } from "./config";
@@ -147,6 +147,12 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
 const PAGE_MODES = new Set(["details", "text", "contacts", "images", "maps"]);
 /** json: a failed URL is a row with _status / _error; its other rows are items (no _status). */
 const FAILABLE = new Set([...PAGE_MODES, "json"]);
+/** Modes whose rows carry a _status of ours (a list's: the own row of a page in a list over several): a row that is not ok gets _reason and _next. */
+const REASONED = new Set([...FAILABLE, "list"]);
+const withReason = (row: Row, ctx: ReasonContext): Row => {
+  const r = rowReason(row, ctx);
+  return r ? { ...row, ...r } : row;
+};
 
 /** The run urls_from, a join or a base points at: run_id, or a recipe's last completed run — in mode join (waiting) its running run first, waited for. A running one is refused unless waiting. */
 function sourceRun(d: Deps, u: { run_id?: string; recipe_id?: string }, waiting = false): string {
@@ -271,16 +277,18 @@ const viaHub =
 function startRun(d: Deps, kind: string, exec: Exec, spec: object, o: RunOpts = {}): Started {
   const runId = randomUUID();
   d.store.createRun(runId, kind, JSON.stringify(spec), o.recipeId ?? null);
+  const mode = (spec as RunSpec).mode ?? "list";
+  const ctx: ReasonContext = { browser: kind === "chrome" ? "chrome" : "headless", mode };
   const ended = new Promise<void>((resolve) =>
     exec(runId, (e) => {
-      if (e.type === "rows") d.store.addRows(runId, e.startIdx, e.rows);
+      if (e.type === "rows") d.store.addRows(runId, e.startIdx, REASONED.has(mode) ? e.rows.map((r) => withReason(r, ctx)) : e.rows);
       else if (e.type === "progress") progress.set(runId, { done: e.done, total: e.total, message: e.message });
       else {
         try {
           const later = rareFields(e.rareLater);
           if (later.length) d.store.setRareLater(runId, later);
           if (e.stopReason === "login_required") d.store.setStopReason(runId, e.stopReason); // only a reason the daemon knows
-          finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o, Array.isArray(e.grown) ? e.grown.filter((g) => typeof g === "string") : undefined);
+          finish(d, runId, mode, e.status, e.error, o, Array.isArray(e.grown) ? e.grown.filter((g) => typeof g === "string") : undefined);
         } finally {
           progress.delete(runId);
           resolve();
@@ -497,6 +505,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const quality = FAILABLE.has(s.mode) ? d.store.quality(runId) : (sources?.quality ?? {});
   const pages = Object.values(quality).reduce((a, b) => a + b, 0);
   const notOk = pages - (quality.ok ?? 0);
+  const reasons = REASONED.has(s.mode) ? d.store.quality(runId, "_reason") : {}; // the rows that are not ok, per code
+  const runReason = r.error ? failureReason(r.error) : undefined; // why the run itself failed or stopped
   // ponytail: the first 5000 rows of an api / json run, for agents only (the masa reads with the budget off)
   const spec = JSON.parse(r.spec) as RunSpec;
   const shapes = (s.mode === "api" || s.mode === "json") && limit && b.responseChars && !picked(spec) ? shapeGroups(d.store.rows(runId, 0, 5000)) : undefined;
@@ -557,6 +567,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       matched: w?.where ? sel!.matched : undefined,
       browser: r.browser,
       error: r.error ?? undefined,
+      run_reason: runReason,
+      run_next: runReason && nextStep(runReason, { browser: r.browser === "chrome" ? "chrome" : "headless", mode: s.mode, text: r.error ?? "" }),
       sink_errors: r.sink_errors ? (JSON.parse(r.sink_errors) as string[]) : undefined,
       columns_changed: changed,
       columns,
@@ -570,6 +582,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       row_cut: undefined as true | undefined,
       cells_cut: undefined as number | undefined,
       quality: pages ? quality : undefined,
+      reasons: Object.keys(reasons).length ? reasons : undefined,
       fields_rare_later: laterN ? laterShown.slice(0, laterN) : undefined,
       fields_rare_later_more: later.length - laterN || undefined,
       robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
@@ -672,7 +685,18 @@ export async function detectLists(d: Deps, raw: unknown) {
     if (total[i]) c.fields_rare_more = total[i];
   });
   const warnings = noReason(a.respect_robots, a.robots_reason);
-  const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined, hint: blocked ? detectHint(blocked, candidates.length, conn.kind) : undefined, warnings: warnings.length ? warnings : undefined };
+  // what the page was when it is no content (an error page's lists too), else no list on a page that loaded
+  const reason = (blocked && pageReason(blocked)) || (candidates.length ? undefined : "empty");
+  const res = {
+    url: a.url,
+    browser: conn.kind,
+    candidates,
+    candidates_more: undefined as number | undefined,
+    reason,
+    next: reason && nextStep(reason, { browser: conn.kind, http: blocked?.status }),
+    hint: blocked ? detectHint(blocked, candidates.length, conn.kind) : undefined,
+    warnings: warnings.length ? warnings : undefined,
+  };
   let dropped = fit(res, ["candidates"], BUDGET.responseChars, 1).candidates;
   if (dropped) {
     res.candidates_more = dropped; // the count is part of the answer: fit again with it in
@@ -1066,10 +1090,14 @@ export async function captureApi(d: Deps, raw: unknown) {
   const view = (e: Endpoint) =>
     detail ? { ...e, sample: e.sample.map((r) => cutRow(r, BUDGET.cellChars)), next_call: nextCall(e, a.url), fan_out: fanOut(e, guide.shared), values_from: guide.shared ? undefined : e.values_from } : endpointSummary(e, a.url, guide.shared);
   const found = pick(all).length;
+  const challenge = got.page_challenge === "waf_challenge" ? "waf_challenge" : undefined;
+  const verdict = a.endpoint ? undefined : captureVerdict({ endpoints: site, embedded, page_words: got.page_words, skipped: got.skipped, page_status: got.page_status, page_title: got.page_title, page_challenge: challenge, browser: conn.kind });
+  const reason = verdict?.verdict === "page_blocked" ? (pageReason({ status: got.page_status, title: got.page_title, challenge }) ?? "http_error") : verdict?.verdict === "no_content_seen" ? "empty" : undefined;
   const res = {
     url: a.url,
     browser: conn.kind,
-    ...(a.endpoint ? {} : captureVerdict({ endpoints: site, embedded, page_words: got.page_words, skipped: got.skipped, page_status: got.page_status, page_title: got.page_title, page_challenge: got.page_challenge === "waf_challenge" ? "waf_challenge" : undefined, browser: conn.kind })),
+    ...verdict,
+    ...(reason ? { reason, next: nextStep(reason, { browser: conn.kind, mode: "capture", http: got.page_status }) } : {}),
     endpoints: shown.map(view),
     embedded: pick(embedded).map(view),
     endpoints_more: undefined as number | undefined,

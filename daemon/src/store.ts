@@ -135,11 +135,11 @@ export function openStore(file: string) {
       return idxs.map((i) => at.get(i)!);
     },
     countRows,
-    /** Rows per _status (page-visiting modes); {} when the run's rows have none (list, api, shopify, maps, older runs). */
-    quality(runId: string): Record<string, number> {
+    /** Rows per _status (page-visiting modes), or per value of another column of ours (_reason); {} when the run's rows have none (list, api, shopify, maps, older runs). */
+    quality(runId: string, column: "_status" | "_reason" = "_status"): Record<string, number> {
       const rs = db
-        .prepare("SELECT json_extract(data, '$._status') AS s, count(*) AS n FROM rows WHERE run_id = ? GROUP BY s HAVING s IS NOT NULL")
-        .all(runId) as { s: string; n: number }[];
+        .prepare("SELECT json_extract(data, ?) AS s, count(*) AS n FROM rows WHERE run_id = ? GROUP BY s HAVING s IS NOT NULL AND s != ''")
+        .all(`$.${column}`, runId) as { s: string; n: number }[];
       return Object.fromEntries(rs.map((r) => [r.s, Number(r.n)]));
     },
     /**
