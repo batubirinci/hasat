@@ -65,7 +65,7 @@ const budgetOf = (a: { max_cell_chars?: number; max_response_chars: number }): B
 const loadMs = (a: { timeout_seconds?: number }) => (a.timeout_seconds ? a.timeout_seconds * 1000 : undefined);
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with Hasat connected (Hasat masası → Bağlantılar) — none is connected; or run with browser: "chrome"';
-const jobUrl = (job: RemoteJob) => ("requests" in job ? job.requests[0].url : "urls" in job ? job.urls[0] : job.url);
+const jobUrl = (job: RemoteJob) => ("requests" in job ? job.requests[0].url : "url" in job ? job.url : job.urls[0]);
 /**
  * use_session for a headless run: the connected Chrome asks the user, then hands over the cookies Chrome would send to url. They go into the
  * headless context in memory only (never SQLite, files or logs). Returns the cleanup that drops them after the run.
@@ -125,18 +125,21 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
     const actions: DetailsAction[] = a.actions ?? (a.fields?.length ? [] : ["json_ld"]);
     return { mode: "details", urls, fields: a.fields, actions, options };
   }
-  if (!a.url) throw new Error(`${a.mode} mode needs url`);
-  if (a.mode === "shopify") return { mode: "shopify", url: a.url, shopify: a.shopify ?? DEFAULT_SHOPIFY, options };
-  if (a.mode === "maps") return { mode: "maps", url: a.url, options };
+  // a list over several pages: urls, else urls_from's column when no url is given (as details)
+  const many = a.mode === "list" ? (a.urls ?? (!a.url && source ? capped(urlValues(source, a.urls_from?.column ?? "url")) : undefined))?.slice(0, a.max_urls) : undefined;
+  const url = many?.[0] ?? a.url;
+  if (!url) throw new Error(a.mode === "list" ? "list mode needs url, urls or urls_from" : `${a.mode} mode needs url`);
+  if (a.mode === "shopify") return { mode: "shopify", url, shopify: a.shopify ?? DEFAULT_SHOPIFY, options };
+  if (a.mode === "maps") return { mode: "maps", url, options };
   const p = a.pagination ?? { method: "none" as const };
   if ((p.method === "navigate" || p.method === "click_button") && !p.next_css)
     throw new Error(`pagination.next_css is required for method "${p.method}" — or use method "auto" to detect the next/load-more control`);
   const pagination = { method: p.method, nextCss: p.next_css, maxPages: p.max_pages };
   if (a.mode === "api") {
     if (!a.api) throw new Error("api mode needs api {url_pattern, items_path} — call capture_api first");
-    return { mode: "api", url: a.url, api: { urlPattern: a.api.url_pattern, itemsPath: a.api.items_path, fields: a.api.fields, filter: a.api.filter }, pagination, options };
+    return { mode: "api", url, api: { urlPattern: a.api.url_pattern, itemsPath: a.api.items_path, fields: a.api.fields, filter: a.api.filter }, pagination, options };
   }
-  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add.map(({ items: _, of: __, ...f }) => f) } : {}), pagination, options };
+  return { mode: "list", url, ...(many?.length ? { urls: many } : {}), candidate: a.candidate ?? 0, item: a.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add.map(({ items: _, of: __, ...f }) => f) } : {}), pagination, options };
 }
 
 /** Modes that visit pages: only their rows carry _status / _error of ours (images: page failures are _error rows). */
@@ -195,7 +198,8 @@ type RunOpts = { cleaning?: Partial<CleanOptions> | false; combine?: Combine; re
  */
 function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, error: string | undefined, o: RunOpts, grown?: string[]) {
   const n = d.store.countRows(runId);
-  const allFailed = status !== "cancelled" && FAILABLE.has(mode) ? d.store.allFailed(runId) : undefined; // every page has _error: nothing was extracted
+  // every page has _error: nothing was extracted (a list over several pages: no page gave a row)
+  const allFailed = status !== "cancelled" && (FAILABLE.has(mode) || (mode === "list" && d.store.sources(runId).pages)) ? d.store.allFailed(runId) : undefined;
   // the columns as extracted, before cleaning drops or derives any (an empty column, price_amount) and before aggregate / join; the
   // ones the list grew on later pages are its design, not a change: only the columns the run started with are compared
   const data = o.autoColumns && o.recipeId && n ? d.store.columns(runId).filter((c) => !c.startsWith("_") && !grown?.includes(c)) : [];
@@ -479,7 +483,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const types = d.store.columnTypes(runId);
   // a failed run says why in its error: the "no rows" hint (json.filter, items_path…) would blame the wrong thing
   const empty = s.row_count === 0 && r.status !== "running" && r.status !== "cancelled" && !(r.status === "failed" && r.error);
-  const quality = FAILABLE.has(s.mode) ? d.store.quality(runId) : {};
+  const sources = s.mode === "list" ? d.store.sources(runId) : undefined; // a list over several pages: quality counts its pages
+  const quality = FAILABLE.has(s.mode) ? d.store.quality(runId) : (sources?.quality ?? {});
   const pages = Object.values(quality).reduce((a, b) => a + b, 0);
   const notOk = pages - (quality.ok ?? 0);
   // ponytail: the first 5000 rows of an api / json run, for agents only (the masa reads with the budget off)
@@ -497,7 +502,9 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
         ]
           .filter(Boolean)
           .join("; ")
-      : undefined;
+      : sources && notOk
+        ? `${notOk} of ${pages} URLs did not come out fully: ${sources.notOk.join(", ")}${notOk > sources.notOk.length ? ` and ${notOk - sources.notOk.length} more` : ""} — their rows (by _source_url) have _status and _error or _warning`
+        : undefined;
   const joins = r.join_stats ? (JSON.parse(r.join_stats) as (JoinCounts & { run_id: string })[]) : undefined;
   // the first row of a repeated key is a silent choice (an AA model's High score instead of its Max): say so, and how to choose
   const firstTaken = joins
@@ -703,9 +710,15 @@ export async function scrape(d: Deps, given: unknown) {
   const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
   const spec = skipped ? { ...a, urls_skipped: skipped } : a;
   const v = await waitView(d, await startWithSession(d, conn, job, spec, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
-  const said = [...warnings, ...noReason(a.respect_robots, a.robots_reason)];
+  const said = [...warnings, ...noReason(a.respect_robots, a.robots_reason), ...(job.mode === "list" ? byIndex(job, job.urls?.length ?? 1) : [])];
   return { ...v, warnings: said.length ? said : undefined };
 }
+
+/** A list over several pages (pages > 1) picked by candidate index: the index is each page's own and may point at another list there. */
+const byIndex = (l: { item?: string; list?: unknown; candidate?: number }, pages: number) =>
+  pages > 1 && l.item === undefined && !l.list
+    ? [`a list run over several urls without item picks candidate ${l.candidate ?? 0} on each page — the index is the page's own and can point at a different list on another page; pass item (detect_lists' use.item) to read the same list on every page`]
+    : [];
 
 /** A page of a run; wait_seconds first waits for a run this daemon is running to end (one call instead of polling). */
 export async function getRun(d: Deps, raw: unknown) {
@@ -771,6 +784,7 @@ export function saveRecipe(d: Deps, given: unknown) {
   const warnings = [
     ...renamed,
     ...noReason(recipe.respectRobots, recipe.robotsReason, ["respectRobots", "robotsReason"]),
+    ...(recipe.mode === "list" ? byIndex(recipe, recipe.urlsFrom ? Infinity : (recipe.start.urls?.length ?? 1)) : []),
     ...(recipe.sinks ?? [])
       .filter((s): s is string => typeof s === "string" && !namedSink(d.cfg.sinks, s))
       .map((s) => `sink "${s}" is not defined (edit ~/.hasat/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)`), // config.json is read at start

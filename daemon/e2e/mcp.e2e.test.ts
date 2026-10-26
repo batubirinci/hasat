@@ -198,6 +198,26 @@ describe("Hasat over MCP (headless)", () => {
     ).toMatchObject({ status: "completed", row_count: 12 });
   });
 
+  it("a list over several pages is one run: every row carries its _source_url, a page without the list and a disallowed one are a row each, quality counts pages", async () => {
+    const urls = [`${base}/list?page=1`, `${base}/article`, `${base}/catalog`, `${base}/seo/x`];
+    const r = await call("scrape", { urls, item, pagination: { method: "auto" }, delay_ms: 0, browser: "headless", wait_seconds: 120 });
+    expect(r).toMatchObject({
+      status: "completed",
+      row_count: 18, // 12 over the list's three pages, 4 of the catalog, a row for each of the other two
+      quality: { ok: 2, empty: 1, robots_disallowed: 1 },
+      robots: "1 of 4 pages disallowed by robots.txt — their rows have _status robots_disallowed",
+      hint: `2 of 4 URLs did not come out fully: ${urls[1]}, ${urls[3]} — their rows (by _source_url) have _status and _error or _warning`,
+    });
+    expect(r.warnings).toBeUndefined();
+    const rows = (await call("get_run", { run_id: r.run_id, limit: 500 })).rows as Record<string, string>[];
+    expect(rows.map((x) => x._source_url)).toEqual([...Array(12).fill(urls[0]), urls[1], ...Array(4).fill(urls[2]), urls[3]]);
+    expect(rows.every((x) => !Number.isNaN(Date.parse(x._fetched_at)))).toBe(true);
+    expect(rows.slice(12, 17).map((x) => x.title)).toEqual(["", "Laptop 1", "Laptop 2", "Laptop 3", "Laptop 4"]); // the catalog read with the list's columns
+    expect(rows[12]).toMatchObject({ _status: "empty", _error: expect.stringContaining(`list ${item} not found on page`), _http_status: 200 });
+    expect(rows[17]).toMatchObject({ _status: "robots_disallowed", _error: expect.stringContaining("Disallow: /seo/") });
+    expect(fx!.hits).not.toContain("/seo/x");
+  });
+
   it("pages a run with get_run", async () => {
     const r = await call("get_run", { run_id: listRun, offset: 10, limit: 5 });
     expect(r.rows).toHaveLength(2);

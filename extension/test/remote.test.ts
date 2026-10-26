@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_OPTIONS, type Candidate, type DetailsStep, type RemoteJob } from "@hasat/shared";
+import { DEFAULT_OPTIONS, type Candidate, type DetailsStep, type RemoteJob, type Row, type ToDaemon } from "@hasat/shared";
+import type { Emit } from "../src/jobs";
 
 const runList = vi.fn(async (..._a: unknown[]): Promise<string | void> => {});
 vi.mock("../src/sw/list", () => ({ runList: (...a: unknown[]) => runList(...a) }));
@@ -7,9 +8,13 @@ const runDetails = vi.fn(async (..._a: unknown[]) => {});
 vi.mock("../src/sw/details", () => ({ runDetails: (...a: unknown[]) => runDetails(...a) }));
 import { detectRemote, runRemote } from "../src/sw/remote";
 
-// robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch
+// robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch, but the ones in disallowed
+const disallowed = new Set<string>();
 vi.mock("../src/sw/robots", () => ({
-  assertRobots: async () => {},
+  assertRobots: async (url: string, respect: boolean) => {
+    const path = new URL(url).pathname;
+    if (respect && disallowed.has(url)) throw new Error(`robots.txt disallows ${path} (Disallow: ${path}) — pass respect_robots: false to take responsibility`);
+  },
   robotsCheck: async () => ({ allowed: true }),
   respectsRobots: async (j?: boolean) => j ?? true,
   politeOptions: async (o: unknown) => o,
@@ -28,10 +33,16 @@ let looks: unknown[] = []; // what the bot-check looks (unblock, detection only)
 let stuck: unknown = null; // the challenge every look sees once looks ran out (null: none)
 const waf = { captcha: { category: "waf_challenge" } };
 let settings: Record<string, unknown> = {}; // the extension's settings (chrome.storage.local): the unblocker policy of a detect
-const answer = (cmd: string) =>
-  cmd === "detectLists" ? shown : cmd === "resolveList" ? { list: resolved } : cmd === "pageInfo" ? facts : cmd === "unblock" ? (looks.shift() ?? stuck ?? {}) : { next: null };
+/** What a page of a run over several URLs answers instead (the tab opened last is that URL's): its lists, its facts, a captcha that stays, a sign-in wall. */
+let byUrl: Record<string, { shown?: typeof shown; facts?: typeof facts; stuck?: unknown; wall?: boolean }> = {};
+let opened = ""; // the URL of the tab opened last
+const answer = (cmd: string) => {
+  const p = byUrl[opened] ?? {};
+  if (cmd === "signInWall") return { wall: !!p.wall };
+  return cmd === "detectLists" ? (p.shown ?? shown) : cmd === "resolveList" ? { list: resolved } : cmd === "pageInfo" ? (p.facts ?? facts) : cmd === "unblock" ? (looks.shift() ?? p.stuck ?? stuck ?? {}) : { next: null };
+};
 let hung = ""; // a content-script command that never answers
-const tabs = { create: vi.fn(async () => ({ id: 7 })), get: async () => ({ status: "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), m.cmd === hung ? new Promise(() => {}) : answer(m.cmd)) };
+const tabs = { create: vi.fn(async (o: { url: string }) => ((opened = o.url), { id: 7 })), get: async () => ({ status: "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), m.cmd === hung ? new Promise(() => {}) : answer(m.cmd)) };
 vi.stubGlobal("chrome", {
   tabs,
   scripting: { executeScript: async () => [] },
@@ -53,6 +64,8 @@ describe("runRemote / detectRemote", () => {
     looks = [];
     stuck = null;
     settings = {};
+    byUrl = {};
+    disallowed.clear();
   });
 
   it("candidates carry the item signature and the container css", async () => {
@@ -416,5 +429,102 @@ describe("runRemote / detectRemote", () => {
     const step: DetailsStep = { kind: "elements", fields: [{ name: "t", selector: null, attr: "text", type: "text" }] };
     await run({ mode: "details", urls: ["https://a.test/1"], steps: [step], fields: [{ name: "h", css: "h1" }], actions: ["json_ld"], options: DEFAULT_OPTIONS });
     expect(runDetails.mock.calls[0][0]).toMatchObject({ steps: [step, { kind: "elements", fields: [{ name: "h" }] }, { kind: "action", action: "json_ld" }] });
+  });
+
+  describe("a list over several URLs (urls): one run, the first found list's columns on every page, a row of its own for a page that gave none", () => {
+    const urls = ["https://a.test/1", "https://a.test/2", "https://a.test/3", "https://a.test/4"];
+    const field = (name: string) => ({ name, selector: { candidates: [{ type: "css", value: `.${name}` }] }, attr: "text" });
+    const out: ToDaemon[] = [];
+    const many = (extra: object = {}, signal = new AbortController().signal) =>
+      runRemote("r", job({ url: urls[0], urls, item: "li.b", options: { ...DEFAULT_OPTIONS, delayMs: 0 }, ...extra }), (m) => out.push(m), signal);
+    /** Every row sent, at its index: the indices must run on across the URLs. */
+    const rows = (): (Row & { i: number })[] => out.flatMap((m) => (m.type === "rows" ? m.rows.map((r, k) => ({ ...r, i: m.startIdx + k })) : []));
+    const listJob = (n: number) => runList.mock.calls[n][0] as { url: string; later?: boolean; options: { maxItems?: number }; list: { item: string; fields: { name: string }[]; grown?: number } };
+    /** The first URL's list reads two pages and grows a column on the second; any other reads one row. */
+    const pages = async (...a: unknown[]) => {
+      const [j, e] = a as [{ url: string; list: Record<string, unknown> & { fields: unknown[] } }, Emit];
+      if (j.url !== urls[0]) return void (await e.rows([{ t: `on ${j.url}` }], 0));
+      await e.rows([{ t: "a" }, { t: "b" }], 0);
+      j.list = { ...j.list, fields: [...j.list.fields, field("badge")], grown: 1 };
+      await e.rows([{ t: "c", badge: "new" }], 2);
+    };
+    beforeEach(() => {
+      out.length = 0;
+      runList.mockImplementation(pages);
+    });
+    afterEach(() => runList.mockImplementation(async () => {}));
+
+    it("rows carry _source_url and _fetched_at, indices run on; a page without the list is one empty row, a disallowed one one robots_disallowed row; the run goes on", async () => {
+      byUrl[urls[1]] = { shown: { lists: [lists[0]] } }; // no li.b on this page
+      disallowed.add(urls[2]);
+      expect(await many({ options: { ...DEFAULT_OPTIONS, delayMs: 0, maxItems: 10 } })).toEqual({ grown: ["badge"] });
+      const got = rows();
+      expect(got.map((r) => r.i)).toEqual([0, 1, 2, 3, 4, 5]);
+      expect(got.map(({ i: _, _fetched_at, ...r }) => (expect(_fetched_at).toEqual(expect.any(String)), r))).toEqual([
+        { _source_url: urls[0], t: "a" },
+        { _source_url: urls[0], t: "b" },
+        { _source_url: urls[0], t: "c", badge: "new" },
+        { _source_url: urls[1], _error: "list li.b not found on page; call detect_lists again", _status: "empty", _http_status: 200 },
+        { _source_url: urls[2], _error: "robots.txt disallows /3 (Disallow: /3) — pass respect_robots: false to take responsibility", _status: "robots_disallowed" },
+        { _source_url: urls[3], t: `on ${urls[3]}` },
+      ]);
+      expect(tabs.create.mock.calls.map(([o]) => o.url)).toEqual([urls[0], urls[1], urls[3]]); // the disallowed page is never opened
+      // the fourth page is read with the run's columns (the one grown on the first page's second page too), as a later page, with what max_items leaves
+      expect(listJob(1)).toMatchObject({ url: urls[3], later: true, options: { maxItems: 7 }, list: { item: "li.b", fields: [{ name: "badge" }], grown: 1 } });
+      expect(listJob(0).later).toBeFalsy();
+    });
+
+    it("a page that fails after some rows adds a partial row; one that stopped at a sign-in wall too, and the run says login_required", async () => {
+      runList.mockImplementation(async (...a: unknown[]) => {
+        const [j, e] = a as [{ url: string }, Emit];
+        await e.rows([{ t: j.url }], 0);
+        if (j.url === urls[0]) throw new Error("page load timeout after 30 s");
+        if (j.url === urls[1]) return "login_required";
+      });
+      expect(await many({ urls: urls.slice(0, 3) })).toEqual({ grown: [], stopReason: "login_required" });
+      expect(rows().map(({ i: _, _fetched_at: __, ...r }) => r)).toEqual([
+        { _source_url: urls[0], t: urls[0] },
+        { _source_url: urls[0], _error: "page load timeout after 30 s", _status: "partial", _http_status: 200 },
+        { _source_url: urls[1], t: urls[1] },
+        { _source_url: urls[1], _status: "partial", _warning: "pagination stopped at a sign-in wall (login_required): the site shows more only to a signed-in user" },
+        { _source_url: urls[2], t: urls[2] },
+      ]);
+    });
+
+    it("a page that answered an error, one a captcha still guards, one behind a sign-in wall: http_error, blocked, blocked:login_required", async () => {
+      byUrl[urls[0]] = { facts: { httpStatus: 404, title: "Not found" } }; // its lists are an error page's
+      byUrl[urls[1]] = { stuck: { captcha: { category: "waf_challenge" } } };
+      byUrl[urls[2]] = { shown: { lists: [] }, wall: true };
+      await many({ unblocker: { waf_challenge: "error" } });
+      expect(rows().map(({ i: _, _fetched_at: __, _source_url, _status, _error }) => ({ _source_url, _status, _error }))).toEqual([
+        { _source_url: urls[0], _status: "http_error", _error: "HTTP 404" },
+        { _source_url: urls[1], _status: "blocked", _error: "blocked:waf_challenge" },
+        { _source_url: urls[2], _status: "blocked", _error: expect.stringMatching(/^blocked:login_required — no list: the page shows a sign-in wall/) },
+        { _source_url: urls[3], _status: undefined, _error: undefined },
+      ]);
+      expect(listJob(0)).toMatchObject({ url: urls[3], later: false }); // the first list found decides the columns
+    });
+
+    it("max_items counts the run's rows: once reached, no other page is opened", async () => {
+      await many({ options: { ...DEFAULT_OPTIONS, delayMs: 0, maxItems: 3 } });
+      expect(rows()).toHaveLength(3);
+      expect(tabs.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("a stopped run opens no other page and writes no row for the one it was on", async () => {
+      const ac = new AbortController();
+      runList.mockImplementation(async (...a: unknown[]) => {
+        await (a[1] as Emit).rows([{ t: "a" }], 0);
+        ac.abort();
+      });
+      await many({}, ac.signal);
+      expect(rows().map((r) => r._source_url)).toEqual([urls[0]]);
+      expect(tabs.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("every URL is http(s) before any tab opens", async () => {
+      await expect(many({ urls: [urls[0], "chrome://settings"] })).rejects.toThrow(/http/);
+      expect(tabs.create).not.toHaveBeenCalled();
+    });
   });
 });

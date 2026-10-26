@@ -27,10 +27,12 @@ describe("recipeSchema", () => {
     expect(issues({ sinks: [{ type: "csv", path: "/etc/x" }] })).toMatch(/^sinks/);
   });
 
-  it("only http(s) start urls; a list recipe has exactly one", () => {
+  it("only http(s) start urls; a list recipe has one, or several (the same list on each), or urlsFrom", () => {
     expect(issues({ start: { urls: ["file:///etc/passwd"] } })).toMatch(/http/);
-    expect(issues({ start: { urls: ["https://a.test/1", "https://a.test/2"] } })).toMatch(/exactly one/);
-    expect(issues({ start: {} })).toMatch(/exactly one/);
+    expect(issues({ start: { urls: ["https://a.test/1", "https://a.test/2"] } })).toBe("");
+    expect(issues({ start: {} })).toMatch(/list recipes need start\.urls or urlsFrom/);
+    expect(issues({ start: {}, urlsFrom: { recipeId: "rcp_films", column: "link" } })).toBe("");
+    expect(issues({ mode: "api", start: { urls: ["https://a.test/1", "https://a.test/2"] }, api: { urlPattern: "/x", itemsPath: "$.a" } })).toMatch(/exactly one/);
   });
 
   it("navigate/click_button need a next button; list and item exclude each other", () => {
@@ -72,6 +74,14 @@ describe("recipeToJob", () => {
       pagination: { method: "none" },
       options: DEFAULT_OPTIONS,
     });
+  });
+
+  it("a list over several pages: start.urls beyond one, urls at run time or urlsFrom's rows go to the job as urls; one start url stays one page", () => {
+    const urls = ["https://a.test/1", "https://a.test/2"];
+    expect(recipeToJob(parse({ item: "div.card", start: { urls } }))).toMatchObject({ mode: "list", url: urls[0], urls, item: "div.card" });
+    expect(recipeToJob(parse({ item: "div.card" }), urls)).toMatchObject({ url: urls[0], urls });
+    expect(recipeToJob(parse({ item: "div.card", start: {}, urlsFrom: { recipeId: "rcp_films", column: "link" } }), undefined, [{ link: urls[0] }, { link: urls[1] }])).toMatchObject({ url: urls[0], urls });
+    expect("urls" in recipeToJob(parse({ item: "div.card" }))).toBe(false);
   });
 
   it("details: json_ld by default, picked steps when given, urls at run time", () => {

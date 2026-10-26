@@ -14,7 +14,7 @@ function deps(source: Row[] = [], delayMs = 0): Deps {
   const hub = {
     run: (_c: HubConn, _id: string, job: RemoteJob, on: (e: RunEvent) => void) => {
       jobs.push(job);
-      const rows = "urls" in job && job.mode !== "images" ? job.urls.map((u) => ({ _url: u, _status: "ok", title: u })) : source;
+      const rows = "urls" in job && job.urls && job.mode !== "images" ? job.urls.map((u) => ({ _url: u, _status: "ok", title: u })) : source;
       setTimeout(() => [{ type: "rows", startIdx: 0, rows } as RunEvent, { type: "done", status: "completed" } as RunEvent].forEach(on), delayMs);
     },
     detect: async () => [],

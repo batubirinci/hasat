@@ -37,7 +37,7 @@ export const recipeObject = z.object({
   start: z
     .object({ urls: z.array(httpUrl).min(1).max(5000).optional() })
     .default({})
-    .describe("list, api, shopify, maps: [the page / store / search]; details, contacts, images, text: the pages (or pass urls to run_recipe)"),
+    .describe("api, shopify, maps: [the page / store / search]; list: [the page], or several pages read with the same list; details, contacts, images, text: the pages (or pass urls to run_recipe)"),
   list: z
     .object({ container: selectorSet, item: z.string().min(1).optional(), fields: z.union([z.literal("auto"), z.array(pickedField).min(1)]), deep: z.boolean().optional() })
     .optional()
@@ -74,7 +74,7 @@ export const recipeObject = z.object({
     .object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), column: z.string().min(1).optional() })
     .strict()
     .optional()
-    .describe("json, details, text, contacts, images: the urls (column, default url) or urlTemplate's values come from this recipe's last completed run at each run"),
+    .describe("json, list, details, text, contacts, images: the urls (column, default url) or urlTemplate's values come from this recipe's last completed run at each run"),
   base: z
     .object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/) })
     .strict()
@@ -150,12 +150,13 @@ export const recipeObject = z.object({
 
 export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   const bad = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message });
-  const single = r.mode === "list" || r.mode === "api" || r.mode === "shopify" || r.mode === "maps";
+  const single = r.mode === "api" || r.mode === "shopify" || r.mode === "maps";
   if (single && r.start.urls?.length !== 1) bad(`${r.mode} recipes need exactly one start url (start.urls)`);
+  if (r.mode === "list" && !r.start.urls?.length && !r.urlsFrom) bad("list recipes need start.urls or urlsFrom (one page, or several read with the same list)");
   if (r.mode === "api" && !r.api) bad("api recipes need api {urlPattern, itemsPath} (from capture_api)");
   if (r.json?.urlTemplate && !r.urlsFrom) bad("json.urlTemplate needs urlsFrom (the recipe whose last run fills its {column} slots)");
   if (r.mode === "json" && !r.start.urls?.length && !r.urlsFrom) bad("json recipes need start.urls or urlsFrom");
-  if (r.urlsFrom && single) bad("urlsFrom feeds json, details, text, contacts and images recipes");
+  if (r.urlsFrom && single) bad("urlsFrom feeds json, list, details, text, contacts and images recipes");
   if (r.mode === "join" && !r.base) bad("join recipes need base {recipeId}: the recipe whose last completed run (or running one, waited for) the table starts from");
   if (r.mode === "join" && !r.join?.length) bad("join recipes need join [{recipeId, on}]: the recipes to add by key");
   if (r.mode === "join" && (r.start.urls?.length || r.urlsFrom)) bad("join recipes take no start.urls or urlsFrom — they read runs only");
@@ -195,13 +196,12 @@ function jobOf(r: Recipe, urls?: string[], source?: Row[]): RemoteJob {
   if (r.mode === "text") return { mode: "details", urls: u, actions: [], steps: [{ kind: "text", options: r.text ?? DEFAULT_TEXT }], options: r.options };
   if (r.mode === "contacts") return { mode: "contacts", urls: u, contacts: r.contacts ? renameReservedPatterns(r.contacts).contacts : DEFAULT_CONTACTS, options: r.options }; // an old stored recipe may name a pattern like a platform
   if (r.mode === "images") return { mode: "images", urls: u, ...(r.images ? { images: r.images } : {}), options: r.options };
+  const pagination = r.pagination ?? { method: "none" as const };
+  // several start urls, urls given to run_recipe or urlsFrom's: a list over several pages
+  if (r.mode === "list") return { mode: "list", url: u[0], ...(urls || source || u.length > 1 ? { urls: u } : {}), candidate: r.candidate ?? 0, item: r.item, list: r.list, fields: r.fields, pagination, options: r.options };
   if (u.length !== 1) throw new Error(`${r.mode} recipes run on one url (got ${u.length})`);
   if (r.mode === "shopify") return { mode: "shopify", url: u[0], shopify: r.shopify ?? DEFAULT_SHOPIFY, options: r.options };
   if (r.mode === "maps") return { mode: "maps", url: u[0], options: r.options };
-  const pagination = r.pagination ?? { method: "none" as const };
-  if (r.mode === "api") {
-    if (!r.api) throw new Error(`recipe "${r.name}" has no api endpoint`);
-    return { mode: "api", url: u[0], api: r.api, pagination, options: r.options };
-  }
-  return { mode: "list", url: u[0], candidate: r.candidate ?? 0, item: r.item, list: r.list, fields: r.fields, pagination, options: r.options };
+  if (!r.api) throw new Error(`recipe "${r.name}" has no api endpoint`);
+  return { mode: "api", url: u[0], api: r.api, pagination, options: r.options };
 }

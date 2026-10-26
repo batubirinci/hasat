@@ -41,8 +41,10 @@ export type RemoteJob = (
   /**
    * list (recipes) = use this list, no detection. Otherwise item (from detect_lists) picks the list by its item signature;
    * candidate (index) is the fallback and the tiebreak. fields replace every detected column; fieldsAdd come after them.
+   * urls: a list over several pages, one after another (url = the first): each page's list read with the run's columns, its rows
+   * stamped _source_url and _fetched_at, a page that gave none one row {_source_url, _status, _error}; maxItems counts the whole run.
    */
-  | { mode: "list"; url: string; candidate: number; item?: string; list?: RecipeList; fields?: CssField[]; fieldsAdd?: CssField[]; pagination: RemotePagination; options: RunOptions }
+  | { mode: "list"; url: string; urls?: string[]; candidate: number; item?: string; list?: RecipeList; fields?: CssField[]; fieldsAdd?: CssField[]; pagination: RemotePagination; options: RunOptions }
   /** steps (recipes) come first, then fields, then actions. */
   | { mode: "details"; urls: string[]; fields?: CssField[]; actions: DetailsAction[]; steps?: DetailsStep[]; options: RunOptions }
   /** rows = the items at api.itemsPath of the page's JSON responses whose URL matches api.urlPattern (from capture_api) */

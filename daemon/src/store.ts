@@ -128,6 +128,20 @@ export function openStore(file: string) {
       return Object.fromEntries(rs.map((r) => [r.s, Number(r.n)]));
     },
     /**
+     * A list run over several pages (rows with _source_url): its pages per status — a page's row of its own (empty, robots_disallowed,
+     * partial…) says it, else ok (cleaning leaves "" in the other rows) — how many, and the first 5 that are not ok. Nothing for any other run.
+     */
+    sources(runId: string): { quality: Record<string, number>; pages: number; notOk: string[] } {
+      const rs = db
+        .prepare(
+          "SELECT u, coalesce(s, 'ok') AS s FROM (SELECT json_extract(data, '$._source_url') AS u, max(nullif(json_extract(data, '$._status'), '')) AS s, min(idx) AS i FROM rows WHERE run_id = ? AND json_extract(data, '$._source_url') IS NOT NULL GROUP BY u) ORDER BY i",
+        )
+        .all(runId) as { u: string; s: string }[];
+      const quality: Record<string, number> = {};
+      for (const r of rs) quality[r.s] = (quality[r.s] ?? 0) + 1;
+      return { quality, pages: rs.length, notOk: rs.filter((r) => r.s !== "ok").slice(0, 5).map((r) => r.u) };
+    },
+    /**
      * The JSON type of each column that holds something besides text: number, boolean, null, or mixed. Empty text and
      * null do not count when the column has other values (a field one item lacks).
      * ponytail: read from the first 5000 rows and, for a column that first appears later, the row it appears in; a type that shows only later is not seen.
