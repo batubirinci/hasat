@@ -113,7 +113,7 @@ describe("headless", () => {
     writeFileSync(join(ext, "manifest.json"), "{}");
     writeFileSync(join(ext, "sw.js"), "old");
     mkdirSync(worker, { recursive: true });
-    const fingerprint = refreshStaleWorker(profile, ext); // no marker yet
+    const fingerprint = refreshStaleWorker(profile, ext)!; // no marker yet
     expect(existsSync(worker)).toBe(false);
     expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
     writeFileSync(join(profile, "hasat-extension-build"), fingerprint); // what launch() does after a successful start
