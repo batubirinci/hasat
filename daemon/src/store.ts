@@ -119,13 +119,47 @@ export function openStore(file: string) {
       all.forEach((r, k) => note(runId, k, r));
     },
     rows,
+    /** The run's rows one at a time, in order, with their place (idx): a pass over a long run never holds it all (a view's where and sort). */
+    *eachRow(runId: string): Generator<{ idx: number; row: Row }> {
+      for (const r of db.prepare("SELECT idx, data FROM rows WHERE run_id = ? ORDER BY idx").iterate(runId)) {
+        const { idx, data } = r as { idx: number; data: string };
+        yield { idx: Number(idx), row: JSON.parse(data) };
+      }
+    },
+    /** The rows at these places, in this order (a sorted view's page). */
+    rowsAt(runId: string, idxs: number[]): Row[] {
+      const at = new Map<number, Row>();
+      const read = db.prepare("SELECT idx, data FROM rows WHERE run_id = ? AND idx IN (SELECT value FROM json_each(?))");
+      for (let i = 0; i < idxs.length; i += 10_000)
+        for (const r of read.all(runId, JSON.stringify(idxs.slice(i, i + 10_000))) as { idx: number; data: string }[]) at.set(Number(r.idx), JSON.parse(r.data));
+      return idxs.map((i) => at.get(i)!);
+    },
     countRows,
-    /** Rows per _status (page-visiting modes); {} when the run's rows have none (list, api, shopify, maps, older runs). */
-    quality(runId: string): Record<string, number> {
+    /** Rows per _status (page-visiting modes), or per value of another column of ours (_reason); {} when the run's rows have none (list, api, shopify, maps, older runs). */
+    quality(runId: string, column: "_status" | "_reason" = "_status"): Record<string, number> {
       const rs = db
-        .prepare("SELECT json_extract(data, '$._status') AS s, count(*) AS n FROM rows WHERE run_id = ? GROUP BY s HAVING s IS NOT NULL")
-        .all(runId) as { s: string; n: number }[];
+        .prepare("SELECT json_extract(data, ?) AS s, count(*) AS n FROM rows WHERE run_id = ? GROUP BY s HAVING s IS NOT NULL AND s != ''")
+        .all(`$.${column}`, runId) as { s: string; n: number }[];
       return Object.fromEntries(rs.map((r) => [r.s, Number(r.n)]));
+    },
+    /**
+     * A list run over several pages (rows with _source_url): its pages per status — a page's row of its own (empty, robots_disallowed,
+     * partial…) says it, else ok (cleaning leaves "" in the other rows) — how many, the first 5 that are not ok, the ones a sign-in wall
+     * stopped (the first 5) and the first page with a data row (it decided the columns). Nothing for any other run.
+     */
+    sources(runId: string): { quality: Record<string, number>; pages: number; notOk: string[]; walls: string[]; columnsFrom?: string } {
+      const rs = db
+        .prepare(
+          `SELECT u, coalesce(s, 'ok') AS s, d, w FROM (SELECT json_extract(data, '$._source_url') AS u, max(nullif(json_extract(data, '$._status'), '')) AS s, min(idx) AS i,
+             min(CASE WHEN nullif(json_extract(data, '$._status'), '') IS NULL THEN idx END) AS d,
+             max(instr(coalesce(json_extract(data, '$._warning'), '') || coalesce(json_extract(data, '$._error'), ''), 'login_required') > 0) AS w
+           FROM rows WHERE run_id = ? AND json_extract(data, '$._source_url') IS NOT NULL GROUP BY u) ORDER BY i`,
+        )
+        .all(runId) as { u: string; s: string; d: number | null; w: number }[];
+      const quality: Record<string, number> = {};
+      for (const r of rs) quality[r.s] = (quality[r.s] ?? 0) + 1;
+      const first = rs.filter((r) => r.d !== null).sort((a, b) => a.d! - b.d!)[0];
+      return { quality, pages: rs.length, notOk: rs.filter((r) => r.s !== "ok").slice(0, 5).map((r) => r.u), walls: rs.filter((r) => r.w).slice(0, 5).map((r) => r.u), columnsFrom: first?.u };
     },
     /**
      * The JSON type of each column that holds something besides text: number, boolean, null, or mixed. Empty text and
@@ -195,13 +229,13 @@ export function openStore(file: string) {
       db.prepare("UPDATE runs SET data_columns = ? WHERE id = ?").run(JSON.stringify(c), id);
     },
     /**
-     * The data columns of the recipe's latest completed run on start url `url` that has some, finished by `before` and started at or
+     * The data columns of the recipe's latest completed run on start url `url` (a list over several pages: the key of its pages, urls_key) that has some, finished by `before` and started at or
      * after `since` (when the recipe's list last changed), other than runId; undefined when there is none.
      */
     previousDataColumns(recipeId: string, runId: string, url: string | undefined, before: number, since: number): DataColumns | undefined {
       const r = db
         .prepare(
-          "SELECT data_columns AS c FROM runs WHERE recipe_id = ? AND id != ? AND status = 'completed' AND data_columns IS NOT NULL AND json_extract(spec, '$.url') IS ? AND finished_at <= ? AND started_at >= ? ORDER BY finished_at DESC, rowid DESC LIMIT 1",
+          "SELECT data_columns AS c FROM runs WHERE recipe_id = ? AND id != ? AND status = 'completed' AND data_columns IS NOT NULL AND coalesce(json_extract(spec, '$.urls_key'), json_extract(spec, '$.url')) IS ? AND finished_at <= ? AND started_at >= ? ORDER BY finished_at DESC, rowid DESC LIMIT 1",
         )
         .get(recipeId, runId, url ?? null, before, since) as { c: string } | undefined;
       return r && (JSON.parse(r.c) as DataColumns);

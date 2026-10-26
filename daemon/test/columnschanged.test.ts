@@ -50,6 +50,17 @@ describe("an automatic recipe's columns that change between runs are said, not s
     expect(listRuns(d, { recipe_id: r.id }).runs.map((x) => x.columns_changed)).toEqual([true, undefined]);
   });
 
+  it("a list recipe over several pages is compared only with runs over the same pages (urlsFrom changes them)", async () => {
+    const [x, y, z] = ["https://a.test/x", "https://a.test/y", "https://a.test/z"];
+    const d = deps([[{ link: x }, { link: y }], [{ a: "1", _source_url: x }], [{ b: "1", _source_url: x }], [{ link: z }], [{ c: "1", _source_url: z }]]);
+    const { recipe: src } = saveRecipe(d, { name: "S", mode: "list", start: { urls: ["https://a.test/"] }, item: "li", fields: [{ name: "link", css: "a", attr: "href" }] });
+    const { recipe: many } = saveRecipe(d, { name: "M", mode: "list", start: {}, urlsFrom: { recipeId: src.id, column: "link" }, item: "li.r" });
+    await runRecipe(d, { id: src.id });
+    expect(await changes(d, many.id, 2)).toEqual([undefined, { added: ["b"], removed: ["a"] }]);
+    await runRecipe(d, { id: src.id });
+    expect(await changes(d, many.id, 1)).toEqual([undefined]); // other pages: nothing to compare with
+  });
+
   it("a panel-picked list with fields auto is compared; one with picked fields is not", async () => {
     const container = { candidates: [{ type: "css", value: "ul.items" }] };
     const picked = { name: "t", selector: { candidates: [{ type: "css", value: "h2" }] } };

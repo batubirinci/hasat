@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type BrowserContext } from "playwright";
 import { EXTENSION_ID, type SessionCookie } from "@hasat/shared";
@@ -151,11 +152,46 @@ export function launchOptions(cfg: Config, userAgent?: string, lang = configured
   };
 }
 
+const BUILD_MARKER = "hasat-extension-build";
+
+const read = (f: string) => {
+  try {
+    return readFileSync(f, "utf8");
+  } catch {
+    return null;
+  }
+};
+/** A Chromium holds the profile: its SingletonLock is there (a symlink to host-pid that points nowhere, so lstat, not exists). */
+const held = (profileDir: string) => {
+  try {
+    lstatSync(join(profileDir, "SingletonLock"));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Chromium keeps serving an extension's cached service worker from the profile after a rebuild: drop it when the build's fingerprint
+ * differs from the marker (or there is no readable marker). Returns the fingerprint for launch to write once the browser is up — or null
+ * while another Chromium holds the profile: nothing is wiped under it and no marker is written, so the next launch tries again.
+ */
+export function refreshStaleWorker(profileDir: string, extensionDir: string): string | null {
+  const hash = createHash("sha256");
+  for (const f of ["manifest.json", "sw.js", "content.js"]) if (existsSync(join(extensionDir, f))) hash.update(readFileSync(join(extensionDir, f)));
+  const fingerprint = hash.digest("hex");
+  if (read(join(profileDir, BUILD_MARKER)) === fingerprint) return fingerprint;
+  if (held(profileDir)) return null;
+  rmSync(join(profileDir, "Default", "Service Worker"), { recursive: true, force: true });
+  return fingerprint;
+}
+
 /** Chromium with the Hasat extension, paired via pair.html; closes itself after an idle period. */
 export function createHeadless(cfg: Config, hub: Hub) {
   let ctx: BrowserContext | null = null;
   let starting: Promise<HubConn> | null = null;
   let idle: NodeJS.Timeout | undefined;
+  let closing: Promise<void> = Promise.resolve(); // the browser close() let go of, until it has left the profile
   const idleMs = Number(env("HEADLESS_IDLE_MS")) || 5 * 60_000;
   const cookies = sessionCookies(() => ctx);
 
@@ -167,12 +203,22 @@ export function createHeadless(cfg: Config, hub: Hub) {
 
   async function launch(): Promise<HubConn> {
     if (!existsSync(join(cfg.extensionDir, "manifest.json"))) throw new Error(`extension build not found at ${cfg.extensionDir} — run npm run build`);
-    const c = await chromium.launchPersistentContext(join(cfg.home, "headless-profile"), launchOptions(cfg, await chromeUserAgent()));
+    const profile = join(cfg.home, "headless-profile");
+    await closing; // the old browser has left the profile before this one looks at it
+    const build = refreshStaleWorker(profile, cfg.extensionDir);
+    const c = await chromium.launchPersistentContext(profile, launchOptions(cfg, await chromeUserAgent()));
     ctx = c;
     c.on("close", () => {
       if (ctx === c) ctx = null;
     });
     try {
+      if (build) {
+        try {
+          writeFileSync(join(profile, BUILD_MARKER), build);
+        } catch {
+          // not fatal: a missing marker only costs one more wipe of the worker cache at the next launch
+        }
+      }
       const page = await c.newPage();
       await page.goto(`chrome-extension://${EXTENSION_ID}/pair.html#token=${cfg.token}&port=${cfg.port}&instance=headless`);
       return await hub.waitFor("headless", 30_000);
@@ -187,7 +233,8 @@ export function createHeadless(cfg: Config, hub: Hub) {
     clearTimeout(idle);
     const c = ctx;
     ctx = null;
-    await c?.close().catch(() => {});
+    closing = closing.then(() => c?.close().catch(() => {}));
+    await closing;
   }
 
   return {

@@ -40,7 +40,9 @@ export async function send<T>(tabId: number, msg: ContentMsg, timeoutMs = 60000)
 
 const TIMEOUT = "page load timeout";
 const LONGER = " — pass timeout_seconds (up to 120) to wait longer";
-const timedOut = (e: unknown) => e instanceof Error && e.message.startsWith(TIMEOUT);
+export const timedOut = (e: unknown) => e instanceof Error && e.message.startsWith(TIMEOUT);
+/** A page that did not load in time on its second try either. */
+export const triedTwice = (ms: number) => new Error(`${TIMEOUT} after 2 tries of ${ms / 1000} s each${LONGER}`);
 
 /**
  * A URL Chrome downloads instead of showing (a CSV, a file) fails its load in one of two ways: a new tab is closed ("No tab with id"), and a tab that
@@ -127,7 +129,7 @@ export function laneTabs(o: Pick<RunOptions, "timeoutMs" | "delayMs" | "jitterPc
     try {
       return await open(w, url);
     } catch (e) {
-      throw timedOut(e) ? new Error(`${TIMEOUT} after 2 tries of ${o.timeoutMs / 1000} s each${LONGER}`) : e;
+      throw timedOut(e) ? triedTwice(o.timeoutMs) : e;
     }
   };
   return {

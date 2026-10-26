@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
-import { SITE_DOWN, blockedAdvice, captureTimeoutMs, captureVerdict, pageBlocked, structuredNote, type Instance, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
+import { SITE_DOWN, blockedAdvice, captureTimeoutMs, captureVerdict, failureReason, nextStep, pageBlocked, pageReason, rowReason, structuredNote, type Instance, type ReasonContext, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
 import { mcpKey, signedRoots, type Config } from "./config";
@@ -13,8 +13,9 @@ import { JSON_OPTIONS, recipeSchema, recipeToJob } from "./recipe";
 import { DeliveredWithWarning, deliver, deliverAll, namedSink, slug, toImagesDir, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
-import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
+import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listPick, listRunsArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { ColumnsChanged, DataColumns, RunRecord, Store } from "./store";
+import { checkColumns, notNumbersHint, project, viewOf, viewRows, withoutView, type View } from "./view";
 
 type Browser = "auto" | "chrome" | "headless";
 export type Deps = {
@@ -65,7 +66,7 @@ const budgetOf = (a: { max_cell_chars?: number; max_response_chars: number }): B
 const loadMs = (a: { timeout_seconds?: number }) => (a.timeout_seconds ? a.timeout_seconds * 1000 : undefined);
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_SESSION = 'use_session borrows cookies from the user\'s Chrome with Hasat connected (Hasat masası → Bağlantılar) — none is connected; or run with browser: "chrome"';
-const jobUrl = (job: RemoteJob) => ("requests" in job ? job.requests[0].url : "urls" in job ? job.urls[0] : job.url);
+const jobUrl = (job: RemoteJob) => ("requests" in job ? job.requests[0].url : "url" in job ? job.url : job.urls[0]);
 /**
  * use_session for a headless run: the connected Chrome asks the user, then hands over the cookies Chrome would send to url. They go into the
  * headless context in memory only (never SQLite, files or logs). Returns the cleanup that drops them after the run.
@@ -125,24 +126,45 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
     const actions: DetailsAction[] = a.actions ?? (a.fields?.length ? [] : ["json_ld"]);
     return { mode: "details", urls, fields: a.fields, actions, options };
   }
-  if (!a.url) throw new Error(`${a.mode} mode needs url`);
-  if (a.mode === "shopify") return { mode: "shopify", url: a.url, shopify: a.shopify ?? DEFAULT_SHOPIFY, options };
-  if (a.mode === "maps") return { mode: "maps", url: a.url, options };
+  const many = a.mode === "list" ? listUrls(a, source) : undefined;
+  const url = many?.[0] ?? a.url;
+  if (!url) throw new Error(a.mode === "list" ? "list mode needs url, urls or urls_from" : `${a.mode} mode needs url`);
+  if (a.mode === "shopify") return { mode: "shopify", url, shopify: a.shopify ?? DEFAULT_SHOPIFY, options };
+  if (a.mode === "maps") return { mode: "maps", url, options };
   const p = a.pagination ?? { method: "none" as const };
   if ((p.method === "navigate" || p.method === "click_button") && !p.next_css)
     throw new Error(`pagination.next_css is required for method "${p.method}" — or use method "auto" to detect the next/load-more control`);
   const pagination = { method: p.method, nextCss: p.next_css, maxPages: p.max_pages };
   if (a.mode === "api") {
     if (!a.api) throw new Error("api mode needs api {url_pattern, items_path} — call capture_api first");
-    return { mode: "api", url: a.url, api: { urlPattern: a.api.url_pattern, itemsPath: a.api.items_path, fields: a.api.fields, filter: a.api.filter }, pagination, options };
+    return { mode: "api", url, api: { urlPattern: a.api.url_pattern, itemsPath: a.api.items_path, fields: a.api.fields, filter: a.api.filter }, pagination, options };
   }
-  return { mode: "list", url: a.url, candidate: a.candidate ?? 0, item: a.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add.map(({ items: _, of: __, ...f }) => f) } : {}), pagination, options };
+  const pick = listPick(a);
+  return { mode: "list", url, ...(many?.length ? { urls: many } : {}), candidate: pick.candidate ?? 0, item: pick.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add.map(({ items: _, of: __, ...f }) => f) } : {}), pagination, options };
+}
+
+/**
+ * The pages of a list over several: urls, or urls_from's column — never beside url —, each once in its first place, the first max_urls of
+ * them (then at most 5000); undefined for a list of one page (url).
+ */
+function listUrls(a: ScrapeArgs, source?: Row[]): string[] | undefined {
+  if (a.url && (a.urls || a.urls_from)) throw new Error(a.urls ? "give url or urls, not both: url is one page, urls several read with the same list" : "give url or urls_from, not both");
+  const column = a.urls_from?.column ?? "url";
+  const urls = a.urls ?? (source ? urlValues(source, column) : undefined);
+  if (urls && !urls.length && !a.urls) throw new Error(`urls_from gave no URLs: no row of the run has a value in column ${column}`);
+  return urls && capped([...new Set(urls)].slice(0, a.max_urls));
 }
 
 /** Modes that visit pages: only their rows carry _status / _error of ours (images: page failures are _error rows). */
 const PAGE_MODES = new Set(["details", "text", "contacts", "images", "maps"]);
 /** json: a failed URL is a row with _status / _error; its other rows are items (no _status). */
 const FAILABLE = new Set([...PAGE_MODES, "json"]);
+/** Modes whose rows carry a _status of ours (a list's: the own row of a page in a list over several): a row that is not ok gets _reason and _next. */
+const REASONED = new Set([...FAILABLE, "list"]);
+const withReason = (row: Row, ctx: ReasonContext): Row => {
+  const r = rowReason(row, ctx);
+  return r ? { ...row, ...r } : row;
+};
 
 /** The run urls_from, a join or a base points at: run_id, or a recipe's last completed run — in mode join (waiting) its running run first, waited for. A running one is refused unless waiting. */
 function sourceRun(d: Deps, u: { run_id?: string; recipe_id?: string }, waiting = false): string {
@@ -195,7 +217,8 @@ type RunOpts = { cleaning?: Partial<CleanOptions> | false; combine?: Combine; re
  */
 function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, error: string | undefined, o: RunOpts, grown?: string[]) {
   const n = d.store.countRows(runId);
-  const allFailed = status !== "cancelled" && FAILABLE.has(mode) ? d.store.allFailed(runId) : undefined; // every page has _error: nothing was extracted
+  // every page has _error: nothing was extracted (a list over several pages: no page gave a row)
+  const allFailed = status !== "cancelled" && (FAILABLE.has(mode) || (mode === "list" && d.store.sources(runId).pages)) ? d.store.allFailed(runId) : undefined;
   // the columns as extracted, before cleaning drops or derives any (an empty column, price_amount) and before aggregate / join; the
   // ones the list grew on later pages are its design, not a change: only the columns the run started with are compared
   const data = o.autoColumns && o.recipeId && n ? d.store.columns(runId).filter((c) => !c.startsWith("_") && !grown?.includes(c)) : [];
@@ -217,7 +240,8 @@ function noteColumns(d: Deps, runId: string, recipeId: string, data: DataColumns
   const run = d.store.getRun(runId);
   if (!run || (run.status !== "completed" && run.status !== "partial") || (run.status === "partial" && !grownKnown)) return;
   d.store.setDataColumns(runId, data);
-  const prev = d.store.previousDataColumns(recipeId, runId, (JSON.parse(run.spec) as RunSpec).url, run.started_at, d.store.recipeListChangedAt(recipeId) ?? 0);
+  const spec = JSON.parse(run.spec) as RunSpec;
+  const prev = d.store.previousDataColumns(recipeId, runId, spec.urls_key ?? spec.url, run.started_at, d.store.recipeListChangedAt(recipeId) ?? 0);
   if (!prev) return;
   const seenNow = new Set([...data.columns, ...data.grown]);
   const seenBefore = new Set([...prev.columns, ...prev.grown]);
@@ -266,16 +290,18 @@ const viaHub =
 function startRun(d: Deps, kind: string, exec: Exec, spec: object, o: RunOpts = {}): Started {
   const runId = randomUUID();
   d.store.createRun(runId, kind, JSON.stringify(spec), o.recipeId ?? null);
+  const mode = (spec as RunSpec).mode ?? "list";
+  const ctx: ReasonContext = { browser: kind === "chrome" ? "chrome" : "headless", mode };
   const ended = new Promise<void>((resolve) =>
     exec(runId, (e) => {
-      if (e.type === "rows") d.store.addRows(runId, e.startIdx, e.rows);
+      if (e.type === "rows") d.store.addRows(runId, e.startIdx, REASONED.has(mode) ? e.rows.map((r) => withReason(r, ctx)) : e.rows);
       else if (e.type === "progress") progress.set(runId, { done: e.done, total: e.total, message: e.message });
       else {
         try {
           const later = rareFields(e.rareLater);
           if (later.length) d.store.setRareLater(runId, later);
           if (e.stopReason === "login_required") d.store.setStopReason(runId, e.stopReason); // only a reason the daemon knows
-          finish(d, runId, (spec as RunSpec).mode ?? "list", e.status, e.error, o, Array.isArray(e.grown) ? e.grown.filter((g) => typeof g === "string") : undefined);
+          finish(d, runId, mode, e.status, e.error, o, Array.isArray(e.grown) ? e.grown.filter((g) => typeof g === "string") : undefined);
         } finally {
           progress.delete(runId);
           resolve();
@@ -390,14 +416,27 @@ async function startWithSession(d: Deps, conn: HubConn, job: RemoteJob, spec: ob
 }
 
 /** Waits up to wait_seconds for the run, then returns its view (the run continues in the background). */
-async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Budget = BUDGET) {
+async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Budget = BUDGET, w?: View) {
   await within(s.done, waitSeconds);
-  return view(d, s.runId, 0, rows, b);
+  try {
+    return view(d, s.runId, 0, rows, b, w);
+  } catch (e) {
+    if (!w) throw e;
+    throw new Error(`${errorText(e)} — the run ${s.runId} was started: get_run ${JSON.stringify({ run_id: s.runId })} with a fixed where, columns or sort reads it`);
+  }
 }
 
-type RunSpec = { mode?: string; url?: string; urls?: string[]; urls_skipped?: UrlsSkipped; recipe?: string; scheduled?: boolean; respect_robots?: boolean; picked?: boolean; aggregate?: unknown; api?: { fields?: unknown[] }; json?: { fields?: unknown[] } };
+type RunSpec = { mode?: string; url?: string; urls?: string[]; url_count?: number; urls_key?: string; urls_skipped?: UrlsSkipped; recipe?: string; scheduled?: boolean; respect_robots?: boolean; robots_reason?: string; picked?: boolean; aggregate?: unknown; api?: { fields?: unknown[] }; json?: { fields?: unknown[] } };
 /** The run's columns were picked by path (api / json fields): its rows have no item shapes of their own, only empty cells. */
 const picked = (spec: RunSpec) => !!(spec.picked || spec.aggregate || spec.api?.fields?.length || spec.json?.fields?.length);
+
+/** respect_robots false wants the user's word for it (robots_reason): for one release its absence is a warning, later an error. */
+const noReason = (respect: boolean | undefined, reason: string | undefined, [flag, field] = ["respect_robots", "robots_reason"]) =>
+  respect === false && !reason ? [`${flag} false without ${field} — say why (the user's permission); it will be required in a later version`] : [];
+/** A recipe's robotsReason is the word for its own respectRobots false only: a one-off override (run_recipe respect_robots false) never borrows it. */
+const ownReason = (r: Recipe) => (r.respectRobots === false ? r.robotsReason : undefined);
+/** What a run spec keeps of robots.txt turned off: respect_robots false, and the reason when given. */
+const robotsSpec = (respect: boolean | undefined, reason: string | undefined) => (respect === false ? { respect_robots: false, ...(reason ? { robots_reason: reason } : {}) } : {});
 
 /**
  * What robots.txt did to a run: allowed, how many pages it disallowed, how many it could not read (robots.txt unreachable: a transient outage,
@@ -425,7 +464,7 @@ export const runSource = (r: Pick<RunRecord, "recipe_id" | "spec">): "schedule" 
   !r.recipe_id ? "mcp" : (JSON.parse(r.spec) as RunSpec).scheduled ? "schedule" : "recipe";
 
 /** What list_runs says about a run (get_run says the same, plus rows). */
-function summary(d: Deps, r: RunRecord) {
+function summary(d: Deps, r: RunRecord, reasonChars = 0) {
   const spec = JSON.parse(r.spec) as RunSpec;
   return {
     run_id: r.id,
@@ -437,11 +476,28 @@ function summary(d: Deps, r: RunRecord) {
     finished_at: r.finished_at ? new Date(r.finished_at).toISOString() : undefined,
     mode: spec.mode ?? "list",
     url: spec.url ?? spec.urls?.[0],
-    url_count: spec.urls?.length,
+    url_count: spec.url_count ?? spec.urls?.length,
     recipe_id: r.recipe_id ?? undefined,
     recipe_name: r.recipe_id ? spec.recipe : undefined,
+    robots_override: spec.respect_robots === false ? { reason: spec.robots_reason ? cutCell(spec.robots_reason, reasonChars) : null } : undefined, // null: turned off without saying why
     columns_changed: r.columns_changed ? (true as const) : undefined,
   };
+}
+
+/**
+ * A list over several pages in words: the pages that did not come out fully (the first 5), the ones never read (max_items reached, or the
+ * run cancelled or stopped) and the page whose columns every page is read with.
+ */
+function manyHint(src: ReturnType<Store["sources"]>, notOk: number, given: number, status: string): string {
+  const unread = status === "running" ? 0 : given - src.pages;
+  const why = status === "cancelled" ? "the run was cancelled" : status === "completed" ? "max_items reached" : "the run stopped: see error";
+  return [
+    notOk ? `${notOk} of ${src.pages} URLs did not come out fully: ${src.notOk.join(", ")}${notOk > src.notOk.length ? ` and ${notOk - src.notOk.length} more` : ""} — their rows (by _source_url) have _status and _error or _warning` : "",
+    unread > 0 ? `${unread} of ${given} URLs not read (${why})` : "",
+    src.columnsFrom && (given > 1 || src.pages > 1) ? `every page is read with the columns of the first that gave rows: ${src.columnsFrom}` : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
 }
 
 /** The columns of `shown` that are not text (number, boolean, null, mixed); undefined when every one is text, as in DOM modes. */
@@ -456,9 +512,9 @@ const typeCounts = (t: Record<string, string>) => Object.values(t).reduce<Record
  * A run and a page of its rows. b: the budget goes to the meta first — when it and one row cut hardest would not fit, shape groups
  * shrink to key + count, column types to a count per type (column_types_cut) and the columns shown halve down to 10 — then rows are dropped from the
  * end to fit (next_offset then points at the first row left out) and a lone row over it is cut harder (row_cut); with b off
- * only the 1 MB page cap applies.
+ * only the 1 MB page cap applies. w: where → sort → offset/limit → columns over the rows (matched counts those passing where; next_offset pages them).
  */
-function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET) {
+function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET, w?: View) {
   // ponytail: error, url, sink_errors, hint, join stats and failed-URL text are never cut — a run whose meta is still over the budget at 10 columns answers over it
   const r = d.store.getRun(runId);
   if (!r) throw new Error(`unknown run_id ${runId}`);
@@ -467,14 +523,22 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const cells = b.cellChars ?? BUDGET.cellChars;
   const keep = b.cellChars === undefined && s.mode === "contacts" ? keepData : undefined;
   const all = d.store.columns(runId);
-  // Maps' image URLs are long and alike: an agent's answer leaves them out, export_run (and the masa) has them
-  const hidden: string[] = b.responseChars && s.mode === "maps" ? all.filter((c) => c === "images") : [];
+  const unknown = w && checkColumns(w, all, r.status === "running");
+  // the view's rows, once: matched (where) and the page come from one pass over the run
+  const sel = w && viewRows(d.store, runId, w, offset, limit);
+  const viewHint = sel && [unknown, notNumbersHint(sel.notNumbers, all)].filter(Boolean).join("; ");
+  // Maps' image URLs are long and alike: an agent's answer leaves them out (unless columns names them), export_run (and the masa) has them
+  const hidden: string[] = b.responseChars && s.mode === "maps" && !w?.columns ? all.filter((c) => c === "images") : [];
   const types = d.store.columnTypes(runId);
   // a failed run says why in its error: the "no rows" hint (json.filter, items_path…) would blame the wrong thing
   const empty = s.row_count === 0 && r.status !== "running" && r.status !== "cancelled" && !(r.status === "failed" && r.error);
-  const quality = FAILABLE.has(s.mode) ? d.store.quality(runId) : {};
+  const sources = s.mode === "list" ? d.store.sources(runId) : undefined; // a list over several pages: quality counts its pages
+  const quality = FAILABLE.has(s.mode) ? d.store.quality(runId) : (sources?.quality ?? {});
   const pages = Object.values(quality).reduce((a, b) => a + b, 0);
   const notOk = pages - (quality.ok ?? 0);
+  const reasons = REASONED.has(s.mode) ? d.store.quality(runId, "_reason") : {}; // the rows that are not ok, per code
+  // why the run itself failed, or stopped short: its error, else a list's pagination that ran out at a sign-in wall
+  const runReason = r.error ? failureReason(r.error) : r.stop_reason === "login_required" ? "login_required" : undefined;
   // ponytail: the first 5000 rows of an api / json run, for agents only (the masa reads with the budget off)
   const spec = JSON.parse(r.spec) as RunSpec;
   const shapes = (s.mode === "api" || s.mode === "json") && limit && b.responseChars && !picked(spec) ? shapeGroups(d.store.rows(runId, 0, 5000)) : undefined;
@@ -490,7 +554,9 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
         ]
           .filter(Boolean)
           .join("; ")
-      : undefined;
+      : sources?.pages
+        ? manyHint(sources, notOk, spec.url_count ?? 0, r.status) || undefined
+        : undefined;
   const joins = r.join_stats ? (JSON.parse(r.join_stats) as (JoinCounts & { run_id: string })[]) : undefined;
   // the first row of a repeated key is a silent choice (an AA model's High score instead of its Max): say so, and how to choose
   const firstTaken = joins
@@ -512,10 +578,12 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   let laterN = laterShown.length;
   // Google's captcha met a Maps search (blocked place rows, or the search itself with no rows): the hint is the pace, not the URL
   const blocked = s.mode === "maps" && (quality.blocked || (!s.row_count && r.error?.startsWith("blocked:"))) ? MAPS_BLOCKED : undefined;
+  const noneMatched = w?.where && s.row_count && !sel!.matched && `where kept none of the ${s.row_count} rows`;
   /** The answer without its rows, showing the first n columns; slim: shape groups as key + count, column types as counts. */
   const meta = (n: number, slim: boolean) => {
-    const columns = b.responseChars ? all.filter((c) => !hidden.includes(c)).slice(0, n) : all;
-    const columnsMore = all.length - hidden.length - columns.length || undefined;
+    const base = w?.columns ?? all.filter((c) => !hidden.includes(c));
+    const columns = b.responseChars ? base.slice(0, n) : base;
+    const columnsMore = base.length - columns.length || undefined;
     const ct = columnTypes(types, new Set(columns));
     const rest = failedUrls
       ? failedUrls
@@ -528,8 +596,11 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
             : shapeHint;
     return {
       ...s,
+      matched: w?.where ? sel!.matched : undefined,
       browser: r.browser,
       error: r.error ?? undefined,
+      run_reason: runReason,
+      run_next: runReason && nextStep(runReason, { browser: r.browser === "chrome" ? "chrome" : "headless", mode: s.mode, text: r.error ?? "" }),
       sink_errors: r.sink_errors ? (JSON.parse(r.sink_errors) as string[]) : undefined,
       columns_changed: changed,
       columns,
@@ -543,17 +614,18 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       row_cut: undefined as true | undefined,
       cells_cut: undefined as number | undefined,
       quality: pages ? quality : undefined,
+      reasons: Object.keys(reasons).length ? reasons : undefined,
       fields_rare_later: laterN ? laterShown.slice(0, laterN) : undefined,
       fields_rare_later_more: later.length - laterN || undefined,
       robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
       join: joins,
       shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
-      hint: [r.stop_reason === "login_required" ? LOGIN_WALL : "", ...(empty ? [HINTS[s.mode]] : [skippedHint, changedHint, firstTaken, rest])].filter(Boolean).join("; ") || undefined,
+      hint: [viewHint, r.stop_reason === "login_required" ? (sources?.walls.length ? LOGIN_WALL.replace("(login_required)", `(login_required) on ${sources.walls.join(", ")}`) : LOGIN_WALL) : "", ...(empty ? [HINTS[s.mode]] : [noneMatched, skippedHint, changedHint, firstTaken, rest])].filter(Boolean).join("; ") || undefined,
     };
   };
   let n = MAX_COLUMNS;
   let slim = false;
-  const first = limit ? d.store.rows(runId, offset, 1)[0] : undefined;
+  const first = limit ? (sel ? sel.rows[0] : d.store.rows(runId, offset, 1)[0]) : undefined;
   // a page always shows one row: the meta shrinks until it fits beside that row cut hardest (row_cut's 10 characters)
   const over = () => {
     if (!b.responseChars) return false;
@@ -567,12 +639,12 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   while (n > MIN_COLUMNS && over()) n = Math.max(MIN_COLUMNS, n >> 1);
   const v = meta(n, slim);
   const shown = new Set(v.columns);
-  const only = (row: Row): Row => (v.columns.length < all.length ? Object.fromEntries(Object.entries(row).filter(([k]) => shown.has(k))) : row);
+  const only = (row: Row): Row => (w?.columns ? project(row, v.columns) : v.columns.length < all.length ? Object.fromEntries(Object.entries(row).filter(([k]) => shown.has(k))) : row);
   const rows = v.rows;
   const raws: Row[] = [];
   const cuts: number[] = []; // cells cut per row
   let bytes = 0;
-  for (const raw of d.store.rows(runId, offset, limit)) {
+  for (const raw of sel ? sel.rows : d.store.rows(runId, offset, limit)) {
     const cut = { n: 0 };
     const row = cutRow(only(raw), cells, cut, keep);
     bytes += Buffer.byteLength(JSON.stringify(row));
@@ -584,14 +656,14 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     rows.push(row);
     cuts.push(cut.n);
   }
-  v.next_offset = offset + rows.length < s.row_count ? offset + rows.length : null;
+  v.next_offset = offset + rows.length < (v.matched ?? s.row_count) ? offset + rows.length : null;
   // the next call, ready: an agent that sees …(+N) and no way on fetches the data around Hasat. Set before fit so the
   // budget counts it; fewer rows only shorten it.
   const hint = v.hint;
   const noteCuts = () => {
     const n = cuts.slice(0, rows.length).reduce((a, x) => a + x, 0);
     v.cells_cut = n || undefined;
-    v.hint = hint ?? (n ? `${n} cells cut${v.row_cut ? "" : ` to ${cells} characters`} — get_run ${JSON.stringify({ run_id: runId, max_cell_chars: 0 })} returns them whole` : undefined);
+    v.hint = hint ?? (n ? `${n} cells cut${v.row_cut ? "" : ` to ${cells} characters`} — get_run ${JSON.stringify({ run_id: runId, ...w?.args, max_cell_chars: 0 })} returns them whole` : undefined);
   };
   noteCuts();
   if (fit(v, ["rows"], b.responseChars, 1).rows) Object.assign(v, { truncated: true, next_offset: offset + rows.length });
@@ -635,14 +707,28 @@ export async function detectLists(d: Deps, raw: unknown) {
     const sample = c.sample.map((r) => cutRow(more ? Object.fromEntries(Object.entries(r).filter(([k]) => shown.has(k))) : r, BUDGET.cellChars));
     const rare = fields_rare.filter((r) => r.css.length <= MAX_RARE_CSS).slice(0, MAX_RARE);
     rares.push({ rare, more: fields_rare_more + fields_rare.length - rare.length });
-    return { ...c, fields, ...(more ? { fields_more: more } : {}), sample } as Omit<Candidate, "fields_rare" | "fields_rare_more"> & { fields_more?: number; fields_rare?: RareField[]; fields_rare_more?: number };
+    // use: what to copy into scrape — item (or candidate) picks the list; container is only where it lives, never an item
+    const use = { item: c.item, candidate: c.index };
+    return { use, ...c, fields, ...(more ? { fields_more: more } : {}), sample } as Omit<Candidate, "fields_rare" | "fields_rare_more"> & { use: typeof use; fields_more?: number; fields_rare?: RareField[]; fields_rare_more?: number };
   });
   // every candidate carries how many rare leaves it has before the candidates are fitted, so a cut is always counted
   const total = rares.map((r) => r.more + r.rare.length);
   candidates.forEach((c, i) => {
     if (total[i]) c.fields_rare_more = total[i];
   });
-  const res = { url: a.url, browser: conn.kind, candidates, candidates_more: undefined as number | undefined, hint: blocked ? detectHint(blocked, candidates.length, conn.kind) : undefined };
+  const warnings = noReason(a.respect_robots, a.robots_reason);
+  // what the page was when it is no content (an error page's lists too), else no list on a page that loaded
+  const reason = (blocked && pageReason(blocked)) || (candidates.length ? undefined : "empty");
+  const res = {
+    url: a.url,
+    browser: conn.kind,
+    candidates,
+    candidates_more: undefined as number | undefined,
+    reason,
+    next: reason && nextStep(reason, { browser: conn.kind, mode: "detect", http: blocked?.status }),
+    hint: blocked ? detectHint(blocked, candidates.length, conn.kind) : undefined,
+    warnings: warnings.length ? warnings : undefined,
+  };
   let dropped = fit(res, ["candidates"], BUDGET.responseChars, 1).candidates;
   if (dropped) {
     res.candidates_more = dropped; // the count is part of the answer: fit again with it in
@@ -683,44 +769,85 @@ export async function scrape(d: Deps, given: unknown) {
   const a = scrapeArgs.parse(raw);
   if (a.mode === "join") {
     const p = joinPlan(d, a);
-    return waitView(d, startJoin(d, p, { ...a, base: { run_id: p.base } }), a.wait_seconds, a.preview_rows, budgetOf(a));
+    return waitView(d, startJoin(d, p, { ...withoutView(a), base: { run_id: p.base } }), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
   }
   if (a.base) throw new Error('base is for mode "join" (a table from runs, no pages)');
   const { job, skipped } = firstUrls(toRemoteJob(a, a.urls_from ? sourceRows(d, a.urls_from) : undefined));
   const combine = combineOf(d, a.aggregate, a.join);
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
-  const spec = skipped ? { ...a, urls_skipped: skipped } : a;
-  const v = await waitView(d, await startWithSession(d, conn, job, spec, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
-  return { ...v, warnings: warnings.length ? warnings : undefined };
+  const cleaned = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
+  const cleaning = cleaned !== false && a.destinations === false ? { ...cleaned, addDestinationColumns: false } : cleaned;
+  const spec = { ...withoutView(a), ...(skipped ? { urls_skipped: skipped } : {}), ...pagesSpec(job) };
+  const v = await waitView(d, await startWithSession(d, conn, job, spec, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
+  const dropped = job.mode === "list" && a.urls ? a.urls.length - new Set(a.urls).size : 0;
+  const said = [
+    ...warnings,
+    ...noReason(a.respect_robots, a.robots_reason),
+    ...(dropped ? [`${dropped} duplicate url${dropped > 1 ? "s" : ""} dropped: each page is read once`] : []),
+    ...(job.mode === "list" ? manyWarnings(job, job.urls, { session: a.use_session }) : []),
+  ];
+  return { ...v, warnings: said.length ? said : undefined };
 }
+
+/**
+ * What to know of a list over several pages (pages: how many when not urls' count — urlsFrom: several, not known yet): without item the
+ * candidate index is each page's own and may be another list there; pages of several sites are read with one schema; use_session lends
+ * the first page's site's session only.
+ */
+function manyWarnings(l: { item?: string; list?: unknown; candidate?: number }, urls: string[] = [], o: { pages?: number; session?: boolean } = {}): string[] {
+  if ((o.pages ?? urls.length) < 2) return [];
+  const hosts = [...new Set(urls.map((u) => new URL(u).host))];
+  return [
+    ...(l.item === undefined && !l.list
+      ? [`a list run over several urls without item picks candidate ${l.candidate ?? 0} on each page — the index is the page's own and can point at a different list on another page; pass item (detect_lists' use.item) to read the same list on every page`]
+      : []),
+    ...(hosts.length > 1
+      ? [`urls span ${hosts.length} sites (${hosts.slice(0, 3).join(", ")}${hosts.length > 3 ? ", …" : ""}) — read with one schema: pages should share one site's template; a page of another layout reads empty cells and gets a partial row`]
+      : []),
+    ...(o.session && hosts.length > 1 ? [`use_session lends the session of ${hosts[0]} only (the first page's site): the pages of ${hosts.slice(1, 4).join(", ")} are read without it`] : []),
+  ];
+}
+
+/** A list over several pages keeps how many it was given (pages not read are said) and a key of which (columns_changed compares runs over the same ones). */
+const pagesSpec = (job: RemoteJob) => (job.mode === "list" && job.urls ? { url_count: job.urls.length, urls_key: createHash("sha256").update(job.urls.join("\n")).digest("hex").slice(0, 16) } : {});
 
 /** A page of a run; wait_seconds first waits for a run this daemon is running to end (one call instead of polling). */
 export async function getRun(d: Deps, raw: unknown) {
   const a = getRunArgs.parse(raw);
   const running = ending.get(a.run_id);
   if (running && a.wait_seconds) await within(running, a.wait_seconds);
-  return view(d, a.run_id, a.offset, a.limit, budgetOf(a));
+  return view(d, a.run_id, a.offset, a.limit, budgetOf(a), viewOf(a));
 }
 
-/** Writes a file into the exports dir, or (sink) delivers again to a sink named in config.json, e.g. after sink_errors. */
+/** Writes a file into the exports dir, or (sink) delivers again to a sink named in config.json, e.g. after sink_errors. where / sort / columns: the view's rows instead (images_dir: where and sort only). */
 export async function exportRun(d: Deps, raw: unknown) {
   const a = exportArgs.parse(raw);
   const run = d.store.getRun(a.run_id);
   if (!run) throw new Error(`unknown run_id ${a.run_id}`);
-  const rows = d.store.rows(a.run_id);
+  const w = viewOf(a);
+  // sqlite and postgres key a delivered row by its place in the rows given (a later whole delivery would skip the first places), a webhook
+  // counts offset / total in them, Sheets appends: a sink gets every row of the run. An images_dir sink keys nothing: a new folder each time
+  const sinkType = a.sink ? namedSink(d.cfg.sinks, a.sink)?.type : undefined;
+  if (w && sinkType && sinkType !== "images_dir")
+    throw new Error("where, columns and sort make a view, and a sink gets every row of the run: write the view to a file instead (export_run with format, without sink)");
+  const all = d.store.columns(a.run_id);
+  const unknown = w && checkColumns(w, all, run.status === "running");
+  const sel = w ? viewRows(d.store, a.run_id, w, 0, -1) : undefined;
+  const chosen = sel ? sel.rows : d.store.rows(a.run_id);
+  const rows = w?.columns ? chosen.map((r) => project(r, w.columns)) : chosen;
+  const hint = sel && ([unknown, notNumbersHint(sel.notNumbers, all), w?.where && !sel.matched ? `where kept none of the ${d.store.countRows(a.run_id)} rows` : ""].filter(Boolean).join("; ") || undefined);
   const spec = JSON.parse(run.spec) as SinkTarget["spec"];
   if (a.sink) {
     if (a.dir) throw new Error("dir is for files and images_dir: a sink writes where its entry in ~/.hasat/config.json says");
     const def = namedSink(d.cfg.sinks, a.sink);
     if (!def) throw new Error(`no sink named "${a.sink}" in ~/.hasat/config.json`);
     const recipe = run.recipe_id ? d.store.getRecipe(run.recipe_id) : undefined;
-    const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id), spec }).catch((e: unknown) => {
+    const result = await deliver(def, { runId: a.run_id, rows: def.type === "images_dir" ? chosen : rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id), spec }).catch((e: unknown) => {
       if (e instanceof DeliveredWithWarning) return e.message; // delivered: the answer says what to look at, it is no failure to retry
       throw e;
     });
-    return { run_id: a.run_id, sink: a.sink, result, rows: rows.length };
+    return { run_id: a.run_id, sink: a.sink, result, rows: rows.length, hint };
   }
   // dir: only inside export_dirs of config.json or the MCP client's roots — those count only signed with mcp.key by the MCP process for
   // exactly this call (mcp.ts), so neither the agent's arguments nor a caller holding just the daemon token can widen the list
@@ -729,17 +856,17 @@ export async function exportRun(d: Deps, raw: unknown) {
     ? exportDir(a.dir, { exportDirs: d.cfg.exportDirs ?? [], clientRoots: signed?.roots ?? [], rootsNote: signed?.note, signed: !!signed, hasatHome: d.cfg.home, configFile: join(d.cfg.home, "config.json") })
     : { dir: join(d.cfg.home, "exports"), guard: undefined };
   if (a.format === "images_dir") {
-    const { result, path, count } = await toImagesDir({ template: a.template }, { runId: a.run_id, rows, exportsDir: out.dir, base: slug(a.run_id), spec, guard: out.guard });
-    return { run_id: a.run_id, format: a.format, result, path, count, rows: rows.length };
+    const { result, path, count } = await toImagesDir({ template: a.template }, { runId: a.run_id, rows: chosen, exportsDir: out.dir, base: slug(a.run_id), spec, guard: out.guard });
+    return { run_id: a.run_id, format: a.format, result, path, count, rows: rows.length, hint };
   }
-  const path = writeExport(rows, a.format, out.dir, a.path ?? `${a.run_id}.${a.format}`, out.guard);
-  return { run_id: a.run_id, format: a.format, path, rows: rows.length };
+  const path = writeExport(rows, a.format, out.dir, a.path ?? `${a.run_id}.${a.format}`, out.guard, w?.columns ?? all);
+  return { run_id: a.run_id, format: a.format, path, rows: rows.length, hint };
 }
 
 /** Runs newest first, a page at a time (offset/limit, total): an agent recovers a run_id it lost; the masa lists them all. */
 export function listRuns(d: Deps, raw: unknown) {
   const a = listRunsArgs.parse(raw);
-  return { total: d.store.countRuns(a.recipe_id), runs: d.store.listRuns(a.limit, a.offset, a.recipe_id).map((r) => summary(d, r)) };
+  return { total: d.store.countRuns(a.recipe_id), runs: d.store.listRuns(a.limit, a.offset, a.recipe_id).map((r) => summary(d, r, 80)) }; // 80: a 300-character reason on each of 200 runs would fill the page
 }
 
 /** Asks the browser running it to stop (a mode join run, or a Maps run before its turn: ends its wait); the run ends as cancelled (rows so far are kept). */
@@ -753,12 +880,17 @@ export function cancelRun(d: Deps, raw: unknown) {
 export function saveRecipe(d: Deps, given: unknown) {
   // a custom contacts pattern named like a platform (a recipe from before bluesky and mastodon) is renamed, not refused: get_recipe → save_recipe works
   const { raw, warnings: renamed } = renameReservedIn(given);
-  const p = recipeSchema.parse(raw);
-  const recipe = { ...p, id: p.id ?? `rcp_${randomUUID()}` } as Recipe;
+  const { robotsReason, ...p } = recipeSchema.parse(raw);
+  // a reason is for the recipe's own respectRobots false: kept beside one that follows robots.txt, it would excuse a later one-off override
+  const stray = robotsReason !== undefined && p.respectRobots !== false;
+  const recipe = { ...p, ...(robotsReason && !stray ? { robotsReason } : {}), id: p.id ?? `rcp_${randomUUID()}` } as Recipe;
   d.store.saveRecipe(recipe);
   d.scheduler?.sync(recipe.id, recipe);
   const warnings = [
     ...renamed,
+    ...noReason(recipe.respectRobots, recipe.robotsReason, ["respectRobots", "robotsReason"]),
+    ...(stray ? ["robotsReason dropped: the recipe follows robots.txt (respectRobots is not false) — give it with respectRobots false"] : []),
+    ...(recipe.mode === "list" ? manyWarnings(recipe, recipe.start.urls, { pages: recipe.urlsFrom ? Infinity : undefined, session: recipe.requiresSession }) : []),
     ...(recipe.sinks ?? [])
       .filter((s): s is string => typeof s === "string" && !namedSink(d.cfg.sinks, s))
       .map((s) => `sink "${s}" is not defined (edit ~/.hasat/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)`), // config.json is read at start
@@ -834,7 +966,7 @@ export function importRecipe(d: Deps, raw: unknown) {
  * One run of r (run_recipe, the scheduler). A recipe that needs a session runs in the user's Chrome, or, when told to run
  * headless, with the user's cookies for the site (use_session: the user is asked).
  */
-export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean; respectRobots?: boolean } = {}): Promise<Started> {
+export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean; respectRobots?: boolean; robotsReason?: string } = {}): Promise<Started> {
   if (r.mode === "join") {
     if (o.urls) throw new Error("a join recipe opens no page — run_recipe takes no urls for it");
     // a source recipe still running (a fan-out late for its 06:30 join) is waited for, never replaced by its previous run
@@ -846,7 +978,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...(job.respectRobots === false ? { respect_robots: false } : {}), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
+  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...robotsSpec(job.respectRobots, o.robotsReason ?? ownReason(r)), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }), ...pagesSpec(job) };
   return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r) && !o.urls, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
@@ -893,7 +1025,12 @@ export async function runScheduled(d: Deps, id: string): Promise<void> {
 export async function runRecipe(d: Deps, raw: unknown) {
   const a = runRecipeArgs.parse(raw);
   const { recipe } = getRecipe(d, { id: a.id });
-  return waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session, respectRobots: a.respect_robots }), a.wait_seconds, a.preview_rows, budgetOf(a));
+  const v = await waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session, respectRobots: a.respect_robots, robotsReason: a.robots_reason }), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
+  const warnings = [
+    ...noReason(a.respect_robots ?? recipe.respectRobots, a.robots_reason ?? ownReason(recipe)),
+    ...(recipe.mode === "list" ? manyWarnings(recipe, a.urls ?? recipe.start.urls, { pages: !a.urls && recipe.urlsFrom ? Infinity : undefined, session: a.use_session || recipe.requiresSession }) : []),
+  ];
+  return { ...v, warnings: warnings.length ? warnings : undefined };
 }
 
 const MAX_FIELDS = 30;
@@ -1014,10 +1151,17 @@ export async function captureApi(d: Deps, raw: unknown) {
   const view = (e: Endpoint) =>
     detail ? { ...e, sample: e.sample.map((r) => cutRow(r, BUDGET.cellChars)), next_call: nextCall(e, a.url), fan_out: fanOut(e, guide.shared), values_from: guide.shared ? undefined : e.values_from } : endpointSummary(e, a.url, guide.shared);
   const found = pick(all).length;
+  const challenge = got.page_challenge === "waf_challenge" ? "waf_challenge" : undefined;
+  const captcha = typeof got.page_captcha === "string" ? got.page_captcha : undefined;
+  const verdict = a.endpoint ? undefined : captureVerdict({ endpoints: site, embedded, page_words: got.page_words, skipped: got.skipped, page_status: got.page_status, page_title: got.page_title, page_challenge: challenge, page_captcha: captcha, browser: conn.kind });
+  // what the page was when nothing came of it: a block page, a captcha, a sign-in wall — else it showed little (empty)
+  const facts: PageFacts = { status: got.page_status, title: got.page_title, challenge, captcha, ...(got.page_wall === true ? { wall: true as const } : {}) };
+  const reason = verdict?.verdict === "page_blocked" ? (pageReason(facts) ?? "http_error") : verdict?.verdict === "no_content_seen" ? (pageReason(facts) ?? "empty") : undefined;
   const res = {
     url: a.url,
     browser: conn.kind,
-    ...(a.endpoint ? {} : captureVerdict({ endpoints: site, embedded, page_words: got.page_words, skipped: got.skipped, page_status: got.page_status, page_title: got.page_title, page_challenge: got.page_challenge === "waf_challenge" ? "waf_challenge" : undefined, browser: conn.kind })),
+    ...verdict,
+    ...(reason ? { reason, next: nextStep(reason, { browser: conn.kind, mode: "capture", http: got.page_status }) } : {}),
     endpoints: shown.map(view),
     embedded: pick(embedded).map(view),
     endpoints_more: undefined as number | undefined,
@@ -1030,6 +1174,7 @@ export async function captureApi(d: Deps, raw: unknown) {
     page_words: got.page_words || undefined,
     public_api_hints: got.public_api_hints?.length ? got.public_api_hints : undefined, // links to the site's API docs on the page: nothing was fetched
     robots: a.respect_robots === false ? "not checked (respect_robots: false)" : "allowed", // a disallowed page is an error
+    warnings: noReason(a.respect_robots, a.robots_reason).length ? noReason(a.respect_robots, a.robots_reason) : undefined,
     window_cut: got.window_cut ? (true as const) : undefined,
     hint: [a.endpoint && !found ? `no endpoint ${a.endpoint} on this load; it called: ${all.map((e) => e.url_pattern).join(", ") || "nothing"}` : "", got.window_cut ? WINDOW_CUT : ""].filter(Boolean).join("; ") || undefined,
   };
@@ -1053,20 +1198,22 @@ export async function discoverUrls(d: Deps, raw: unknown) {
   if (a.source === "sitemap") {
     const r = await sitemapUrls(a.url, a.max ?? 1000, a.pattern ? new RegExp(a.pattern) : undefined, a.respect_robots !== false);
     const runId = randomUUID();
-    d.store.createRun(runId, "daemon", JSON.stringify({ mode: "sitemap", url: a.url }));
+    d.store.createRun(runId, "daemon", JSON.stringify({ mode: "sitemap", url: a.url, ...robotsSpec(a.respect_robots, a.robots_reason) }));
     d.store.addRows(runId, 0, r.urls.map((url) => ({ url })));
     d.store.finishRun(runId, "completed", null);
     const robots = a.respect_robots === false ? "not checked (respect_robots: false)" : r.disallowed ? `${r.disallowed} sitemap URLs left out: robots.txt disallows them` : "allowed";
-    return urlsAnswer({ url: a.url, source: a.source, run_id: runId, count: r.urls.length, robots, tree: pathTree(r.urls), sitemaps: r.sitemaps, warnings: r.warnings.length ? r.warnings : undefined, urls: r.urls });
+    const warnings = [...r.warnings, ...noReason(a.respect_robots, a.robots_reason)];
+    return urlsAnswer({ url: a.url, source: a.source, run_id: runId, count: r.urls.length, robots, tree: pathTree(r.urls), sitemaps: r.sitemaps, warnings: warnings.length ? warnings : undefined, urls: r.urls });
   }
   const max = a.max ?? 200;
   if (max > 500) throw new Error("crawl max is 500 — use source sitemap for more");
   const conn = await d.instance(a.browser ?? "auto");
   const job: RemoteJob = { mode: "crawl", url: a.url, depth: a.depth ?? 1, max, pattern: a.pattern, options: { ...DEFAULT_OPTIONS, delayMs: 500, ...(a.timeout_seconds ? { timeoutMs: loadMs(a) } : {}) }, ...(a.respect_robots === false ? { respectRobots: false } : {}) };
-  const v = await waitView(d, startRun(d, conn.kind, viaHub(d, conn, job), { mode: "crawl", url: a.url }, { cleaning: false }), a.wait_seconds);
+  const v = await waitView(d, startRun(d, conn.kind, viaHub(d, conn, job), { mode: "crawl", url: a.url, ...robotsSpec(a.respect_robots, a.robots_reason) }, { cleaning: false }), a.wait_seconds);
   const urls = d.store.rows(v.run_id).map((r) => cellText(r.url));
   const robots = a.respect_robots === false ? "not checked (respect_robots: false)" : "followed: links robots.txt disallows were neither opened nor listed";
-  return urlsAnswer({ url: a.url, source: a.source, run_id: v.run_id, status: v.status, count: urls.length, robots, tree: pathTree(urls), urls });
+  const warnings = noReason(a.respect_robots, a.robots_reason);
+  return urlsAnswer({ url: a.url, source: a.source, run_id: v.run_id, status: v.status, count: urls.length, robots, tree: pathTree(urls), warnings: warnings.length ? warnings : undefined, urls });
 }
 
 /** What changed between two runs, by a key column (the recipe's key unless given). */

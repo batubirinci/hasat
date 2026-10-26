@@ -348,24 +348,32 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
   });
   demoteNested(found);
   found.sort((a, b) => b.score - a.score);
-  const chosen: Found[] = [];
-  const taken = new Set<Element>();
   const all = (f: Found) => f.rows?.flat() ?? f.items;
-  for (const f of found) {
-    if (all(f).some((i) => taken.has(i))) continue; // shares items with a better list: same data
-    for (const i of all(f)) taken.add(i);
-    chosen.push(f);
-    if (chosen.length >= max) break;
-  }
-  // a table is what a question about "the table" is about, however much prose outweighs it: the last slot goes to the best candidate
-  // in a table when no other of the answer is in one (the first slots, and one slot alone, are the ranking's)
-  if (max > 1 && chosen.length === max && !chosen.some(inTable)) {
-    const rest = new Set(chosen.slice(0, -1).flatMap(all));
-    const table = found.find((f) => inTable(f) && !all(f).some((i) => rest.has(i)));
-    if (table) chosen[max - 1] = table;
-  }
-  return chosen.map((p) => {
-    const { fields, rare, rareMore } = autoFieldsReport(p.items, p.span ?? 1);
+  const reports = new Map<Found, ReturnType<typeof autoFieldsReport>>();
+  const reportOf = (f: Found) => reports.get(f) ?? reports.set(f, autoFieldsReport(f.items, f.span ?? 1)).get(f)!;
+  // a list with no column (Dribbble's icons in every shot: no field — a rare leaf alone is none) is offered only when nothing else is
+  const readable = (f: Found) => reportOf(f).fields.length > 0;
+  const choose = (ok: (f: Found) => boolean) => {
+    const chosen: Found[] = [];
+    const taken = new Set<Element>();
+    for (const f of found) {
+      if (all(f).some((i) => taken.has(i)) || !ok(f)) continue; // shares items with a better list: same data
+      for (const i of all(f)) taken.add(i);
+      chosen.push(f);
+      if (chosen.length >= max) break;
+    }
+    // a table is what a question about "the table" is about, however much prose outweighs it: the last slot goes to the best candidate
+    // in a table when no other of the answer is in one (the first slots, and one slot alone, are the ranking's)
+    if (max > 1 && chosen.length === max && !chosen.some(inTable)) {
+      const rest = new Set(chosen.slice(0, -1).flatMap(all));
+      const table = found.find((f) => inTable(f) && !all(f).some((i) => rest.has(i)) && ok(f));
+      if (table) chosen[max - 1] = table;
+    }
+    return chosen;
+  };
+  const chosen = choose(readable);
+  return (chosen.length ? chosen : choose(() => true)).map((p) => {
+    const { fields, rare, rareMore } = reportOf(p);
     const list: ConcreteList = { container: selectorSetFor(p.container), item: p.item, fields, auto: true, ...(p.deep ? { deep: true } : {}) };
     return { list, count: p.items.length, sample: p.items.slice(0, 3).map((i) => extractRow(i, fields)), rare, rareMore };
   });

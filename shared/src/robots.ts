@@ -5,7 +5,7 @@ export type RobotsRules = { agents: string[]; rules: { allow: boolean; path: str
 export const SITE_DOWN = "the site looks down or blocks this network";
 /** robots = why robots.txt failed ("… on 3 tries"), root = the origin root asked ("https://host/"), rootWhy = why it did not answer. */
 export const siteDown = (host: string, robots: string, root: string, rootWhy: string) =>
-  `${host} did not answer (robots.txt: ${robots}; ${root}: ${rootWhy}) — ${SITE_DOWN}; if you know it is up, respect_robots: false lets the page itself try`;
+  `${host} did not answer (robots.txt: ${robots}; ${root}: ${rootWhy}) — ${SITE_DOWN}; if you know it is up, respect_robots: false with robots_reason (the user's permission) lets the page itself try`;
 
 /** Hasat's product token: a group naming it replaces the * group. */
 const AGENT = "hasat";

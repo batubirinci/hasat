@@ -40,6 +40,17 @@ describe("runList keeps the fields a read grew", () => {
     expect(asked).toEqual([{ fields: ["a"], grown: undefined, grow: false }, { fields: ["a", "tag_6"], grown: 1, grow: true }, { fields: ["a", "tag_6"], grown: 1, grow: true }]);
     expect(rows).toEqual([{ a: "1", tag_6: "x" }, { a: "2" }, { a: "3" }]);
   });
+
+  it("later (a list over several URLs, past the first): its first page is a later page, so its first read may grow", async () => {
+    const grow: (boolean | undefined)[] = [];
+    vi.stubGlobal("chrome", {
+      scripting: { executeScript: async () => [] },
+      tabs: { sendMessage: async (_: number, m: { cmd: string; grow?: boolean }) => (m.cmd === "extractList" ? (grow.push(m.grow), { rows: [{ a: "1" }] }) : { ok: true }) },
+    });
+    const job = { kind: "list" as const, title: "", url: "https://a.test/2", tabId: 1, list: list([field("a")]), pagination: { method: "none" as const }, options: { concurrency: 1, delayMs: 0, jitterPct: 0, timeoutMs: 200 }, clean: false, later: true };
+    await runList(job, { rows: async () => {}, progress: () => {} } as never, new AbortController().signal);
+    expect(grow).toEqual([true]);
+  });
 });
 
 describe("a page read again gives rows the run already has, though its columns grew in between", () => {

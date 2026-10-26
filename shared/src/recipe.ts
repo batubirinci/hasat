@@ -62,6 +62,8 @@ export type Recipe = {
   requiresSession?: boolean;
   /** false: the user takes responsibility for ignoring robots.txt */
   respectRobots?: boolean;
+  /** why robots.txt is not followed: the user's permission in a few words */
+  robotsReason?: string;
   browser?: "auto" | "chrome" | "headless";
   sinks?: SinkRef[];
   schedule?: { cron: string; enabled: boolean };

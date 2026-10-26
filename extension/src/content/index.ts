@@ -3,7 +3,7 @@ import { concreteList, detectLists, findNextButton, matchItem } from "../core/au
 import { findList } from "../core/detect";
 import { pageContacts } from "../core/contacts";
 import { norm } from "../core/dom";
-import { extractRow, readList } from "../core/extract";
+import { columnKinds, extractRow, readList } from "../core/extract";
 import { autoFields, checkCss, fieldsForElement } from "../core/fields";
 import { embeddedHint, embeddedRecords } from "../core/embedded";
 import { collectImages } from "../core/images";
@@ -119,6 +119,8 @@ async function handle(m: ContentMsg): Promise<unknown> {
     case "extractList":
       if (m.list.fields !== "auto") checkCss(m.list.fields);
       return readList(document, m.list, m.grow);
+    case "listKinds":
+      return { kinds: columnKinds(document, m.list) };
     case "scrollBottom":
       window.scrollTo(0, document.documentElement.scrollHeight);
       // background tabs don't render, so the browser never fires "scroll"; sites that listen for it need a nudge

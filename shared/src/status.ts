@@ -1,5 +1,6 @@
 import { cellText } from "./cell";
 import type { DetailsStep, Row } from "./index";
+import { pageFactsReason } from "./reason";
 
 /** What came out of one visited page (modes details, text, contacts, maps). */
 export type RowStatus = "ok" | "partial" | "empty" | "http_error" | "blocked" | "robots_disallowed" | "unsupported_format" | "error";
@@ -93,9 +94,14 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
   return { _status: "ok" };
 }
 
-/** The row stamped for the run: its data, then _status (+ _warning), _http_status and _final_url when known, _fetched_at. */
+/**
+ * The row stamped for the run: its data, then _status (+ _warning), _reason when the page showed why it is not ok (a bot check or block page:
+ * pageFactsReason — the daemon reads the rest from the row), _http_status and _final_url when known, _fetched_at.
+ */
 export function pageRow(row: Row, kind: PageKind, page: PageInfo, fetchedAt: string): Row {
   const out: Row = { ...row, ...assessRow(row, kind, page) };
+  const why = out._status === "ok" ? undefined : pageFactsReason({ status: page.httpStatus, title: page.title, challenge: page.challenge }, cellText(out._error));
+  if (why) out._reason = why;
   if (page.httpStatus) out._http_status = page.httpStatus;
   if (page.finalUrl) out._final_url = page.finalUrl;
   out._fetched_at = fetchedAt;

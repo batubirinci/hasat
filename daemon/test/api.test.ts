@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_TEXT, siteDown, type Endpoint, type RemoteJob, type Row } from "@hasat/shared";
 import {
@@ -29,7 +30,8 @@ import {
   defaultCleaning,
 } from "../src/api";
 import { createHub, type Hub, type HubConn, type RunEvent } from "../src/hub";
-import { detectArgs, scrapeArgs } from "../src/schemas";
+import { recipeSchema } from "../src/recipe";
+import { captureShape, detectArgs, detectShape, discoverShape, runRecipeShape, scrapeArgs, scrapeShape } from "../src/schemas";
 import { openStore } from "../src/store";
 
 const cancelled: string[] = [];
@@ -73,6 +75,18 @@ describe("detect_lists answers within the budget", () => {
     expect(r.candidates.length).toBeGreaterThanOrEqual(1);
   });
 
+  it("each candidate carries use: the scrape args that pick it (item and candidate), counted in the budget; container stays", async () => {
+    const small = await detectLists(detect([0, 1].map((i) => candidate(i, 3, 20))), { url: "https://a.test/list" });
+    expect(small.candidates.map((c) => c.use)).toEqual([
+      { item: "li.item0", candidate: 0 },
+      { item: "li.item1", candidate: 1 },
+    ]);
+    expect(small.candidates[1]).toMatchObject({ container: "ul" });
+    const big = await detectLists(detect([0, 1, 2, 3, 4].map((i) => candidate(i, 80, 5000))), { url: "https://a.test/list" });
+    expect(JSON.stringify(big).length).toBeLessThanOrEqual(24_000);
+    expect(big.candidates.every((c) => c.use.candidate === c.index && c.use.item === c.item)).toBe(true);
+  });
+
   describe("fields_rare: the leaves the auto fields left out", () => {
     const rare = (n: number, css = "span.badge") => Array.from({ length: n }, (_, i) => ({ name: `r${i}`, css, ...(i % 2 ? { attr: "href" } : {}), items: n - i }));
     const answer = (fields_rare?: unknown) => detectLists(detect([{ ...candidate(0, 3, 20), ...(fields_rare ? { fields_rare } : {}) }]), { url: "https://a.test/list" });
@@ -110,8 +124,9 @@ describe("detect_lists answers within the budget", () => {
     });
 
     it("is absent when there is none, also when the extension sent an empty list", async () => {
-      expect(await answer()).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [candidate(0, 3, 20)] });
-      expect(await detectLists(detect([{ ...candidate(0, 3, 20), fields_rare: [] }]), { url: "https://a.test/list" })).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [candidate(0, 3, 20)] });
+      const c0 = { use: { item: "li.item0", candidate: 0 }, ...candidate(0, 3, 20) };
+      expect(await answer()).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [c0] });
+      expect(await detectLists(detect([{ ...candidate(0, 3, 20), fields_rare: [] }]), { url: "https://a.test/list" })).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [c0] });
     });
 
     it("candidates come first: rare leaves fill what the budget leaves, the others are counted", async () => {
@@ -189,7 +204,28 @@ describe("detect_lists answers within the budget", () => {
 
   it("a small page answers as before: no _more counts, cells whole", async () => {
     const r = await detectLists(detect([candidate(0, 3, 20)]), { url: "https://a.test/list" });
-    expect(r).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [candidate(0, 3, 20)] });
+    expect(r).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [{ use: { item: "li.item0", candidate: 0 }, ...candidate(0, 3, 20) }] });
+  });
+});
+
+describe("use: a detect_lists candidate's use, pasted as it is", () => {
+  const use = { item: "li.b", candidate: 2 };
+  it("scrape takes it as item and candidate; the same item / candidate beside it are fine, different ones an error", () => {
+    const job = (a: object) => toRemoteJob(scrapeArgs.parse({ url: "https://a.test/l", ...a }));
+    expect(job({ use })).toMatchObject({ mode: "list", item: "li.b", candidate: 2 });
+    expect(job({ use, item: "li.b", candidate: 2 })).toMatchObject({ item: "li.b", candidate: 2 });
+    expect(() => job({ use, item: "li.a" })).toThrow(/use \{item: li\.b, candidate: 2\} and item li\.a disagree/);
+    expect(() => job({ use, candidate: 0 })).toThrow(/use \{item: li\.b, candidate: 2\} and candidate 0 disagree/);
+    expect(scrapeArgs.safeParse({ url: "https://a.test/l", use: { ...use, container: "ul" } }).success).toBe(false);
+  });
+
+  it("save_recipe keeps it as item and candidate (no use in the recipe); different item / candidate beside it are an error", () => {
+    const d = deps([]);
+    const { recipe } = saveRecipe(d, { ...listRecipe, item: undefined, use });
+    expect(recipe).toMatchObject({ item: "li.b", candidate: 2 });
+    expect(recipe).not.toHaveProperty("use");
+    expect(() => saveRecipe(d, { ...listRecipe, use })).toThrow(/use \{item: li\.b, candidate: 2\} and item div\.card disagree/);
+    expect(() => saveRecipe(d, { name: "D", mode: "details", start: { urls: ["https://a.test/x"] }, use })).toThrow(/details recipes take no list, item, candidate, use or pagination/);
   });
 });
 
@@ -260,6 +296,26 @@ describe("toRemoteJob", () => {
   });
   it("details need urls", () => {
     expect(() => toRemoteJob(scrapeArgs.parse({ mode: "details" }))).toThrow(/urls/);
+  });
+  it("a list over several pages: urls (or urls_from's column) go to the job, url is the first; max_urls keeps the first N; url alone is one page as before", () => {
+    const urls = ["https://a.test/1", "https://a.test/2", "https://a.test/3"];
+    expect(toRemoteJob(scrapeArgs.parse({ urls, item: "div.card", pagination: { method: "auto", max_pages: 2 } }))).toMatchObject({ mode: "list", url: urls[0], urls, item: "div.card", pagination: { method: "auto", maxPages: 2 } });
+    expect(toRemoteJob(scrapeArgs.parse({ urls, max_urls: 2 }))).toMatchObject({ urls: urls.slice(0, 2) });
+    const source: Row[] = [{ link: urls[0] }, { link: urls[1] }, { link: urls[0] }];
+    expect(toRemoteJob(scrapeArgs.parse({ urls_from: { run_id: randomUUID(), column: "link" } }), source)).toMatchObject({ mode: "list", url: urls[0], urls: urls.slice(0, 2) });
+    expect(() => toRemoteJob(scrapeArgs.parse({ urls_from: { run_id: randomUUID() } }), source)).toThrow(/no column url/);
+    expect("urls" in toRemoteJob(scrapeArgs.parse({ url: urls[0] }))).toBe(false);
+    expect(() => toRemoteJob(scrapeArgs.parse({}))).toThrow("list mode needs url, urls or urls_from");
+  });
+  it("a list over several pages: url beside urls or urls_from is refused; urls_from that gives none says so; duplicates go (order kept) before max_urls, and max_urls before the 5000 cap", () => {
+    const urls = ["https://a.test/1", "https://a.test/2", "https://a.test/3"];
+    expect(() => toRemoteJob(scrapeArgs.parse({ url: urls[0], urls }))).toThrow("give url or urls, not both: url is one page, urls several read with the same list");
+    expect(() => toRemoteJob(scrapeArgs.parse({ url: urls[0], urls_from: { run_id: randomUUID() } }), [{ url: urls[1] }])).toThrow("give url or urls_from, not both");
+    expect(() => toRemoteJob(scrapeArgs.parse({ urls_from: { run_id: randomUUID(), column: "link" } }), [{ link: "" }])).toThrow("urls_from gave no URLs: no row of the run has a value in column link");
+    expect(toRemoteJob(scrapeArgs.parse({ urls: [urls[1], urls[0], urls[1], urls[2], urls[0]], max_urls: 2 }))).toMatchObject({ url: urls[1], urls: [urls[1], urls[0]] });
+    const big: Row[] = Array.from({ length: 5001 }, (_, i) => ({ url: `https://a.test/p${i}` }));
+    expect(() => toRemoteJob(scrapeArgs.parse({ urls_from: { run_id: randomUUID() } }), big)).toThrow(/at most 5000/);
+    expect(toRemoteJob(scrapeArgs.parse({ urls_from: { run_id: randomUUID() }, max_urls: 3 }), big)).toMatchObject({ urls: ["https://a.test/p0", "https://a.test/p1", "https://a.test/p2"] });
   });
 });
 
@@ -578,6 +634,110 @@ describe("recipes", () => {
     const { recipe } = saveRecipe(d, { ...listRecipe, requiresSession: true, browser: "auto" });
     await runRecipe(d, { id: recipe.id });
     expect(asked).toEqual(["chrome"]);
+  });
+
+  it("a list recipe over several pages: start.urls, or urls given to run_recipe, go to the job as urls", async () => {
+    const d = deps([{ type: "done", status: "completed" }]);
+    const urls = ["https://a.test/1", "https://a.test/2"];
+    const { recipe } = saveRecipe(d, { ...listRecipe, start: { urls } });
+    await runRecipe(d, { id: recipe.id });
+    expect(jobs.at(-1)).toMatchObject({ mode: "list", url: urls[0], urls, item: "div.card" });
+    expect(listRuns(d, {}).runs[0]).toMatchObject({ mode: "list", url: urls[0], url_count: 2 });
+    const { recipe: one } = saveRecipe(d, listRecipe);
+    await runRecipe(d, { id: one.id, urls: ["https://a.test/x", "https://a.test/y"] });
+    expect(jobs.at(-1)).toMatchObject({ mode: "list", url: "https://a.test/x", urls: ["https://a.test/x", "https://a.test/y"] });
+  });
+});
+
+describe("a list run over several pages", () => {
+  const urls = ["https://a.test/1", "https://a.test/2", "https://a.test/3"];
+  const at = "2026-10-26T10:00:00.000Z";
+  const robots = "robots.txt disallows /2 (Disallow: /2) — pass respect_robots: false to take responsibility";
+  const run = async (rows: Row[], args: object) => (await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed", grown: [] }]), args)) as Awaited<ReturnType<typeof scrape>> & { warnings?: string[] };
+
+  it("one run: every row carries its _source_url, a page that failed is one row; quality counts pages, the hint names the ones not ok", async () => {
+    const rows: Row[] = [
+      { _source_url: urls[0], title: "A", _fetched_at: at },
+      { _source_url: urls[0], title: "B", _fetched_at: at },
+      { _source_url: urls[1], _error: robots, _status: "robots_disallowed", _fetched_at: at },
+      { _source_url: urls[2], title: "C", _fetched_at: at },
+    ];
+    const r = await run(rows, { urls, item: "div.card", max_items: 50 });
+    expect(jobs.at(-1)).toMatchObject({ mode: "list", urls, options: { maxItems: 50 } }); // max_items counts rows: every page is visited
+    expect(r).toMatchObject({ status: "completed", row_count: 4, quality: { ok: 2, robots_disallowed: 1 }, robots: "1 of 3 pages disallowed by robots.txt — their rows have _status robots_disallowed" });
+    expect(r.hint).toBe(`1 of 3 URLs did not come out fully: ${urls[1]} — their rows (by _source_url) have _status and _error or _warning; every page is read with the columns of the first that gave rows: ${urls[0]}`);
+    expect(r.warnings).toBeUndefined(); // item given, one site: the same list on every page
+  });
+
+  it("a page whose rows stopped part way counts once, as partial; the hint names the first 5 pages and counts the rest", async () => {
+    const many = Array.from({ length: 8 }, (_, i) => `https://a.test/p${i}`);
+    const rows: Row[] = [
+      { _source_url: many[0], title: "A" },
+      { _source_url: many[0], _status: "partial", _error: "page load timeout after 30 s" },
+      { _source_url: many[1], title: "B" },
+      ...many.slice(2).map((u) => ({ _source_url: u, _status: "empty", _error: "list div.card not found on page; call detect_lists again" })),
+    ];
+    const r = await run(rows, { urls: many, item: "div.card" });
+    expect(r).toMatchObject({ status: "completed", quality: { ok: 1, partial: 1, empty: 6 } });
+    expect(r.hint).toBe(`7 of 8 URLs did not come out fully: ${[many[0], ...many.slice(2, 6)].join(", ")} and 2 more — their rows (by _source_url) have _status and _error or _warning; every page is read with the columns of the first that gave rows: ${many[0]}`);
+  });
+
+  it("pages never read are said: max_items reached, or the run cancelled", async () => {
+    const r = await run([{ _source_url: urls[0], title: "A" }], { urls, item: "div.card", max_items: 1 });
+    expect(r).toMatchObject({ status: "completed", quality: { ok: 1 }, url_count: 3 });
+    expect(r.hint).toBe(`2 of 3 URLs not read (max_items reached); every page is read with the columns of the first that gave rows: ${urls[0]}`);
+    const c = await scrape(deps([{ type: "rows", startIdx: 0, rows: [{ _source_url: urls[0], title: "A" }] }, { type: "done", status: "cancelled" }]), { urls, item: "div.card" });
+    expect(c.hint).toMatch(/^2 of 3 URLs not read \(the run was cancelled\)/);
+    const dup = await run([{ _source_url: urls[0], title: "A" }], { urls: [urls[0], urls[0], urls[1]], item: "div.card" });
+    expect(dup).toMatchObject({ url_count: 2, hint: expect.stringMatching(/^1 of 2 URLs not read/) }); // duplicates are no pages
+  });
+
+  it("a sign-in wall's hint names the pages it stopped on", async () => {
+    const wall = "pagination stopped at a sign-in wall (login_required): the site shows more only to a signed-in user";
+    const rows: Row[] = [{ _source_url: urls[0], title: "A" }, { _source_url: urls[0], _status: "partial", _warning: wall }, { _source_url: urls[1], title: "B" }];
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed", stopReason: "login_required" }]), { urls: urls.slice(0, 2), item: "div.card" });
+    expect(r.hint?.startsWith(`pagination stopped at a sign-in wall (login_required) on ${urls[0]}: the site shows more only to a signed-in user`)).toBe(true);
+  });
+
+  it("no page gave a row: failed, with the first page's error", async () => {
+    const rows: Row[] = [
+      { _source_url: urls[0], _status: "empty", _error: "list div.card not found on page; call detect_lists again" },
+      { _source_url: urls[1], _status: "robots_disallowed", _error: robots },
+    ];
+    const r = await run(rows, { urls: urls.slice(0, 2), item: "div.card" });
+    expect(r).toMatchObject({ status: "failed", error: "list div.card not found on page; call detect_lists again", quality: { empty: 1, robots_disallowed: 1 } });
+  });
+
+  it("without item, a warning: the candidate index is each page's own and may point at another list there", async () => {
+    const r = await run([{ _source_url: urls[0], title: "A" }], { urls });
+    expect(r.warnings).toEqual([expect.stringMatching(/^a list run over several urls without item picks candidate 0 on each page .* pass item/)]);
+    expect((await run([{ a: "1" }], { url: urls[0] })).warnings).toBeUndefined(); // one page: as before
+  });
+
+  it("warns when the pages are of several sites (one schema for all), and of duplicates dropped", async () => {
+    const r = await run([{ _source_url: urls[0], title: "A" }], { urls: [urls[0], "https://b.test/x", urls[0]], item: "div.card" });
+    expect(r.warnings).toEqual([
+      "1 duplicate url dropped: each page is read once",
+      "urls span 2 sites (a.test, b.test) — read with one schema: pages should share one site's template; a page of another layout reads empty cells and gets a partial row",
+    ]);
+  });
+
+  it("use_session over pages of several sites: only the first page's site lends its session", async () => {
+    const chromeConn = { id: "c2", kind: "chrome" } as HubConn;
+    const d = deps([{ type: "done", status: "completed" }], 0, { pick: (k: string) => (k === "chrome" ? chromeConn : undefined), request: async () => ({ granted: true, cookies: [] }) });
+    d.session = { add: async () => {}, remove: async () => {} };
+    const r = (await scrape(d, { urls: [urls[0], "https://b.test/x"], item: "div.card", use_session: true })) as { warnings?: string[] };
+    expect(r.warnings).toContain("use_session lends the session of a.test only (the first page's site): the pages of b.test are read without it");
+  });
+
+  it("run_recipe and save_recipe warn alike: a list recipe over several pages without item, or of several sites", async () => {
+    const d = deps([{ type: "done", status: "completed" }]);
+    const noItem = { name: "L", mode: "list", start: { urls: ["https://a.test/list"] } };
+    const { warnings } = saveRecipe(d, { ...noItem, start: { urls: [urls[0], "https://b.test/x"] } });
+    expect(warnings).toEqual([expect.stringMatching(/^a list run over several urls without item/), expect.stringMatching(/^urls span 2 sites/)]);
+    const { recipe: one } = saveRecipe(d, noItem);
+    const v = (await runRecipe(d, { id: one.id, urls })) as { warnings?: string[] };
+    expect(v.warnings).toEqual([expect.stringMatching(/^a list run over several urls without item picks candidate 0/)]);
   });
 });
 
@@ -1064,6 +1224,97 @@ describe("robots.txt", () => {
     const { recipe: r2 } = saveRecipe(d, { ...listRecipe });
     await runRecipe(d, { id: r2.id, respect_robots: false });
     expect(jobs.at(-1)).toMatchObject({ respectRobots: false });
+  });
+
+  describe("robots_reason: why robots.txt is not followed (the user's permission)", () => {
+    const NO_REASON = "respect_robots false without robots_reason — say why (the user's permission); it will be required in a later version";
+    const why = "the user owns the site";
+    const done = () => deps([{ type: "done", status: "completed" }]);
+
+    it("is a string of 3 to 300 characters on every tool that takes respect_robots, and robotsReason on a recipe", () => {
+      for (const shape of [detectShape, scrapeShape, runRecipeShape, captureShape, discoverShape]) {
+        const s = z.object({ robots_reason: shape.robots_reason });
+        expect(s.parse({ robots_reason: why })).toEqual({ robots_reason: why });
+        expect(s.safeParse({ robots_reason: "ok" }).success).toBe(false);
+        expect(s.safeParse({ robots_reason: "x".repeat(301) }).success).toBe(false);
+        expect(s.safeParse({ robots_reason: "      " }).success).toBe(false); // blank is no reason
+        expect(s.safeParse({ robots_reason: "  ok  " }).success).toBe(false);
+        expect(s.parse({ robots_reason: `  ${why}\n` })).toEqual({ robots_reason: why });
+      }
+      expect(recipeSchema.safeParse({ ...listRecipe, respectRobots: false, robotsReason: "no" }).success).toBe(false);
+      expect(recipeSchema.safeParse({ ...listRecipe, respectRobots: false, robotsReason: "     " }).success).toBe(false);
+      expect(recipeSchema.parse({ ...listRecipe, respectRobots: false, robotsReason: ` ${why} ` })).toMatchObject({ robotsReason: why });
+      expect(recipeSchema.parse({ ...listRecipe, respectRobots: false, robotsReason: why })).toMatchObject({ respectRobots: false, robotsReason: why });
+    });
+
+    it("respect_robots false without it still works, with a warning in the answer; with it, no warning", async () => {
+      const off = await scrape(done(), { url: "https://a.test/x", respect_robots: false });
+      expect(off).toMatchObject({ status: "completed", warnings: [NO_REASON] });
+      expect(await scrape(done(), { url: "https://a.test/x", respect_robots: false, robots_reason: why })).not.toHaveProperty("warnings", expect.anything());
+      expect(await scrape(done(), { url: "https://a.test/x" })).not.toHaveProperty("warnings", expect.anything());
+      expect(await detectLists(done(), { url: "https://a.test/x", respect_robots: false })).toMatchObject({ warnings: [NO_REASON] });
+      expect(await detectLists(done(), { url: "https://a.test/x", respect_robots: false, robots_reason: why })).not.toHaveProperty("warnings", expect.anything());
+      const cap = deps([], 0, { request: async () => [] });
+      expect(await captureApi(cap, { url: "https://a.test/spa", respect_robots: false })).toMatchObject({ warnings: [NO_REASON] });
+      expect((await captureApi(cap, { url: "https://a.test/spa", respect_robots: false, robots_reason: why })).warnings).toBeUndefined();
+      expect(await discoverUrls(done(), { url: "https://a.test/", source: "crawl", respect_robots: false })).toMatchObject({ warnings: [NO_REASON] });
+      expect((await discoverUrls(done(), { url: "https://a.test/", source: "crawl", respect_robots: false, robots_reason: why })).warnings).toBeUndefined();
+      const d = done();
+      const { recipe } = saveRecipe(d, listRecipe);
+      expect(await runRecipe(d, { id: recipe.id, respect_robots: false })).toMatchObject({ warnings: [NO_REASON] });
+      expect((await runRecipe(d, { id: recipe.id, respect_robots: false, robots_reason: why })).warnings).toBeUndefined();
+    });
+
+    it("is kept in the run spec and shown by get_run and list_runs as robots_override; an override without it is robots_override {reason: null}", async () => {
+      const d = done();
+      const r = await scrape(d, { url: "https://a.test/x", respect_robots: false, robots_reason: why });
+      expect(JSON.parse(d.store.getRun(r.run_id)!.spec)).toMatchObject({ respect_robots: false, robots_reason: why });
+      expect(await getRun(d, { run_id: r.run_id })).toMatchObject({ robots: "not checked (respect_robots: false)", robots_override: { reason: why } });
+      expect(listRuns(d, {}).runs.find((x) => x.run_id === r.run_id)).toMatchObject({ robots_override: { reason: why } });
+      const plain = await scrape(d, { url: "https://a.test/x", respect_robots: false });
+      expect(await getRun(d, { run_id: plain.run_id })).toMatchObject({ robots_override: { reason: null } });
+      expect(listRuns(d, {}).runs.find((x) => x.run_id === plain.run_id)).toMatchObject({ robots_override: { reason: null } });
+      const long = `the user owns this site and said so in writing; ${"x".repeat(300)}`.slice(0, 300);
+      const told = await scrape(d, { url: "https://a.test/x", respect_robots: false, robots_reason: long });
+      expect(await getRun(d, { run_id: told.run_id })).toMatchObject({ robots_override: { reason: long } }); // whole in get_run
+      expect(listRuns(d, {}).runs.find((x) => x.run_id === told.run_id)?.robots_override).toEqual({ reason: `${long.slice(0, 80)}…(+220)` }); // a page of 200 runs: cut
+      const followed = await scrape(d, { url: "https://a.test/x" });
+      expect(await getRun(d, { run_id: followed.run_id })).not.toHaveProperty("robots_override", expect.anything());
+      // a reason without respect_robots false overrides nothing
+      const kept = await scrape(d, { url: "https://a.test/x", robots_reason: why });
+      expect(await getRun(d, { run_id: kept.run_id })).not.toHaveProperty("robots_override", expect.anything());
+      const crawl = await discoverUrls(d, { url: "https://a.test/", source: "crawl", respect_robots: false, robots_reason: why });
+      expect(await getRun(d, { run_id: crawl.run_id })).toMatchObject({ robots_override: { reason: why } });
+    });
+
+    it("a recipe stores robotsReason (save, get, import) and every run of it records the reason; without it save_recipe warns", async () => {
+      const d = done();
+      const saved = saveRecipe(d, { ...listRecipe, respectRobots: false, robotsReason: why });
+      expect(saved.warnings).toEqual([]);
+      const { recipe } = getRecipe(d, { id: saved.recipe.id });
+      expect(recipe).toMatchObject({ respectRobots: false, robotsReason: why });
+      const imported = importRecipe(d, { json: JSON.stringify({ ...recipe, id: undefined, kind: "hasat/recipe" }) });
+      expect(imported.recipe).toMatchObject({ respectRobots: false, robotsReason: why });
+      const run = await runRecipe(d, { id: recipe.id });
+      expect(run).toMatchObject({ robots_override: { reason: why } });
+      expect(run.warnings).toBeUndefined();
+      await runScheduled(d, recipe.id);
+      expect(JSON.parse(d.store.recipeRuns(recipe.id, 1)[0].spec)).toMatchObject({ scheduled: true, respect_robots: false, robots_reason: why });
+      expect(saveRecipe(d, { ...listRecipe, respectRobots: false }).warnings).toEqual(["respectRobots false without robotsReason — say why (the user's permission); it will be required in a later version"]);
+    });
+
+    it("a recipe's reason is for its own respectRobots false: save_recipe drops one beside a recipe that follows robots.txt, and a one-off override never borrows it", async () => {
+      const d = done();
+      const saved = saveRecipe(d, { ...listRecipe, robotsReason: why });
+      expect(saved.recipe).not.toHaveProperty("robotsReason");
+      expect(saved.warnings).toEqual(["robotsReason dropped: the recipe follows robots.txt (respectRobots is not false) — give it with respectRobots false"]);
+      d.store.saveRecipe({ ...saved.recipe, robotsReason: why }); // a leftover, as an older save could have kept it
+      const run = await runRecipe(d, { id: saved.recipe.id, respect_robots: false });
+      expect(run).toMatchObject({ robots_override: { reason: null }, warnings: [NO_REASON] });
+      expect(JSON.parse(d.store.getRun(run.run_id)!.spec)).not.toHaveProperty("robots_reason");
+      const told = await runRecipe(d, { id: saved.recipe.id, respect_robots: false, robots_reason: "the user said so today" });
+      expect(told).toMatchObject({ robots_override: { reason: "the user said so today" } });
+    });
   });
 
   it("a run's robots summary tells robots.txt unreachable (a transient outage, the pages may be fine) from a page it disallows; rows keep the status robots_disallowed", async () => {
@@ -1816,10 +2067,10 @@ describe("a page that answered an error is not taken for an empty one", () => {
     expect((await detectLists(detect({ candidates: [], page: { status: 429 } }), { url: "https://a.test/x" })).hint).toContain("rate limit");
   });
 
-  it("detect_lists: healthy pages answer as before — no hint, with or without candidates, from an extension that answers an array", async () => {
-    expect(await detectLists(detect([]), { url: "https://a.test/x" })).toEqual({ url: "https://a.test/x", browser: "headless", candidates: [] });
+  it("detect_lists: healthy pages answer as before — no hint, with or without candidates, from an extension that answers an array; no list is reason empty", async () => {
+    expect(await detectLists(detect([]), { url: "https://a.test/x" })).toEqual({ url: "https://a.test/x", browser: "headless", candidates: [], reason: "empty", next: expect.stringContaining("capture_api") });
     const c = { index: 0, item: "li.a", container: "ul", count: 5, fields: ["t"], sample: [{ t: "x" }] };
-    expect(await detectLists(detect([c]), { url: "https://a.test/x" })).toEqual({ url: "https://a.test/x", browser: "headless", candidates: [c] });
+    expect(await detectLists(detect([c]), { url: "https://a.test/x" })).toEqual({ url: "https://a.test/x", browser: "headless", candidates: [{ use: { item: "li.a", candidate: 0 }, ...c }] });
     expect(await detectLists(detect({ candidates: [c] }), { url: "https://a.test/x" })).toMatchObject({ candidates: [c] });
   });
 

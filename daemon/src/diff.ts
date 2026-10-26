@@ -3,12 +3,12 @@ import { cellText, sameCell, type Cell, type Row } from "@hasat/shared";
 export type Change = { key: string; changes: Record<string, { from: Cell; to: Cell }> };
 
 /** Columns that differ on every fetch without the page changing. */
-const VOLATILE = new Set(["_fetched_at", "_warning", "_duplicate_of"]);
+const VOLATILE = new Set(["_fetched_at", "_warning", "_next", "_duplicate_of"]);
 
 /**
  * Two runs' rows matched by their key column: added (only in b), removed (only in a), changed (field-level).
  * A column only one run has (a new <price>_amount, a field the site dropped) is reported once in columns, not as a change of every row.
- * Fetch-time columns (_fetched_at, _warning, _duplicate_of) are never compared.
+ * Fetch-time columns (_fetched_at, _warning, _next, _duplicate_of) are never compared.
  * ponytail: a key that repeats within a run keeps its last row; rows without a key are only counted (unkeyed).
  */
 export function diffRows(a: Row[], b: Row[], key: string) {

@@ -56,7 +56,7 @@ describe("robots.txt in the service worker", () => {
   });
 
   describe("robots.txt that does not answer at all (network, timeout): the origin root is asked once (HEAD), alongside the last try", () => {
-    const WAY = "the site looks down or blocks this network; if you know it is up, respect_robots: false lets the page itself try";
+    const WAY = "the site looks down or blocks this network; if you know it is up, respect_robots: false with robots_reason (the user's permission) lets the page itself try";
     const ROBOTS = "https://www.gnu.test/robots.txt";
     const ROOT = "https://www.gnu.test/";
     const inits: RequestInit[] = [];
@@ -102,7 +102,7 @@ describe("robots.txt in the service worker", () => {
     it("robots.txt fails on the network but the root answers (any status, 405 too): the robots.txt wording names the root, with the way out", async () => {
       site(refused);
       expect(await robotsCheck("https://www.gnu.test/x")).toEqual({ allowed: false, reason: `robots.txt unreachable (Failed to fetch on 3 tries) — every page counts as disallowed; ${ROOT} answers` });
-      await expect(assertRobots("https://www.gnu.test/x", true)).rejects.toThrow(`robots.txt unreachable (Failed to fetch on 3 tries) — every page counts as disallowed; ${ROOT} answers — pass respect_robots: false to take responsibility`);
+      await expect(assertRobots("https://www.gnu.test/x", true)).rejects.toThrow(`robots.txt unreachable (Failed to fetch on 3 tries) — every page counts as disallowed; ${ROOT} answers — pass respect_robots: false with robots_reason (the user's permission) to take responsibility`);
       expect(calls.filter((c) => c !== ROBOTS)).toEqual([ROOT]); // one probe
     });
 
@@ -161,7 +161,7 @@ describe("robots.txt in the service worker", () => {
       return new Response("User-agent: *\nDisallow: /seo/\n", { status: 200, headers: { "content-type": "text/plain" } });
     });
     expect((await robotsCheck("https://slow.test/x")).reason).toBe(
-      "slow.test did not answer (robots.txt: timed out after 15 s on 3 tries; https://slow.test/: timed out after 15 s) — the site looks down or blocks this network; if you know it is up, respect_robots: false lets the page itself try",
+      "slow.test did not answer (robots.txt: timed out after 15 s on 3 tries; https://slow.test/: timed out after 15 s) — the site looks down or blocks this network; if you know it is up, respect_robots: false with robots_reason (the user's permission) lets the page itself try",
     );
     expect(await robotsCheck("https://flaky.test/ok")).toEqual({ allowed: true });
     expect((await robotsCheck("https://flaky.test/seo/x")).allowed).toBe(false); // the rules that came with the third try
@@ -192,7 +192,7 @@ describe("robots.txt in the service worker", () => {
 
   it("assertRobots throws with the way to opt out; respect false skips the check; the panel follows its setting", async () => {
     served = { "https://a.test": text("User-agent: *\nDisallow: /seo/\n") };
-    await expect(assertRobots("https://a.test/seo/x", true)).rejects.toThrow("robots.txt disallows /seo/x (Disallow: /seo/) — pass respect_robots: false to take responsibility");
+    await expect(assertRobots("https://a.test/seo/x", true)).rejects.toThrow("robots.txt disallows /seo/x (Disallow: /seo/) — pass respect_robots: false with robots_reason (the user's permission) to take responsibility");
     await expect(assertRobots("https://a.test/seo/x", false)).resolves.toBeUndefined();
     expect(await respectsRobots(false)).toBe(false);
     expect(await respectsRobots(undefined)).toBe(true); // the setting's default
@@ -203,7 +203,7 @@ describe("robots.txt in the service worker", () => {
   it("an unreachable robots.txt's error says the page may be fine and ends with the way out", async () => {
     served = { "https://d.test": text("down", 500) };
     await expect(assertRobots("https://d.test/x", true)).rejects.toThrow(
-      "robots.txt unreachable (HTTP 500 on 3 tries) — every page counts as disallowed; the page itself may be fine — pass respect_robots: false to take responsibility",
+      "robots.txt unreachable (HTTP 500 on 3 tries) — every page counts as disallowed; the page itself may be fine — pass respect_robots: false with robots_reason (the user's permission) to take responsibility",
     );
   });
 

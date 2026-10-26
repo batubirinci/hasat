@@ -26,6 +26,7 @@ let looks: unknown[] = []; // what the bot-check looks (unblock, detection only)
 let onLook: () => void = () => {}; // what the page does while a look sees the challenge (its own token calls)
 let settings: Record<string, unknown> = {}; // the extension's settings (chrome.storage.local)
 let extra: NetRecord[] = []; // also recorded when the page is scrolled
+let wall = false; // the page shows a sign-in wall
 const page = (n: number) => ({ url: `https://shop.test/api/items?page=${n}`, method: "GET", status: 200, body: { data: { items: same ?? [{ id: n * 10 + 1 }, { id: n * 10 + 2 }] } } });
 const registered: chrome.scripting.RegisteredContentScript[] = [];
 const unregistered: string[][] = [];
@@ -61,6 +62,7 @@ vi.stubGlobal("chrome", {
         if (facts === "gone") throw new Error("Could not establish connection");
         return facts;
       }
+      if (m.cmd === "signInWall") return { wall };
       if (m.cmd === "unblock") {
         const l = looks.shift();
         if (l) onLook();
@@ -87,6 +89,7 @@ describe("capture", () => {
     looks = [];
     onLook = () => {};
     settings = {};
+    wall = false;
   });
 
   it("runApi: rows from the matching responses, paged by scrolling; the hook is registered for the host only while it runs", async () => {
@@ -179,6 +182,18 @@ describe("capture", () => {
     expect(looks).toEqual([]);
     facts = { httpStatus: 202, title: "", challenge: "waf_challenge" };
     expect(await captureRemote("https://shop.test/spa", [], 100, true, 30_000, 0)).toMatchObject({ page_status: 202, page_challenge: "waf_challenge" });
+  });
+
+  it("a captcha still guarding the page after the look, or a sign-in wall, comes with the answer (page_captcha, page_wall): the daemon says captcha / login_required, not empty", async () => {
+    looks = [{ captcha: { category: "recaptcha_v2" } }]; // the policy fails it at once: no wait
+    expect(await captureRemote("https://shop.test/spa", [], 100, true, 30_000, 0)).toMatchObject({ page_captcha: "recaptcha_v2" });
+    wall = true;
+    const walled = await captureRemote("https://shop.test/spa", [], 100, true, 30_000, 0);
+    expect(walled.page_wall).toBe(true);
+    expect("page_captcha" in walled).toBe(false);
+    wall = false;
+    const plain = await captureRemote("https://shop.test/spa", [], 100, true, 30_000, 0);
+    expect("page_wall" in plain || "page_captcha" in plain).toBe(false);
   });
 
   it("the challenge's own calls (token.awswaf.com) are dropped once it passed: they never become endpoints", async () => {

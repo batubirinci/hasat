@@ -1,7 +1,7 @@
 import { Cron } from "croner";
 import { z } from "zod";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@hasat/shared";
-import { aggregateSpec, contactsOptions, field as cssField, httpUrl, itemFilter, joinOptions, jsonPath, pathFields, renameReservedPatterns, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
+import { aggregateSpec, contactsOptions, field as cssField, httpUrl, itemFilter, joinOptions, jsonPath, listPick, listUse, pathFields, renameReservedPatterns, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
 import { capped, jsonRequests, urlValues } from "./urls";
 import type { Row } from "@hasat/shared";
 
@@ -37,13 +37,14 @@ export const recipeObject = z.object({
   start: z
     .object({ urls: z.array(httpUrl).min(1).max(5000).optional() })
     .default({})
-    .describe("list, api, shopify, maps: [the page / store / search]; details, contacts, images, text: the pages (or pass urls to run_recipe)"),
+    .describe("api, shopify, maps: [the page / store / search]; list: [the page], or several pages read with the same list; details, contacts, images, text: the pages (or pass urls to run_recipe)"),
   list: z
     .object({ container: selectorSet, item: z.string().min(1).optional(), fields: z.union([z.literal("auto"), z.array(pickedField).min(1)]), deep: z.boolean().optional() })
     .optional()
     .describe("a list picked in the side panel or imported; agents use item instead"),
   item: z.string().min(1).optional().describe("list mode: the item signature from detect_lists"),
   candidate: z.number().int().min(0).optional().describe("list mode: the candidate index from detect_lists (default 0)"),
+  use: listUse.optional().describe("list mode: a detect_lists candidate's use as it is, {item, candidate}; saved as item and candidate (an item or candidate beside it must agree)"),
   fields: z.array(cssField).optional().describe("CSS fields: relative to each list item (list) or to the page (details)"),
   pagination: z
     .object({
@@ -74,7 +75,7 @@ export const recipeObject = z.object({
     .object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), column: z.string().min(1).optional() })
     .strict()
     .optional()
-    .describe("json, details, text, contacts, images: the urls (column, default url) or urlTemplate's values come from this recipe's last completed run at each run"),
+    .describe("json, list, details, text, contacts, images: the urls (column, default url) or urlTemplate's values come from this recipe's last completed run at each run"),
   base: z
     .object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/) })
     .strict()
@@ -119,6 +120,7 @@ export const recipeObject = z.object({
           removeEchoColumns: z.boolean(),
           sortColumnsByDensity: z.boolean(),
           addAmountColumns: z.boolean(),
+          addDestinationColumns: z.boolean(),
           sparseThreshold: z.number().min(0).max(1),
           repeatingThreshold: z.number().min(0).max(1),
         })
@@ -130,7 +132,8 @@ export const recipeObject = z.object({
   unblocker: unblockerOptions.optional(),
   key: z.string().min(1).optional().describe("the column that identifies an item, for diff_runs (e.g. title_url)"),
   requiresSession: z.boolean().optional().describe("needs the user's logged-in Chrome"),
-  respectRobots: z.boolean().optional().describe("false: do not follow robots.txt (the user takes responsibility); default true"),
+  respectRobots: z.boolean().optional().describe("false: do not follow robots.txt (the user takes responsibility, with robotsReason); default true"),
+  robotsReason: z.string().trim().min(3).max(300).optional().describe("with respectRobots false: why, in a few words — the user's permission; every run of the recipe keeps it (robots_override). Without it save_recipe warns; a later version will require it"),
   browser: z.enum(["auto", "chrome", "headless"]).optional(),
   // a name refers to ~/.hasat/config.json (secrets live only there); an inline sink is a secret-free file (strict: no url/secret/path keys)
   sinks: z
@@ -149,12 +152,13 @@ export const recipeObject = z.object({
 
 export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   const bad = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message });
-  const single = r.mode === "list" || r.mode === "api" || r.mode === "shopify" || r.mode === "maps";
+  const single = r.mode === "api" || r.mode === "shopify" || r.mode === "maps";
   if (single && r.start.urls?.length !== 1) bad(`${r.mode} recipes need exactly one start url (start.urls)`);
+  if (r.mode === "list" && !r.start.urls?.length && !r.urlsFrom) bad("list recipes need start.urls or urlsFrom (one page, or several read with the same list)");
   if (r.mode === "api" && !r.api) bad("api recipes need api {urlPattern, itemsPath} (from capture_api)");
   if (r.json?.urlTemplate && !r.urlsFrom) bad("json.urlTemplate needs urlsFrom (the recipe whose last run fills its {column} slots)");
   if (r.mode === "json" && !r.start.urls?.length && !r.urlsFrom) bad("json recipes need start.urls or urlsFrom");
-  if (r.urlsFrom && single) bad("urlsFrom feeds json, details, text, contacts and images recipes");
+  if (r.urlsFrom && single) bad("urlsFrom feeds json, list, details, text, contacts and images recipes");
   if (r.mode === "join" && !r.base) bad("join recipes need base {recipeId}: the recipe whose last completed run (or running one, waited for) the table starts from");
   if (r.mode === "join" && !r.join?.length) bad("join recipes need join [{recipeId, on}]: the recipes to add by key");
   if (r.mode === "join" && (r.start.urls?.length || r.urlsFrom)) bad("join recipes take no start.urls or urlsFrom — they read runs only");
@@ -162,11 +166,16 @@ export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   if (r.base && r.mode !== "join") bad('base is for join recipes (mode "join")');
   const p = r.pagination;
   if (p && (p.method === "navigate" || p.method === "click_button") && !p.next && !p.nextCss) bad(`pagination ${p.method} needs next (picked) or nextCss`);
-  if (r.list && (r.item !== undefined || r.candidate !== undefined)) bad("give either list (picked) or item/candidate (detect_lists), not both");
-  if (r.mode !== "list" && r.mode !== "api" && (r.list || r.item !== undefined || r.candidate !== undefined || p)) bad(`${r.mode} recipes take no list, item, candidate or pagination`);
+  if (r.list && (r.item !== undefined || r.candidate !== undefined || r.use)) bad("give either list (picked) or item/candidate (detect_lists), not both");
+  if (r.mode !== "list" && r.mode !== "api" && (r.list || r.item !== undefined || r.candidate !== undefined || r.use || p)) bad(`${r.mode} recipes take no list, item, candidate, use or pagination`);
+  try {
+    listPick(r);
+  } catch (e) {
+    bad((e as Error).message);
+  }
   if (r.mode !== "images" && r.sinks?.some((s) => typeof s === "object" && s.type === "images_dir")) bad("images_dir sinks need an images recipe");
   if (r.schedule?.enabled && r.mode !== "join" && !r.start.urls?.length && !r.urlsFrom) bad("a scheduled recipe needs start.urls (urls given to run_recipe apply to that run only)");
-}).transform((r) => ({ ...r, options: { ...DEFAULT_OPTIONS, ...(r.mode === "json" ? JSON_OPTIONS : {}), ...r.options } }));
+}).transform(({ use, ...r }) => ({ ...r, ...(use ? listPick({ ...r, use }) : {}), options: { ...DEFAULT_OPTIONS, ...(r.mode === "json" ? JSON_OPTIONS : {}), ...r.options } }));
 
 /** mode json's defaults, scrape and recipes alike: requests, not tabs, so more at once and a shorter pause. */
 export const JSON_OPTIONS = { concurrency: 4, delayMs: 250 };
@@ -194,13 +203,12 @@ function jobOf(r: Recipe, urls?: string[], source?: Row[]): RemoteJob {
   if (r.mode === "text") return { mode: "details", urls: u, actions: [], steps: [{ kind: "text", options: r.text ?? DEFAULT_TEXT }], options: r.options };
   if (r.mode === "contacts") return { mode: "contacts", urls: u, contacts: r.contacts ? renameReservedPatterns(r.contacts).contacts : DEFAULT_CONTACTS, options: r.options }; // an old stored recipe may name a pattern like a platform
   if (r.mode === "images") return { mode: "images", urls: u, ...(r.images ? { images: r.images } : {}), options: r.options };
+  const pagination = r.pagination ?? { method: "none" as const };
+  // several start urls, urls given to run_recipe or urlsFrom's: a list over several pages
+  if (r.mode === "list") return { mode: "list", url: u[0], ...(urls || source || u.length > 1 ? { urls: [...new Set(u)] } : {}), candidate: r.candidate ?? 0, item: r.item, list: r.list, fields: r.fields, pagination, options: r.options };
   if (u.length !== 1) throw new Error(`${r.mode} recipes run on one url (got ${u.length})`);
   if (r.mode === "shopify") return { mode: "shopify", url: u[0], shopify: r.shopify ?? DEFAULT_SHOPIFY, options: r.options };
   if (r.mode === "maps") return { mode: "maps", url: u[0], options: r.options };
-  const pagination = r.pagination ?? { method: "none" as const };
-  if (r.mode === "api") {
-    if (!r.api) throw new Error(`recipe "${r.name}" has no api endpoint`);
-    return { mode: "api", url: u[0], api: r.api, pagination, options: r.options };
-  }
-  return { mode: "list", url: u[0], candidate: r.candidate ?? 0, item: r.item, list: r.list, fields: r.fields, pagination, options: r.options };
+  if (!r.api) throw new Error(`recipe "${r.name}" has no api endpoint`);
+  return { mode: "api", url: u[0], api: r.api, pagination, options: r.options };
 }

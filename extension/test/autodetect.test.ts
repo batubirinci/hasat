@@ -39,6 +39,24 @@ describe("detectLists", () => {
     expect(lists.some((l) => l.list.item === "section.shelf" && l.count === 10)).toBe(true);
   });
 
+  it("offers no list without a column (Dribbble's icons in every shot), unless there is nothing else", () => {
+    const icon = '<div class="shot-thumbnail-extras-icon"><svg><path d="M0 0"></path></svg></div>';
+    const shot = (i: number) => `<li class="shot"><a href="/shots/${i}"><img src="/s${i}.webp"></a><span class="title">Shot ${i}</span><div class="extras">${icon.repeat(3)}</div></li>`;
+    document.body.innerHTML = `<main><ol class="shots">${Array.from({ length: 20 }, (_, i) => shot(i)).join("")}</ol></main>`;
+    const lists = detectLists(document);
+    expect(lists[0]).toMatchObject({ count: 20, list: { item: "li.shot" } });
+    expect(lists.filter((l) => !l.list.fields.length && !l.rare.length)).toEqual([]);
+    // a rare leaf alone is no column either: one icon of 60 holds a link
+    const liked = '<div class="shot-thumbnail-extras-icon"><a href="/likes/0"><svg><path d="M0 0"></path></svg></a></div>';
+    document.body.innerHTML = `<main><ol class="shots">${Array.from({ length: 20 }, (_, i) => shot(i).replace(icon, i ? icon : liked)).join("")}</ol></main>`;
+    const some = detectLists(document);
+    expect(some[0]).toMatchObject({ count: 20, list: { item: "li.shot" } });
+    expect(some.filter((l) => !l.list.fields.length)).toEqual([]);
+    // icons alone: the empty candidate is still the answer, as before
+    document.body.innerHTML = `<div class="extras">${icon.repeat(5)}</div>`;
+    expect(detectLists(document)).toMatchObject([{ count: 5, list: { item: "div.shot-thumbnail-extras-icon", fields: [] } }]);
+  });
+
   it("keeps the fifth tag of a quote that only one quote has, and says which leaf it left out (rare)", () => {
     const counts = [2, 3, 1, 4, 4, 2, 5, 3, 1, 2];
     const quote = (n: number, i: number) =>

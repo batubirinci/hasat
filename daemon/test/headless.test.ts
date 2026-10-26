@@ -1,5 +1,8 @@
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { acceptLanguages, headlessLang, launchOptions, sessionCookies, toPlaywrightCookie, withoutHeadless, type UaBrowser } from "../src/headless";
+import { acceptLanguages, headlessLang, launchOptions, refreshStaleWorker, sessionCookies, toPlaywrightCookie, withoutHeadless, type UaBrowser } from "../src/headless";
 
 describe("headless", () => {
   it("session cookies have no expiry (memory only) and Playwright's sameSite", () => {
@@ -99,6 +102,27 @@ describe("headless", () => {
     const sid = cleared[1];
     expect(sid.path).toBe("/");
     expect(["shop.test", ".shop.test", "evilshop.test", ".a.shop.test"].map((dm) => sid.domain.test(dm))).toEqual([true, true, false, false]);
+  });
+
+  it("drops the profile's cached extension worker when the extension build changes, keeps it otherwise", () => {
+    const root = mkdtempSync(join(tmpdir(), "hasat-sw-"));
+    const ext = join(root, "ext");
+    const profile = join(root, "profile");
+    const worker = join(profile, "Default", "Service Worker");
+    mkdirSync(ext);
+    writeFileSync(join(ext, "manifest.json"), "{}");
+    writeFileSync(join(ext, "sw.js"), "old");
+    mkdirSync(worker, { recursive: true });
+    const fingerprint = refreshStaleWorker(profile, ext)!; // no marker yet
+    expect(existsSync(worker)).toBe(false);
+    expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    writeFileSync(join(profile, "hasat-extension-build"), fingerprint); // what launch() does after a successful start
+    mkdirSync(worker, { recursive: true });
+    expect(refreshStaleWorker(profile, ext)).toBe(fingerprint);
+    expect(existsSync(worker)).toBe(true); // same build: kept
+    writeFileSync(join(ext, "sw.js"), "new");
+    expect(refreshStaleWorker(profile, ext)).not.toBe(fingerprint);
+    expect(existsSync(worker)).toBe(false);
   });
 });
 
