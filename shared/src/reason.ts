@@ -130,6 +130,7 @@ export function nextStep(reason: Reason, c: ReasonContext & { http?: number; tex
     case "unsupported_format":
       return c.mode === "json" ? "not a JSON, CSV or XML document (or too large for json mode): read the page with scrape mode text or details" : "the URL is a JSON, CSV or XML document: read it with scrape mode json";
     case "error": {
+      if (text.includes("list has other columns")) return "this page has another layout than the first page: scrape it on its own (detect_lists on it, then scrape with its item)";
       const overlay = /(?:^|: )blocked:(\w+)/.exec(text)?.[1];
       if (overlay && OVERLAYS.has(overlay)) return `the run's unblocker fails pages showing a ${overlay}: pass unblocker {${overlay}: "warn"} to go on past it`;
       return "see the error: retry once; if it fails again, tell the user what it says";

@@ -206,7 +206,8 @@ describe("Hasat over MCP (headless)", () => {
       row_count: 18, // 12 over the list's three pages, 4 of the catalog, a row for each of the other two
       quality: { ok: 2, empty: 1, robots_disallowed: 1 },
       robots: "1 of 4 pages disallowed by robots.txt — their rows have _status robots_disallowed",
-      hint: `2 of 4 URLs did not come out fully: ${urls[1]}, ${urls[3]} — their rows (by _source_url) have _status and _error or _warning`,
+      url_count: 4,
+      hint: `2 of 4 URLs did not come out fully: ${urls[1]}, ${urls[3]} — their rows (by _source_url) have _status and _error or _warning; every page is read with the columns of the first that gave rows: ${urls[0]}`,
     });
     expect(r.warnings).toBeUndefined();
     const rows = (await call("get_run", { run_id: r.run_id, limit: 500 })).rows as Record<string, string>[];

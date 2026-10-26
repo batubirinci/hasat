@@ -198,7 +198,7 @@ function jobOf(r: Recipe, urls?: string[], source?: Row[]): RemoteJob {
   if (r.mode === "images") return { mode: "images", urls: u, ...(r.images ? { images: r.images } : {}), options: r.options };
   const pagination = r.pagination ?? { method: "none" as const };
   // several start urls, urls given to run_recipe or urlsFrom's: a list over several pages
-  if (r.mode === "list") return { mode: "list", url: u[0], ...(urls || source || u.length > 1 ? { urls: u } : {}), candidate: r.candidate ?? 0, item: r.item, list: r.list, fields: r.fields, pagination, options: r.options };
+  if (r.mode === "list") return { mode: "list", url: u[0], ...(urls || source || u.length > 1 ? { urls: [...new Set(u)] } : {}), candidate: r.candidate ?? 0, item: r.item, list: r.list, fields: r.fields, pagination, options: r.options };
   if (u.length !== 1) throw new Error(`${r.mode} recipes run on one url (got ${u.length})`);
   if (r.mode === "shopify") return { mode: "shopify", url: u[0], shopify: r.shopify ?? DEFAULT_SHOPIFY, options: r.options };
   if (r.mode === "maps") return { mode: "maps", url: u[0], options: r.options };

@@ -144,17 +144,22 @@ export function openStore(file: string) {
     },
     /**
      * A list run over several pages (rows with _source_url): its pages per status — a page's row of its own (empty, robots_disallowed,
-     * partial…) says it, else ok (cleaning leaves "" in the other rows) — how many, and the first 5 that are not ok. Nothing for any other run.
+     * partial…) says it, else ok (cleaning leaves "" in the other rows) — how many, the first 5 that are not ok, the ones a sign-in wall
+     * stopped (the first 5) and the first page with a data row (it decided the columns). Nothing for any other run.
      */
-    sources(runId: string): { quality: Record<string, number>; pages: number; notOk: string[] } {
+    sources(runId: string): { quality: Record<string, number>; pages: number; notOk: string[]; walls: string[]; columnsFrom?: string } {
       const rs = db
         .prepare(
-          "SELECT u, coalesce(s, 'ok') AS s FROM (SELECT json_extract(data, '$._source_url') AS u, max(nullif(json_extract(data, '$._status'), '')) AS s, min(idx) AS i FROM rows WHERE run_id = ? AND json_extract(data, '$._source_url') IS NOT NULL GROUP BY u) ORDER BY i",
+          `SELECT u, coalesce(s, 'ok') AS s, d, w FROM (SELECT json_extract(data, '$._source_url') AS u, max(nullif(json_extract(data, '$._status'), '')) AS s, min(idx) AS i,
+             min(CASE WHEN nullif(json_extract(data, '$._status'), '') IS NULL THEN idx END) AS d,
+             max(instr(coalesce(json_extract(data, '$._warning'), '') || coalesce(json_extract(data, '$._error'), ''), 'login_required') > 0) AS w
+           FROM rows WHERE run_id = ? AND json_extract(data, '$._source_url') IS NOT NULL GROUP BY u) ORDER BY i`,
         )
-        .all(runId) as { u: string; s: string }[];
+        .all(runId) as { u: string; s: string; d: number | null; w: number }[];
       const quality: Record<string, number> = {};
       for (const r of rs) quality[r.s] = (quality[r.s] ?? 0) + 1;
-      return { quality, pages: rs.length, notOk: rs.filter((r) => r.s !== "ok").slice(0, 5).map((r) => r.u) };
+      const first = rs.filter((r) => r.d !== null).sort((a, b) => a.d! - b.d!)[0];
+      return { quality, pages: rs.length, notOk: rs.filter((r) => r.s !== "ok").slice(0, 5).map((r) => r.u), walls: rs.filter((r) => r.w).slice(0, 5).map((r) => r.u), columnsFrom: first?.u };
     },
     /**
      * The JSON type of each column that holds something besides text: number, boolean, null, or mixed. Empty text and
@@ -224,13 +229,13 @@ export function openStore(file: string) {
       db.prepare("UPDATE runs SET data_columns = ? WHERE id = ?").run(JSON.stringify(c), id);
     },
     /**
-     * The data columns of the recipe's latest completed run on start url `url` that has some, finished by `before` and started at or
+     * The data columns of the recipe's latest completed run on start url `url` (a list over several pages: the key of its pages, urls_key) that has some, finished by `before` and started at or
      * after `since` (when the recipe's list last changed), other than runId; undefined when there is none.
      */
     previousDataColumns(recipeId: string, runId: string, url: string | undefined, before: number, since: number): DataColumns | undefined {
       const r = db
         .prepare(
-          "SELECT data_columns AS c FROM runs WHERE recipe_id = ? AND id != ? AND status = 'completed' AND data_columns IS NOT NULL AND json_extract(spec, '$.url') IS ? AND finished_at <= ? AND started_at >= ? ORDER BY finished_at DESC, rowid DESC LIMIT 1",
+          "SELECT data_columns AS c FROM runs WHERE recipe_id = ? AND id != ? AND status = 'completed' AND data_columns IS NOT NULL AND coalesce(json_extract(spec, '$.urls_key'), json_extract(spec, '$.url')) IS ? AND finished_at <= ? AND started_at >= ? ORDER BY finished_at DESC, rowid DESC LIMIT 1",
         )
         .get(recipeId, runId, url ?? null, before, since) as { c: string } | undefined;
       return r && (JSON.parse(r.c) as DataColumns);

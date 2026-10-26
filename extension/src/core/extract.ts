@@ -9,9 +9,10 @@ import { queryAll, resolve, signature } from "./selectors";
  * this run (series and leaves); kinds = for each leaf column growLeaves added, the signatures of the elements it was found on;
  * declined = what growLeaves found a css for that reads another element (css|attr|kinds), never added in this run; rareLater = the
  * leaves of the pages after the first that are no column (as fields_rare: name, css, attr, items = the most items one read had it in,
- * of = that read's size); token = the run's own id (runList): the items its reads weighed are its own.
+ * of = that read's size); token = the run's own id (runList): the items its reads weighed are its own. baseKinds = a list over several URLs,
+ * past its first page's: the kinds each column read there (columnKinds) — a column reads nothing from an element of another kind.
  */
-export type ConcreteList = ListSpec & { fields: Field[]; auto?: true; grown?: number; kinds?: Record<string, string[]>; declined?: string[]; rareLater?: LaterRare[]; token?: string };
+export type ConcreteList = ListSpec & { fields: Field[]; auto?: true; grown?: number; kinds?: Record<string, string[]>; declined?: string[]; rareLater?: LaterRare[]; token?: string; baseKinds?: Record<string, string[]> };
 /** A read of a list: its rows, and what the next read goes on with (the caller puts it on the list). */
 export type ListRead = { rows: Row[]; fields?: Field[]; grown?: number; kinds?: Record<string, string[]>; declined?: string[]; rareLater?: LaterRare[] };
 
@@ -104,7 +105,13 @@ export function readList(doc: Document, list: ConcreteList, grow = true): ListRe
   const items = locate(doc, list)?.items;
   if (!items) return { rows: [] };
   if (!list.auto) return { rows: items.map((i) => extractRow(i, list.fields)) };
-  const raw = items.map((i) => list.fields.map((f) => (f.selector ? resolve(i, f.selector) : i)));
+  const base = list.baseKinds;
+  const raw = items.map((i) =>
+    list.fields.map((f) => {
+      const e = f.selector ? resolve(i, f.selector) : i;
+      return e && base?.[f.name] && !ofKind(e, base[f.name]) ? null : e; // another page's element of another kind is not this column's
+    }),
+  );
   const late = list.fields.length - (list.grown ?? 0); // the first grown field
   let kinds = list.kinds ?? {};
   let g: { fields: Field[]; grown: number } = { fields: list.fields, grown: list.grown ?? 0 };
@@ -146,3 +153,14 @@ export function readList(doc: Document, list: ConcreteList, grow = true): ListRe
 }
 
 export const extractList = (doc: Document, list: ConcreteList): Row[] => readList(doc, list).rows;
+
+/** The kinds (signatures) of the elements each column of the list reads on the page: what a list over several URLs reads on its later pages (baseKinds). */
+export function columnKinds(doc: Document, list: ConcreteList): Record<string, string[]> {
+  const items = locate(doc, list)?.items ?? [];
+  const out: Record<string, string[]> = {};
+  for (const f of list.fields) {
+    const seen = new Set(items.map((i) => (f.selector ? resolve(i, f.selector) : i)).filter((e): e is Element => !!e).map(signature));
+    if (seen.size) out[f.name] = [...seen];
+  }
+  return out;
+}

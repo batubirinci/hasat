@@ -244,7 +244,7 @@ export const scrapeShape = {
     .max(5000)
     .optional()
     .describe(
-      "details, contacts, images, text: pages to visit; json: URLs to GET (or urls_from); list: several pages read with the same list — item, fields / fields_add and pagination (max_pages per page) on each, the columns of the first page found, every row with its _source_url, a page that gave none one row with _status and _error",
+      "details, contacts, images, text: pages to visit; json: URLs to GET (or urls_from); list (not with url): several pages of one site's template read in one run with the same list — item, fields / fields_add and pagination (max_pages per page) on each, the columns of the first page that gives rows, each page once, every row with its _source_url, a page that gave none one row with _status and _error, a page whose own list has other columns a partial row",
     ),
   item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists (its use.item) — pass it: it finds the same list even if the ranking changes, and on every page of urls. Never the candidate's container: that is only where the list lives"),
   candidate: z.number().int().min(0).optional().describe("list index from detect_lists (its use.candidate; default 0 = best); used when item is absent or to pick among lists with the same item — with urls it is each page's own index, which may be another list there: pass item"),
@@ -330,8 +330,8 @@ export const scrapeShape = {
     .optional()
     .describe("images mode options, all off by default (each page's images — an img's src, lazy data-src and largest srcset candidate are separate rows — each URL once per run); rows keep the page's order"),
   unblocker: unblockerOptions.optional(),
-  max_items: z.number().int().positive().optional().describe("stop after about this many rows (json: rows, a big response is cut; list with urls: the rows of all its pages; shopify: after the whole product that reaches it; maps: places, default 500; details, text, contacts: the first N URLs, the hint counts the rest)"),
-  max_urls: z.number().int().positive().optional().describe("json: GET only the first N URLs — try a url_template on a few rows of urls_from first; list: read only the first N of urls (or urls_from)"),
+  max_items: z.number().int().positive().optional().describe("stop after about this many rows (json: rows, a big response is cut; list with urls: the rows of all its pages — once reached no further page is read, the hint counts them; shopify: after the whole product that reaches it; maps: places, default 500; details, text, contacts: the first N URLs, the hint counts the rest)"),
+  max_urls: z.number().int().positive().optional().describe("json: GET only the first N URLs — try a url_template on a few rows of urls_from first; list: read only the first N of urls (or urls_from), duplicates dropped first"),
   concurrency: z.number().int().min(1).max(10).optional().describe("details: parallel tabs (default 3); json: parallel requests (default 4)"),
   delay_ms: z.number().int().min(0).max(10_000).optional().describe("pause before each request / page load after the first, ±50% (default 1000 ms; json 250 ms; list with urls: also between its pages)"),
   timeout_seconds: timeoutSeconds,

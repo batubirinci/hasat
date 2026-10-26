@@ -15,7 +15,7 @@ import { pagingFor } from "./paging";
 import { runShopify } from "./shopify";
 import { assertRobots, politeOptions, respectsRobots, robotsCheck } from "./robots";
 import { jitter, sleep } from "../core/pool";
-import { assertHttp, assertOk, closeTab, explainDownload, inject, openTab, pageInfo, send, waitLoaded } from "./tabs";
+import { assertHttp, assertOk, closeTab, explainDownload, inject, openTab, pageInfo, send, timedOut, triedTwice, waitLoaded } from "./tabs";
 import { blockedError, CHALLENGE_MS, clearBlockers, passChallenge, unblockerPolicy } from "./unblock";
 
 /** What withTab's look at the loaded page found: the captcha still guarding it after the policy (and the wait) had their say, and the wait. */
@@ -190,26 +190,36 @@ const runEnd = (list: ConcreteList | undefined, stop?: StopReason): RunEnd => ({
 const WALL_STOP = "pagination stopped at a sign-in wall (login_required): the site shows more only to a signed-in user";
 const WALL_NO_LIST = 'blocked:login_required — no list: the page shows a sign-in wall (the site shows it only to a signed-in user) — use browser: "chrome" or use_session: true if the user agrees';
 
+/** A list's columns as what they read (css|attr), whatever their names and order. */
+const colSet = (fields: Field[]) => new Set(fields.map((f) => `${f.selector?.candidates[0]?.value ?? ":scope"}|${f.attr}`));
+const names = (fields: Field[]) => fields.slice(0, 10).map((f) => f.name).join(", ") + (fields.length > 10 ? ` and ${fields.length - 10} more` : "");
+const isNotFound = (e: unknown) => !!(e as { notFound?: true } | null)?.notFound;
+
 /**
- * A list over several start URLs, one after another, each in a tab of its own, the run's delay (and the site's Crawl-delay) between them:
- * each page's list (its item, else its candidate index; a recipe's list) is read with the run's columns — the first list found decides them
- * (detected, or fields / fieldsAdd), its own pagination (max_pages per URL) — and an automatic list's columns grow on any page after the
- * first URL's first, as on any later page. maxItems counts the run's rows. Rows carry _source_url and _fetched_at; a URL that gave no
- * row (robots.txt, a load error, a captcha, an error page, no such list, an empty one) is one row {_source_url, _status, _error} and the
- * run goes on; one whose pagination failed or stopped at a sign-in wall after its rows adds a partial row. A stop ends it between pages
- * and during one (that page gets no row of its own).
+ * A list over several start URLs, one after another, each in a tab of its own, the run's delay (raised to the page's site's Crawl-delay)
+ * before each: each page's list (its item, else its candidate index; a recipe's list) is read with the run's columns — the first page
+ * that gives rows decides them (detected, or fields / fieldsAdd), its own pagination (max_pages per URL) — and an automatic list's columns
+ * grow on any page after it, as on any later page. Pages should share one template: on the later pages a column reads only elements of
+ * the kinds it read on the first (baseKinds), and a page whose own list has other columns gets a partial note. maxItems counts the run's
+ * rows. Rows carry _source_url and _fetched_at; a URL that gave no row (robots.txt, a load error, a captcha, an error page, a document,
+ * no such list, an empty one, a sign-in wall) is one row {_source_url, _status, _error} and the run goes on; one cut short after its rows
+ * (an error, a sign-in wall, other columns) adds a partial row. A page that did not load in time is tried once more. A stop ends it
+ * between pages and during one (that page gets no row of its own).
  */
 async function runListUrls(job: ListRun, urls: string[], policy: UnblockerPolicy, respect: boolean, emit: Emit, signal: AbortSignal): Promise<RunEnd | void> {
   urls.forEach(assertHttp); // every one before any tab opens
-  const o = await politeOptions(job.options, urls[0], respect, signal);
-  const max = o.maxItems ?? Infinity;
-  let list: ConcreteList | undefined; // the run's columns once a page's list was found, with what they grew
+  const max = job.options.maxItems ?? Infinity;
+  let list: ConcreteList | undefined; // the run's columns once a page gave rows with them, with what they grew
+  let kinds: Record<string, string[]> | undefined; // what each column read on that page (an automatic list)
+  let base: { cols: Set<string>; names: string } | undefined; // that page's own columns
   let stop: StopReason | undefined;
   let index = 0; // the next row's place in the run
   let taken = 0; // the data rows so far (maxItems)
   for (const [n, url] of urls.entries()) {
-    if (n) await sleep(jitter(Math.min(o.delayMs, 10_000), o.jitterPct), signal);
     if (signal.aborted || taken >= max) break;
+    const o = await politeOptions(job.options, url, respect, signal).catch(() => job.options); // its site's Crawl-delay (a stop: the check below)
+    if (n) await sleep(jitter(Math.min(o.delayMs, 10_000), o.jitterPct), signal);
+    if (signal.aborted) break;
     const at = index;
     const before = taken;
     const out: Emit = {
@@ -223,43 +233,67 @@ async function runListUrls(job: ListRun, urls: string[], policy: UnblockerPolicy
     };
     let page: PageInfo = {};
     let wall = false;
-    let note: Row | undefined; // the URL's own row: why it gave no rows, or what cut them short
-    try {
-      await assertRobots(url, respect, signal);
-      const s = await withTab(url, o.timeoutMs, policy, signal, async (tabId, gate) => {
+    let other: string | undefined; // this page's own columns, when they are not the run's
+    const visit = () =>
+      withTab(url, o.timeoutMs, policy, signal, async (tabId, gate) => {
         const facts = () => send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch((): PageInfo => ({}));
+        const walled = async () => void (wall = !!(await send<{ wall?: boolean }>(tabId, { cmd: "signInWall" }, 5000).catch(() => ({ wall: false }))).wall);
         let found: ConcreteList;
         try {
           found = await listFor(tabId, { ...job, url }, gate, policy, signal);
         } catch (e) {
           page = await facts();
-          if ((e as { notFound?: true }).notFound) wall = !!(await send<{ wall?: boolean }>(tabId, { cmd: "signInWall" }, 5000).catch(() => ({ wall: false }))).wall;
+          if (isNotFound(e)) await walled();
           throw e;
         }
         page = await facts();
         assertOk(page); // an error page's lists are its menus, not the content
         if (signal.aborted) return;
-        // past the first list found: this page's list (where it is, what its items are) with the run's columns
-        const here: ConcreteList = list ? { ...list, container: found.container, item: found.item, deep: found.deep } : jobColumns(job, found);
+        // past the first: this page's list (where it is, what its items are) with the run's columns, read only from the kinds they read there
+        const here: ConcreteList = list ? { ...list, container: found.container, item: found.item, deep: found.deep, ...(kinds ? { baseKinds: kinds } : {}) } : jobColumns(job, found);
+        if (list?.auto && base) {
+          const own = colSet(found.fields);
+          if (own.size !== base.cols.size || [...own].some((c) => !base!.cols.has(c))) other = `here: ${names(found.fields)}; the run's: ${base.names}`;
+        }
+        const k = !list && here.auto ? (await send<{ kinds?: Record<string, string[]> }>(tabId, { cmd: "listKinds", list: here }, 5000).catch(() => ({ kinds: undefined }))).kinds : undefined;
         const lj: ListJob = { kind: "list", title: "", url, tabId, list: here, pagination: await pagingFor(tabId, job.pagination, firstCss(found.container)), options: { ...o, maxItems: max - taken }, clean: false, unblocker: job.unblocker, respectRobots: respect, later: !!list };
         try {
-          return await runList(lj, out, signal);
+          const s = await runList(lj, out, signal);
+          if (taken === before && !signal.aborted) await walled(); // no row: a sign-in wall may be why (pagination none never looks)
+          return s;
         } finally {
-          list = lj.list;
+          // the first page that gives rows decides the columns
+          if (list || taken > before) [list, kinds, base] = [lj.list, kinds ?? k, base ?? { cols: colSet(found.fields), names: names(found.fields) }];
         }
       });
+    let note: Row | undefined; // the URL's own row: why it gave no rows, or what cut them short
+    try {
+      await assertRobots(url, respect, signal);
+      let s: StopReason | undefined;
+      try {
+        s = await visit();
+      } catch (e) {
+        if (!timedOut(e) || signal.aborted || taken > before) throw e;
+        await sleep(jitter(Math.min(o.delayMs, 10_000), o.jitterPct), signal); // once more, in a new tab, after the delay
+        if (signal.aborted) throw e;
+        s = await visit().catch((e2: unknown) => Promise.reject(timedOut(e2) ? triedTwice(o.timeoutMs) : e2));
+      }
       if (s) stop = s;
-      if (s === "login_required" && taken > before) note = { _source_url: url, _status: "partial", _warning: WALL_STOP, _fetched_at: new Date().toISOString() };
-      else if (taken === before && !signal.aborted) note = failed(url, page, "the list was found but gave no rows", "empty");
+      const warns = [s === "login_required" ? WALL_STOP : "", other ? `this page's list has other columns (${other}) — read with the first page's; cells may be empty or shifted: scrape it on its own` : ""].filter(Boolean);
+      if (taken === before && !signal.aborted) note = wall ? failed(url, page, WALL_NO_LIST, "blocked") : failed(url, page, "the list was found but gave no rows", "empty");
+      else if (warns.length) note = { _source_url: url, _status: "partial", _warning: warns.join("; "), _fetched_at: new Date().toISOString() };
     } catch (e) {
       if (signal.aborted) break;
       const error = e instanceof Error ? e.message : String(e);
+      const status = page.httpStatus ?? 0;
       note =
         taken > before
           ? failed(url, page, error, "partial")
           : wall
             ? failed(url, page, WALL_NO_LIST, "blocked")
-            : failed(url, page, error, (e as { notFound?: true }).notFound && !((page.httpStatus ?? 0) >= 400) ? "empty" : undefined);
+            : isNotFound(e) && status >= 400
+              ? failed(url, page, `HTTP ${status}`) // the page is an error: that is why the list is not on it
+              : failed(url, page, error, isNotFound(e) ? "empty" : undefined);
     }
     if (signal.aborted) break;
     if (note) await emit.rows([note], index++);
@@ -267,8 +301,12 @@ async function runListUrls(job: ListRun, urls: string[], policy: UnblockerPolicy
   return runEnd(list, stop);
 }
 
-/** A URL's own row: its error, the status assessRow gives it (blocked, robots_disallowed, http_error, unsupported_format, error) unless status says, and what the page said of itself. */
+/**
+ * A URL's own row: its error, the status assessRow gives it (blocked, robots_disallowed, http_error, unsupported_format, error) unless status
+ * says — a JSON, CSV or XML document is unsupported_format — and what the page said of itself.
+ */
 const failed = (url: string, page: PageInfo, error: string, status?: RowStatus): Row => {
   const row = pageRow({ _source_url: url, _error: error }, "details", page, new Date().toISOString());
-  return status ? { ...row, _status: status } : row;
+  const kind = status ?? (structuredNote(page.contentType, page.sniffed) ? "unsupported_format" : undefined);
+  return kind ? { ...row, _status: kind } : row;
 };

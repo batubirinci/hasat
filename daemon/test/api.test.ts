@@ -286,6 +286,16 @@ describe("toRemoteJob", () => {
     expect("urls" in toRemoteJob(scrapeArgs.parse({ url: urls[0] }))).toBe(false);
     expect(() => toRemoteJob(scrapeArgs.parse({}))).toThrow("list mode needs url, urls or urls_from");
   });
+  it("a list over several pages: url beside urls or urls_from is refused; urls_from that gives none says so; duplicates go (order kept) before max_urls, and max_urls before the 5000 cap", () => {
+    const urls = ["https://a.test/1", "https://a.test/2", "https://a.test/3"];
+    expect(() => toRemoteJob(scrapeArgs.parse({ url: urls[0], urls }))).toThrow("give url or urls, not both: url is one page, urls several read with the same list");
+    expect(() => toRemoteJob(scrapeArgs.parse({ url: urls[0], urls_from: { run_id: randomUUID() } }), [{ url: urls[1] }])).toThrow("give url or urls_from, not both");
+    expect(() => toRemoteJob(scrapeArgs.parse({ urls_from: { run_id: randomUUID(), column: "link" } }), [{ link: "" }])).toThrow("urls_from gave no URLs: no row of the run has a value in column link");
+    expect(toRemoteJob(scrapeArgs.parse({ urls: [urls[1], urls[0], urls[1], urls[2], urls[0]], max_urls: 2 }))).toMatchObject({ url: urls[1], urls: [urls[1], urls[0]] });
+    const big: Row[] = Array.from({ length: 5001 }, (_, i) => ({ url: `https://a.test/p${i}` }));
+    expect(() => toRemoteJob(scrapeArgs.parse({ urls_from: { run_id: randomUUID() } }), big)).toThrow(/at most 5000/);
+    expect(toRemoteJob(scrapeArgs.parse({ urls_from: { run_id: randomUUID() }, max_urls: 3 }), big)).toMatchObject({ urls: ["https://a.test/p0", "https://a.test/p1", "https://a.test/p2"] });
+  });
 });
 
 describe("scrape", () => {
@@ -634,8 +644,8 @@ describe("a list run over several pages", () => {
     const r = await run(rows, { urls, item: "div.card", max_items: 50 });
     expect(jobs.at(-1)).toMatchObject({ mode: "list", urls, options: { maxItems: 50 } }); // max_items counts rows: every page is visited
     expect(r).toMatchObject({ status: "completed", row_count: 4, quality: { ok: 2, robots_disallowed: 1 }, robots: "1 of 3 pages disallowed by robots.txt — their rows have _status robots_disallowed" });
-    expect(r.hint).toBe(`1 of 3 URLs did not come out fully: ${urls[1]} — their rows (by _source_url) have _status and _error or _warning`);
-    expect(r.warnings).toBeUndefined(); // item given: the same list on every page
+    expect(r.hint).toBe(`1 of 3 URLs did not come out fully: ${urls[1]} — their rows (by _source_url) have _status and _error or _warning; every page is read with the columns of the first that gave rows: ${urls[0]}`);
+    expect(r.warnings).toBeUndefined(); // item given, one site: the same list on every page
   });
 
   it("a page whose rows stopped part way counts once, as partial; the hint names the first 5 pages and counts the rest", async () => {
@@ -648,7 +658,24 @@ describe("a list run over several pages", () => {
     ];
     const r = await run(rows, { urls: many, item: "div.card" });
     expect(r).toMatchObject({ status: "completed", quality: { ok: 1, partial: 1, empty: 6 } });
-    expect(r.hint).toBe(`7 of 8 URLs did not come out fully: ${[many[0], ...many.slice(2, 6)].join(", ")} and 2 more — their rows (by _source_url) have _status and _error or _warning`);
+    expect(r.hint).toBe(`7 of 8 URLs did not come out fully: ${[many[0], ...many.slice(2, 6)].join(", ")} and 2 more — their rows (by _source_url) have _status and _error or _warning; every page is read with the columns of the first that gave rows: ${many[0]}`);
+  });
+
+  it("pages never read are said: max_items reached, or the run cancelled", async () => {
+    const r = await run([{ _source_url: urls[0], title: "A" }], { urls, item: "div.card", max_items: 1 });
+    expect(r).toMatchObject({ status: "completed", quality: { ok: 1 }, url_count: 3 });
+    expect(r.hint).toBe(`2 of 3 URLs not read (max_items reached); every page is read with the columns of the first that gave rows: ${urls[0]}`);
+    const c = await scrape(deps([{ type: "rows", startIdx: 0, rows: [{ _source_url: urls[0], title: "A" }] }, { type: "done", status: "cancelled" }]), { urls, item: "div.card" });
+    expect(c.hint).toMatch(/^2 of 3 URLs not read \(the run was cancelled\)/);
+    const dup = await run([{ _source_url: urls[0], title: "A" }], { urls: [urls[0], urls[0], urls[1]], item: "div.card" });
+    expect(dup).toMatchObject({ url_count: 2, hint: expect.stringMatching(/^1 of 2 URLs not read/) }); // duplicates are no pages
+  });
+
+  it("a sign-in wall's hint names the pages it stopped on", async () => {
+    const wall = "pagination stopped at a sign-in wall (login_required): the site shows more only to a signed-in user";
+    const rows: Row[] = [{ _source_url: urls[0], title: "A" }, { _source_url: urls[0], _status: "partial", _warning: wall }, { _source_url: urls[1], title: "B" }];
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed", stopReason: "login_required" }]), { urls: urls.slice(0, 2), item: "div.card" });
+    expect(r.hint?.startsWith(`pagination stopped at a sign-in wall (login_required) on ${urls[0]}: the site shows more only to a signed-in user`)).toBe(true);
   });
 
   it("no page gave a row: failed, with the first page's error", async () => {
@@ -664,6 +691,32 @@ describe("a list run over several pages", () => {
     const r = await run([{ _source_url: urls[0], title: "A" }], { urls });
     expect(r.warnings).toEqual([expect.stringMatching(/^a list run over several urls without item picks candidate 0 on each page .* pass item/)]);
     expect((await run([{ a: "1" }], { url: urls[0] })).warnings).toBeUndefined(); // one page: as before
+  });
+
+  it("warns when the pages are of several sites (one schema for all), and of duplicates dropped", async () => {
+    const r = await run([{ _source_url: urls[0], title: "A" }], { urls: [urls[0], "https://b.test/x", urls[0]], item: "div.card" });
+    expect(r.warnings).toEqual([
+      "1 duplicate url dropped: each page is read once",
+      "urls span 2 sites (a.test, b.test) — read with one schema: pages should share one site's template; a page of another layout reads empty cells and gets a partial row",
+    ]);
+  });
+
+  it("use_session over pages of several sites: only the first page's site lends its session", async () => {
+    const chromeConn = { id: "c2", kind: "chrome" } as HubConn;
+    const d = deps([{ type: "done", status: "completed" }], 0, { pick: (k: string) => (k === "chrome" ? chromeConn : undefined), request: async () => ({ granted: true, cookies: [] }) });
+    d.session = { add: async () => {}, remove: async () => {} };
+    const r = (await scrape(d, { urls: [urls[0], "https://b.test/x"], item: "div.card", use_session: true })) as { warnings?: string[] };
+    expect(r.warnings).toContain("use_session lends the session of a.test only (the first page's site): the pages of b.test are read without it");
+  });
+
+  it("run_recipe and save_recipe warn alike: a list recipe over several pages without item, or of several sites", async () => {
+    const d = deps([{ type: "done", status: "completed" }]);
+    const noItem = { name: "L", mode: "list", start: { urls: ["https://a.test/list"] } };
+    const { warnings } = saveRecipe(d, { ...noItem, start: { urls: [urls[0], "https://b.test/x"] } });
+    expect(warnings).toEqual([expect.stringMatching(/^a list run over several urls without item/), expect.stringMatching(/^urls span 2 sites/)]);
+    const { recipe: one } = saveRecipe(d, noItem);
+    const v = (await runRecipe(d, { id: one.id, urls })) as { warnings?: string[] };
+    expect(v.warnings).toEqual([expect.stringMatching(/^a list run over several urls without item picks candidate 0/)]);
   });
 });
 

@@ -17,8 +17,10 @@ vi.mock("../src/sw/robots", () => ({
   },
   robotsCheck: async () => ({ allowed: true }),
   respectsRobots: async (j?: boolean) => j ?? true,
-  politeOptions: async (o: unknown) => o,
+  // a host's Crawl-delay raises the run's delay (crawlDelay: host → ms)
+  politeOptions: async (o: { delayMs: number }, url?: string) => (url && crawlDelay[new URL(url).host] ? { ...o, delayMs: crawlDelay[new URL(url).host] } : o),
 }));
+const crawlDelay: Record<string, number> = {};
 
 const lists = [
   { list: { container: { candidates: [{ type: "css", value: "#a" }] }, item: "div.a", fields: [] }, count: 3, sample: [], rare: [], rareMore: 0 },
@@ -34,15 +36,25 @@ let stuck: unknown = null; // the challenge every look sees once looks ran out (
 const waf = { captcha: { category: "waf_challenge" } };
 let settings: Record<string, unknown> = {}; // the extension's settings (chrome.storage.local): the unblocker policy of a detect
 /** What a page of a run over several URLs answers instead (the tab opened last is that URL's): its lists, its facts, a captcha that stays, a sign-in wall. */
-let byUrl: Record<string, { shown?: typeof shown; facts?: typeof facts; stuck?: unknown; wall?: boolean }> = {};
+let byUrl: Record<string, { shown?: typeof shown; facts?: typeof facts; stuck?: unknown; wall?: boolean; kinds?: Record<string, string[]> }> = {};
 let opened = ""; // the URL of the tab opened last
+let stall: Record<string, number> = {}; // how many more tabs of a URL never finish loading
+let loading = false; // the tab opened last never finishes loading
 const answer = (cmd: string) => {
   const p = byUrl[opened] ?? {};
   if (cmd === "signInWall") return { wall: !!p.wall };
+  if (cmd === "listKinds") return { kinds: p.kinds ?? {} };
   return cmd === "detectLists" ? (p.shown ?? shown) : cmd === "resolveList" ? { list: resolved } : cmd === "pageInfo" ? (p.facts ?? facts) : cmd === "unblock" ? (looks.shift() ?? p.stuck ?? stuck ?? {}) : { next: null };
 };
 let hung = ""; // a content-script command that never answers
-const tabs = { create: vi.fn(async (o: { url: string }) => ((opened = o.url), { id: 7 })), get: async () => ({ status: "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), m.cmd === hung ? new Promise(() => {}) : answer(m.cmd)) };
+const tabs = {
+  create: vi.fn(async (o: { url: string }) => {
+    opened = o.url;
+    loading = (stall[o.url] ?? 0) > 0;
+    if (loading) stall[o.url]--;
+    return { id: 7 };
+  }),
+  get: async () => ({ status: loading ? "loading" : "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), m.cmd === hung ? new Promise(() => {}) : answer(m.cmd)) };
 vi.stubGlobal("chrome", {
   tabs,
   scripting: { executeScript: async () => [] },
@@ -65,7 +77,10 @@ describe("runRemote / detectRemote", () => {
     stuck = null;
     settings = {};
     byUrl = {};
+    stall = {};
+    loading = false;
     disallowed.clear();
+    for (const h of Object.keys(crawlDelay)) delete crawlDelay[h];
   });
 
   it("candidates carry the item signature and the container css", async () => {
@@ -523,6 +538,82 @@ describe("runRemote / detectRemote", () => {
       await many({}, ac.signal);
       expect(rows().map((r) => r._source_url)).toEqual([urls[0]]);
       expect(tabs.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("a JSON, CSV or XML document is unsupported_format; a 404 page without the list says HTTP 404, not the list's absence", async () => {
+      byUrl[urls[0]] = { facts: { httpStatus: 200, contentType: "application/json" } };
+      byUrl[urls[1]] = { facts: { httpStatus: 404, title: "Not found" }, shown: { lists: [] } };
+      await many({ urls: urls.slice(0, 2) });
+      expect(rows().map(({ _status, _error }) => ({ _status, _error }))).toEqual([
+        { _status: "unsupported_format", _error: `${urls[0]}: this URL returns JSON (application/json) — use scrape mode json` },
+        { _status: "http_error", _error: "HTTP 404" },
+      ]);
+      expect(rows().map((r) => rowReason(r)?._reason)).toEqual(["unsupported_format", "not_found"]);
+    });
+
+    it("a list that gave no row on a page with a sign-in wall is blocked:login_required (pagination none never looks); without one it is empty", async () => {
+      runList.mockImplementation(async () => {});
+      byUrl[urls[0]] = { wall: true };
+      await many({ urls: urls.slice(0, 2), pagination: { method: "none" } });
+      expect(rows().map(({ _status, _error }) => ({ _status, _error }))).toEqual([
+        { _status: "blocked", _error: expect.stringMatching(/^blocked:login_required — no list: the page shows a sign-in wall/) },
+        { _status: "empty", _error: "the list was found but gave no rows" },
+      ]);
+    });
+
+    it("a page that did not load in time is tried once more in a new tab after the delay; twice, it is a timeout row", async () => {
+      stall = { [urls[0]]: 1, [urls[1]]: 2 };
+      runList.mockImplementation(async (...a: unknown[]) => void (await (a[1] as Emit).rows([{ t: "a" }], 0)));
+      await many({ urls: urls.slice(0, 2), options: { ...DEFAULT_OPTIONS, delayMs: 0, timeoutMs: 300 } });
+      expect(tabs.create.mock.calls.map(([o]) => o.url)).toEqual([urls[0], urls[0], urls[1], urls[1]]);
+      expect(rows().map(({ _source_url, _status, _error }) => ({ _source_url, _status, _error }))).toEqual([
+        { _source_url: urls[0], _status: undefined, _error: undefined },
+        { _source_url: urls[1], _status: "error", _error: "page load timeout after 2 tries of 0.3 s each — pass timeout_seconds (up to 120) to wait longer" },
+      ]);
+      expect(rowReason(rows()[1])?._reason).toBe("timeout");
+    });
+
+    it("a stopped run does not try a page again", async () => {
+      stall = { [urls[0]]: 1 };
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(), 100);
+      await many({ options: { ...DEFAULT_OPTIONS, delayMs: 0, timeoutMs: 300 } }, ac.signal);
+      expect(tabs.create).toHaveBeenCalledTimes(1);
+      expect(rows()).toEqual([]);
+    });
+
+    it("a later page whose own list has other columns gets a partial note; the first page's column kinds go with the later pages", async () => {
+      const f = (name: string) => ({ name, selector: { candidates: [{ type: "css", value: `.${name}` }] }, attr: "text" });
+      const own = (...names: string[]) => ({ lists: [{ list: { container: { candidates: [{ type: "css", value: "#b" }] }, item: "li.b", fields: names.map(f), auto: true }, count: 4, sample: [], rare: [], rareMore: 0 }] });
+      byUrl[urls[0]] = { shown: own("title", "price"), kinds: { title: ["h3"], price: ["span.price"] } };
+      byUrl[urls[1]] = { shown: own("title", "price", "badge") };
+      byUrl[urls[2]] = { shown: own("price", "title") };
+      runList.mockImplementation(async (...a: unknown[]) => void (await (a[1] as Emit).rows([{ t: (a[0] as { url: string }).url }], 0)));
+      await many({ urls: urls.slice(0, 3) });
+      expect(rows().map(({ _source_url, _status, _warning }) => ({ _source_url, _status, _warning }))).toEqual([
+        { _source_url: urls[0], _status: undefined, _warning: undefined },
+        { _source_url: urls[1], _status: undefined, _warning: undefined },
+        { _source_url: urls[1], _status: "partial", _warning: "this page's list has other columns (here: title, price, badge; the run's: title, price) — read with the first page's; cells may be empty or shifted: scrape it on its own" },
+        { _source_url: urls[2], _status: undefined, _warning: undefined }, // the same columns in another order
+      ]);
+      expect(listJob(0).list).not.toHaveProperty("baseKinds"); // the first page reads as it was found
+      expect(listJob(1).list).toMatchObject({ baseKinds: { title: ["h3"], price: ["span.price"] } });
+      expect(listJob(2).list).toMatchObject({ baseKinds: { title: ["h3"], price: ["span.price"] } });
+    });
+
+    it("the pause before a page is its own site's Crawl-delay", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        crawlDelay["b.test"] = 3000;
+        const done = many({ urls: ["https://a.test/1", "https://b.test/1", "https://a.test/2"], options: { ...DEFAULT_OPTIONS, delayMs: 0, jitterPct: 0 } });
+        await vi.advanceTimersByTimeAsync(2500);
+        expect(tabs.create).toHaveBeenCalledTimes(1); // b.test's page waits 3 s
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(tabs.create).toHaveBeenCalledTimes(3); // then a.test's, which asks for no pause, at once
+        await done;
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("every URL is http(s) before any tab opens", async () => {

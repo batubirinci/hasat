@@ -128,6 +128,11 @@ describe("one code per failure: every row that is not ok has a _reason, its _sta
     expect(rowReason(rows[3])?._next).toBe("the page embeds its data: run scrape mode api with the url_pattern and items_path given");
     // a list over several URLs: the run stopped at a sign-in wall after some rows of this page
     expect(code({ _source_url: "u", _status: "partial", _warning: "pagination stopped at a sign-in wall (login_required): the site shows more only to a signed-in user" })).toBe("login_required");
+    // …and a page whose own list has other columns than the run's: read with the first page's, it is better scraped on its own
+    expect(rowReason({ _source_url: "u", _status: "partial", _warning: "this page's list has other columns (here: p, em; the run's: a, url) — read with the first page's; cells may be empty or shifted: scrape it on its own" })).toEqual({
+      _reason: "error",
+      _next: "this page has another layout than the first page: scrape it on its own (detect_lists on it, then scrape with its item)",
+    });
   });
 
   it("healthy rows and rows of no status of ours get none; images' failed pages (an _error, no _status) do", () => {

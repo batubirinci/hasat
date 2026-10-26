@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
 import { SITE_DOWN, blockedAdvice, captureTimeoutMs, captureVerdict, failureReason, nextStep, pageBlocked, pageReason, rowReason, structuredNote, type Instance, type ReasonContext, type PageFacts, clean, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
@@ -126,8 +126,7 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
     const actions: DetailsAction[] = a.actions ?? (a.fields?.length ? [] : ["json_ld"]);
     return { mode: "details", urls, fields: a.fields, actions, options };
   }
-  // a list over several pages: urls, else urls_from's column when no url is given (as details)
-  const many = a.mode === "list" ? (a.urls ?? (!a.url && source ? capped(urlValues(source, a.urls_from?.column ?? "url")) : undefined))?.slice(0, a.max_urls) : undefined;
+  const many = a.mode === "list" ? listUrls(a, source) : undefined;
   const url = many?.[0] ?? a.url;
   if (!url) throw new Error(a.mode === "list" ? "list mode needs url, urls or urls_from" : `${a.mode} mode needs url`);
   if (a.mode === "shopify") return { mode: "shopify", url, shopify: a.shopify ?? DEFAULT_SHOPIFY, options };
@@ -141,6 +140,18 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
     return { mode: "api", url, api: { urlPattern: a.api.url_pattern, itemsPath: a.api.items_path, fields: a.api.fields, filter: a.api.filter }, pagination, options };
   }
   return { mode: "list", url, ...(many?.length ? { urls: many } : {}), candidate: a.candidate ?? 0, item: a.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add.map(({ items: _, of: __, ...f }) => f) } : {}), pagination, options };
+}
+
+/**
+ * The pages of a list over several: urls, or urls_from's column — never beside url —, each once in its first place, the first max_urls of
+ * them (then at most 5000); undefined for a list of one page (url).
+ */
+function listUrls(a: ScrapeArgs, source?: Row[]): string[] | undefined {
+  if (a.url && (a.urls || a.urls_from)) throw new Error(a.urls ? "give url or urls, not both: url is one page, urls several read with the same list" : "give url or urls_from, not both");
+  const column = a.urls_from?.column ?? "url";
+  const urls = a.urls ?? (source ? urlValues(source, column) : undefined);
+  if (urls && !urls.length && !a.urls) throw new Error(`urls_from gave no URLs: no row of the run has a value in column ${column}`);
+  return urls && capped([...new Set(urls)].slice(0, a.max_urls));
 }
 
 /** Modes that visit pages: only their rows carry _status / _error of ours (images: page failures are _error rows). */
@@ -228,7 +239,8 @@ function noteColumns(d: Deps, runId: string, recipeId: string, data: DataColumns
   const run = d.store.getRun(runId);
   if (!run || (run.status !== "completed" && run.status !== "partial") || (run.status === "partial" && !grownKnown)) return;
   d.store.setDataColumns(runId, data);
-  const prev = d.store.previousDataColumns(recipeId, runId, (JSON.parse(run.spec) as RunSpec).url, run.started_at, d.store.recipeListChangedAt(recipeId) ?? 0);
+  const spec = JSON.parse(run.spec) as RunSpec;
+  const prev = d.store.previousDataColumns(recipeId, runId, spec.urls_key ?? spec.url, run.started_at, d.store.recipeListChangedAt(recipeId) ?? 0);
   if (!prev) return;
   const seenNow = new Set([...data.columns, ...data.grown]);
   const seenBefore = new Set([...prev.columns, ...prev.grown]);
@@ -413,7 +425,7 @@ async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Bud
   }
 }
 
-type RunSpec = { mode?: string; url?: string; urls?: string[]; urls_skipped?: UrlsSkipped; recipe?: string; scheduled?: boolean; respect_robots?: boolean; robots_reason?: string; picked?: boolean; aggregate?: unknown; api?: { fields?: unknown[] }; json?: { fields?: unknown[] } };
+type RunSpec = { mode?: string; url?: string; urls?: string[]; url_count?: number; urls_key?: string; urls_skipped?: UrlsSkipped; recipe?: string; scheduled?: boolean; respect_robots?: boolean; robots_reason?: string; picked?: boolean; aggregate?: unknown; api?: { fields?: unknown[] }; json?: { fields?: unknown[] } };
 /** The run's columns were picked by path (api / json fields): its rows have no item shapes of their own, only empty cells. */
 const picked = (spec: RunSpec) => !!(spec.picked || spec.aggregate || spec.api?.fields?.length || spec.json?.fields?.length);
 
@@ -461,12 +473,28 @@ function summary(d: Deps, r: RunRecord) {
     finished_at: r.finished_at ? new Date(r.finished_at).toISOString() : undefined,
     mode: spec.mode ?? "list",
     url: spec.url ?? spec.urls?.[0],
-    url_count: spec.urls?.length,
+    url_count: spec.url_count ?? spec.urls?.length,
     recipe_id: r.recipe_id ?? undefined,
     recipe_name: r.recipe_id ? spec.recipe : undefined,
     robots_override: spec.respect_robots === false && spec.robots_reason ? { reason: spec.robots_reason } : undefined,
     columns_changed: r.columns_changed ? (true as const) : undefined,
   };
+}
+
+/**
+ * A list over several pages in words: the pages that did not come out fully (the first 5), the ones never read (max_items reached, or the
+ * run cancelled or stopped) and the page whose columns every page is read with.
+ */
+function manyHint(src: ReturnType<Store["sources"]>, notOk: number, given: number, status: string): string {
+  const unread = status === "running" ? 0 : given - src.pages;
+  const why = status === "cancelled" ? "the run was cancelled" : status === "completed" ? "max_items reached" : "the run stopped: see error";
+  return [
+    notOk ? `${notOk} of ${src.pages} URLs did not come out fully: ${src.notOk.join(", ")}${notOk > src.notOk.length ? ` and ${notOk - src.notOk.length} more` : ""} — their rows (by _source_url) have _status and _error or _warning` : "",
+    unread > 0 ? `${unread} of ${given} URLs not read (${why})` : "",
+    src.columnsFrom && (given > 1 || src.pages > 1) ? `every page is read with the columns of the first that gave rows: ${src.columnsFrom}` : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
 }
 
 /** The columns of `shown` that are not text (number, boolean, null, mixed); undefined when every one is text, as in DOM modes. */
@@ -522,8 +550,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
         ]
           .filter(Boolean)
           .join("; ")
-      : sources && notOk
-        ? `${notOk} of ${pages} URLs did not come out fully: ${sources.notOk.join(", ")}${notOk > sources.notOk.length ? ` and ${notOk - sources.notOk.length} more` : ""} — their rows (by _source_url) have _status and _error or _warning`
+      : sources?.pages
+        ? manyHint(sources, notOk, spec.url_count ?? 0, r.status) || undefined
         : undefined;
   const joins = r.join_stats ? (JSON.parse(r.join_stats) as (JoinCounts & { run_id: string })[]) : undefined;
   // the first row of a repeated key is a silent choice (an AA model's High score instead of its Max): say so, and how to choose
@@ -588,7 +616,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
       join: joins,
       shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
-      hint: [viewHint, r.stop_reason === "login_required" ? LOGIN_WALL : "", ...(empty ? [HINTS[s.mode]] : [noneMatched, skippedHint, changedHint, firstTaken, rest])].filter(Boolean).join("; ") || undefined,
+      hint: [viewHint, r.stop_reason === "login_required" ? (sources?.walls.length ? LOGIN_WALL.replace("(login_required)", `(login_required) on ${sources.walls.join(", ")}`) : LOGIN_WALL) : "", ...(empty ? [HINTS[s.mode]] : [noneMatched, skippedHint, changedHint, firstTaken, rest])].filter(Boolean).join("; ") || undefined,
     };
   };
   let n = MAX_COLUMNS;
@@ -745,17 +773,39 @@ export async function scrape(d: Deps, given: unknown) {
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
-  const spec = skipped ? { ...withoutView(a), urls_skipped: skipped } : withoutView(a);
+  const spec = { ...withoutView(a), ...(skipped ? { urls_skipped: skipped } : {}), ...pagesSpec(job) };
   const v = await waitView(d, await startWithSession(d, conn, job, spec, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
-  const said = [...warnings, ...noReason(a.respect_robots, a.robots_reason), ...(job.mode === "list" ? byIndex(job, job.urls?.length ?? 1) : [])];
+  const dropped = job.mode === "list" && a.urls ? a.urls.length - new Set(a.urls).size : 0;
+  const said = [
+    ...warnings,
+    ...noReason(a.respect_robots, a.robots_reason),
+    ...(dropped ? [`${dropped} duplicate url${dropped > 1 ? "s" : ""} dropped: each page is read once`] : []),
+    ...(job.mode === "list" ? manyWarnings(job, job.urls, { session: a.use_session }) : []),
+  ];
   return { ...v, warnings: said.length ? said : undefined };
 }
 
-/** A list over several pages (pages > 1) picked by candidate index: the index is each page's own and may point at another list there. */
-const byIndex = (l: { item?: string; list?: unknown; candidate?: number }, pages: number) =>
-  pages > 1 && l.item === undefined && !l.list
-    ? [`a list run over several urls without item picks candidate ${l.candidate ?? 0} on each page — the index is the page's own and can point at a different list on another page; pass item (detect_lists' use.item) to read the same list on every page`]
-    : [];
+/**
+ * What to know of a list over several pages (pages: how many when not urls' count — urlsFrom: several, not known yet): without item the
+ * candidate index is each page's own and may be another list there; pages of several sites are read with one schema; use_session lends
+ * the first page's site's session only.
+ */
+function manyWarnings(l: { item?: string; list?: unknown; candidate?: number }, urls: string[] = [], o: { pages?: number; session?: boolean } = {}): string[] {
+  if ((o.pages ?? urls.length) < 2) return [];
+  const hosts = [...new Set(urls.map((u) => new URL(u).host))];
+  return [
+    ...(l.item === undefined && !l.list
+      ? [`a list run over several urls without item picks candidate ${l.candidate ?? 0} on each page — the index is the page's own and can point at a different list on another page; pass item (detect_lists' use.item) to read the same list on every page`]
+      : []),
+    ...(hosts.length > 1
+      ? [`urls span ${hosts.length} sites (${hosts.slice(0, 3).join(", ")}${hosts.length > 3 ? ", …" : ""}) — read with one schema: pages should share one site's template; a page of another layout reads empty cells and gets a partial row`]
+      : []),
+    ...(o.session && hosts.length > 1 ? [`use_session lends the session of ${hosts[0]} only (the first page's site): the pages of ${hosts.slice(1, 4).join(", ")} are read without it`] : []),
+  ];
+}
+
+/** A list over several pages keeps how many it was given (pages not read are said) and a key of which (columns_changed compares runs over the same ones). */
+const pagesSpec = (job: RemoteJob) => (job.mode === "list" && job.urls ? { url_count: job.urls.length, urls_key: createHash("sha256").update(job.urls.join("\n")).digest("hex").slice(0, 16) } : {});
 
 /** A page of a run; wait_seconds first waits for a run this daemon is running to end (one call instead of polling). */
 export async function getRun(d: Deps, raw: unknown) {
@@ -832,7 +882,7 @@ export function saveRecipe(d: Deps, given: unknown) {
   const warnings = [
     ...renamed,
     ...noReason(recipe.respectRobots, recipe.robotsReason, ["respectRobots", "robotsReason"]),
-    ...(recipe.mode === "list" ? byIndex(recipe, recipe.urlsFrom ? Infinity : (recipe.start.urls?.length ?? 1)) : []),
+    ...(recipe.mode === "list" ? manyWarnings(recipe, recipe.start.urls, { pages: recipe.urlsFrom ? Infinity : undefined, session: recipe.requiresSession }) : []),
     ...(recipe.sinks ?? [])
       .filter((s): s is string => typeof s === "string" && !namedSink(d.cfg.sinks, s))
       .map((s) => `sink "${s}" is not defined (edit ~/.hasat/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)`), // config.json is read at start
@@ -920,7 +970,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...robotsSpec(job.respectRobots, o.robotsReason ?? r.robotsReason), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }) };
+  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...robotsSpec(job.respectRobots, o.robotsReason ?? r.robotsReason), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }), ...pagesSpec(job) };
   return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r) && !o.urls, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
@@ -968,7 +1018,10 @@ export async function runRecipe(d: Deps, raw: unknown) {
   const a = runRecipeArgs.parse(raw);
   const { recipe } = getRecipe(d, { id: a.id });
   const v = await waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session, respectRobots: a.respect_robots, robotsReason: a.robots_reason }), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
-  const warnings = noReason(a.respect_robots ?? recipe.respectRobots, a.robots_reason ?? recipe.robotsReason);
+  const warnings = [
+    ...noReason(a.respect_robots ?? recipe.respectRobots, a.robots_reason ?? recipe.robotsReason),
+    ...(recipe.mode === "list" ? manyWarnings(recipe, a.urls ?? recipe.start.urls, { pages: !a.urls && recipe.urlsFrom ? Infinity : undefined, session: a.use_session || recipe.requiresSession }) : []),
+  ];
   return { ...v, warnings: warnings.length ? warnings : undefined };
 }
 
