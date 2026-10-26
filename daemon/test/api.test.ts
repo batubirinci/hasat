@@ -1298,6 +1298,19 @@ describe("robots.txt", () => {
       expect(JSON.parse(d.store.recipeRuns(recipe.id, 1)[0].spec)).toMatchObject({ scheduled: true, respect_robots: false, robots_reason: why });
       expect(saveRecipe(d, { ...listRecipe, respectRobots: false }).warnings).toEqual(["respectRobots false without robotsReason — say why (the user's permission); it will be required in a later version"]);
     });
+
+    it("a recipe's reason is for its own respectRobots false: save_recipe drops one beside a recipe that follows robots.txt, and a one-off override never borrows it", async () => {
+      const d = done();
+      const saved = saveRecipe(d, { ...listRecipe, robotsReason: why });
+      expect(saved.recipe).not.toHaveProperty("robotsReason");
+      expect(saved.warnings).toEqual(["robotsReason dropped: the recipe follows robots.txt (respectRobots is not false) — give it with respectRobots false"]);
+      d.store.saveRecipe({ ...saved.recipe, robotsReason: why }); // a leftover, as an older save could have kept it
+      const run = await runRecipe(d, { id: saved.recipe.id, respect_robots: false });
+      expect(run).toMatchObject({ robots_override: { reason: null }, warnings: [NO_REASON] });
+      expect(JSON.parse(d.store.getRun(run.run_id)!.spec)).not.toHaveProperty("robots_reason");
+      const told = await runRecipe(d, { id: saved.recipe.id, respect_robots: false, robots_reason: "the user said so today" });
+      expect(told).toMatchObject({ robots_override: { reason: "the user said so today" } });
+    });
   });
 
   it("a run's robots summary tells robots.txt unreachable (a transient outage, the pages may be fine) from a page it disallows; rows keep the status robots_disallowed", async () => {

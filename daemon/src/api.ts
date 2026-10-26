@@ -433,6 +433,8 @@ const picked = (spec: RunSpec) => !!(spec.picked || spec.aggregate || spec.api?.
 /** respect_robots false wants the user's word for it (robots_reason): for one release its absence is a warning, later an error. */
 const noReason = (respect: boolean | undefined, reason: string | undefined, [flag, field] = ["respect_robots", "robots_reason"]) =>
   respect === false && !reason ? [`${flag} false without ${field} — say why (the user's permission); it will be required in a later version`] : [];
+/** A recipe's robotsReason is the word for its own respectRobots false only: a one-off override (run_recipe respect_robots false) never borrows it. */
+const ownReason = (r: Recipe) => (r.respectRobots === false ? r.robotsReason : undefined);
 /** What a run spec keeps of robots.txt turned off: respect_robots false, and the reason when given. */
 const robotsSpec = (respect: boolean | undefined, reason: string | undefined) => (respect === false ? { respect_robots: false, ...(reason ? { robots_reason: reason } : {}) } : {});
 
@@ -877,13 +879,16 @@ export function cancelRun(d: Deps, raw: unknown) {
 export function saveRecipe(d: Deps, given: unknown) {
   // a custom contacts pattern named like a platform (a recipe from before bluesky and mastodon) is renamed, not refused: get_recipe → save_recipe works
   const { raw, warnings: renamed } = renameReservedIn(given);
-  const p = recipeSchema.parse(raw);
-  const recipe = { ...p, id: p.id ?? `rcp_${randomUUID()}` } as Recipe;
+  const { robotsReason, ...p } = recipeSchema.parse(raw);
+  // a reason is for the recipe's own respectRobots false: kept beside one that follows robots.txt, it would excuse a later one-off override
+  const stray = robotsReason !== undefined && p.respectRobots !== false;
+  const recipe = { ...p, ...(robotsReason && !stray ? { robotsReason } : {}), id: p.id ?? `rcp_${randomUUID()}` } as Recipe;
   d.store.saveRecipe(recipe);
   d.scheduler?.sync(recipe.id, recipe);
   const warnings = [
     ...renamed,
     ...noReason(recipe.respectRobots, recipe.robotsReason, ["respectRobots", "robotsReason"]),
+    ...(stray ? ["robotsReason dropped: the recipe follows robots.txt (respectRobots is not false) — give it with respectRobots false"] : []),
     ...(recipe.mode === "list" ? manyWarnings(recipe, recipe.start.urls, { pages: recipe.urlsFrom ? Infinity : undefined, session: recipe.requiresSession }) : []),
     ...(recipe.sinks ?? [])
       .filter((s): s is string => typeof s === "string" && !namedSink(d.cfg.sinks, s))
@@ -972,7 +977,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...robotsSpec(job.respectRobots, o.robotsReason ?? r.robotsReason), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }), ...pagesSpec(job) };
+  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...robotsSpec(job.respectRobots, o.robotsReason ?? ownReason(r)), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }), ...pagesSpec(job) };
   return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r) && !o.urls, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
@@ -1021,7 +1026,7 @@ export async function runRecipe(d: Deps, raw: unknown) {
   const { recipe } = getRecipe(d, { id: a.id });
   const v = await waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session, respectRobots: a.respect_robots, robotsReason: a.robots_reason }), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
   const warnings = [
-    ...noReason(a.respect_robots ?? recipe.respectRobots, a.robots_reason ?? recipe.robotsReason),
+    ...noReason(a.respect_robots ?? recipe.respectRobots, a.robots_reason ?? ownReason(recipe)),
     ...(recipe.mode === "list" ? manyWarnings(recipe, a.urls ?? recipe.start.urls, { pages: !a.urls && recipe.urlsFrom ? Infinity : undefined, session: a.use_session || recipe.requiresSession }) : []),
   ];
   return { ...v, warnings: warnings.length ? warnings : undefined };
