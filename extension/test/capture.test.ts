@@ -21,7 +21,10 @@ let redirect: string | null = null; // where the first navigation ends up
 const removedTabs: number[] = [];
 let loading = false; // after a reload, the next tabs.get sees it loading
 let same: { id: number }[] | null = null; // every page answers with these items
-let facts: { httpStatus?: number; title?: string } | "gone" = {}; // what the content script says of the document
+let facts: { httpStatus?: number; title?: string; challenge?: "waf_challenge" } | "gone" = {}; // what the content script says of the document
+let looks: unknown[] = []; // what the bot-check looks (unblock, detection only) answer in turn; then none
+let onLook: () => void = () => {}; // what the page does while a look sees the challenge (its own token calls)
+let settings: Record<string, unknown> = {}; // the extension's settings (chrome.storage.local)
 let extra: NetRecord[] = []; // also recorded when the page is scrolled
 const page = (n: number) => ({ url: `https://shop.test/api/items?page=${n}`, method: "GET", status: 200, body: { data: { items: same ?? [{ id: n * 10 + 1 }, { id: n * 10 + 2 }] } } });
 const registered: chrome.scripting.RegisteredContentScript[] = [];
@@ -58,10 +61,15 @@ vi.stubGlobal("chrome", {
         if (facts === "gone") throw new Error("Could not establish connection");
         return facts;
       }
+      if (m.cmd === "unblock") {
+        const l = looks.shift();
+        if (l) onLook();
+        return l ?? {};
+      }
       return m.cmd === "findNext" ? { next: null } : { ok: true };
     },
   },
-  storage: { session: { set: async () => {}, remove: async () => {} }, local: { get: async () => ({}) } }, // no unblocker settings: the defaults
+  storage: { session: { set: async () => {}, remove: async () => {} }, local: { get: async (k: string) => ({ [k]: settings[k] }) } }, // the unblocker settings: the defaults unless a test sets them
 });
 
 describe("capture", () => {
@@ -76,6 +84,9 @@ describe("capture", () => {
     facts = {};
     extra = [];
     robotsMs = 0;
+    looks = [];
+    onLook = () => {};
+    settings = {};
   });
 
   it("runApi: rows from the matching responses, paged by scrolling; the hook is registered for the host only while it runs", async () => {
@@ -158,6 +169,33 @@ describe("capture", () => {
     const gone = await captureRemote("https://shop.test/spa", []);
     expect("page_status" in gone).toBe(false);
     expect(gone.endpoints).toHaveLength(1);
+  });
+
+  it("an AWS WAF challenge is waited for before the page is watched; one that stays says so (page_challenge: the verdict is page_blocked)", async () => {
+    looks = [{ captcha: { category: "waf_challenge" } }];
+    const t = Date.now();
+    await captureRemote("https://shop.test/spa", [], 100, true, 30_000, 0);
+    expect(Date.now() - t).toBeGreaterThanOrEqual(900); // one look at the challenge, a second's wait, then the page
+    expect(looks).toEqual([]);
+    facts = { httpStatus: 202, title: "", challenge: "waf_challenge" };
+    expect(await captureRemote("https://shop.test/spa", [], 100, true, 30_000, 0)).toMatchObject({ page_status: 202, page_challenge: "waf_challenge" });
+  });
+
+  it("the challenge's own calls (token.awswaf.com) are dropped once it passed: they never become endpoints", async () => {
+    const verify = { url: "https://043df3d55a9e.947e1d2c.us-east-1.token.awswaf.com/043df3d55a9e/c9933a44d03a/a6adabef7897/verify", method: "POST", status: 200, body: { token: "t", inputs: [{ a: 1 }, { a: 2 }, { a: 3 }, { a: 4 }] } };
+    looks = [{ captcha: { category: "waf_challenge" } }];
+    onLook = () => recordNet(TAB, verify);
+    const { endpoints: eps } = await captureRemote("https://shop.test/spa", [], 100, true, 30_000, 0);
+    expect(eps.map((e) => e.url_pattern)).toEqual(["https://shop.test/api/items"]);
+  });
+
+  it("follows the unblocker settings: waf_challenge error does not wait", async () => {
+    settings = { unblocker: { waf_challenge: "error" } };
+    looks = [{ captcha: { category: "waf_challenge" } }, { captcha: { category: "waf_challenge" } }];
+    const t = Date.now();
+    await captureRemote("https://shop.test/spa", [], 100, true, 30_000, 0);
+    expect(Date.now() - t).toBeLessThan(800);
+    expect(looks).toHaveLength(1); // one look, no wait
   });
 
   it("a redirect to another host: hooks that host too and reloads once", async () => {

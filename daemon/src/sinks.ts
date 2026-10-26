@@ -1,16 +1,19 @@
 import { createHmac, createSign } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { imageFileName, type Row, type SinkRef, cellText } from "@hasat/shared";
 import type { SinkDef } from "./config";
-import { writeExport } from "./exportfile";
+import { OutsideError, writeExport, writeGuarded } from "./exportfile";
 import { fetchBody, privateHost } from "./sitemap";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 
-/** One run's rows for a sink; base names the files (the recipe's name, slugged); spec = the run's stored spec (mode, start url(s)). */
-export type SinkTarget = { runId: string; rows: Row[]; exportsDir: string; base: string; spec: { mode?: string; url?: string; urls?: string[] } };
+/**
+ * One run's rows for a sink; base names the files (the recipe's name, slugged); spec = the run's stored spec (mode, start url(s)).
+ * guard (export_run dir): throws when a folder no longer resolves inside the allowed ones — checked around each file written.
+ */
+export type SinkTarget = { runId: string; rows: Row[]; exportsDir: string; base: string; spec: { mode?: string; url?: string; urls?: string[] }; guard?: (dir: string) => void };
 const BATCH = 500;
 const stamp = () => new Date().toISOString().replace(/[:.]/g, "-");
 export const slug = (s: string) =>
@@ -37,7 +40,7 @@ export async function deliver(def: SinkDef, t: SinkTarget): Promise<string> {
     case "sqlite":
       return toSqlite(t);
     case "images_dir":
-      return toImagesDir(def, t);
+      return (await toImagesDir(def, t)).result;
     case "webhook":
       return toWebhook(def, t);
     case "postgres":
@@ -73,7 +76,49 @@ function exportsRoot(dir: string): string {
 
 const MAX_IMAGES = 2000;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-const TYPE_EXT: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "image/avif": "avif", "image/svg+xml": "svg" };
+const TYPE_EXT: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/avif": "avif",
+  "image/heic": "heic", // no image/svg+xml: .svg only when the bytes are an SVG document
+  "image/heif": "heic",
+  "image/bmp": "bmp",
+  "image/x-icon": "ico",
+  "image/vnd.microsoft.icon": "ico",
+};
+/** An HTML page (a sign-in or error page served in place of an image) after a BOM, whitespace, an XML declaration and comments: never saved. */
+const HTML_PAGE = /^\ufeff?\s*(?:<\?xml[^>]*>\s*)?(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<(?:!doctype\s+html|html)\b/i;
+/** Markup: a body whose first character (after a BOM and whitespace) is "<" — saved only as an SVG document. */
+const MARKUP = /^\ufeff?\s*</;
+/** What makes an SVG run code or show HTML when the file is opened in a browser: never saved. */
+const ACTIVE = /<script\b|\son[a-z]+\s*=|javascript\s*:|<foreignObject\b|http:\/\/www\.w3\.org\/1999\/xhtml|<!ENTITY\b|href\s*=\s*["']\s*&#/i;
+
+/**
+ * The image type the first bytes say, else undefined: RIFF…WEBP, PNG, JPEG, GIF, ICO, an ISO BMFF ftyp box with an avif / avis brand (AVIF)
+ * or a heic / heix / heim / heis / hevc / hevx brand (HEIC) — major or compatible, so a major brand mif1 is read past — and an SVG document
+ * (after an XML declaration, comments and a non-HTML DOCTYPE). A CDN's "x.png?format=webp" is WebP.
+ */
+export function imageExt(b: Uint8Array): string | undefined {
+  const ascii = (from: number, to: number) => Buffer.from(b.subarray(from, to)).toString("latin1");
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "webp";
+  if (ascii(0, 8) === "\x89PNG\r\n\x1a\n") return "png";
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "jpg";
+  if (/^GIF8[79]a$/.test(ascii(0, 6))) return "gif";
+  if (ascii(4, 8) === "ftyp") {
+    const size = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
+    const brands = [ascii(8, 12)]; // the major brand; then the minor version (4 bytes) and the compatible brands up to the box's end
+    for (let i = 16; i + 4 <= Math.min(size, b.length, 256); i += 4) brands.push(ascii(i, i + 4));
+    if (brands.some((x) => x === "avif" || x === "avis")) return "avif";
+    if (brands.some((x) => /^he(?:i[cxms]|v[cx])$/.test(x))) return "heic";
+    return undefined;
+  }
+  if (b[0] === 0 && b[1] === 0 && b[2] === 1 && b[3] === 0) return "ico"; // after ftyp: a 256-byte ftyp box starts 00 00 01 00 too
+  const head = Buffer.from(b.subarray(0, 1024)).toString("utf8");
+  if (/^\ufeff?\s*(?:<\?xml[^>]*>\s*)?(?:(?:<!--(?:(?!-->)[\s\S])*-->|<!DOCTYPE(?!\s+html\b)[^>]*>)\s*)*<svg[\s>/]/i.test(head)) return "svg";
+  return undefined;
+}
 
 export type ImageBudget = { concurrency: number; deadlineMs: number; maxBytes: number };
 // under the MCP client's 300 s timeout, so an export_run call returns instead of being retried while it still downloads
@@ -90,18 +135,22 @@ async function startIsPrivate(spec: SinkTarget["spec"]): Promise<boolean> {
  * all) into a new folder <base>-images-<time> in the exports dir, named by template (default "{index}-{name}"). http(s) only;
  * a private address only when the run's own start URL is on one too (local development, like discover_urls sitemap).
  * Files are created with "wx". A failed or non-image response is skipped; the delivery fails only when no image could be saved.
+ * result says it in words ("N images → <folder>"), path is the folder, count the images saved.
  */
-export async function toImagesDir(def: { template?: string }, t: SinkTarget, b = BUDGET): Promise<string> {
+export async function toImagesDir(def: { template?: string }, t: SinkTarget, b = BUDGET): Promise<{ result: string; path: string; count: number }> {
   if (t.spec.mode !== "images") throw new Error(`images_dir needs an images run (this is a ${t.spec.mode ?? "list"} run)`);
   const allowPrivate = await startIsPrivate(t.spec);
   const dir = join(exportsRoot(t.exportsDir), `${t.base}-images-${stamp()}`);
+  t.guard?.(t.exportsDir);
   mkdirSync(dir, { mode: 0o700 }); // fails if it exists
+  const guard = t.guard && (() => t.guard!(dir));
   const template = def.template ?? "{index}-{name}";
   const rows = t.rows.filter((r) => /^https?:\/\//i.test(cellText(r.url))).slice(0, MAX_IMAGES);
   const deadline = Date.now() + b.deadlineMs;
   let saved = 0;
   let bytes = 0;
   let skipped = 0;
+  let unsafe = 0;
   let next = 0;
   const errors: string[] = [];
   const save = async (r: Row, k: number) => {
@@ -109,14 +158,22 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
     if (left <= 0 || bytes >= b.maxBytes) return void skipped++; // ponytail: 4 downloads in flight may overshoot maxBytes by ≤ 80 MB
     const { body, type } = await fetchBody(cellText(r.url), { allowPrivate, maxBytes: Math.min(MAX_IMAGE_BYTES, b.maxBytes - bytes), timeoutMs: Math.min(30_000, left) });
     const mime = type.split(";")[0].trim().toLowerCase();
-    if (!mime.startsWith("image/")) throw new Error(`${r.url}: not an image (${mime || "no content-type"})`);
-    let name = imageFileName(template, r, k + 1, TYPE_EXT[mime]);
+    const ext = imageExt(body);
+    // bytes that are an image are one, whatever the type says (application/octet-stream); markup only as an SVG document, an HTML page never
+    const head = Buffer.from(body.subarray(0, 4096)).toString("utf8");
+    const why = (what: string) => new Error(`${r.url}: not an image (${mime.startsWith("image/") ? `${what} served as ${mime}` : mime || "no content-type"})`);
+    if (HTML_PAGE.test(head)) throw why("an HTML page");
+    if (MARKUP.test(head) ? ext !== "svg" : !ext && !mime.startsWith("image/")) throw why("markup that is no SVG document");
+    if (mime === "image/svg+xml" && ext !== "svg") throw why("bytes that are no SVG document");
+    if (ext === "svg" && ACTIVE.test(body.toString("utf8"))) return void unsafe++;
+    let name = imageFileName(template, r, k + 1, ext ?? TYPE_EXT[mime]); // the bytes first, then the content-type, then the URL
+    if (name.endsWith(".svg") && ext !== "svg") throw why("a .svg name for bytes that are no SVG document");
     try {
-      writeFileSync(join(dir, name), body, { flag: "wx", mode: 0o600 });
+      writeGuarded(join(dir, name), body, 0o600, guard);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       name = name.replace(/(\.[^.]+)$/, `-${k + 1}$1`); // a template without {index} repeats
-      writeFileSync(join(dir, name), body, { flag: "wx", mode: 0o600 });
+      writeGuarded(join(dir, name), body, 0o600, guard);
     }
     bytes += body.length;
     saved++;
@@ -124,13 +181,20 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
   const worker = async () => {
     while (next < rows.length) {
       const k = next++;
-      await save(rows[k], k).catch((e) => errors.push(e instanceof Error ? e.message : String(e)));
+      await save(rows[k], k).catch((e) => {
+        if (e instanceof OutsideError) throw e; // the folder now leads out of the allowed ones: stop, never write on
+        errors.push(e instanceof Error ? e.message : String(e));
+      });
     }
   };
   await Promise.all(Array.from({ length: b.concurrency }, worker));
-  const notes = [errors.length && `${errors.length} failed, e.g. ${errors[0]}`, skipped && `${skipped} skipped: over the time or size budget`].filter(Boolean);
+  const notes = [
+    errors.length && `${errors.length} failed, e.g. ${errors[0]}`,
+    skipped && `${skipped} skipped: over the time or size budget`,
+    unsafe && `${unsafe} skipped: an SVG with script, event handlers, javascript: links or HTML inside`,
+  ].filter(Boolean);
   if (!saved && rows.length) throw new Error(`no image could be saved (${errors[0] ?? notes[0]})`);
-  return `${saved} images → ${dir}${notes.length ? ` (${notes.join("; ")})` : ""}`;
+  return { result: `${saved} images → ${dir}${notes.length ? ` (${notes.join("; ")})` : ""}`, path: dir, count: saved };
 }
 
 /** One <recipe>.db per recipe in the exports dir; each run appends (run_id, idx, data JSON, scraped_at), never twice. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { captureVerdict, type Endpoint } from "@hasat/shared";
+import { blockedAdvice, captureVerdict, pageBlocked, wafBlocked, type Endpoint } from "@hasat/shared";
 
 const ep = (o: Partial<Endpoint>): Endpoint => ({ url_pattern: "https://s.test/api/x", method: "GET", count: 1, status: 200, items_path: "$.items", item_count: 0, item_shape: {}, sample: [], ...o });
 
@@ -31,6 +31,37 @@ describe("captureVerdict", () => {
     });
     expect(captureVerdict({ endpoints: [], embedded: [], page_words: 400, skipped: none })).toMatchObject({ verdict: "content_in_dom", suggestion: expect.stringMatching(/detect_lists|mode list, text or details/) });
     expect(captureVerdict({ endpoints: [], embedded: [], page_words: 20, skipped: none })).toMatchObject({ verdict: "no_content_seen", suggestion: expect.stringMatching(/scroll|click|wait/) });
+  });
+
+  it("endpoints first; embedded data the page shows wins only over endpoints it does not show, and only as the longer list (Dribbble's search page)", () => {
+    const none = { too_large: 0, not_json: 0 };
+    const v = (endpoints: Endpoint[], embedded: Endpoint[]) => captureVerdict({ endpoints, embedded, page_words: 809, skipped: none });
+    const cookies = ep({ url_pattern: "https://cdn-cookieyes.com/client_data/x/zdv7PAbX.json", items_path: "$", item_count: 4, page_text_match: 0 });
+    const boost = ep({ url_pattern: "https://dribbble.com/screenshot_boost", items_path: "$.data", item_count: 6, page_text_match: 0.15 });
+    const audit = ep({ url_pattern: "https://cdn-cookieyes.com/client_data/x/audit-table/en.json", items_path: null, item_count: 0, page_text_match: 0.1 });
+    for (const match of [0.61, 0.66]) {
+      const ld = ep({ url_pattern: "embedded:ld_json/0", method: "EMBED", items_path: "$.@graph[?(@['@type']=='ItemList')].itemListElement", item_count: 48, page_text_match: match });
+      for (const endpoints of [[cookies], [boost], [boost, cookies, audit]])
+        expect(v(endpoints, [ld]), `${endpoints[0].url_pattern} ${match}`).toMatchObject({ verdict: "embedded_has_content", suggestion: expect.stringContaining("embedded:ld_json/0 holds 48 items") });
+      expect(v([ep({ item_count: 20, page_text_match: 0.8 })], [ld]).verdict).toBe("api_has_content"); // an endpoint the page shows
+      expect(v([{ ...boost, page_text_match: 0.3 }], [ld]).verdict).toBe("api_has_content");
+    }
+    // a page-wide match counts an embedded blob's nav and i18n text too: these keep the endpoint (the verdicts before the ranking change)
+    const api = (n: number, match: number) => ep({ url_pattern: "https://s.test/api/products", items_path: "$.items", item_count: n, page_text_match: match });
+    const emb = (n: number, match: number, url = "embedded:next_data") => ep({ url_pattern: url, method: "EMBED", items_path: "$.props.pageProps.nav", item_count: n, page_text_match: match });
+    for (const [endpoints, embedded] of [
+      [[api(30, 0.22)], [emb(6, 0.78)]], // __NEXT_DATA__ with i18n strings and a 6-item nav
+      [[api(100, 0.25)], [emb(4, 0.35, "embedded:ld_json/0")]], // a JSON-LD @graph of 4 nodes
+      [[api(50, 0.45)], [emb(5, 0.5)]],
+      [[ep({ url_pattern: "https://s.test/api/me", items_path: null, item_count: 0, page_text_match: 0.31 }), api(100, 0.29)], []], // a single object is no list
+    ] as const)
+      expect(v([...endpoints], [...embedded]), JSON.stringify(endpoints.map((e) => [e.item_count, e.page_text_match]))).toMatchObject({
+        verdict: "api_has_content",
+        suggestion: expect.stringContaining("https://s.test/api/products carries"),
+      });
+    // among endpoints the order capture_api gives decides, as before
+    expect(v([ep({ item_count: 1000, page_text_match: 0 }), ep({ url_pattern: "https://s.test/api/shots", item_count: 3, page_text_match: 0.3 })], []).suggestion).toContain("https://s.test/api/x carries");
+    expect(v([{ ...cookies, url_pattern: "https://s.test/api/x" }], []).verdict).toBe("api_has_content"); // the page's only content, matched or not
   });
 });
 
@@ -164,3 +195,24 @@ describe("captureVerdict: a page that answered an error", () => {
   });
 });
 
+
+describe("an AWS WAF challenge that did not pass (the page is still the bot check after the wait)", () => {
+  const none = { too_large: 0, not_json: 0 };
+  const waf = { status: 202, title: "", challenge: "waf_challenge" as const };
+
+  it("is a block page: a 202 with an empty title is none by itself, with the challenge it is; the advice names AWS WAF and the way out", () => {
+    expect(pageBlocked({ status: 202, title: "" })).toBe(false);
+    expect(pageBlocked(waf)).toBe(true);
+    expect(blockedAdvice(waf)).toBe(`the page is still the site's bot check (AWS WAF), not the content: it did not let this browser through — try browser "chrome" (the user's own Chrome, which may already have passed it) or try again later`);
+    expect(blockedAdvice(waf, "chrome")).toContain("this was already the user's own Chrome");
+  });
+
+  it("capture_api's verdict is page_blocked with that advice", () => {
+    expect(captureVerdict({ endpoints: [], embedded: [], page_words: 0, skipped: none, page_status: 202, page_title: "" }).verdict).toBe("no_content_seen");
+    expect(captureVerdict({ endpoints: [], embedded: [], page_words: 0, skipped: none, page_status: 202, page_title: "", page_challenge: "waf_challenge" })).toEqual({ verdict: "page_blocked", suggestion: blockedAdvice(waf) });
+  });
+
+  it("a page's error says how long it was waited for and what to try", () => {
+    expect(wafBlocked(15)).toBe(`blocked:waf_challenge — the site's bot check (AWS WAF) did not let the browser through in 15 s; try browser: "chrome" (your own Chrome, which may already have passed it) or try again later`);
+  });
+});

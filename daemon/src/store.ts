@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { SITE_DOWN, type RareField, type Recipe, type Row } from "@hasat/shared";
+import { SITE_DOWN, type RareField, type Recipe, type Row, type StopReason } from "@hasat/shared";
 
 // loaded via require: Vite 5 (vitest 2) doesn't know node:sqlite and strips the "node:" prefix on a static import
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
@@ -25,6 +25,8 @@ export type RunRecord = {
   data_columns: string | null;
   /** JSON RareField[]: a list run's leaves of later pages that never became columns (the extension's rareLater); null when none */
   rare_later: string | null;
+  /** why a list run's pagination ended, when its page said (StopReason: login_required); null when it did not */
+  stop_reason: string | null;
 };
 /** columns = the data columns as extracted (not _, before cleaning and derived columns) the run started with; grown = the ones it grew on later pages. */
 export type DataColumns = { columns: string[]; grown: string[] };
@@ -50,6 +52,7 @@ export function openStore(file: string) {
   if (!cols.includes("columns_changed")) db.exec("ALTER TABLE runs ADD COLUMN columns_changed TEXT");
   if (!cols.includes("data_columns")) db.exec("ALTER TABLE runs ADD COLUMN data_columns TEXT");
   if (!cols.includes("rare_later")) db.exec("ALTER TABLE runs ADD COLUMN rare_later TEXT");
+  if (!cols.includes("stop_reason")) db.exec("ALTER TABLE runs ADD COLUMN stop_reason TEXT");
   // when a recipe's list (mode, start urls, item / candidate, list, fields, pagination) last changed: what columns_changed compares from
   if (!(db.prepare("PRAGMA table_info(recipes)").all() as { name: string }[]).some((c) => c.name === "list_changed_at")) db.exec("ALTER TABLE recipes ADD COLUMN list_changed_at INTEGER");
   // recipes saved before the rename to Hasat (CASE, not AND: SQLite may evaluate AND terms in any order, and a malformed row throws)
@@ -184,6 +187,9 @@ export function openStore(file: string) {
     },
     setRareLater(id: string, rare: RareField[]) {
       db.prepare("UPDATE runs SET rare_later = ? WHERE id = ?").run(JSON.stringify(rare), id);
+    },
+    setStopReason(id: string, reason: StopReason) {
+      db.prepare("UPDATE runs SET stop_reason = ? WHERE id = ?").run(reason, id);
     },
     setDataColumns(id: string, c: DataColumns) {
       db.prepare("UPDATE runs SET data_columns = ? WHERE id = ?").run(JSON.stringify(c), id);

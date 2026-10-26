@@ -329,3 +329,39 @@ describe("timeout_seconds is a page-load timeout: the end-of-list waits stay at 
   });
 });
 
+
+describe("a list that ends at a sign-in wall (Dribbble logged out: one page, then Sign up to continue)", () => {
+  /** A page whose list never grows; wall = what the page's sign-in wall check answers. */
+  function walled(wall: boolean) {
+    const asked: string[] = [];
+    vi.stubGlobal("chrome", {
+      scripting: { executeScript: async () => [] },
+      tabs: {
+        get: async () => ({ url: "https://shop.test/", status: "complete" }),
+        sendMessage: async (_: number, msg: { cmd: string }) => {
+          asked.push(msg.cmd);
+          if (msg.cmd === "netIdle") return { pending: 0, idleMs: 1e9 };
+          if (msg.cmd === "signInWall") return { wall };
+          return msg.cmd === "click" ? { ok: false } : { ok: true };
+        },
+      },
+    });
+    return asked;
+  }
+  const go = (method: "scroll" | "click_button" | "none", maxPages?: number) =>
+    paginate(1, { method, maxPages, next: { candidates: [{ type: "css", value: ".next" }] }, delays: { navigationMs: 0, pageLoadMs: 0, contentLoadMs: 5 } }, { concurrency: 1, delayMs: 0, jitterPct: 0, timeoutMs: 1000 }, async () => [{ title: "a", url: "https://shop.test/a" }], { rows: async () => {}, progress: () => {} } as never, new AbortController().signal);
+
+  it.each(["scroll", "click_button"] as const)("%s: the list ran out and the page shows the wall: login_required", async (method) => {
+    walled(true);
+    expect(await go(method)).toBe("login_required");
+  });
+
+  it("no wall, or the run stopped for its own reasons (max_pages, no pagination): nothing, and the page is not even asked", async () => {
+    walled(false);
+    expect(await go("scroll")).toBeUndefined();
+    const asked = walled(true);
+    expect(await go("scroll", 2)).toBeUndefined(); // max_pages reached: the list did not run out
+    expect(await go("none")).toBeUndefined();
+    expect(asked).not.toContain("signInWall");
+  });
+});

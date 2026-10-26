@@ -582,26 +582,25 @@ describe("images_dir sink", () => {
     await expect(toImagesDir({}, { ...run({ mode: "images", urls: ["https://public.example/p"] }), rows })).rejects.toThrow(/no image could be saved \(skipped: private address\)/);
     expect(hits).toEqual([]);
     const some = await toImagesDir({}, { ...run(), rows: [{ url: `${base}/img/b.png`, page: "https://public.example/" }, { url: `${base}/gone.png`, page: `${base}/` }] });
-    expect(some).toMatch(/^1 images → .* \(1 failed, e\.g\. .*HTTP 404\)$/);
+    expect(some.result).toMatch(/^1 images → .* \(1 failed, e\.g\. .*HTTP 404\)$/);
   });
 
   it("a response that is not an image is not saved", async () => {
-    const r = await toImagesDir({}, { ...run(), rows: [{ url: `${base}/img/a.png` }, { url: `${base}/page.png` }] });
-    const dir = r.split(" → ")[1].split(" (")[0];
-    expect(r).toMatch(/\(1 failed, e\.g\. .*not an image \(text\/html\)\)$/);
-    expect(readdirSync(dir)).toEqual(["1-a.png"]);
+    const { result, path } = await toImagesDir({}, { ...run(), rows: [{ url: `${base}/img/a.png` }, { url: `${base}/page.png` }] });
+    expect(result).toMatch(/\(1 failed, e\.g\. .*not an image \(text\/html\)\)$/);
+    expect(readdirSync(path)).toEqual(["1-a.png"]);
   });
 
   it("names that repeat (a long alt cut at 120 chars) get -<index> before the extension", async () => {
     const alt = "x".repeat(200);
     const r = await toImagesDir({ template: "{alt}" }, { ...run(), rows: [1, 2, 3].map(() => ({ url: `${base}/img/a.png`, alt })) });
-    expect(r).toMatch(/^3 images → /);
-    expect(readdirSync(r.split(" → ")[1]).sort()).toEqual([`${"x".repeat(120)}-2.png`, `${"x".repeat(120)}-3.png`, `${"x".repeat(120)}.png`]);
+    expect(r.result).toMatch(/^3 images → /);
+    expect(readdirSync(r.path).sort()).toEqual([`${"x".repeat(120)}-2.png`, `${"x".repeat(120)}-3.png`, `${"x".repeat(120)}.png`]);
   });
 
   it("stops at the size and time budget and reports what it skipped", async () => {
     const rows = [1, 2, 3].map((i) => ({ url: `${base}/img/${i}.png` }));
-    expect(await toImagesDir({}, { ...run(), rows }, { concurrency: 1, deadlineMs: 60_000, maxBytes: PNG.length })).toMatch(/^1 images → .* \(2 skipped: over the time or size budget\)$/);
+    expect((await toImagesDir({}, { ...run(), rows }, { concurrency: 1, deadlineMs: 60_000, maxBytes: PNG.length })).result).toMatch(/^1 images → .* \(2 skipped: over the time or size budget\)$/);
     await expect(toImagesDir({}, { ...run(), rows }, { concurrency: 4, deadlineMs: 0, maxBytes: 1e9 })).rejects.toThrow(/no image could be saved \(3 skipped: over the time or size budget\)/);
   });
 

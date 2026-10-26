@@ -4,6 +4,7 @@ import { WebSocketServer } from "ws";
 import { z } from "zod";
 import { EXTENSION_ID, type ToDaemon } from "@hasat/shared";
 import { PAGE_TOOLS, TOOLS, type Deps } from "./api";
+import { mcpKey } from "./config";
 
 const MAX_BODY = 10 * 1024 * 1024;
 
@@ -37,6 +38,7 @@ function readBody(req: IncomingMessage): Promise<string> {
 
 /** 127.0.0.1 only. HTTP: bearer token. WebSocket /ext: extension origin + HMAC challenge/response (protocol.ts), both sides prove the token. */
 export function startServer(d: Deps, onShutdown: () => void): Promise<{ close(): Promise<void> }> {
+  mcpKey(d.cfg); // created now if missing, so the MCP server finds it; never handed to the extension
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
 
   const server = createServer((req, res) => {

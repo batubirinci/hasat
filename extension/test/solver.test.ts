@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_UNBLOCKER } from "@hasat/shared";
 import { sleep } from "../src/core/pool";
 import { injectToken, okEndpoint, solveCaptcha, type SolverConfig } from "../src/sw/solver";
-import { clearBlockers, unblockerPolicy } from "../src/sw/unblock";
+import { clearBlockers, passChallenge, unblockerPolicy } from "../src/sw/unblock";
 
 // jsdom's AbortSignal lacks any() (Chrome has it since 116); injectToken below needs jsdom
 AbortSignal.any ??= (signals: AbortSignal[]) => {
@@ -106,18 +106,30 @@ describe("clearBlockers", () => {
   let tabUrl = "";
   let failReinject = 0;
   const injected: unknown[] = [];
+  const msgs: { cmd: string; policy?: { maxBlockersToProcess: number } }[] = []; // what the content script was asked
+  let reinjects = 0;
+  let hang = false; // the page never answers a look
+  let tabStatus = "complete"; // "loading": a page that never finishes loading
+  let gone = false; // the tab was closed
   vi.stubGlobal("chrome", {
     tabs: {
-      sendMessage: async () => {
+      sendMessage: async (_t: number, m: (typeof msgs)[number]) => {
+        msgs.push(m);
+        if (gone) throw new Error("No tab with id: 1.");
+        if (hang) return new Promise(() => {});
         const a = answers.shift() ?? {};
         if (a instanceof Error) throw a; // a reloading page drops the reply
         return a;
       },
-      get: async () => ({ status: "complete", url: tabUrl }),
+      get: async () => {
+        if (gone) throw new Error("No tab with id: 1.");
+        return { status: tabStatus, url: tabUrl };
+      },
     },
     scripting: {
       executeScript: async (o: { world?: string; args?: unknown[] }) => {
         if (o.world === "MAIN") return void injected.push(o.args);
+        reinjects++;
         if (failReinject-- > 0) throw new Error("Frame with ID 0 is showing error page");
       },
     },
@@ -128,6 +140,11 @@ describe("clearBlockers", () => {
     tabUrl = "https://s.test/page";
     failReinject = 0;
     injected.length = 0;
+    msgs.length = 0;
+    reinjects = 0;
+    hang = false;
+    tabStatus = "complete";
+    gone = false;
   });
   const fast = { turnstileMs: 5000, pollMs: 1, stepMs: 1 };
   const solverOn = () => (storage = { solver: { ...cfg, endpoint: "https://solver.test" } });
@@ -154,6 +171,87 @@ describe("clearBlockers", () => {
     await clearBlockers(1, DEFAULT_UNBLOCKER, sig(), fast); // passed by itself on the third look
     answers = [captcha("cloudflare_turnstile"), captcha("cloudflare_turnstile")];
     await expect(clearBlockers(1, DEFAULT_UNBLOCKER, sig(), { ...fast, turnstileMs: 0 })).rejects.toThrow("blocked:cloudflare_turnstile");
+  });
+
+  it("an AWS WAF challenge gets the same wait — it reloads into the page —, then blocks saying how long it waited and what to try", async () => {
+    answers = [captcha("waf_challenge"), captcha("waf_challenge"), new Error("reloading"), {}];
+    await clearBlockers(1, DEFAULT_UNBLOCKER, sig(), fast); // passed by itself after its reload
+    answers = [captcha("waf_challenge")];
+    await expect(clearBlockers(1, DEFAULT_UNBLOCKER, sig(), { ...fast, turnstileMs: 0 })).rejects.toThrow(
+      `blocked:waf_challenge — the site's bot check (AWS WAF) did not let the browser through in 0 s; try browser: "chrome"`,
+    );
+    answers = Array.from({ length: 5000 }, () => captcha("waf_challenge"));
+    await expect(clearBlockers(1, DEFAULT_UNBLOCKER, sig(), { ...fast, turnstileMs: 1600 })).rejects.toThrow("did not let the browser through in 2 s;"); // the time it really waited
+    answers = [captcha("waf_challenge")];
+    await expect(clearBlockers(1, { ...DEFAULT_UNBLOCKER, waf_challenge: "error" }, sig(), fast)).rejects.toThrow(/^blocked:waf_challenge$/); // error: at once, like any category
+    answers = [captcha("waf_challenge")];
+    await clearBlockers(1, { ...DEFAULT_UNBLOCKER, waf_challenge: "warn" }, sig(), fast); // warn: goes on
+  });
+
+  it("AWS WAF's CAPTCHA needs a person: blocked at once, saying so", async () => {
+    answers = [{ captcha: { category: "custom_captcha", vendor: "aws_waf" } }];
+    const t = Date.now();
+    await expect(clearBlockers(1, DEFAULT_UNBLOCKER, sig(), { ...fast, stepMs: 1000 })).rejects.toThrow(
+      `blocked:custom_captcha — the site's bot check (an AWS WAF CAPTCHA) needs a person — browser: "chrome" lets the user solve it`,
+    );
+    expect(Date.now() - t).toBeLessThan(500);
+    expect(reinjects).toBe(0);
+  });
+
+  it("passChallenge: waits while the page is a challenge that passes by itself, through its reload, and only looks (no overlay is touched)", async () => {
+    answers = [captcha("waf_challenge"), captcha("waf_challenge"), new Error("reloading"), {}];
+    const r = await passChallenge(1, 5000, DEFAULT_UNBLOCKER, sig(), 1);
+    expect(r.left).toBeNull();
+    expect(r.waitedMs).toBeGreaterThan(0); // it waited: a capture drops what the challenge fetched
+    expect(reinjects).toBe(3); // after each look that was not the page yet
+    expect(msgs.every((m) => m.cmd === "unblock" && m.policy?.maxBlockersToProcess === 0)).toBe(true);
+    answers = [captcha("cloudflare_turnstile"), {}]; // Cloudflare's "Just a moment" passes by itself too
+    expect((await passChallenge(1, 5000, DEFAULT_UNBLOCKER, sig(), 1)).left).toBeNull();
+    answers = [{}];
+    expect(await passChallenge(1, 5000, DEFAULT_UNBLOCKER, sig(), 1)).toEqual({ left: null, waitedMs: 0 }); // no challenge: no wait
+  });
+
+  it("passChallenge follows the run's policy: handle waits, error answers the challenge at once, warn goes on; a captcha that needs a person is answered at once", async () => {
+    reinjects = 0;
+    answers = [captcha("waf_challenge")];
+    expect(await passChallenge(1, 5000, { ...DEFAULT_UNBLOCKER, waf_challenge: "error" }, sig(), 1)).toEqual({ left: { category: "waf_challenge" }, waitedMs: 0 });
+    answers = [captcha("waf_challenge")];
+    expect(await passChallenge(1, 5000, { ...DEFAULT_UNBLOCKER, waf_challenge: "warn" }, sig(), 1)).toEqual({ left: null, waitedMs: 0 });
+    answers = [captcha("recaptcha_v2", "k")];
+    expect(await passChallenge(1, 5000, DEFAULT_UNBLOCKER, sig(), 1)).toEqual({ left: { category: "recaptcha_v2", sitekey: "k" }, waitedMs: 0 });
+    expect(reinjects).toBe(0);
+  });
+
+  it("passChallenge: gives up at its deadline — a page that does not answer or never finishes loading does not stretch it —, answering what is still there and how long it waited", async () => {
+    answers = Array.from({ length: 5000 }, () => captcha("waf_challenge"));
+    let t = Date.now();
+    const r = await passChallenge(1, 300, DEFAULT_UNBLOCKER, sig(), 5);
+    expect(r.left).toEqual({ category: "waf_challenge" });
+    expect(r.waitedMs).toBeGreaterThanOrEqual(300);
+    expect(Date.now() - t).toBeLessThan(1000);
+    answers = [captcha("waf_challenge")];
+    hang = true; // after the first look the page hangs: each look is cut at the deadline
+    tabStatus = "loading";
+    t = Date.now();
+    await passChallenge(1, 300, DEFAULT_UNBLOCKER, sig(), 5);
+    expect(Date.now() - t).toBeLessThan(1500);
+  });
+
+  it("passChallenge: a stopped run stops it, also mid-wait; a tab closed during the wait fails at once, saying so", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    await expect(passChallenge(1, 5000, DEFAULT_UNBLOCKER, ac.signal, 1)).rejects.toThrow(/abort/i);
+    answers = Array.from({ length: 5000 }, () => captcha("waf_challenge"));
+    const mid = new AbortController();
+    setTimeout(() => mid.abort(), 100);
+    let t = Date.now();
+    await expect(passChallenge(1, 5000, DEFAULT_UNBLOCKER, mid.signal, 1000)).rejects.toThrow(/abort/i);
+    expect(Date.now() - t).toBeLessThan(1000);
+    answers = [captcha("waf_challenge")];
+    setTimeout(() => (gone = true), 50);
+    t = Date.now();
+    await expect(passChallenge(1, 5000, DEFAULT_UNBLOCKER, sig(), 200)).rejects.toThrow("the tab was closed while its bot check was waited for");
+    expect(Date.now() - t).toBeLessThan(1000);
   });
 
   it("with the solver on: solves once, injects the token in the page, re-checks", async () => {

@@ -90,6 +90,11 @@ export const recipeObject = z.object({
   contacts: contactsOptions.optional().describe("contacts mode options; a custom pattern named like a built-in column (a platform, emails, pages_scanned) is renamed <name>_custom and one named like an earlier pattern gets _2, _3… (with a warning), and a recipe stored with such names runs with the renamed columns"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
+  images: z
+    .object({ minWidth: z.number().int().min(1).max(10_000).optional(), largestOnly: z.boolean().optional(), exclude: z.array(z.enum(["avatar", "icon"])).min(1).optional() })
+    .strict()
+    .optional()
+    .describe("images mode options, as scrape's images: minWidth (min_width), largestOnly (largest_only), exclude"),
   options: z
     .object({
       concurrency: z.number().int().min(1).max(10),
@@ -188,7 +193,7 @@ function jobOf(r: Recipe, urls?: string[], source?: Row[]): RemoteJob {
   }
   if (r.mode === "text") return { mode: "details", urls: u, actions: [], steps: [{ kind: "text", options: r.text ?? DEFAULT_TEXT }], options: r.options };
   if (r.mode === "contacts") return { mode: "contacts", urls: u, contacts: r.contacts ? renameReservedPatterns(r.contacts).contacts : DEFAULT_CONTACTS, options: r.options }; // an old stored recipe may name a pattern like a platform
-  if (r.mode === "images") return { mode: "images", urls: u, options: r.options };
+  if (r.mode === "images") return { mode: "images", urls: u, ...(r.images ? { images: r.images } : {}), options: r.options };
   if (u.length !== 1) throw new Error(`${r.mode} recipes run on one url (got ${u.length})`);
   if (r.mode === "shopify") return { mode: "shopify", url: u[0], shopify: r.shopify ?? DEFAULT_SHOPIFY, options: r.options };
   if (r.mode === "maps") return { mode: "maps", url: u[0], options: r.options };

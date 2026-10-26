@@ -1,5 +1,5 @@
-import { pageBlocked, structuredNote, type Candidate, type DetailsStep, type DetectReply, type Field, type PageInfo, type RemoteJob, type RunEnd, type SelectorSet, type ToDaemon } from "@hasat/shared";
-import type { DetectedList } from "../core/autodetect";
+import { pageBlocked, structuredNote, type Candidate, type DetailsStep, type DetectReply, type Field, type PageInfo, type RemoteJob, type RunEnd, type SelectorSet, type ToDaemon, type UnblockerPolicy } from "@hasat/shared";
+import type { DetectedList, ItemMatch } from "../core/autodetect";
 import type { ConcreteList } from "../core/extract";
 import { cssFields, unique } from "../core/fields";
 import type { Emit, ListJob } from "../jobs";
@@ -15,13 +15,22 @@ import { pagingFor } from "./paging";
 import { runShopify } from "./shopify";
 import { assertRobots, respectsRobots, robotsCheck } from "./robots";
 import { assertHttp, closeTab, explainDownload, inject, openTab, pageInfo, send, waitLoaded } from "./tabs";
+import { blockedError, CHALLENGE_MS, clearBlockers, passChallenge, unblockerPolicy } from "./unblock";
+
+/** What withTab's look at the loaded page found: the captcha still guarding it after the policy (and the wait) had their say, and the wait. */
+type Gate = Awaited<ReturnType<typeof passChallenge>>;
 
 const firstCss = (s: SelectorSet) => s.candidates.find((c) => c.type === "css")?.value ?? "";
 
-/** Opens url in a background tab, runs fn with the content script injected, always closes the tab. */
-async function withTab<T>(url: string, timeoutMs: number, fn: (tabId: number) => Promise<T>): Promise<T> {
+/**
+ * Opens url in a background tab, runs fn with the content script injected, always closes the tab. A bot check that passes by itself
+ * (AWS WAF's, Cloudflare's "Just a moment") is part of the load: on "handle" it gets what timeoutMs left, at most CHALLENGE_MS, to reload
+ * into the page (passChallenge, stopped with signal); fn gets what is left of it (gate).
+ */
+async function withTab<T>(url: string, timeoutMs: number, policy: UnblockerPolicy, signal: AbortSignal | undefined, fn: (tabId: number, gate: Gate) => Promise<T>): Promise<T> {
   assertHttp(url);
   const tabId = await openTab(url);
+  const end = Date.now() + timeoutMs;
   try {
     try {
       await waitLoaded(tabId, timeoutMs);
@@ -29,7 +38,8 @@ async function withTab<T>(url: string, timeoutMs: number, fn: (tabId: number) =>
     } catch (e) {
       throw await explainDownload(e, url); // a download (a CSV) closes the tab: say what the URL is
     }
-    return await fn(tabId);
+    const gate = await passChallenge(tabId, Math.min(CHALLENGE_MS, end - Date.now()), policy, signal);
+    return await fn(tabId, gate);
   } finally {
     await closeTab(tabId);
   }
@@ -38,12 +48,14 @@ async function withTab<T>(url: string, timeoutMs: number, fn: (tabId: number) =>
 export async function detectRemote(url: string, respectRobots = true, timeoutMs = 30000): Promise<DetectReply> {
   assertHttp(url);
   await assertRobots(url, respectRobots);
-  return withTab(url, timeoutMs, async (tabId) => {
+  // detect has no unblocker of its own: the extension's settings say whether a bot check is waited for
+  return withTab(url, timeoutMs, await unblockerPolicy(), undefined, async (tabId) => {
     // what the document is, first: a JSON, CSV or XML document is no list page — the lines of Chrome's XML viewer would be "lists" — so its
     // answer is no candidates and the note, and the lists are not even looked for
     const page = await send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch(() => ({}) as PageInfo);
-    const facts = { status: page.httpStatus, title: page.title, contentType: page.contentType, ...(page.sniffed ? { sniffed: page.sniffed } : {}) };
-    if (structuredNote(page.contentType, page.sniffed)) return { candidates: [], page: facts };
+    const facts = { status: page.httpStatus, title: page.title, contentType: page.contentType, ...(page.sniffed ? { sniffed: page.sniffed } : {}), ...(page.challenge ? { challenge: page.challenge } : {}) };
+    // still AWS WAF's bot check after the wait: no list to look for, the daemon's hint says why
+    if (structuredNote(page.contentType, page.sniffed) || page.challenge) return { candidates: [], page: facts };
     const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" }, 30_000); // bounded: the daemon waits for the whole answer (DETECT_WORK_MS)
     const candidates = lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample, ...(l.rare.length ? { fields_rare: l.rare } : {}), ...(l.rareMore ? { fields_rare_more: l.rareMore } : {}) }));
     // a document that answered an error comes with its status and title even when lists were found (a nav menu is not the content); with none, also a block page
@@ -52,21 +64,36 @@ export async function detectRemote(url: string, respectRobots = true, timeoutMs 
   });
 }
 
-/** The job's list on the open page: a recipe's list as is, else the detected candidate (by item signature, then index). */
-async function listFor(tabId: number, job: Extract<RemoteJob, { mode: "list" }>): Promise<ConcreteList> {
+/** Why an item css is no candidate, when the page knows: not css at all, the candidate whose container it selects, else the closest one. */
+const near = (item: string, lists: DetectedList[], m?: ItemMatch | null) => {
+  if (m && "invalid" in m) return `: ${item} is not a valid css selector`;
+  const l = m ? lists[m.index] : undefined;
+  if (!m || !l) return "; call detect_lists again";
+  return m.container ? `: that is the container of candidate ${m.index}; its item is ${l.list.item} (${l.count} items)` : `; did you mean ${l.list.item} (${l.count} items)?`;
+};
+
+/**
+ * The job's list on the open page: a recipe's list as is, else the detected candidate (by item: its signature, or a css that selects
+ * exactly a candidate's items; then index). A captcha still guarding the page after withTab's look (gate) fails it: AWS WAF's challenge
+ * with how long it was waited for, any other through clearBlockers (the solver, if on, else blocked:<category>).
+ */
+async function listFor(tabId: number, job: Extract<RemoteJob, { mode: "list" }>, gate: Gate, policy: UnblockerPolicy, signal: AbortSignal): Promise<ConcreteList> {
   // a JSON, CSV or XML document is no list page, whatever its DOM holds (the lines of Chrome's XML viewer would be read as rows)
   const doc = await send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch(() => ({}) as PageInfo);
   const kind = structuredNote(doc.contentType, doc.sniffed);
   if (kind) throw new Error(`${job.url}: ${kind}`);
+  if (gate.left?.category === "waf_challenge") throw new Error(blockedError(gate.left, policy, gate.waitedMs));
+  if (gate.left) await clearBlockers(tabId, policy, signal, { turnstileMs: 0, pollMs: 5000, stepMs: 1000 }); // waited already: no second wait
   if (job.list) {
     const { list } = await send<{ list: ConcreteList | null }>(tabId, { cmd: "resolveList", list: job.list });
     if (!list) throw new Error(`the recipe's list was not found on ${job.url} — the page changed; pick the list again`);
     return list;
   }
-  const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" });
+  const { lists, match } = await send<{ lists: DetectedList[]; match?: ItemMatch | null }>(tabId, { cmd: "detectLists", ...(job.item === undefined ? {} : { item: job.item }) });
   // by item signature when given (the index shifts when the page changes); the index breaks ties between same-signature lists
   const byIndex = lists[job.candidate];
-  const found = job.item === undefined ? byIndex : byIndex?.list.item === job.item ? byIndex : lists.find((l) => l.list.item === job.item);
+  const found =
+    job.item === undefined ? byIndex : byIndex?.list.item === job.item ? byIndex : (lists.find((l) => l.list.item === job.item) ?? (match && "exact" in match ? lists[match.index] : undefined));
   if (!found) {
     const page = await pageInfo(tabId);
     const e = page.embedded;
@@ -77,7 +104,7 @@ async function listFor(tabId: number, job: Extract<RemoteJob, { mode: "list" }>)
     throw new Error(
       job.item === undefined
         ? `No list #${job.candidate} on ${job.url} (found ${lists.length}). Call detect_lists to see the candidates.`
-        : `list ${job.item} not found on page; call detect_lists again`,
+        : `list ${job.item} not found on page${near(job.item, lists, match)}`,
     );
   return found.list;
 }
@@ -122,8 +149,9 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
     await runDetails({ kind: "details", title: "", url: job.urls[0], urls: job.urls, steps, options: job.options, clean: false, unblocker: job.unblocker, respectRobots: respect }, emit, signal);
     return;
   }
-  return withTab(job.url, job.options.timeoutMs, async (tabId): Promise<RunEnd | undefined> => {
-    const found = await listFor(tabId, job);
+  const policy = await unblockerPolicy(job.unblocker);
+  return withTab(job.url, job.options.timeoutMs, policy, signal, async (tabId, gate): Promise<RunEnd | undefined> => {
+    const found = await listFor(tabId, job, gate, policy, signal);
     if (signal.aborted) return;
     // fields replace every detected column and fieldsAdd come after whatever columns there are; either ends the auto: the agent has named
     // columns of its own, so the list adds none behind its back while it reads on
@@ -136,12 +164,13 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
     // runList leaves on lj.list the columns grown on later pages, the last lj.list.grown fields (the daemon leaves them out of
     // columns_changed; [] says none grew), and the tally of later leaves that never became columns (fields_rare_later). A run that
     // fails part way carries them on its error (runEnd): its rows are in, and the bridge sends them with the failed done.
+    let stop: RunEnd["stopReason"]; // why the pagination ended, when the page said (a sign-in wall)
     const end = (): RunEnd => {
       const fields: Field[] = lj.list.fields;
-      return { grown: lj.list.grown ? fields.slice(-lj.list.grown).map((f) => f.name) : [], ...(lj.list.rareLater?.length ? { rareLater: lj.list.rareLater } : {}) };
+      return { grown: lj.list.grown ? fields.slice(-lj.list.grown).map((f) => f.name) : [], ...(lj.list.rareLater?.length ? { rareLater: lj.list.rareLater } : {}), ...(stop ? { stopReason: stop } : {}) };
     };
     try {
-      await runList(lj, emit, signal);
+      stop = await runList(lj, emit, signal);
     } catch (e) {
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { runEnd: end() });
     }

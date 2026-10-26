@@ -1843,6 +1843,14 @@ describe("a page that answered an error is not taken for an empty one", () => {
     const ok = deps([], 0, { request: async () => ({ ...asked, page_status: 200 }) });
     expect((await captureApi(ok, { url: "https://a.test/x" })).verdict).toBe("content_in_dom");
   });
+
+  it("an AWS WAF challenge still there after the wait: capture_api is page_blocked naming it, detect_lists' hint too", async () => {
+    const asked = { page_words: 0, skipped: { too_large: 0, not_json: 0 }, endpoints: [] as unknown[] };
+    const d = deps([], 0, { request: async () => ({ ...asked, page_status: 202, page_challenge: "waf_challenge" }) });
+    expect(await captureApi(d, { url: "https://a.test/search" })).toMatchObject({ verdict: "page_blocked", suggestion: expect.stringContaining("the site's bot check (AWS WAF)") });
+    const r = await detectLists(detect({ candidates: [], page: { status: 202, title: "", challenge: "waf_challenge" } }), { url: "https://a.test/search" });
+    expect(r.hint).toBe(`no list: the page is still the site's bot check (AWS WAF), not the content: it did not let this browser through — try browser "chrome" (the user's own Chrome, which may already have passed it) or try again later`);
+  });
 });
 
 describe("capture_api: a cookie-consent response is plumbing, not content", () => {

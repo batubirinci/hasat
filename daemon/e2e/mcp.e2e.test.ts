@@ -6,6 +6,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +19,16 @@ import { fixtureServer, LLMS, series, throughput } from "./fixtures";
 
 const CLI = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "s61-e2e-"));
-const port = 17000 + Math.floor(Math.random() * 2000);
+/** A port no one listens on now (the OS picks it): a random one in a range collided with daemons other runs left behind ("unauthorized"). */
+const freePort = () =>
+  new Promise<number>((resolve, reject) => {
+    const s = createServer().once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const p = (s.address() as AddressInfo).port;
+      s.close(() => resolve(p));
+    });
+  });
+let port = 0;
 let base = "";
 let fx: Awaited<ReturnType<typeof fixtureServer>> | undefined;
 const client = new Client({ name: "e2e", version: "0" });
@@ -37,6 +47,7 @@ async function call(name: string, args: Record<string, unknown>) {
 beforeAll(async () => {
   fx = await fixtureServer();
   base = fx.base;
+  port = await freePort();
   // named sinks live in config.json, which the daemon reads when it starts: a signed webhook to the fixture server
   writeFileSync(
     join(home, "config.json"),
@@ -677,10 +688,11 @@ describe("the headless browser's identity over MCP", () => {
 
 describe("HASAT_HEADLESS_LANG over MCP (a second daemon)", () => {
   const home2 = mkdtempSync(join(tmpdir(), "s61-lang-e2e-"));
-  const port2 = port + 2000 + Math.floor(Math.random() * 500);
+  let port2 = 0;
   const client2 = new Client({ name: "e2e-lang", version: "0" });
 
   beforeAll(async () => {
+    port2 = await freePort();
     const env = { ...process.env, HASAT_HOME: home2, HASAT_PORT: String(port2), HASAT_HEADLESS_LANG: "de-DE" } as Record<string, string>;
     await client2.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "mcp"], env }));
   });
@@ -774,6 +786,31 @@ describe("unblocker over MCP (headless)", () => {
     const r = await call("scrape", { mode: "text", urls: [`${base}/blocked/captcha`], browser: "headless" });
     expect(r).toMatchObject({ status: "failed", error: "blocked:recaptcha_v2" });
     expect(r.rows[0]).toMatchObject({ _url: `${base}/blocked/captcha`, _error: "blocked:recaptcha_v2", _status: "blocked" });
+  });
+});
+
+describe("bot checks and sign-in walls over MCP (headless)", () => {
+  it("an AWS WAF challenge (202, a script that gets a token and reloads) is waited for: detect_lists finds the list behind it, and li.shot-thumbnail is that list", async () => {
+    const r = await call("detect_lists", { url: `${base}/waf/shots`, browser: "headless" });
+    expect(r.candidates[0]).toMatchObject({ item: "li.js-thumbnail.shot-thumbnail.shot-thumbnail-container", count: 8 });
+    expect(r.hint).toBeUndefined();
+    // another page behind the check (its token is per path here): the list run waits for it too, and a css that selects the same items is the list
+    const s = await call("scrape", { url: `${base}/waf/search`, item: "li.shot-thumbnail", browser: "headless" });
+    expect(s).toMatchObject({ status: "completed", row_count: 8 });
+  });
+
+  it("one that never passes: detect_lists says it is the site's bot check and what to try", async () => {
+    const r = await call("detect_lists", { url: `${base}/waf/stuck`, browser: "headless" });
+    expect(r).toMatchObject({ candidates: [], hint: expect.stringContaining("the page is still the site's bot check (AWS WAF)") });
+    expect(r.hint).toContain('browser "chrome"');
+  });
+
+  it("a list that ends at a sign-up wall: the run says pagination stopped there and how to see more", async () => {
+    const r = await call("scrape", { url: `${base}/wall`, pagination: { method: "auto" }, browser: "headless" });
+    expect(r).toMatchObject({ status: "completed", row_count: 4 });
+    expect(r.hint).toContain("pagination stopped at a sign-in wall (login_required)");
+    const plain = await call("scrape", { url: `${base}/scroll`, pagination: { method: "scroll" }, browser: "headless" }); // a list that simply ends: no word of a wall
+    expect(plain.hint ?? "").not.toContain("sign-in wall");
   });
 });
 

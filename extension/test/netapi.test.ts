@@ -86,6 +86,61 @@ describe("netapi", () => {
     expect(apiRows(recs, { urlPattern: "/api/items", itemsPath: "$.data.items" })).toHaveLength(2); // a plain substring works too
   });
 
+  it("findItemsPath goes into the nodes of a JSON-LD @graph (typed nodes of several types): Dribbble's ItemList, named by its @type", () => {
+    const shots = Array.from({ length: 48 }, (_, i) => ({
+      "@type": "ListItem",
+      position: i + 1,
+      item: { "@type": "CreativeWork", name: `Shot ${i + 1}`, url: `https://dribbble.com/shots/${i + 1}`, image: `https://cdn.dribbble.com/userupload/${i + 1}/file/a.png`, creator: { "@type": "Person", name: "D" } },
+    }));
+    const ld = {
+      "@context": "https://schema.org",
+      "@graph": [
+        { "@type": "CollectionPage", "@id": "https://dribbble.com/search/x#page", url: "https://dribbble.com/search/x", name: "Browse", isPartOf: { "@id": "https://dribbble.com/#website" } },
+        { "@type": "WebSite", "@id": "https://dribbble.com/#website", url: "https://dribbble.com", name: "Dribbble" },
+        { "@type": "Organization", "@id": "https://dribbble.com/#organization", name: "Dribbble", sameAs: ["https://x.com/dribbble"] },
+        { "@type": "ItemList", itemListElement: shots },
+      ],
+    };
+    const path = "$.@graph[?(@['@type']=='ItemList')].itemListElement";
+    expect(findItemsPath(ld)).toBe(path);
+    expect(getPath(ld, path)).toHaveLength(48);
+    expect(getPath(ld, "$.@graph[3].itemListElement")).toBe(getPath(ld, path)); // the index form keeps working
+    // two nodes of that type: the index; a graph of one type is itself the list; a list of objects is never walked into
+    const two = { "@graph": [{ "@type": "WebPage" }, { "@type": "ItemList", itemListElement: items(2) }, { "@type": "ItemList", itemListElement: items(9) }] };
+    expect(findItemsPath(two)).toBe("$.@graph[2].itemListElement");
+    expect(findItemsPath({ "@graph": [{ "@type": "Product", review: items(60) }, { "@type": "Product", review: items(1) }] })).toBe("$.@graph");
+    expect(findItemsPath({ data: Array.from({ length: 10 }, (_, i) => ({ id: i, lines: items(50) })) })).toBe("$.data");
+    expect(findItemsPath({ "@graph": [{ "@type": "WebPage" }, { "@type": "BreadcrumbList", itemListElement: items(2) }, { "@type": "WebSite" }] })).toBe("$.@graph"); // the graph is larger
+    // capture_api: the ItemList's 48 items, the next_call path, and each @graph node's @type for the detail view
+    const [e] = summarize([rec("embedded:ld_json/0", ld, "EMBED")]);
+    expect(e).toMatchObject({ url_pattern: "embedded:ld_json/0", items_path: path, item_count: 48, graph_types: ["CollectionPage", "WebSite", "Organization", "ItemList"] });
+    expect(e.sample[0]).toMatchObject({ position: 1, "item.name": "Shot 1", "item.creator.name": "D" });
+    expect(summarize([rec("https://s.test/api/items", { data: items(3) })])[0].graph_types).toBeUndefined();
+    expect(apiRows([rec("embedded:ld_json/0", ld, "EMBED")], { urlPattern: "embedded:ld_json/0", itemsPath: path, fields: [{ name: "url", path: "$.item.url" }] })).toHaveLength(48);
+  });
+
+  it("findItemsPath goes into typed nodes under @graph only: an XML feed whose type attributes became @type, a Hydra collection stay lists", () => {
+    const link = (n: number) => Array.from({ length: n }, (_, i) => ({ "@type": "boardgamecategory", "@id": String(1000 + i), "@value": `Category ${i}` }));
+    const bgg = { items: { "@termsofuse": "https://boardgamegeek.com/xmlapi/termsofuse", item: [{ "@type": "boardgame", "@id": "13", name: { "@type": "primary", "@value": "Catan" }, link: link(30) }, { "@type": "boardgameexpansion", "@id": "926", link: link(3) }] } };
+    expect(findItemsPath(bgg)).toBe("$.items.item");
+    const offers = Array.from({ length: 5 }, (_, i) => ({ "@id": `/offers/${i}`, "@type": "Offer", price: i }));
+    const hydra = { "@context": "/contexts/Product", "@id": "/products", "@type": "hydra:Collection", "hydra:member": [{ "@id": "/products/1", "@type": "Product", offers }, { "@id": "/offers/9", "@type": "Offer" }], "hydra:totalItems": 2 };
+    expect(findItemsPath(hydra)).toBe("$.hydra:member");
+    expect(findItemsPath([{ "@type": "Organization", contactPoint: items(4) }, { "@type": "WebSite" }])).toBe("$"); // a top-level array of JSON-LD nodes is no @graph
+  });
+
+  it("summarize keeps its order: a list of items before a single object that matches the page a little more (/api/me)", () => {
+    const words = Array.from({ length: 100 }, (_, i) => `w${String.fromCharCode(97 + Math.floor(i / 26))}${String.fromCharCode(97 + (i % 26))}xx`);
+    const eps = summarize(
+      [rec("https://s.test/api/me", { name: words.slice(0, 31).join(" ") }), rec("https://s.test/api/products", { data: Array.from({ length: 100 }, (_, i) => ({ id: i, name: words.slice(31, 60).join(" ") })) })],
+      { url: "https://s.test/shop", text: words.join(" ") },
+    );
+    expect(eps.map((e) => [e.url_pattern, e.item_count, e.page_text_match])).toEqual([
+      ["https://s.test/api/products", 100, 0.29],
+      ["https://s.test/api/me", 0, 0.31],
+    ]);
+  });
+
   it("summarize groups by method + pattern, most items first", () => {
     const eps = summarize([
       rec("https://s.test/api/me", { name: "x" }),

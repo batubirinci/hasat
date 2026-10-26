@@ -112,11 +112,18 @@ describe("runJson", () => {
       if (u.endsWith("bad")) return json({ error: "permaslug is required" }, 400);
       return json({ data: [{ ok: true }] });
     });
-    const rows = await run(job([{ url: "https://a.test/throttled" }, { url: "https://a.test/flaky" }, { url: "https://a.test/bad" }]));
-    expect(rows.slice(0, 2).map((r) => r.ok)).toEqual([true, true]);
-    expect(rows[2]).toEqual({ _source_url: "https://a.test/bad", _status: "http_error", _error: 'HTTP 400: {"error":"permaslug is required"}', _http_status: 400 });
-    expect(calls.filter((c) => c.endsWith("throttled"))).toHaveLength(2);
-    expect(calls.filter((c) => c.endsWith("bad"))).toHaveLength(1); // a 4xx other than 429 is not retried
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }); // the 503 without Retry-After waits 2 s: on a fake clock
+    try {
+      const pending = run(job([{ url: "https://a.test/throttled" }, { url: "https://a.test/flaky" }, { url: "https://a.test/bad" }]));
+      await vi.runAllTimersAsync();
+      const rows = await pending;
+      expect(rows.slice(0, 2).map((r) => r.ok)).toEqual([true, true]);
+      expect(rows[2]).toEqual({ _source_url: "https://a.test/bad", _status: "http_error", _error: 'HTTP 400: {"error":"permaslug is required"}', _http_status: 400 });
+      expect(calls.filter((c) => c.endsWith("throttled"))).toHaveLength(2);
+      expect(calls.filter((c) => c.endsWith("bad"))).toHaveLength(1); // a 4xx other than 429 is not retried
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("no retries left: 503 is http_error; HTML is unsupported_format; a network error is error", async () => {
@@ -384,5 +391,17 @@ describe("runJson: charset, delimiter, size ceiling, nesting, what is not data",
       answer("a,b\n1,2\n", type);
       expect(await only()).toEqual({ _source_url: u, a: "1", b: "2" });
     }
+  });
+});
+
+describe("an AWS WAF challenge instead of the data (HTTP 202, x-amzn-waf-action: challenge)", () => {
+  it("is a blocked row that names the bot check and the way through, not a page to read with mode text", async () => {
+    const challenge = `<!DOCTYPE html><html><head><title></title><script src="https://x.token.awswaf.com/a/b/c/challenge.js"></script></head><body><div id="challenge-container"></div></body></html>`;
+    vi.stubGlobal("fetch", async () => new Response(challenge, { status: 202, headers: { "content-type": "text/html; charset=UTF-8", "x-amzn-waf-action": "challenge" } }));
+    const [row] = await run(job([{ url: "https://a.test/api/x" }]));
+    expect(row).toMatchObject({ _status: "blocked", _http_status: 202 });
+    expect(row._error).toBe(
+      `blocked:waf_challenge — the site's bot check (AWS WAF) answered instead of the data (HTTP 202); a fetch cannot pass it: open one of the site's pages first (detect_lists or scrape mode text on it, in the same browser) so the browser gets the check's token, then try again, or use browser: "chrome"; the token lasts a few minutes: open a page of the site again and rerun the blocked rows`,
+    );
   });
 });

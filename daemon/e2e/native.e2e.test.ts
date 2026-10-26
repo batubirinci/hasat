@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -32,10 +32,12 @@ it("install-native: a failed install keeps the old io.scraper61.daemon host; uni
   const legacy = join(hosts, "io.scraper61.daemon.json");
   writeFileSync(legacy, JSON.stringify({ name: "io.scraper61.daemon", path: join(homeDir, ".scraper61", "native-host") }));
   mkdirSync(join(homeDir, ".hasat"));
-  chmodSync(join(homeDir, ".hasat"), 0o777); // installNative refuses this home
+  chmodSync(join(homeDir, ".hasat"), 0o777); // the cli tightens its home to 0700 at start, so this alone no longer fails
+  chmodSync(hosts, 0o555); // the host manifest cannot be written: the install fails
   expect(cli(homeDir, "install-native").status).toBe(1);
   expect(existsSync(legacy)).toBe(true);
-  chmodSync(join(homeDir, ".hasat"), 0o700);
+  expect(statSync(join(homeDir, ".hasat")).mode & 0o777).toBe(0o700);
+  chmodSync(hosts, 0o755);
   expect(cli(homeDir, "uninstall-native").stdout).toContain(legacy);
   expect(existsSync(legacy)).toBe(false);
 });

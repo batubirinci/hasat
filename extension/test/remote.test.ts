@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPTIONS, type Candidate, type DetailsStep, type RemoteJob } from "@hasat/shared";
 
-const runList = vi.fn(async (..._a: unknown[]) => {});
+const runList = vi.fn(async (..._a: unknown[]): Promise<string | void> => {});
 vi.mock("../src/sw/list", () => ({ runList: (...a: unknown[]) => runList(...a) }));
 const runDetails = vi.fn(async (..._a: unknown[]) => {});
 vi.mock("../src/sw/details", () => ({ runDetails: (...a: unknown[]) => runDetails(...a) }));
@@ -20,17 +20,22 @@ const lists = [
   { list: { container: { candidates: [{ type: "xpath", value: "/x" }, { type: "css", value: "#b" }] }, item: "li.b", fields: [] }, count: 4, sample: [], rare: [{ name: "span_2", css: "span.badge", items: 1 }], rareMore: 7 },
 ];
 const session: Record<string, unknown> = {};
-const sent: { cmd: string; container?: string }[] = [];
+const sent: { cmd: string; container?: string; item?: string }[] = [];
 let resolved: unknown = null; // the content script's answer to resolveList
-let shown: { lists: unknown[] } = { lists }; // what detectLists finds
-let facts: { httpStatus?: number; title?: string; contentType?: string; sniffed?: "XML" } = { httpStatus: 200, title: "Shop" }; // what the page was
-const answer = (cmd: string) => (cmd === "detectLists" ? shown : cmd === "resolveList" ? { list: resolved } : cmd === "pageInfo" ? facts : { next: null });
+let shown: { lists: unknown[]; match?: unknown } = { lists }; // what detectLists finds (match: where the job's item points)
+let facts: { httpStatus?: number; title?: string; contentType?: string; sniffed?: "XML"; challenge?: "waf_challenge" } = { httpStatus: 200, title: "Shop" }; // what the page was
+let looks: unknown[] = []; // what the bot-check looks (unblock, detection only) answer, in turn; then: none, or a challenge forever when stuck
+let stuck: unknown = null; // the challenge every look sees once looks ran out (null: none)
+const waf = { captcha: { category: "waf_challenge" } };
+let settings: Record<string, unknown> = {}; // the extension's settings (chrome.storage.local): the unblocker policy of a detect
+const answer = (cmd: string) =>
+  cmd === "detectLists" ? shown : cmd === "resolveList" ? { list: resolved } : cmd === "pageInfo" ? facts : cmd === "unblock" ? (looks.shift() ?? stuck ?? {}) : { next: null };
 let hung = ""; // a content-script command that never answers
 const tabs = { create: vi.fn(async () => ({ id: 7 })), get: async () => ({ status: "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), m.cmd === hung ? new Promise(() => {}) : answer(m.cmd)) };
 vi.stubGlobal("chrome", {
   tabs,
   scripting: { executeScript: async () => [] },
-  storage: { session: { set: async (o: object) => void Object.assign(session, o), remove: async (k: string) => void delete session[k] } },
+  storage: { session: { set: async (o: object) => void Object.assign(session, o), remove: async (k: string) => void delete session[k] }, local: { get: async (k: string) => ({ [k]: settings[k] }) } },
 });
 
 const job = (extra: object = {}): RemoteJob => ({ mode: "list", url: "https://a.test", candidate: 0, pagination: { method: "auto" }, options: DEFAULT_OPTIONS, ...extra });
@@ -45,6 +50,9 @@ describe("runRemote / detectRemote", () => {
     shown = { lists };
     facts = { httpStatus: 200, title: "Shop" };
     hung = "";
+    looks = [];
+    stuck = null;
+    settings = {};
   });
 
   it("candidates carry the item signature and the container css", async () => {
@@ -140,7 +148,7 @@ describe("runRemote / detectRemote", () => {
         const withLists = await detectRemote("https://a.test");
         expect(Array.isArray(withLists)).toBe(true);
         expect((withLists as Candidate[]).map((c) => c.item)).toEqual(["div.a", "li.b"]);
-        expect(sent[0].cmd).toBe("pageInfo");
+        expect(sent.slice(0, 2).map((m) => m.cmd)).toEqual(["unblock", "pageInfo"]); // the bot-check look (none here), then the page's status
         shown = { lists: [] };
         expect(await detectRemote("https://a.test")).toEqual([]);
       }
@@ -164,6 +172,133 @@ describe("runRemote / detectRemote", () => {
     shown = { lists };
     await run(job({ item: "li.b" })); // a healthy page with lists: as always
     expect(runList).toHaveBeenCalledTimes(1);
+  });
+
+  describe("an AWS WAF challenge (Dribbble's first visit): it reloads into the page by itself, so the page is waited for", () => {
+    afterEach(() => vi.useRealTimers());
+    const settle = (p: Promise<unknown>) => p.then((v) => ({ v }), (e: Error) => ({ e: e.message }));
+
+    it("detect_lists: the lists of the page it reloads into, not the challenge's none", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      looks = [waf, waf, waf]; // the challenge for about 3 s, then the page
+      const r = settle(detectRemote("https://a.test"));
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(((await r) as { v: Candidate[] }).v.map((c) => c.item)).toEqual(["div.a", "li.b"]);
+      const cmds = sent.map((m) => m.cmd);
+      expect(cmds.filter((c) => c === "unblock")).toHaveLength(4); // three looks at the challenge, the fourth at the page
+      expect(cmds.lastIndexOf("unblock")).toBeLessThan(cmds.indexOf("detectLists")); // the lists are looked for once it passed
+    });
+
+    it("one that never passes: detect_lists answers no list and the page's facts (the daemon's hint), after at most 15 s, without looking for lists", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      stuck = waf;
+      facts = { httpStatus: 202, title: "", challenge: "waf_challenge" };
+      const r = settle(detectRemote("https://a.test"));
+      let done = false;
+      void r.then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(16_500);
+      expect(done).toBe(true);
+      expect(await r).toEqual({ v: { candidates: [], page: { status: 202, title: "", challenge: "waf_challenge" } } });
+      expect(sent.map((m) => m.cmd)).not.toContain("detectLists");
+      const looked = sent.filter((m) => m.cmd === "unblock").length;
+      expect(looked).toBeGreaterThanOrEqual(14);
+      expect(looked).toBeLessThanOrEqual(17); // about one look a second for 15 s
+    });
+
+    it("list mode on one that never passes fails saying so: blocked:waf_challenge, how long, and what to try", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      stuck = waf;
+      facts = { httpStatus: 202, title: "", challenge: "waf_challenge" };
+      const r = settle(run(job({ item: "li.b" })));
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await r).toEqual({ e: `blocked:waf_challenge — the site's bot check (AWS WAF) did not let the browser through in 15 s; try browser: "chrome" (your own Chrome, which may already have passed it) or try again later` });
+      expect(runList).not.toHaveBeenCalled();
+    });
+
+    it("the wait is part of the page load: a short timeout_seconds shortens it, and the error says how long it really waited", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      stuck = waf;
+      facts = { httpStatus: 202, title: "", challenge: "waf_challenge" };
+      const r = settle(detectRemote("https://a.test", true, 5000));
+      await vi.advanceTimersByTimeAsync(7000);
+      expect(await r).toMatchObject({ v: { candidates: [] } });
+      expect(sent.filter((m) => m.cmd === "unblock").length).toBeLessThanOrEqual(7);
+      const l = settle(run(job({ item: "li.b", options: { ...DEFAULT_OPTIONS, timeoutMs: 5000 } })));
+      await vi.advanceTimersByTimeAsync(7000);
+      expect(await l).toMatchObject({ e: expect.stringContaining("did not let the browser through in 5 s;") });
+    });
+
+    it("the policy is followed: error answers at once, warn goes on (a list run reads the page as it is)", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      stuck = waf;
+      facts = { httpStatus: 202, title: "", challenge: "waf_challenge" };
+      settings = { unblocker: { waf_challenge: "error" } }; // detect_lists follows the extension's settings
+      const d = settle(detectRemote("https://a.test"));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await d).toEqual({ v: { candidates: [], page: { status: 202, title: "", challenge: "waf_challenge" } } });
+      expect(sent.filter((m) => m.cmd === "unblock")).toHaveLength(1);
+      settings = {};
+      const e = settle(run(job({ item: "li.b", unblocker: { waf_challenge: "error" } })));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await e).toEqual({ e: "blocked:waf_challenge" });
+      const w = settle(run(job({ item: "li.b", unblocker: { waf_challenge: "warn" } })));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await w).toMatchObject({ v: { grown: [] } });
+      expect(runList).toHaveBeenCalledTimes(1);
+    });
+
+    it("a stopped run stops the wait", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      stuck = waf;
+      const ac = new AbortController();
+      const r = settle(run(job({ item: "li.b" }), ac.signal));
+      let done = false;
+      void r.then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(2000);
+      ac.abort();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(done).toBe(true);
+      expect(runList).not.toHaveBeenCalled();
+    });
+
+    it("a Cloudflare challenge that never passes on a list's start page: blocked:cloudflare_turnstile, not no list", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      stuck = { captcha: { category: "cloudflare_turnstile" } };
+      facts = { httpStatus: 403, title: "Just a moment..." };
+      shown = { lists: [] };
+      const r = settle(run(job({ item: "li.b" })));
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await r).toEqual({ e: "blocked:cloudflare_turnstile" });
+    });
+  });
+
+  describe("item: a css that selects a candidate's items is that candidate (li.shot-thumbnail for li.js-thumbnail.shot-thumbnail.shot-thumbnail-container)", () => {
+    it("the page is asked where the item points; the candidate whose items it selects exactly is run", async () => {
+      shown = { lists, match: { index: 1, exact: true } };
+      await run(job({ item: "li.x" }));
+      expect(sent.find((m) => m.cmd === "detectLists")?.item).toBe("li.x");
+      expect(runList.mock.calls[0][0]).toMatchObject({ list: { item: "li.b" } });
+    });
+
+    it("a css that selects other elements: the error names the closest candidate's item and its count", async () => {
+      shown = { lists, match: { index: 1 } };
+      await expect(run(job({ item: "li.x" }))).rejects.toThrow("list li.x not found on page; did you mean li.b (4 items)?");
+    });
+
+    it("a candidate's container passed as item: the error says so and gives its item", async () => {
+      shown = { lists, match: { index: 0, container: true } };
+      await expect(run(job({ item: "#a" }))).rejects.toThrow("list #a not found on page: that is the container of candidate 0; its item is div.a (3 items)");
+    });
+
+    it("a css the page cannot read: says so", async () => {
+      shown = { lists, match: { invalid: true } };
+      await expect(run(job({ item: "li[" }))).rejects.toThrow("list li[ not found on page: li[ is not a valid css selector");
+    });
+  });
+
+  it("a list run that stopped at a sign-in wall says so with its end (stopReason login_required)", async () => {
+    runList.mockImplementationOnce(async () => "login_required");
+    expect(await run(job({ item: "li.b" }))).toEqual({ grown: [], stopReason: "login_required" });
   });
 
   it("picks the list by item, falls back to the index without one, and errors when the item is gone", async () => {
@@ -232,7 +367,7 @@ describe("runRemote / detectRemote", () => {
     resolved = { container: { candidates: [{ type: "css", value: "#r" }] }, item: "li.r", fields: [] };
     const next = { candidates: [{ type: "xpath" as const, value: "//a[.='›']" }], byteSize: 40 };
     await run(job({ list: { container: { candidates: [{ type: "css", value: "#r" }] }, fields: "auto" }, pagination: { method: "navigate", next, delays: { pageLoadMs: 5 } } }));
-    expect(sent.map((m) => m.cmd)).toEqual(["pageInfo", "resolveList"]); // what the document is, then its list: nothing detected
+    expect(sent.map((m) => m.cmd)).toEqual(["unblock", "pageInfo", "resolveList"]); // no bot check to wait for, what the document is, then its list: nothing detected
     expect(runList.mock.calls[0][0]).toMatchObject({ list: { item: "li.r" }, pagination: { method: "navigate", next, delays: { pageLoadMs: 5 } } });
   });
 

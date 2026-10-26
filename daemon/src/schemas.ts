@@ -70,7 +70,7 @@ export const pathFields = z
   .array(z.object({ name: z.string().min(1).max(100), path: jsonPath }).strict())
   .min(1)
   .max(100)
-  .describe('pick columns by JSONPath instead of every field, typed: [{name: "intel", path: "$.benchmark_data.evaluations.artificial_analysis_intelligence_index"}] ($.a.b, $[\'a b\'], $.a[0])');
+  .describe('pick columns by JSONPath instead of every field, typed: [{name: "intel", path: "$.benchmark_data.evaluations.artificial_analysis_intelligence_index"}] ($.a.b, $[\'a b\'], $.a[0], $.a[?(@.k==\'v\')] = the first item of a whose k is v)');
 export const itemFilter = z
   .string()
   .min(1)
@@ -206,7 +206,7 @@ export const unblockerOptions = z
   })
   .strict()
   .describe(
-    "per blocker category: handle | warn | error, over the extension's settings. Defaults: consent_banner, age_verification, cloudflare_turnstile handle; newsletter_popup, other_popup, country_chooser warn; recaptcha_v2, hcaptcha, recaptcha_v3, datadome, custom_captcha error (a page that stays blocked gets _error \"blocked:<category>\"). The captcha solver is a setting of the user's extension only.",
+    "per blocker category: handle | warn | error, over the extension's settings. Defaults: consent_banner, age_verification, cloudflare_turnstile, waf_challenge handle (the two bot checks that pass by themselves get 15 s; error fails the page at once, warn goes on); newsletter_popup, other_popup, country_chooser warn; recaptcha_v2, hcaptcha, recaptcha_v3, datadome, custom_captcha error (a page that stays blocked gets _error \"blocked:<category>\"). The captcha solver is a setting of the user's extension only.",
   );
 
 export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots, timeout_seconds: timeoutSeconds.describe("how long the page may take to load, in seconds (5–120, default 30)") };
@@ -243,7 +243,7 @@ export const scrapeShape = {
         .describe('a URL with {column} slots filled from each urls_from row ({col} URL-encoded, {+col} as is), e.g. "https://x.com/stats?permaslug={slug}"'),
       fields: pathFields.optional(),
       filter: itemFilter.optional(),
-      retries: z.number().int().min(0).max(5).default(2).describe("retries of a 429 / 5xx / network error (Retry-After honoured)"),
+      retries: z.number().int().min(0).max(5).default(2).describe("retries of a 429 / 5xx / network error (Retry-After honoured, seconds or a date, up to 60 s — a longer one fails that host's URLs at once; else 2 s, 4 s, 8 s… ±20%); a retried 429 or 503 also pauses the run's other requests to that host until its wait ends, and after 3 URLs in a row still rate limited the host's other URLs are not sent"),
     })
     .strict()
     .optional()
@@ -281,8 +281,24 @@ export const scrapeShape = {
   contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
+  images: z
+    .object({
+      min_width: z.number().int().min(1).max(10_000).optional().describe("only images at least this many px wide (the loaded size, the width attribute or the srcset w descriptor); one whose width is not known is left out"),
+      largest_only: z
+        .boolean()
+        .optional()
+        .describe("one row per image: its variants on a page (srcset, a size or format in the query such as ?resize=400x300 ?w=400 ?format=webp, /400x300/, -400x300.jpg, 250px-) become the widest of them, in the first one's place (no width known: the first one); a later page's variant of an image already given is left out"),
+      exclude: z
+        .array(z.enum(["avatar", "icon"]))
+        .min(1)
+        .optional()
+        .describe('"avatar": avatar / profile in the class, alt or path of an image under 300 px or square under 800 px, user under 300 px; "icon": 64 px or less, a small svg / ico, or icon / logo / sprite in the class or path of an image under 300 px wide or of unknown width'),
+    })
+    .strict()
+    .optional()
+    .describe("images mode options, all off by default (each page's images — an img's src, lazy data-src and largest srcset candidate are separate rows — each URL once per run); rows keep the page's order"),
   unblocker: unblockerOptions.optional(),
-  max_items: z.number().int().positive().optional().describe("stop after about this many rows (json: rows, a big response is cut; shopify: after the whole product that reaches it; maps: places, default 500)"),
+  max_items: z.number().int().positive().optional().describe("stop after about this many rows (json: rows, a big response is cut; shopify: after the whole product that reaches it; maps: places, default 500; details, text, contacts: the first N URLs, the hint counts the rest)"),
   max_urls: z.number().int().positive().optional().describe("json: GET only the first N URLs — try a url_template on a few rows of urls_from first"),
   concurrency: z.number().int().min(1).max(10).optional().describe("details: parallel tabs (default 3); json: parallel requests (default 4)"),
   delay_ms: z.number().int().min(0).max(10_000).optional().describe("pause before each request / page load after the first, ±50% (default 1000 ms; json 250 ms)"),
@@ -308,8 +324,9 @@ export const getRunShape = {
 };
 export const exportShape = {
   run_id: z.string().uuid(),
-  format: z.enum(["csv", "json", "jsonl", "xlsx", "images_dir"]).default("csv").describe('"images_dir": download the url column of an images run into a new folder in ~/.hasat/exports/'),
-  path: z.string().optional().describe("file NAME only, e.g. laptops.csv — no folders; must end with .<format>; written to ~/.hasat/exports/, never overwrites (default <run_id>.<format>)"),
+  format: z.enum(["csv", "json", "jsonl", "xlsx", "images_dir"]).default("csv").describe('"images_dir": download the url column of an images run into a new folder in ~/.hasat/exports/ (or dir)'),
+  path: z.string().optional().describe("file NAME only, e.g. laptops.csv — no folders; must end with .<format>; written to ~/.hasat/exports/ (or dir), never overwrites (default <run_id>.<format>)"),
+  dir: z.string().min(1).optional().describe("an absolute folder to write into instead of ~/.hasat/exports/ (created if missing): only inside a folder listed in export_dirs of ~/.hasat/config.json or a root the MCP client declared — any other folder is refused"),
   sink: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional().describe("instead of a file: deliver to this sink from ~/.hasat/config.json (retry after sink_errors — except a sheets entry that says the rows are in the sheet: those were delivered, a retry appends them twice)"),
   template: z.string().min(1).max(200).optional().describe('images_dir: file names, e.g. "{index}-{alt}" — {any column}, {index}, {name} (the URL\'s file name), {host}'),
 };

@@ -1,5 +1,5 @@
 import type { DetailsStep, PageInfo, Row } from "@hasat/shared";
-import { concreteList, detectLists, findNextButton } from "../core/autodetect";
+import { concreteList, detectLists, findNextButton, matchItem } from "../core/autodetect";
 import { findList } from "../core/detect";
 import { pageContacts } from "../core/contacts";
 import { norm } from "../core/dom";
@@ -9,10 +9,10 @@ import { embeddedHint, embeddedRecords } from "../core/embedded";
 import { collectImages } from "../core/images";
 import { mapsFeed, mapsPlace } from "../core/maps";
 import { resolve, selectorSetFor } from "../core/selectors";
-import { automaticExtract, pageMetadata, phones } from "../core/structured";
+import { addColumns, automaticExtract, pageMetadata, phones } from "../core/structured";
 import { PENDING_EVENT } from "../core/nethook";
 import { mainTextPage } from "../core/text";
-import { unblockPage } from "../core/unblock";
+import { signInWall, unblockPage, wafPage } from "../core/unblock";
 import { waitForContent } from "../core/wait";
 import type { ContentMsg, PickCancelled, Picked, PickKind } from "../messages";
 import { clickableOf, startPick } from "./picker";
@@ -65,24 +65,26 @@ async function extractPage(steps: DetailsStep[]): Promise<{ row: Row; pageWords?
   const row: Row = {};
   let pageWords: number | undefined;
   for (const s of steps) {
-    if (s.kind === "elements") Object.assign(row, extractRow(document, s.fields));
+    // an empty value never replaces one that is not, and json_ld's own-property columns never replace a CSS field or an earlier column
+    if (s.kind === "elements") addColumns(row, extractRow(document, s.fields));
     else if (s.kind === "text") {
       const t = mainTextPage(document, s.options);
-      Object.assign(row, t.row);
+      addColumns(row, t.row);
       pageWords = t.pageWords;
-    } else if (s.action === "json_ld") Object.assign(row, automaticExtract(document));
-    else if (s.action === "page_metadata") Object.assign(row, pageMetadata(document));
-    else if (s.action === "google_maps") Object.assign(row, mapsPlace(document));
-    else Object.assign(row, phones(document));
+    } else if (s.action === "json_ld") addColumns(row, automaticExtract(document), true);
+    else if (s.action === "page_metadata") addColumns(row, pageMetadata(document));
+    else if (s.action === "google_maps") addColumns(row, mapsPlace(document));
+    else addColumns(row, phones(document));
   }
   return { row, pageWords };
 }
 
-/** The document's HTTP status (Chrome >= 109; absent for pages served from cache without one) and URL after redirects. */
+/** The document's HTTP status (Chrome >= 109; absent for pages served from cache without one) and URL after redirects; challenge = it is AWS WAF's bot check. */
 function pageInfo(): PageInfo {
   const nav = performance.getEntriesByType("navigation")[0] as (PerformanceNavigationTiming & { responseStatus?: number }) | undefined;
   const sniffed = sniffPlainXml(document);
-  return { httpStatus: nav?.responseStatus || undefined, finalUrl: location.href, contentType: document.contentType, ...(sniffed ? { sniffed } : {}), title: document.title, embedded: embeddedHint(document) };
+  const httpStatus = nav?.responseStatus || undefined;
+  return { httpStatus, finalUrl: location.href, contentType: document.contentType, ...(sniffed ? { sniffed } : {}), title: document.title, ...(wafPage(document, httpStatus) === "challenge" ? { challenge: "waf_challenge" as const } : {}), embedded: embeddedHint(document) };
 }
 
 async function handle(m: ContentMsg): Promise<unknown> {
@@ -132,9 +134,11 @@ async function handle(m: ContentMsg): Promise<unknown> {
       el.click();
       return { ok: true };
     }
-    case "detectLists":
+    case "detectLists": {
       await waitForContent(document, 8000, 400, 2);
-      return { lists: detectLists(document) };
+      const lists = detectLists(document);
+      return { lists, ...(m.item === undefined ? {} : { match: matchItem(document, lists, m.item) }) };
+    }
     case "findNext": {
       let container: Element | null = null;
       try {
@@ -168,6 +172,8 @@ async function handle(m: ContentMsg): Promise<unknown> {
       return unblockPage(document, m.policy);
     case "probe":
       return probePage(document); // the page as it is now; the panel gives the whole probe 3 s
+    case "signInWall":
+      return { wall: signInWall(document) };
   }
 }
 

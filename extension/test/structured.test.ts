@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { automaticExtract, pageMetadata, phones } from "../src/core/structured";
+import type { Row } from "@hasat/shared";
+import { addColumns, automaticExtract, pageMetadata, phones } from "../src/core/structured";
 
 const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");
 
@@ -47,6 +48,126 @@ describe("automaticExtract", () => {
     const doc = parse(`<body><div itemscope itemtype="https://schema.org/Product"><meta itemprop="image" content="/a.png"><meta itemprop="url" content="/p/1">
       <meta itemprop="sku" content="/x/1"><meta itemprop="priceCurrency" content="USD"></div></body>`);
     expect(automaticExtract(doc)).toEqual({ type: "Product", image: "https://shop.test/a.png", url: "https://shop.test/p/1", sku: "/x/1", currency: "USD" });
+  });
+
+  const ld = (...blocks: unknown[]) => parse(`<head>${blocks.map((b) => `<script type="application/ld+json">${JSON.stringify(b)}</script>`).join("")}</head><body></body>`);
+
+  it("the main object keeps its other scalar properties: nested objects as a.b, lists of text joined with '; ', JSON-LD keywords and lists of objects left out (a Dribbble video shot)", () => {
+    const video = {
+      "@context": "https://schema.org/",
+      "@type": "VideoObject",
+      name: "BURGY — Burger Delivery Website UI/UX Design",
+      contentUrl: "https://cdn.dribbble.com/userupload/47763854/file/057b.mp4",
+      creator: { "@type": "Person", name: "VibeStyle" },
+      thumbnailUrl: ["https://cdn.dribbble.com/userupload/47763854/file/still-b73e.png", "/still-2.png"],
+      uploadDate: "2026-05-18 04:40:40 -0400",
+      duration: "PT12S",
+      isFamilyFriendly: true,
+      interactionStatistic: [{ "@type": "InteractionCounter", userInteractionCount: 5 }],
+    };
+    expect(automaticExtract(ld(video))).toEqual({
+      type: "VideoObject",
+      name: "BURGY — Burger Delivery Website UI/UX Design",
+      contentUrl: "https://cdn.dribbble.com/userupload/47763854/file/057b.mp4",
+      "creator.name": "VibeStyle",
+      thumbnailUrl: "https://cdn.dribbble.com/userupload/47763854/file/still-b73e.png; https://shop.test/still-2.png",
+      uploadDate: "2026-05-18 04:40:40 -0400",
+      duration: "PT12S",
+      isFamilyFriendly: "true",
+    });
+  });
+
+  it("an ImageObject or VideoObject is the main object when the page has no other (a Dribbble image shot: ImageObjects only)", () => {
+    const img = (n: number) => ({ "@context": "https://schema.org/", "@type": "ImageObject", contentUrl: `https://cdn.dribbble.com/userupload/4821967${n}/file/a.png`, creator: { "@type": "Person", name: "Rama Zuldi" } });
+    expect(automaticExtract(ld(img(4), img(3)))).toEqual({ type: "ImageObject", contentUrl: "https://cdn.dribbble.com/userupload/48219674/file/a.png", "creator.name": "Rama Zuldi" });
+    // …but never over the object it illustrates: a product's or an article's image stays a column of it
+    const product = { "@type": "Product", name: "Lamp", image: { "@type": "ImageObject", url: "/lamp.png", width: 800 }, gtin13: "4006381333931", color: "red", weight: { "@type": "QuantitativeValue", value: 1.2, unitCode: "KGM" }, review: [{ "@type": "Review", reviewBody: "ok" }] };
+    expect(automaticExtract(ld({ "@type": "ImageObject", contentUrl: "https://shop.test/hero.png" }, product))).toEqual({
+      type: "Product",
+      name: "Lamp",
+      image: "https://shop.test/lamp.png",
+      gtin13: "4006381333931",
+      color: "red",
+      "weight.value": "1.2",
+      "weight.unitCode": "KGM",
+    });
+    const article = {
+      "@context": "https://schema.org",
+      "@graph": [
+        { "@type": "WebPage", "@id": "https://blog.test/a#page", primaryImageOfPage: { "@id": "https://blog.test/a#img" } },
+        { "@type": "ImageObject", "@id": "https://blog.test/a#img", url: "https://blog.test/a.png" },
+        {
+          "@type": "NewsArticle",
+          headline: "Hello",
+          author: { "@type": "Person", name: "Ada" },
+          datePublished: "2026-10-01",
+          dateModified: "2026-10-02",
+          publisher: { "@type": "Organization", name: "Blog", logo: { "@type": "ImageObject", url: "/logo.png" } },
+          wordCount: 1200,
+          mainEntityOfPage: { "@id": "https://blog.test/a#page" },
+        },
+      ],
+    };
+    expect(automaticExtract(ld(article))).toEqual({
+      type: "NewsArticle",
+      name: "Hello",
+      author: "Ada",
+      date_published: "2026-10-01",
+      dateModified: "2026-10-02",
+      "publisher.name": "Blog",
+      "publisher.logo.url": "https://shop.test/logo.png",
+      wordCount: "1200",
+    });
+  });
+
+  it("an ImageObject is the main object only when nothing else is: never one another node names as primaryImageOfPage, image or logo, never before microdata", () => {
+    const yoast = {
+      "@context": "https://schema.org",
+      "@graph": [
+        { "@type": "WebPage", "@id": "https://shop.test/p#webpage", primaryImageOfPage: { "@id": "https://shop.test/p#primaryimage" } },
+        { "@type": "ImageObject", "@id": "https://shop.test/p#primaryimage", url: "https://shop.test/logo.png", width: 600, height: 60 },
+        { "@type": "WebSite", "@id": "https://shop.test/#website" },
+      ],
+    };
+    const product = `<div itemscope itemtype="https://schema.org/Product"><span itemprop="name">Lamp</span><span itemprop="price">5</span></div>`;
+    const page = (body: string, ...blocks: unknown[]) => parse(`<head>${blocks.map((b) => `<script type="application/ld+json">${JSON.stringify(b)}</script>`).join("")}</head><body>${body}</body>`);
+    expect(automaticExtract(page(product, yoast))).toEqual({ type: "Product", name: "Lamp", price: "5" });
+    expect(automaticExtract(page("", yoast))).toEqual({}); // the page's own image: nothing found, so the empty row keeps its hint
+    expect(automaticExtract(page("", { "@graph": [{ "@type": "Organization", logo: { "@id": "#logo" } }, { "@type": "ImageObject", "@id": "#logo", url: "/l.png" }] }))).toEqual({});
+    expect(automaticExtract(page("", { "@graph": [{ "@type": "WebPage", image: [{ "@id": "#i" }] }, { "@type": "VideoObject", "@id": "#i", name: "Teaser" }] }))).toEqual({});
+    const shot = { "@type": "ImageObject", "@id": "#shot", contentUrl: "https://cdn.dribbble.com/userupload/1/file/a.png" }; // nobody names it
+    expect(automaticExtract(page(product, shot))).toEqual({ type: "Product", name: "Lamp", price: "5" });
+    expect(automaticExtract(page("", shot))).toEqual({ type: "ImageObject", contentUrl: "https://cdn.dribbble.com/userupload/1/file/a.png" });
+  });
+
+  it("an own property is made absolute only when it is a URL property (url, image, logo, sameAs, …Url) whose value looks like a path", () => {
+    const o = { "@type": "Thing", name: "T", logo: "n/a", hasImage: "yes", contentUrl: "/v.mp4", embedUrl: "player/embed.html", thumbnailUrl: "not available", sameAs: ["https://x.com/t", "../t"], mainEntityOfPage: "a/b c", alternateName: "/not/a/url" };
+    expect(automaticExtract(ld(o))).toEqual({
+      type: "Thing",
+      name: "T",
+      logo: "n/a",
+      hasImage: "yes",
+      contentUrl: "https://shop.test/v.mp4",
+      embedUrl: "https://shop.test/player/embed.html",
+      thumbnailUrl: "not available",
+      sameAs: "https://x.com/t; https://shop.test/t",
+      mainEntityOfPage: "a/b c",
+      alternateName: "/not/a/url",
+    });
+  });
+
+  it("addColumns: the user's CSS fields and earlier columns stay; json_ld's own-property columns never replace a column; an empty value never replaces one that is not", () => {
+    const job = ld({ "@type": "JobPosting", title: "Senior Engineer (JSON-LD)", description: "From JSON-LD", datePublished: "2026-10-01", employmentType: "FULL_TIME", keywords: "go, rust", hiringOrganization: { "@type": "Organization", name: "Acme" } });
+    const row: Row = { title: "Senior Engineer", keywords: "" }; // fields: [{name: "title", css: "h1"}, {name: "keywords", …}] ran first
+    addColumns(row, automaticExtract(job), true);
+    expect(row).toEqual({ title: "Senior Engineer", keywords: "", type: "JobPosting", description: "From JSON-LD", date_published: "2026-10-01", employmentType: "FULL_TIME", "hiringOrganization.name": "Acme" });
+    const both: Row = {}; // actions: ["json_ld", "page_metadata"]
+    addColumns(both, automaticExtract(job), true);
+    addColumns(both, { title: "", keywords: "", description: "Meta description" });
+    expect(both).toMatchObject({ title: "Senior Engineer (JSON-LD)", keywords: "go, rust", description: "Meta description" });
+    const named: Row = { name: "from css" }; // json_ld's own columns replace as before
+    addColumns(named, { name: "from json-ld", employmentType: "x" }, true);
+    expect(named).toEqual({ name: "from json-ld", employmentType: "x" });
   });
 
   it("returns {} with no structured data", () => {

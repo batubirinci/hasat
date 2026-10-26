@@ -31,6 +31,11 @@ export type Instance = "chrome" | "headless";
 export type CssField = { name: string; css: string; attr?: string };
 /** next = a picked SelectorSet (panel recipes, legacy imports); nextCss = an agent's CSS. */
 export type RemotePagination = { method: PaginationMethod | "auto"; nextCss?: string; next?: SelectorSet; maxPages?: number; delays?: Partial<PaginationDelays> };
+/**
+ * Which images an images run keeps (each off when absent): minWidth = at least that many px wide (a width that is not known is left out);
+ * largestOnly = one row per image, its size / format variants merged into the widest; exclude = avatars and / or icons.
+ */
+export type ImagesOptions = { minWidth?: number; largestOnly?: boolean; exclude?: ("avatar" | "icon")[] };
 /** unblocker overrides the extension's policy (Settings) for this run's pages; respectRobots (the daemon always sets it) overrides the panel's robots.txt setting. */
 export type RemoteJob = (
   /**
@@ -48,8 +53,8 @@ export type RemoteJob = (
   | { mode: "crawl"; url: string; depth: number; max: number; pattern?: string; options: RunOptions }
   /** emails and social links of each url and its sub-pages: one row per url */
   | { mode: "contacts"; urls: string[]; contacts: ContactsOptions; options: RunOptions }
-  /** every image of each url: one row per image (url, width, height, alt, page, group, size, source) */
-  | { mode: "images"; urls: string[]; options: RunOptions }
+  /** every image of each url: one row per image (url, width, height, alt, page, group, size, source); images = which ones (all when absent) */
+  | { mode: "images"; urls: string[]; images?: ImagesOptions; options: RunOptions }
   /** a Shopify store's products (fetched, not rendered) as Shopify import CSV rows, one per variant */
   | { mode: "shopify"; url: string; shopify: ShopifyOptions; options: RunOptions }
   /** a Google Maps search URL: every place of its results feed (or one place URL), extracted from its place page */
@@ -68,9 +73,12 @@ export type RareField = { name: string; css: string; attr?: string; items: numbe
 export type RemoteStatus = "completed" | "failed" | "cancelled";
 /**
  * What a run hands the daemon with its end. A list run's rareLater = the leaves of its later pages that never became columns (≤ 50);
- * grown = the names of the columns it added on later pages (an automatic list grows by design: no change of the recipe's columns).
+ * grown = the names of the columns it added on later pages (an automatic list grows by design: no change of the recipe's columns); stopReason =
+ * why its pagination ended (StopReason), when the page says.
  */
-export type RunEnd = { rareLater?: RareField[]; grown?: string[] };
+export type RunEnd = { rareLater?: RareField[]; grown?: string[]; stopReason?: StopReason };
+/** Why a list's pagination ended early: login_required = the list ran out at a sign-in wall (the site shows more only to a signed-in user). */
+export type StopReason = "login_required";
 /** capture_api: page interactions before the endpoints are summarised. */
 export type CaptureAction = { type: "scroll" } | { type: "click"; css: string } | { type: "wait"; ms: number };
 /** One JSON endpoint a page called (capture_api). url_pattern = origin + path with numeric/uuid segments as :id, no query. */
@@ -93,6 +101,8 @@ export type Endpoint = {
   page_params?: string[];
   /** 0–1: the share of the page's distinctive words in the response's text values */
   page_text_match?: number;
+  /** a JSON-LD body's @graph: each node's @type, in order (which index or @type filter holds the list) */
+  graph_types?: string[];
   /**
    * a query param whose value other responses' items hold (permaslug from the model list): where its values come from — the
    * field with the most distinct values first (a list of some models only would cover only those), the next two as
@@ -101,7 +111,7 @@ export type Endpoint = {
   values_from?: { param: string; url_pattern: string; items_path: string; path: string; distinct?: number; alternatives?: { url_pattern: string; items_path: string; path: string; distinct: number }[] };
 };
 /** What the extension answers a capture: endpoints (embedded data as "embedded:…" patterns), the page's word count, the responses not kept, links to the site's API docs; window_cut = the actions did not all run in the time the capture had (the robots.txt check and the page loads used it). */
-export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped; public_api_hints?: string[]; page_status?: number; page_title?: string; window_cut?: true };
+export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped; public_api_hints?: string[]; page_status?: number; page_title?: string; page_challenge?: "waf_challenge"; window_cut?: true };
 /**
  * What the extension answers a detect: the candidates, as a plain array — except a page with none that answered an error or is a
  * block page, which answers its status and title too (detect_lists then says why there is no list).

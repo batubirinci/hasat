@@ -34,6 +34,15 @@ describe("agent-feedback fixtures", () => {
     fx.reset();
     expect((await get(u)).status).toBe(429);
   });
+  it("AWS WAF: a 202 challenge (x-amzn-waf-action) without the token, the shots with it", async () => {
+    const challenge = await get("/waf/shots");
+    expect(challenge.status).toBe(202);
+    expect(challenge.headers.get("x-amzn-waf-action")).toBe("challenge");
+    expect(await challenge.text()).toContain('<script src="/waf/challenge.js">');
+    const shots = await fetch(`${fx.base}/waf/shots`, { headers: { cookie: "aws-waf-token=e2e" } });
+    expect(shots.status).toBe(200);
+    expect((await shots.text()).match(/class="shot-thumbnail js-thumbnail shot-thumbnail-container"/g)).toHaveLength(8);
+  });
   it("SSR pages embed their data", async () => {
     expect(await (await get("/ssr/next")).text()).toMatch(/<script id="__NEXT_DATA__" type="application\/json">\{"props"/);
     expect(await (await get("/ssr/app")).text()).toContain("self.__next_f.push([1,");

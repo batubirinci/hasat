@@ -176,6 +176,14 @@ function route(path: string, query: URLSearchParams, host: string): string | nul
         `<script>const st=document.getElementById("state");const on=(id,t,box)=>document.getElementById(id).addEventListener("click",()=>{st.textContent+=" "+t;document.querySelector(box).remove()});` +
         `on("accept","consent:accepted","#onetrust-banner-sdk");on("reject","consent:rejected","#onetrust-banner-sdk");on("adult","age:confirmed","[role=dialog]")</script>`,
     );
+  // a list that ends at a sign-up wall (Dribbble logged out): one page of cards; a scroll brings a sign-up modal, never more cards
+  if (path === "/wall")
+    return page(
+      "Wall",
+      `<div class="grid">${range(1, 4).map(card).join("")}</div><script>addEventListener("scroll",()=>{if(document.getElementById("wall"))return;` +
+        `document.body.insertAdjacentHTML("beforeend",'<div id="wall" role="dialog" aria-modal="true" style="position:fixed;top:20%;left:20%;width:300px;height:200px;background:#fff">` +
+        `<h2>Sign up to continue</h2><p>See every shot with a free account.</p><a href="/signup">Sign up</a></div>')})</script>`,
+    );
   if (path === "/blocked/captcha")
     return page(
       "Checking your browser",
@@ -254,9 +262,25 @@ const products = [1, 2, 3].map((p) => ({
 }));
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 
+// Dribbble's search grid behind AWS WAF's bot check
+const shot = (k: number) =>
+  `<li class="shot-thumbnail js-thumbnail shot-thumbnail-container" id="screenshot-${k}"><a class="shot-link" href="/shots/${k}"><img src="/img/${k}.png" alt=""></a>` +
+  `<div class="shot-details"><span class="shot-title">Football dashboard ${k}</span><a class="user" href="/designer${k}">Designer ${k}</a></div></li>`;
+const WAF_PAGE =
+  `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title></title><script>window.gokuProps = {"key":"e2e"};</script><script src="/waf/challenge.js"></script></head>` +
+  `<body><div id="challenge-container"></div><script>AwsWafIntegration.getToken().then(() => window.location.reload(true));</script></body></html>`;
+
 /** Non-HTML routes as [content-type, body]: the SPA's JSON API, robots.txt, sitemaps, the Shopify store and images. */
 type Data = [string, string | Buffer, number?, Record<string, string>?];
-function data(path: string, query: URLSearchParams, base: string): Data | null {
+function data(path: string, query: URLSearchParams, base: string, cookie = ""): Data | null {
+  // AWS WAF's bot check as dribbble.com serves it to a browser without its token: 202, x-amzn-waf-action: challenge, a script that gets
+  // the token (a cookie for this page's path, after 300 ms) and reloads; behind it the shots. /waf/stuck never gets a token.
+  if (path === "/waf/challenge.js")
+    return ["text/javascript", `window.AwsWafIntegration={getToken:()=>new Promise(r=>{if(location.pathname==="/waf/stuck")return;setTimeout(()=>{document.cookie="aws-waf-token=e2e; path="+location.pathname;r()},300)})}`];
+  if (path.startsWith("/waf/"))
+    return /(?:^|;\s*)aws-waf-token=e2e(?:;|$)/.test(cookie)
+      ? ["text/html; charset=utf-8", page("Football dashboards", `<main><ol class="js-thumbnail-grid shots-grid group">${range(1, 8).map(shot).join("")}</ol></main>`)]
+      : ["text/html; charset=utf-8", WAF_PAGE, 202, { "x-amzn-waf-action": "challenge" }];
   if (path === "/meta.json") return ["application/json", JSON.stringify({ name: "E2E Shoes", myshopify_domain: "e2e-shoes.myshopify.com", published_products_count: 3, currency: "EUR" })];
   if (path === "/products.json") return ["application/json", JSON.stringify({ products: query.get("page") === "1" ? products : [] })];
   const pj = /^\/products\/shoe-(\d)\.js$/.exec(path);
@@ -356,7 +380,7 @@ export async function fixtureServer() {
             `document.getElementById("script").textContent="script: "+JSON.stringify({userAgent:navigator.userAgent,language:navigator.language,languages:navigator.languages,brands:navigator.userAgentData&&navigator.userAgentData.brands})</script>`,
         );
     }
-    const d = data(u.pathname, u.searchParams, `http://${req.headers.host}`);
+    const d = data(u.pathname, u.searchParams, `http://${req.headers.host}`, req.headers.cookie);
     if (d) return void res.writeHead(d[2] ?? 200, { "content-type": d[0], "access-control-allow-origin": "*", ...d[3] }).end(d[1]);
     const html = route(u.pathname, u.searchParams, req.headers.host ?? "");
     res.writeHead(html ? 200 : 404, {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { load } from "./load";
-import { concreteList, detectLists, findNextButton } from "../src/core/autodetect";
+import { concreteList, detectLists, findNextButton, matchItem } from "../src/core/autodetect";
 import { extractList } from "../src/core/extract";
 import { resolve } from "../src/core/selectors";
 
@@ -464,5 +464,44 @@ describe("detectLists: the held-out review's repros", () => {
     expect(first(`<div class="layout sidebar"><ul class="products">${Array.from({ length: 12 }, (_, k) => card(k)).join("")}</ul><div class="filters">${sideLinks(8)}</div></div>`).list.item).toBe("li.product");
     const client = (k: number) => `<li><img src="/logo/${k}.png"><h3>Client ${k}</h3><p>What we built for client ${k}, in a sentence or two.</p></li>`;
     expect(first(`<main><h1>Our clients</h1><ol class="references">${Array.from({ length: 10 }, (_, k) => client(k)).join("")}</ol></main><div class="side">${sideLinks(6)}</div>`)).toMatchObject({ count: 10, list: { item: "li" } });
+  });
+});
+
+describe("matchItem: where an agent's item points among the detected lists", () => {
+  // Dribbble's search grid: the cards' classes in another order than the signature, a "related" strip of other li's below
+  const shot = (k: number) => `<li class="shot-thumbnail js-thumbnail shot-thumbnail-container" id="screenshot-${k}"><a class="shot-link" href="/shots/${k}"><img src="/s${k}.png"></a><div class="shot-details"><span class="title">Football dashboard ${k} with live scores</span><a class="user" href="/u${k}">Designer ${k}</a></div></li>`;
+  const page = () => {
+    document.body.innerHTML = `<main><ol class="js-thumbnail-grid shots-grid group">${range(1, 8).map(shot).join("")}</ol></main>`;
+    return detectLists(document);
+  };
+  const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, k) => a + k);
+
+  it("its own signature, or a css that selects exactly its items in the page, is that list (exact)", () => {
+    const lists = page();
+    expect(lists[0].list.item).toBe("li.js-thumbnail.shot-thumbnail.shot-thumbnail-container");
+    expect(matchItem(document, lists, lists[0].list.item)).toEqual({ index: 0, exact: true });
+    expect(matchItem(document, lists, "li.shot-thumbnail")).toEqual({ index: 0, exact: true });
+    expect(matchItem(document, lists, "ol.js-thumbnail-grid > li")).toEqual({ index: 0, exact: true });
+  });
+
+  it("its container, exactly that one element: said so", () => {
+    const lists = page();
+    expect(matchItem(document, lists, "ol.js-thumbnail-grid")).toEqual({ index: 0, container: true });
+    expect(matchItem(document, lists, "ol.js-thumbnail-grid, main")).toEqual({ index: 0 }); // the container and more: only the closest list
+  });
+
+  it("other elements of it (some items, an element inside each): the closest list, not exact", () => {
+    const lists = page();
+    expect(matchItem(document, lists, "li.shot-thumbnail:not(:first-child)")).toEqual({ index: 0 });
+    expect(matchItem(document, lists, "a.shot-link")).toEqual({ index: 0 });
+    expect(matchItem(document, lists, "main")).toEqual({ index: 0 });
+  });
+
+  it("nothing of any list or no element: null; a css the page cannot read: invalid", () => {
+    const lists = page();
+    document.body.insertAdjacentHTML("beforeend", "<footer><p>About</p></footer>");
+    expect(matchItem(document, lists, "footer p")).toBeNull();
+    expect(matchItem(document, lists, "li.nope")).toBeNull();
+    expect(matchItem(document, lists, "li[")).toEqual({ invalid: true });
   });
 });

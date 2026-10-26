@@ -254,6 +254,7 @@ export const tr: Record<Key, string> = {
   "blocker.other_popup": "Diğer açılır pencere",
   "blocker.country_chooser": "Ülke seçici",
   "blocker.cloudflare_turnstile": "Cloudflare Turnstile",
+  "blocker.waf_challenge": "AWS WAF doğrulaması",
   "blocker.recaptcha_v2": "reCAPTCHA v2",
   "blocker.hcaptcha": "hCaptcha",
   "blocker.recaptcha_v3": "reCAPTCHA v3",

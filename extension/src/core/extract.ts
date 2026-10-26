@@ -82,6 +82,16 @@ function cellsOf(item: Element, fields: Field[], late: number, kinds: Record<str
 const weighedBy = new Map<string, WeakSet<Element>>();
 let shared = new WeakSet<Element>();
 
+/** The list on the page: the first container candidate match that still holds items (the container may have grown or an earlier look-alike may exist). */
+export function locate(doc: Document, list: ListSpec): { container: Element; items: Element[] } | null {
+  for (const c of list.container.candidates)
+    for (const el of queryAll(doc, c)) {
+      const items = list.deep ? deepItemsOf(el, list.item) : itemsOf(el, list.item);
+      if (items.length) return { container: el, items };
+    }
+  return null;
+}
+
 /**
  * The rows of the list on the page and — for an automatic list, unless grow is false (a run's first read) — the columns it grows
  * when the page holds an item no read of the run (list.token) has weighed: a series that goes on past
@@ -91,53 +101,48 @@ let shared = new WeakSet<Element>();
 export function readList(doc: Document, list: ConcreteList, grow = true): ListRead {
   if (!grow && !list.token) shared = new WeakSet();
   const weighed = list.token ? (weighedBy.get(list.token) ?? weighedBy.set(list.token, new WeakSet()).get(list.token)!) : shared;
-  // first candidate match that still holds items: the container may have grown or an earlier look-alike may exist
-  for (const c of list.container.candidates)
-    for (const el of queryAll(doc, c)) {
-      const items = list.deep ? deepItemsOf(el, list.item) : itemsOf(el, list.item);
-      if (!items.length) continue;
-      if (!list.auto) return { rows: items.map((i) => extractRow(i, list.fields)) };
-      const raw = items.map((i) => list.fields.map((f) => (f.selector ? resolve(i, f.selector) : i)));
-      const late = list.fields.length - (list.grown ?? 0); // the first grown field
-      let kinds = list.kinds ?? {};
-      let g: { fields: Field[]; grown: number } = { fields: list.fields, grown: list.grown ?? 0 };
-      let cells: (Element | null)[][] | undefined;
-      let rare: LaterRare[] = [];
-      const declined = new Set(list.declined);
-      const fresh = grow && items.some((i) => !weighed.has(i));
-      if (fresh) {
-        for (const i of items) weighed.add(i);
-        const leaves = new Set(Object.keys(kinds));
-        const s = growFields(items, list.fields, g.grown, raw, leaves);
-        cells = items.map((i, k) => cellsOf(i, s.fields, late, kinds, raw[k]));
-        const l = growLeaves(items, s.fields, { grown: s.grown, leaves: leaves.size, declined, covered: s.covered, cells });
-        if (l.fields.length > s.fields.length) {
-          kinds = { ...kinds, ...l.kinds };
-          cells = undefined;
-        }
-        g = l;
-        rare = l.rare;
-      }
-      const read = cells ?? items.map((i, k) => cellsOf(i, g.fields, late, kinds, raw[k]));
-      const grownFields = g.fields.slice(late);
-      const rows = items.map((_, k) => {
-        const row: Row = {};
-        g.fields.forEach((f, j) => {
-          const e = read[k][j];
-          row[f.name] = e ? readValue(e, f.attr) : "";
-        });
-        for (const f of grownFields) if (row[f.name] === "") delete row[f.name];
-        return row;
-      });
-      const rareLater = fresh ? tally(list.rareLater ?? [], rare, g.fields) : [];
-      return {
-        rows,
-        ...(g.fields.length > list.fields.length ? { fields: g.fields, grown: g.grown, ...(Object.keys(kinds).length ? { kinds } : {}) } : {}),
-        ...(declined.size > (list.declined?.length ?? 0) ? { declined: [...declined] } : {}),
-        ...(fresh && (rareLater.length || list.rareLater?.length) ? { rareLater } : {}),
-      };
+  const items = locate(doc, list)?.items;
+  if (!items) return { rows: [] };
+  if (!list.auto) return { rows: items.map((i) => extractRow(i, list.fields)) };
+  const raw = items.map((i) => list.fields.map((f) => (f.selector ? resolve(i, f.selector) : i)));
+  const late = list.fields.length - (list.grown ?? 0); // the first grown field
+  let kinds = list.kinds ?? {};
+  let g: { fields: Field[]; grown: number } = { fields: list.fields, grown: list.grown ?? 0 };
+  let cells: (Element | null)[][] | undefined;
+  let rare: LaterRare[] = [];
+  const declined = new Set(list.declined);
+  const fresh = grow && items.some((i) => !weighed.has(i));
+  if (fresh) {
+    for (const i of items) weighed.add(i);
+    const leaves = new Set(Object.keys(kinds));
+    const s = growFields(items, list.fields, g.grown, raw, leaves);
+    cells = items.map((i, k) => cellsOf(i, s.fields, late, kinds, raw[k]));
+    const l = growLeaves(items, s.fields, { grown: s.grown, leaves: leaves.size, declined, covered: s.covered, cells });
+    if (l.fields.length > s.fields.length) {
+      kinds = { ...kinds, ...l.kinds };
+      cells = undefined;
     }
-  return { rows: [] };
+    g = l;
+    rare = l.rare;
+  }
+  const read = cells ?? items.map((i, k) => cellsOf(i, g.fields, late, kinds, raw[k]));
+  const grownFields = g.fields.slice(late);
+  const rows = items.map((_, k) => {
+    const row: Row = {};
+    g.fields.forEach((f, j) => {
+      const e = read[k][j];
+      row[f.name] = e ? readValue(e, f.attr) : "";
+    });
+    for (const f of grownFields) if (row[f.name] === "") delete row[f.name];
+    return row;
+  });
+  const rareLater = fresh ? tally(list.rareLater ?? [], rare, g.fields) : [];
+  return {
+    rows,
+    ...(g.fields.length > list.fields.length ? { fields: g.fields, grown: g.grown, ...(Object.keys(kinds).length ? { kinds } : {}) } : {}),
+    ...(declined.size > (list.declined?.length ?? 0) ? { declined: [...declined] } : {}),
+    ...(fresh && (rareLater.length || list.rareLater?.length) ? { rareLater } : {}),
+  };
 }
 
 export const extractList = (doc: Document, list: ConcreteList): Row[] => readList(doc, list).rows;
