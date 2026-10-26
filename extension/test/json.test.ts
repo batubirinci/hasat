@@ -5,7 +5,7 @@ import { DEFAULT_OPTIONS, type RemoteJob, type Row } from "@hasat/shared";
 import { parseXml } from "../src/core/xml";
 import { jsonRows, runJson } from "../src/sw/json";
 
-const DOWN = "a.test did not answer (robots.txt: Failed to fetch on 3 tries; https://a.test/: Failed to fetch after 0 s) — the site looks down or blocks this network; if you know it is up, respect_robots: false lets the page itself try";
+const DOWN = "a.test did not answer (robots.txt: Failed to fetch on 3 tries; https://a.test/: Failed to fetch after 0 s) — the site looks down or blocks this network; if you know it is up, respect_robots: false with robots_reason (the user's permission) lets the page itself try";
 const robots = { allowed: true, down: false };
 vi.mock("../src/sw/robots", () => ({
   robotsCheck: async () =>
@@ -143,7 +143,7 @@ describe("runJson", () => {
     vi.stubGlobal("fetch", async (u: string) => (calls.push(u), json({ data: [{ a: 1 }] })));
     robots.allowed = false;
     try {
-      expect(await run(job([{ url: "https://a.test/s" }]))).toEqual([{ _source_url: "https://a.test/s", _status: "robots_disallowed", _error: "robots.txt disallows /s (Disallow: /s) — pass respect_robots: false to take responsibility" }]);
+      expect(await run(job([{ url: "https://a.test/s" }]))).toEqual([{ _source_url: "https://a.test/s", _status: "robots_disallowed", _error: "robots.txt disallows /s (Disallow: /s) — pass respect_robots: false with robots_reason (the user's permission) to take responsibility" }]);
       expect(calls).toEqual([]);
       expect(await run({ ...job([{ url: "https://a.test/s" }]), respectRobots: false })).toEqual([{ _source_url: "https://a.test/s", a: 1 }]);
     } finally {

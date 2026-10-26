@@ -246,7 +246,7 @@ export async function runJson(job: Extract<RemoteJob, { mode: "json" }>, emit: E
         const base: Row = { ...q.vars, _source_url: q.url };
         const robots = respect ? await robotsCheck(q.url, signal) : { allowed: true };
         // a site that answered nothing is named as such (an error row), not as robots.txt's refusal (assertRobots does the same)
-        const r: Got = robots.allowed ? await getJson(q.url, job.json.retries, o, signal, hostOf(q.url), w) : "down" in robots ? { error: robots.reason ?? "" } : { error: `${robots.reason} — pass respect_robots: false to take responsibility`, robots: true };
+        const r: Got = robots.allowed ? await getJson(q.url, job.json.retries, o, signal, hostOf(q.url), w) : "down" in robots ? { error: robots.reason ?? "" } : { error: `${robots.reason} — pass respect_robots: false with robots_reason (the user's permission) to take responsibility`, robots: true };
         rows =
           "body" in r
             ? withWarning(jsonRows(r.body, job.json, base), r.warn)

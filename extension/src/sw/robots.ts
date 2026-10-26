@@ -133,7 +133,7 @@ export async function robotsCheck(url: string, signal?: AbortSignal): Promise<{ 
 export async function assertRobots(url: string, respect: boolean, signal?: AbortSignal): Promise<void> {
   if (!respect) return;
   const c = await robotsCheck(url, signal);
-  if (!c.allowed) throw new Error(c.down ? c.reason : `${c.reason} — pass respect_robots: false to take responsibility`);
+  if (!c.allowed) throw new Error(c.down ? c.reason : `${c.reason} — pass respect_robots: false with robots_reason (the user's permission) to take responsibility`);
 }
 
 /** A run's delay raised to the site's Crawl-delay (at most 10 s), when the run follows robots.txt. */

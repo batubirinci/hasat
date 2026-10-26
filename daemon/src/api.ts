@@ -464,7 +464,7 @@ export const runSource = (r: Pick<RunRecord, "recipe_id" | "spec">): "schedule" 
   !r.recipe_id ? "mcp" : (JSON.parse(r.spec) as RunSpec).scheduled ? "schedule" : "recipe";
 
 /** What list_runs says about a run (get_run says the same, plus rows). */
-function summary(d: Deps, r: RunRecord) {
+function summary(d: Deps, r: RunRecord, reasonChars = 0) {
   const spec = JSON.parse(r.spec) as RunSpec;
   return {
     run_id: r.id,
@@ -479,7 +479,7 @@ function summary(d: Deps, r: RunRecord) {
     url_count: spec.url_count ?? spec.urls?.length,
     recipe_id: r.recipe_id ?? undefined,
     recipe_name: r.recipe_id ? spec.recipe : undefined,
-    robots_override: spec.respect_robots === false ? { reason: spec.robots_reason ?? null } : undefined, // null: turned off without saying why
+    robots_override: spec.respect_robots === false ? { reason: spec.robots_reason ? cutCell(spec.robots_reason, reasonChars) : null } : undefined, // null: turned off without saying why
     columns_changed: r.columns_changed ? (true as const) : undefined,
   };
 }
@@ -865,7 +865,7 @@ export async function exportRun(d: Deps, raw: unknown) {
 /** Runs newest first, a page at a time (offset/limit, total): an agent recovers a run_id it lost; the masa lists them all. */
 export function listRuns(d: Deps, raw: unknown) {
   const a = listRunsArgs.parse(raw);
-  return { total: d.store.countRuns(a.recipe_id), runs: d.store.listRuns(a.limit, a.offset, a.recipe_id).map((r) => summary(d, r)) };
+  return { total: d.store.countRuns(a.recipe_id), runs: d.store.listRuns(a.limit, a.offset, a.recipe_id).map((r) => summary(d, r, 80)) }; // 80: a 300-character reason on each of 200 runs would fill the page
 }
 
 /** Asks the browser running it to stop (a mode join run, or a Maps run before its turn: ends its wait); the run ends as cancelled (rows so far are kept). */

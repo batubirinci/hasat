@@ -1274,6 +1274,10 @@ describe("robots.txt", () => {
       const plain = await scrape(d, { url: "https://a.test/x", respect_robots: false });
       expect(await getRun(d, { run_id: plain.run_id })).toMatchObject({ robots_override: { reason: null } });
       expect(listRuns(d, {}).runs.find((x) => x.run_id === plain.run_id)).toMatchObject({ robots_override: { reason: null } });
+      const long = `the user owns this site and said so in writing; ${"x".repeat(300)}`.slice(0, 300);
+      const told = await scrape(d, { url: "https://a.test/x", respect_robots: false, robots_reason: long });
+      expect(await getRun(d, { run_id: told.run_id })).toMatchObject({ robots_override: { reason: long } }); // whole in get_run
+      expect(listRuns(d, {}).runs.find((x) => x.run_id === told.run_id)?.robots_override).toEqual({ reason: `${long.slice(0, 80)}…(+220)` }); // a page of 200 runs: cut
       const followed = await scrape(d, { url: "https://a.test/x" });
       expect(await getRun(d, { run_id: followed.run_id })).not.toHaveProperty("robots_override", expect.anything());
       // a reason without respect_robots false overrides nothing

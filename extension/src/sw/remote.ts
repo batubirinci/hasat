@@ -142,7 +142,7 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
   if (job.mode === "shopify") await assertRobots(`${new URL(job.url).origin}/products.json`, respect, signal);
   if (job.mode === "maps" && respect) {
     const c = await robotsCheck(`${new URL(job.url).origin}/maps/place/x`, signal);
-    if (!c.allowed) throw new Error(c.down ? c.reason : `${new URL(job.url).hostname}'s robots.txt disallows Maps place pages — run with respect_robots: false to take responsibility`);
+    if (!c.allowed) throw new Error(c.down ? c.reason : `${new URL(job.url).hostname}'s robots.txt disallows Maps place pages — run with respect_robots: false and robots_reason (the user's permission) to take responsibility`);
   }
   if (job.mode === "contacts") return runContacts(job, emit, signal);
   if (job.mode === "images") return runImages(job, emit, signal);
