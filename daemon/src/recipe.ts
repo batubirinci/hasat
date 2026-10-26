@@ -1,7 +1,7 @@
 import { Cron } from "croner";
 import { z } from "zod";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@hasat/shared";
-import { aggregateSpec, contactsOptions, field as cssField, httpUrl, itemFilter, joinOptions, jsonPath, pathFields, renameReservedPatterns, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
+import { aggregateSpec, contactsOptions, field as cssField, httpUrl, itemFilter, joinOptions, jsonPath, listPick, listUse, pathFields, renameReservedPatterns, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
 import { capped, jsonRequests, urlValues } from "./urls";
 import type { Row } from "@hasat/shared";
 
@@ -44,6 +44,7 @@ export const recipeObject = z.object({
     .describe("a list picked in the side panel or imported; agents use item instead"),
   item: z.string().min(1).optional().describe("list mode: the item signature from detect_lists"),
   candidate: z.number().int().min(0).optional().describe("list mode: the candidate index from detect_lists (default 0)"),
+  use: listUse.optional().describe("list mode: a detect_lists candidate's use as it is, {item, candidate}; saved as item and candidate (an item or candidate beside it must agree)"),
   fields: z.array(cssField).optional().describe("CSS fields: relative to each list item (list) or to the page (details)"),
   pagination: z
     .object({
@@ -164,11 +165,16 @@ export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   if (r.base && r.mode !== "join") bad('base is for join recipes (mode "join")');
   const p = r.pagination;
   if (p && (p.method === "navigate" || p.method === "click_button") && !p.next && !p.nextCss) bad(`pagination ${p.method} needs next (picked) or nextCss`);
-  if (r.list && (r.item !== undefined || r.candidate !== undefined)) bad("give either list (picked) or item/candidate (detect_lists), not both");
-  if (r.mode !== "list" && r.mode !== "api" && (r.list || r.item !== undefined || r.candidate !== undefined || p)) bad(`${r.mode} recipes take no list, item, candidate or pagination`);
+  if (r.list && (r.item !== undefined || r.candidate !== undefined || r.use)) bad("give either list (picked) or item/candidate (detect_lists), not both");
+  if (r.mode !== "list" && r.mode !== "api" && (r.list || r.item !== undefined || r.candidate !== undefined || r.use || p)) bad(`${r.mode} recipes take no list, item, candidate, use or pagination`);
+  try {
+    listPick(r);
+  } catch (e) {
+    bad((e as Error).message);
+  }
   if (r.mode !== "images" && r.sinks?.some((s) => typeof s === "object" && s.type === "images_dir")) bad("images_dir sinks need an images recipe");
   if (r.schedule?.enabled && r.mode !== "join" && !r.start.urls?.length && !r.urlsFrom) bad("a scheduled recipe needs start.urls (urls given to run_recipe apply to that run only)");
-}).transform((r) => ({ ...r, options: { ...DEFAULT_OPTIONS, ...(r.mode === "json" ? JSON_OPTIONS : {}), ...r.options } }));
+}).transform(({ use, ...r }) => ({ ...r, ...(use ? listPick({ ...r, use }) : {}), options: { ...DEFAULT_OPTIONS, ...(r.mode === "json" ? JSON_OPTIONS : {}), ...r.options } }));
 
 /** mode json's defaults, scrape and recipes alike: requests, not tabs, so more at once and a shorter pause. */
 export const JSON_OPTIONS = { concurrency: 4, delayMs: 250 };

@@ -134,6 +134,26 @@ describe("the MCP server's long tools", () => {
     await d.close();
   });
 
+  it("a detect_lists candidate's use pasted into scrape or save_recipe reaches the daemon (the MCP schema does not drop it)", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const s = createServer((req, res) => {
+      if (req.url === "/health") return void res.end(JSON.stringify({ ok: true, name: "hasat" }));
+      let b = "";
+      req.on("data", (c) => (b += c));
+      req.on("end", () => (bodies.push(JSON.parse(b)), res.end("{}")));
+    });
+    await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+    const client = await connect({ port: (s.address() as AddressInfo).port, token: "t" } as Config, {});
+    const use = { item: "li.b", candidate: 2 };
+    await client.callTool({ name: "scrape", arguments: { url: "https://a.test/", use } });
+    await client.callTool({ name: "save_recipe", arguments: { name: "L", mode: "list", start: { urls: ["https://a.test/"] }, use } });
+    expect(bodies.map((b) => b.use)).toEqual([use, use]);
+    const extra = await client.callTool({ name: "scrape", arguments: { url: "https://a.test/", use: { ...use, container: "ul" } } });
+    expect(extra.isError).toBe(true); // use is a candidate's use as it is: container is no part of it
+    await client.close();
+    await new Promise((r) => s.close(r));
+  });
+
   it("the call to the daemon has its own explicit timeout, not the 300 s the HTTP client would give", async () => {
     const d = await slowDaemon(400);
     const client = await connect(d.cfg, { callTimeoutMs: 80 });

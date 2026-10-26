@@ -9,6 +9,17 @@ const columnName = z
   .min(1)
   .regex(/^[^_]/, "a column name may not start with _ (those are Hasat's own columns: _status, _reason, _next, _url…) — name it without the _");
 export const field = z.object({ name: columnName, css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
+/** A detect_lists candidate's use as it is: {item, candidate}. */
+export const listUse = z.object({ item: z.string().min(1), candidate: z.number().int().min(0) }).strict();
+/** item and candidate, or a candidate's use pasted in their place: a use that disagrees with them is an error, never a silent candidate 0. */
+export function listPick(a: { item?: string; candidate?: number; use?: { item: string; candidate: number } }): { item?: string; candidate?: number } {
+  const u = a.use;
+  if (!u) return { item: a.item, candidate: a.candidate };
+  const said = `use {item: ${u.item}, candidate: ${u.candidate}}`;
+  if (a.item !== undefined && a.item !== u.item) throw new Error(`${said} and item ${a.item} disagree — pass the use alone, or item and candidate`);
+  if (a.candidate !== undefined && a.candidate !== u.candidate) throw new Error(`${said} and candidate ${a.candidate} disagree — pass the use alone, or item and candidate`);
+  return { item: u.item, candidate: u.candidate };
+}
 /** A fields_rare / fields_rare_later entry as reported ({name, css, attr?, items, of?}): items and of are accepted so the entry goes in whole, and ignored. */
 export const fieldAdd = field.extend({
   items: z.number().int().optional().describe("as reported by fields_rare; ignored"),
@@ -253,6 +264,7 @@ export const scrapeShape = {
     ),
   item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists (its use.item) — pass it: it finds the same list even if the ranking changes, and on every page of urls. Never the candidate's container: that is only where the list lives"),
   candidate: z.number().int().min(0).optional().describe("list index from detect_lists (its use.candidate; default 0 = best); used when item is absent or to pick among lists with the same item — with urls it is each page's own index, which may be another list there: pass item"),
+  use: listUse.optional().describe("a detect_lists candidate's use as it is, {item, candidate}: the same as passing its item and candidate (an item or candidate beside it must agree)"),
   fields: z.array(field).optional().describe("REPLACES every auto column: CSS relative to each list item (list) or to the page (details)"),
   fields_add: z
     .array(fieldAdd)

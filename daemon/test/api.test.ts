@@ -208,6 +208,27 @@ describe("detect_lists answers within the budget", () => {
   });
 });
 
+describe("use: a detect_lists candidate's use, pasted as it is", () => {
+  const use = { item: "li.b", candidate: 2 };
+  it("scrape takes it as item and candidate; the same item / candidate beside it are fine, different ones an error", () => {
+    const job = (a: object) => toRemoteJob(scrapeArgs.parse({ url: "https://a.test/l", ...a }));
+    expect(job({ use })).toMatchObject({ mode: "list", item: "li.b", candidate: 2 });
+    expect(job({ use, item: "li.b", candidate: 2 })).toMatchObject({ item: "li.b", candidate: 2 });
+    expect(() => job({ use, item: "li.a" })).toThrow(/use \{item: li\.b, candidate: 2\} and item li\.a disagree/);
+    expect(() => job({ use, candidate: 0 })).toThrow(/use \{item: li\.b, candidate: 2\} and candidate 0 disagree/);
+    expect(scrapeArgs.safeParse({ url: "https://a.test/l", use: { ...use, container: "ul" } }).success).toBe(false);
+  });
+
+  it("save_recipe keeps it as item and candidate (no use in the recipe); different item / candidate beside it are an error", () => {
+    const d = deps([]);
+    const { recipe } = saveRecipe(d, { ...listRecipe, item: undefined, use });
+    expect(recipe).toMatchObject({ item: "li.b", candidate: 2 });
+    expect(recipe).not.toHaveProperty("use");
+    expect(() => saveRecipe(d, { ...listRecipe, use })).toThrow(/use \{item: li\.b, candidate: 2\} and item div\.card disagree/);
+    expect(() => saveRecipe(d, { name: "D", mode: "details", start: { urls: ["https://a.test/x"] }, use })).toThrow(/details recipes take no list, item, candidate, use or pagination/);
+  });
+});
+
 describe("toRemoteJob", () => {
   it("list defaults: candidate 0, no pagination", () => {
     expect(toRemoteJob(scrapeArgs.parse({ url: "https://a.test" }))).toMatchObject({ mode: "list", candidate: 0, pagination: { method: "none" } });

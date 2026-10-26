@@ -13,7 +13,7 @@ import { JSON_OPTIONS, recipeSchema, recipeToJob } from "./recipe";
 import { DeliveredWithWarning, deliver, deliverAll, namedSink, slug, toImagesDir, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
-import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
+import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listPick, listRunsArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { ColumnsChanged, DataColumns, RunRecord, Store } from "./store";
 import { checkColumns, notNumbersHint, project, viewOf, viewRows, withoutView, type View } from "./view";
 
@@ -139,7 +139,8 @@ function jobOf(a: ScrapeArgs, source?: Row[]): RemoteJob {
     if (!a.api) throw new Error("api mode needs api {url_pattern, items_path} — call capture_api first");
     return { mode: "api", url, api: { urlPattern: a.api.url_pattern, itemsPath: a.api.items_path, fields: a.api.fields, filter: a.api.filter }, pagination, options };
   }
-  return { mode: "list", url, ...(many?.length ? { urls: many } : {}), candidate: a.candidate ?? 0, item: a.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add.map(({ items: _, of: __, ...f }) => f) } : {}), pagination, options };
+  const pick = listPick(a);
+  return { mode: "list", url, ...(many?.length ? { urls: many } : {}), candidate: pick.candidate ?? 0, item: pick.item, fields: a.fields, ...(a.fields_add?.length ? { fieldsAdd: a.fields_add.map(({ items: _, of: __, ...f }) => f) } : {}), pagination, options };
 }
 
 /**
