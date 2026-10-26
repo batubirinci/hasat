@@ -690,7 +690,8 @@ export async function scrape(d: Deps, given: unknown) {
   const combine = combineOf(d, a.aggregate, a.join);
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
+  const cleaned = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
+  const cleaning = cleaned !== false && a.destinations === false ? { ...cleaned, addDestinationColumns: false } : cleaned;
   const spec = skipped ? { ...a, urls_skipped: skipped } : a;
   const v = await waitView(d, await startWithSession(d, conn, job, spec, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
   return { ...v, warnings: warnings.length ? warnings : undefined };

@@ -305,6 +305,7 @@ export const scrapeShape = {
   timeout_seconds: timeoutSeconds,
   browser,
   clean: z.boolean().optional().describe("drop empty and duplicate columns (default true for list, details, api; false for the fixed-column modes)"),
+  destinations: z.boolean().optional().describe("false: no <column>_destination columns for tracking / redirect links (the rest of cleaning stays); default true"),
   use_session: useSession,
   wait_seconds: waitSeconds,
   respect_robots: respectRobots,

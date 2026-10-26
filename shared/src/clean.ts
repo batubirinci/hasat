@@ -102,7 +102,7 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
       if (c.startsWith("_") || columns.includes(`${c}_destination`)) continue;
       const add = redirectColumns(c, rows.map((r) => cellText(r[c]))).filter(([name]) => !columns.includes(name)); // a site's own column stays as it is
       add.forEach(([name, f], i) => {
-        derived.set(name, (r) => f(cellText(r[c])));
+        derived.set(name, (r) => ((r[c] ?? null) === null ? missing : f(cellText(r[c])))); // api / json: no link, null
         columns.splice(columns.indexOf(c) + 1 + i, 0, name);
       });
     }
