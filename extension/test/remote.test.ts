@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_OPTIONS, type Candidate, type DetailsStep, type RemoteJob, type Row, type ToDaemon } from "@hasat/shared";
+import { DEFAULT_OPTIONS, rowReason, type Candidate, type DetailsStep, type RemoteJob, type Row, type ToDaemon } from "@hasat/shared";
 import type { Emit } from "../src/jobs";
 
 const runList = vi.fn(async (..._a: unknown[]): Promise<string | void> => {});
@@ -469,6 +469,7 @@ describe("runRemote / detectRemote", () => {
         { _source_url: urls[3], t: `on ${urls[3]}` },
       ]);
       expect(tabs.create.mock.calls.map(([o]) => o.url)).toEqual([urls[0], urls[1], urls[3]]); // the disallowed page is never opened
+      expect(got.map((r) => rowReason(r)?._reason)).toEqual([undefined, undefined, undefined, "empty", "robots_disallowed", undefined]); // the daemon stamps _reason / _next by these
       // the fourth page is read with the run's columns (the one grown on the first page's second page too), as a later page, with what max_items leaves
       expect(listJob(1)).toMatchObject({ url: urls[3], later: true, options: { maxItems: 7 }, list: { item: "li.b", fields: [{ name: "badge" }], grown: 1 } });
       expect(listJob(0).later).toBeFalsy();
@@ -489,6 +490,7 @@ describe("runRemote / detectRemote", () => {
         { _source_url: urls[1], _status: "partial", _warning: "pagination stopped at a sign-in wall (login_required): the site shows more only to a signed-in user" },
         { _source_url: urls[2], t: urls[2] },
       ]);
+      expect(rows().map((r) => rowReason(r)?._reason)).toEqual([undefined, "timeout", undefined, "login_required", undefined]);
     });
 
     it("a page that answered an error, one a captcha still guards, one behind a sign-in wall: http_error, blocked, blocked:login_required", async () => {
@@ -502,6 +504,7 @@ describe("runRemote / detectRemote", () => {
         { _source_url: urls[2], _status: "blocked", _error: expect.stringMatching(/^blocked:login_required — no list: the page shows a sign-in wall/) },
         { _source_url: urls[3], _status: undefined, _error: undefined },
       ]);
+      expect(rows().map((r) => rowReason(r)?._reason)).toEqual(["not_found", "waf_challenge", "login_required", undefined]);
       expect(listJob(0)).toMatchObject({ url: urls[3], later: false }); // the first list found decides the columns
     });
 
