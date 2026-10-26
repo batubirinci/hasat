@@ -95,7 +95,7 @@ function need(rows: Row[], cols: string[], which: string) {
 }
 
 /** A cell as a number (numbers written as text too), else undefined: such a row never wins a pick. */
-const num = (v: Cell | undefined) => {
+export const num = (v: Cell | undefined) => {
   const t = cellText(v).trim();
   return t && NUMERIC.test(t) ? Number(t) : undefined;
 };

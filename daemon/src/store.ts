@@ -119,6 +119,10 @@ export function openStore(file: string) {
       all.forEach((r, k) => note(runId, k, r));
     },
     rows,
+    /** The run's rows one at a time, in order: a pass over a long run never holds it all (get_run's where). */
+    *eachRow(runId: string): Generator<Row> {
+      for (const r of db.prepare("SELECT data FROM rows WHERE run_id = ? ORDER BY idx").iterate(runId)) yield JSON.parse((r as { data: string }).data);
+    },
     countRows,
     /** Rows per _status (page-visiting modes); {} when the run's rows have none (list, api, shopify, maps, older runs). */
     quality(runId: string): Record<string, number> {

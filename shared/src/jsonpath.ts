@@ -85,7 +85,7 @@ export function itemRow(item: Record<string, unknown>, fields?: PathField[]): Ro
 const COND = /^\s*(\$(?:\[\?\((?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^'"()])*\)\]|\[(?!\?\()|[^\s[])*?)\s*(==|!=|>=|<=|>|<)\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?|true|false|null)\s*$/;
 const BAD_FILTER = "use $.path == 'text' | number | true | false | null (also != > >= < <=), joined with &&";
 
-function literal(s: string): string | number | boolean | null {
+export function literal(s: string): string | number | boolean | null {
   if (s === "true" || s === "false") return s === "true";
   if (s === "null") return null;
   if (/^['"]/.test(s)) return s.slice(1, -1).replace(/\\(.)/g, "$1");
