@@ -55,6 +55,7 @@ const respectRobots = z
   .describe("follow robots.txt (default true): a disallowed page is not opened — its row is _status robots_disallowed, a single-page job fails. false only when the user takes responsibility, with robots_reason");
 const robotsReason = z
   .string()
+  .trim()
   .min(3)
   .max(300)
   .optional()

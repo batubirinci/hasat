@@ -1237,8 +1237,13 @@ describe("robots.txt", () => {
         expect(s.parse({ robots_reason: why })).toEqual({ robots_reason: why });
         expect(s.safeParse({ robots_reason: "ok" }).success).toBe(false);
         expect(s.safeParse({ robots_reason: "x".repeat(301) }).success).toBe(false);
+        expect(s.safeParse({ robots_reason: "      " }).success).toBe(false); // blank is no reason
+        expect(s.safeParse({ robots_reason: "  ok  " }).success).toBe(false);
+        expect(s.parse({ robots_reason: `  ${why}\n` })).toEqual({ robots_reason: why });
       }
       expect(recipeSchema.safeParse({ ...listRecipe, respectRobots: false, robotsReason: "no" }).success).toBe(false);
+      expect(recipeSchema.safeParse({ ...listRecipe, respectRobots: false, robotsReason: "     " }).success).toBe(false);
+      expect(recipeSchema.parse({ ...listRecipe, respectRobots: false, robotsReason: ` ${why} ` })).toMatchObject({ robotsReason: why });
       expect(recipeSchema.parse({ ...listRecipe, respectRobots: false, robotsReason: why })).toMatchObject({ respectRobots: false, robotsReason: why });
     });
 
