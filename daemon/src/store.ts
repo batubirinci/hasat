@@ -119,9 +119,20 @@ export function openStore(file: string) {
       all.forEach((r, k) => note(runId, k, r));
     },
     rows,
-    /** The run's rows one at a time, in order: a pass over a long run never holds it all (get_run's where). */
-    *eachRow(runId: string): Generator<Row> {
-      for (const r of db.prepare("SELECT data FROM rows WHERE run_id = ? ORDER BY idx").iterate(runId)) yield JSON.parse((r as { data: string }).data);
+    /** The run's rows one at a time, in order, with their place (idx): a pass over a long run never holds it all (a view's where and sort). */
+    *eachRow(runId: string): Generator<{ idx: number; row: Row }> {
+      for (const r of db.prepare("SELECT idx, data FROM rows WHERE run_id = ? ORDER BY idx").iterate(runId)) {
+        const { idx, data } = r as { idx: number; data: string };
+        yield { idx: Number(idx), row: JSON.parse(data) };
+      }
+    },
+    /** The rows at these places, in this order (a sorted view's page). */
+    rowsAt(runId: string, idxs: number[]): Row[] {
+      const at = new Map<number, Row>();
+      const read = db.prepare("SELECT idx, data FROM rows WHERE run_id = ? AND idx IN (SELECT value FROM json_each(?))");
+      for (let i = 0; i < idxs.length; i += 10_000)
+        for (const r of read.all(runId, JSON.stringify(idxs.slice(i, i + 10_000))) as { idx: number; data: string }[]) at.set(Number(r.idx), JSON.parse(r.data));
+      return idxs.map((i) => at.get(i)!);
     },
     countRows,
     /** Rows per _status (page-visiting modes); {} when the run's rows have none (list, api, shopify, maps, older runs). */

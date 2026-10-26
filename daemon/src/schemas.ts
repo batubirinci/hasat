@@ -88,15 +88,15 @@ const viewShape = {
     .superRefine(parses(parseWhere))
     .optional()
     .describe(
-      "keep only the rows that pass, over the run's columns: \"rating > 6.5 && year >= 2000\" (== != > >= < <=; text in quotes, numbers, true, false, null; joined with &&; ['a name'] for a name with spaces or quotes). Numbers written as text compare as numbers; == null is an empty cell; an empty cell fails every other test but !=. The answer keeps row_count (the run's) and adds matched; offset and next_offset count the matched rows",
+      "keep only the rows that pass, over the run's columns: \"rating > 6.5 && year >= 2000\" (== != > >= < <=, joined with &&; ['a name'] for a name with spaces or quotes). An unquoted number compares with the cells that are plain numerals, as numbers (6.5 or \"6.5\", .5, exact past 2^53); text that is not a plain numeral (\"$6.50\", \"1,234\", \"6,5\", \"12%\") fails every number test but != — the hint counts such cells and names <column>_amount when the run has it (the number of a price column). A quoted value is text: == and != exactly, < > in natural order with case ignored. null, true and false take == and != only; == null is an empty cell, also of a column the run does not have; an empty cell fails every other test but !=. The answer keeps row_count (the run's) and adds matched; offset and next_offset count the matched rows",
     ),
-  columns: z.array(column).min(1).max(1000).optional().describe('only these columns, in this order (_ columns too, by name), e.g. ["title", "rating", "rank"]; a missing cell is null'),
+  columns: z.array(column).min(1).max(1000).optional().describe('only these columns, in this order (_ columns too, by name; a name given twice once), e.g. ["title", "rating", "rank"]; a missing cell is null'),
   sort: z
     .array(z.object({ by: column, desc: z.boolean().optional() }).strict())
     .min(1)
     .max(5)
     .optional()
-    .describe('order the rows, e.g. [{by: "rating", desc: true}]: numbers (written as text too) as numbers, then text; empty cells last; ties keep the run\'s order'),
+    .describe('order the rows, e.g. [{by: "rating", desc: true}]: plain numerals (written as text too) as numbers, then text in natural order with case ignored (item 2 before item 10); empty cells last, also with desc; ties keep the run\'s order'),
 };
 export const aggregateSpec = z
   .object({
@@ -352,7 +352,7 @@ export const exportShape = {
   sink: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional().describe("instead of a file: deliver to this sink from ~/.hasat/config.json (retry after sink_errors — except a sheets entry that says the rows are in the sheet: those were delivered, a retry appends them twice)"),
   template: z.string().min(1).max(200).optional().describe('images_dir: file names, e.g. "{index}-{alt}" — {any column}, {index}, {name} (the URL\'s file name), {host}'),
   ...viewShape,
-  columns: viewShape.columns.describe('write only these columns, in this order (_ columns too, by name), e.g. ["title", "rating"]; a missing cell is null. images_dir ignores them: where and sort pick the images and their order'),
+  columns: viewShape.columns.describe('write only these columns, in this order (_ columns too, by name; a name given twice once), e.g. ["title", "rating"]; a missing cell is null, and a where that keeps no row still writes the header. images_dir ignores them: where and sort pick the images, and {index} is the row\'s place in the view. A sink refuses where, columns and sort (it gets every row of the run), except an images_dir sink'),
 };
 export const runIdShape = { run_id: z.string().uuid() };
 export const listRunsShape = {

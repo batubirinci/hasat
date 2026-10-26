@@ -156,15 +156,18 @@ export function writeGuarded(file: string, data: string | Uint8Array, mode = 0o6
   }
 }
 
-/** Writes into `dir` only: `name` is a plain file name ending in .<format>; never overwrites, never follows a symlink; guard: see writeGuarded. */
-export function writeExport(rows: Row[], format: ExportFormat, dir: string, name: string, guard?: (dir: string) => void): string {
+/**
+ * Writes into `dir` only: `name` is a plain file name ending in .<format>; never overwrites, never follows a symlink; guard: see writeGuarded.
+ * header: the columns of a file with no rows (a view whose where kept none), else the rows' own.
+ */
+export function writeExport(rows: Row[], format: ExportFormat, dir: string, name: string, guard?: (dir: string) => void, header?: string[]): string {
   const root = resolve(dir);
   const file = resolve(root, name);
   if (/[/\\]/.test(name) || name.includes("..") || !name.endsWith(`.${format}`) || dirname(file) !== root)
     throw new Error(`path must be a plain file name ending in .${format} (no folders): files are written to ${root}`);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   if (!lstatSync(root).isDirectory()) throw new Error(`${root} must be a directory, not a symlink`);
-  const columns = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  const columns = rows.length ? [...new Set(rows.flatMap((r) => Object.keys(r)))] : (header ?? []);
   let data: string | Buffer;
   if (format === "csv") data = toCSV(columns, rows);
   else if (format === "json") data = toJSON(columns, rows);

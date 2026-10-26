@@ -15,7 +15,7 @@ import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
 import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { ColumnsChanged, DataColumns, RunRecord, Store } from "./store";
-import { checkColumns, project, viewOf, viewRows, type View } from "./view";
+import { checkColumns, notNumbersHint, project, viewOf, viewRows, withoutView, type View } from "./view";
 
 type Browser = "auto" | "chrome" | "headless";
 export type Deps = {
@@ -473,9 +473,10 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const cells = b.cellChars ?? BUDGET.cellChars;
   const keep = b.cellChars === undefined && s.mode === "contacts" ? keepData : undefined;
   const all = d.store.columns(runId);
-  if (w) checkColumns(w, all);
+  const unknown = w && checkColumns(w, all, r.status === "running");
   // the view's rows, once: matched (where) and the page come from one pass over the run
   const sel = w && viewRows(d.store, runId, w, offset, limit);
+  const viewHint = sel && [unknown, notNumbersHint(sel.notNumbers, all)].filter(Boolean).join("; ");
   // Maps' image URLs are long and alike: an agent's answer leaves them out (unless columns names them), export_run (and the masa) has them
   const hidden: string[] = b.responseChars && s.mode === "maps" && !w?.columns ? all.filter((c) => c === "images") : [];
   const types = d.store.columnTypes(runId);
@@ -560,7 +561,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
       join: joins,
       shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
-      hint: [r.stop_reason === "login_required" ? LOGIN_WALL : "", ...(empty ? [HINTS[s.mode]] : [noneMatched, skippedHint, changedHint, firstTaken, rest])].filter(Boolean).join("; ") || undefined,
+      hint: [viewHint, r.stop_reason === "login_required" ? LOGIN_WALL : "", ...(empty ? [HINTS[s.mode]] : [noneMatched, skippedHint, changedHint, firstTaken, rest])].filter(Boolean).join("; ") || undefined,
     };
   };
   let n = MAX_COLUMNS;
@@ -695,7 +696,7 @@ export async function scrape(d: Deps, given: unknown) {
   const a = scrapeArgs.parse(raw);
   if (a.mode === "join") {
     const p = joinPlan(d, a);
-    return waitView(d, startJoin(d, p, { ...a, base: { run_id: p.base } }), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
+    return waitView(d, startJoin(d, p, { ...withoutView(a), base: { run_id: p.base } }), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
   }
   if (a.base) throw new Error('base is for mode "join" (a table from runs, no pages)');
   const { job, skipped } = firstUrls(toRemoteJob(a, a.urls_from ? sourceRows(d, a.urls_from) : undefined));
@@ -703,7 +704,7 @@ export async function scrape(d: Deps, given: unknown) {
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
-  const spec = skipped ? { ...a, urls_skipped: skipped } : a;
+  const spec = skipped ? { ...withoutView(a), urls_skipped: skipped } : withoutView(a);
   const v = await waitView(d, await startWithSession(d, conn, job, spec, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
   return { ...v, warnings: warnings.length ? warnings : undefined };
 }
@@ -722,9 +723,17 @@ export async function exportRun(d: Deps, raw: unknown) {
   const run = d.store.getRun(a.run_id);
   if (!run) throw new Error(`unknown run_id ${a.run_id}`);
   const w = viewOf(a);
-  if (w) checkColumns(w, d.store.columns(a.run_id));
-  const chosen = w ? viewRows(d.store, a.run_id, w, 0, -1).rows : d.store.rows(a.run_id);
+  // sqlite and postgres key a delivered row by its place in the rows given (a later whole delivery would skip the first places), a webhook
+  // counts offset / total in them, Sheets appends: a sink gets every row of the run. An images_dir sink keys nothing: a new folder each time
+  const sinkType = a.sink ? namedSink(d.cfg.sinks, a.sink)?.type : undefined;
+  if (w && sinkType && sinkType !== "images_dir")
+    throw new Error("where, columns and sort make a view, and a sink gets every row of the run: write the view to a file instead (export_run with format, without sink)");
+  const all = d.store.columns(a.run_id);
+  const unknown = w && checkColumns(w, all, run.status === "running");
+  const sel = w ? viewRows(d.store, a.run_id, w, 0, -1) : undefined;
+  const chosen = sel ? sel.rows : d.store.rows(a.run_id);
   const rows = w?.columns ? chosen.map((r) => project(r, w.columns)) : chosen;
+  const hint = sel && ([unknown, notNumbersHint(sel.notNumbers, all), w?.where && !sel.matched ? `where kept none of the ${d.store.countRows(a.run_id)} rows` : ""].filter(Boolean).join("; ") || undefined);
   const spec = JSON.parse(run.spec) as SinkTarget["spec"];
   if (a.sink) {
     if (a.dir) throw new Error("dir is for files and images_dir: a sink writes where its entry in ~/.hasat/config.json says");
@@ -735,7 +744,7 @@ export async function exportRun(d: Deps, raw: unknown) {
       if (e instanceof DeliveredWithWarning) return e.message; // delivered: the answer says what to look at, it is no failure to retry
       throw e;
     });
-    return { run_id: a.run_id, sink: a.sink, result, rows: rows.length };
+    return { run_id: a.run_id, sink: a.sink, result, rows: rows.length, hint };
   }
   // dir: only inside export_dirs of config.json or the MCP client's roots — those count only signed with mcp.key by the MCP process for
   // exactly this call (mcp.ts), so neither the agent's arguments nor a caller holding just the daemon token can widen the list
@@ -745,10 +754,10 @@ export async function exportRun(d: Deps, raw: unknown) {
     : { dir: join(d.cfg.home, "exports"), guard: undefined };
   if (a.format === "images_dir") {
     const { result, path, count } = await toImagesDir({ template: a.template }, { runId: a.run_id, rows: chosen, exportsDir: out.dir, base: slug(a.run_id), spec, guard: out.guard });
-    return { run_id: a.run_id, format: a.format, result, path, count, rows: rows.length };
+    return { run_id: a.run_id, format: a.format, result, path, count, rows: rows.length, hint };
   }
-  const path = writeExport(rows, a.format, out.dir, a.path ?? `${a.run_id}.${a.format}`, out.guard);
-  return { run_id: a.run_id, format: a.format, path, rows: rows.length };
+  const path = writeExport(rows, a.format, out.dir, a.path ?? `${a.run_id}.${a.format}`, out.guard, w?.columns ?? all);
+  return { run_id: a.run_id, format: a.format, path, rows: rows.length, hint };
 }
 
 /** Runs newest first, a page at a time (offset/limit, total): an agent recovers a run_id it lost; the masa lists them all. */
