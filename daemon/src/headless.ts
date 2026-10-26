@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type BrowserContext } from "playwright";
 import { EXTENSION_ID, type SessionCookie } from "@hasat/shared";
@@ -151,6 +152,18 @@ export function launchOptions(cfg: Config, userAgent?: string, lang = configured
   };
 }
 
+const BUILD_MARKER = "hasat-extension-build";
+
+/** Chromium keeps serving an extension's cached service worker from the profile after a rebuild: drop it when the build's fingerprint differs from the marker; returns the fingerprint (launch writes the marker). */
+export function refreshStaleWorker(profileDir: string, extensionDir: string): string {
+  const hash = createHash("sha256");
+  for (const f of ["manifest.json", "sw.js", "content.js"]) if (existsSync(join(extensionDir, f))) hash.update(readFileSync(join(extensionDir, f)));
+  const fingerprint = hash.digest("hex");
+  const marker = join(profileDir, BUILD_MARKER);
+  if (!existsSync(marker) || readFileSync(marker, "utf8") !== fingerprint) rmSync(join(profileDir, "Default", "Service Worker"), { recursive: true, force: true });
+  return fingerprint;
+}
+
 /** Chromium with the Hasat extension, paired via pair.html; closes itself after an idle period. */
 export function createHeadless(cfg: Config, hub: Hub) {
   let ctx: BrowserContext | null = null;
@@ -167,7 +180,10 @@ export function createHeadless(cfg: Config, hub: Hub) {
 
   async function launch(): Promise<HubConn> {
     if (!existsSync(join(cfg.extensionDir, "manifest.json"))) throw new Error(`extension build not found at ${cfg.extensionDir} — run npm run build`);
-    const c = await chromium.launchPersistentContext(join(cfg.home, "headless-profile"), launchOptions(cfg, await chromeUserAgent()));
+    const profile = join(cfg.home, "headless-profile");
+    const build = refreshStaleWorker(profile, cfg.extensionDir);
+    const c = await chromium.launchPersistentContext(profile, launchOptions(cfg, await chromeUserAgent()));
+    writeFileSync(join(profile, BUILD_MARKER), build);
     ctx = c;
     c.on("close", () => {
       if (ctx === c) ctx = null;

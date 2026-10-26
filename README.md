@@ -62,6 +62,8 @@ details, text and contacts runs now visit only the first `max_items` URLs, in or
 
 `scrape` mode details with json_ld (the default) gives more columns: after `type`, `name`, `price`, `author`…, the main object's other properties come under their own names (`uploadDate`, `contentUrl`, `creator.name`, `recipeIngredient`, `dateModified`, `publisher.name`…), so a run's column set grows and an export gains columns. Some can be long (`articleBody`, `text`): answers cut them like any cell, `export_run` writes them whole. Values that change between visits (`dateModified`, `interactionStatistic` counts, `commentCount`, `upvoteCount`) now show up in `diff_runs` as changes; CSS `fields` without `actions` pick the columns instead (json_ld then does not run). An image or video page (a Dribbble shot) that came back `empty` now gives its ImageObject or VideoObject columns. CSS `fields` you name next to json_ld keep their values.
 
+After an upgrade the headless browser's cached extension worker is refreshed on its next start (Hasat compares the extension build); your own Chrome needs the extension reloaded in chrome://extensions.
+
 ## Build & load
 
 `npm run setup` (see Install) does all of this and more; by hand:
