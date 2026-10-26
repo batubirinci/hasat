@@ -1,6 +1,7 @@
 import { parseAmount, PRICE } from "./amount";
 import { cellText, type Cell } from "./cell";
 import type { Row } from "./index";
+import { redirectColumns } from "./redirects";
 
 export type CleanOptions = {
   removeEmptyRows: boolean;
@@ -13,6 +14,8 @@ export type CleanOptions = {
   sortColumnsByDensity: boolean;
   /** next to each price column (≥80% of its filled values look like "$1,299.99"), add <column>_amount holding the number ("1299.99") */
   addAmountColumns: boolean;
+  /** next to a column of tracking / redirect links, add where they lead: <column>_destination, _destination_host, _provider, _country (redirects.ts) */
+  addDestinationColumns: boolean;
   /** drop a column when this share of rows is empty */
   sparseThreshold: number;
   /** drop a column when this share of rows holds the same value */
@@ -31,6 +34,7 @@ const defaults: CleanOptions = {
   removeEchoColumns: true,
   sortColumnsByDensity: true,
   addAmountColumns: true,
+  addDestinationColumns: true,
   sparseThreshold: 0.7,
   repeatingThreshold: 0.999,
 };
@@ -91,6 +95,16 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
         return a === "" ? "" : Number(a); // a number cell: sums and sorts as one
       });
       columns.splice(columns.indexOf(c) + 1, 0, name);
+    }
+  }
+  if (o.addDestinationColumns) {
+    for (const c of [...columns]) {
+      if (c.startsWith("_") || columns.includes(`${c}_destination`)) continue;
+      const add = redirectColumns(c, rows.map((r) => cellText(r[c]))).filter(([name]) => !columns.includes(name)); // a site's own column stays as it is
+      add.forEach(([name, f], i) => {
+        derived.set(name, (r) => f(cellText(r[c])));
+        columns.splice(columns.indexOf(c) + 1 + i, 0, name);
+      });
     }
   }
   if (o.sortColumnsByDensity) {
