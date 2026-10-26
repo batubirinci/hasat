@@ -214,8 +214,8 @@ export const scrapeShape = {
   mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]).default("list"),
   url: httpUrl.optional().describe("list/api: the page; json: the JSON, CSV or XML URL; shopify: the store; maps: a Google Maps search of a category word at a map position, e.g. https://www.google.com/maps/search/restaurants/@41.9981,21.4254,13z"),
   urls: z.array(httpUrl).max(5000).optional().describe("details, contacts, images, text: pages to visit; json: URLs to GET (or urls_from)"),
-  item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists — pass it: it finds the same list even if the ranking changes"),
-  candidate: z.number().int().min(0).optional().describe("list index from detect_lists (default 0 = best); used when item is absent or to pick among lists with the same item"),
+  item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists (its use.item) — pass it: it finds the same list even if the ranking changes. Never the candidate's container: that is only where the list lives"),
+  candidate: z.number().int().min(0).optional().describe("list index from detect_lists (its use.candidate; default 0 = best); used when item is absent or to pick among lists with the same item"),
   fields: z.array(field).optional().describe("REPLACES every auto column: CSS relative to each list item (list) or to the page (details)"),
   fields_add: z
     .array(fieldAdd)

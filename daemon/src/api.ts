@@ -635,7 +635,9 @@ export async function detectLists(d: Deps, raw: unknown) {
     const sample = c.sample.map((r) => cutRow(more ? Object.fromEntries(Object.entries(r).filter(([k]) => shown.has(k))) : r, BUDGET.cellChars));
     const rare = fields_rare.filter((r) => r.css.length <= MAX_RARE_CSS).slice(0, MAX_RARE);
     rares.push({ rare, more: fields_rare_more + fields_rare.length - rare.length });
-    return { ...c, fields, ...(more ? { fields_more: more } : {}), sample } as Omit<Candidate, "fields_rare" | "fields_rare_more"> & { fields_more?: number; fields_rare?: RareField[]; fields_rare_more?: number };
+    // use: what to copy into scrape — item (or candidate) picks the list; container is only where it lives, never an item
+    const use = { item: c.item, candidate: c.index };
+    return { use, ...c, fields, ...(more ? { fields_more: more } : {}), sample } as Omit<Candidate, "fields_rare" | "fields_rare_more"> & { use: typeof use; fields_more?: number; fields_rare?: RareField[]; fields_rare_more?: number };
   });
   // every candidate carries how many rare leaves it has before the candidates are fitted, so a cut is always counted
   const total = rares.map((r) => r.more + r.rare.length);

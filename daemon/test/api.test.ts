@@ -73,6 +73,18 @@ describe("detect_lists answers within the budget", () => {
     expect(r.candidates.length).toBeGreaterThanOrEqual(1);
   });
 
+  it("each candidate carries use: the scrape args that pick it (item and candidate), counted in the budget; container stays", async () => {
+    const small = await detectLists(detect([0, 1].map((i) => candidate(i, 3, 20))), { url: "https://a.test/list" });
+    expect(small.candidates.map((c) => c.use)).toEqual([
+      { item: "li.item0", candidate: 0 },
+      { item: "li.item1", candidate: 1 },
+    ]);
+    expect(small.candidates[1]).toMatchObject({ container: "ul" });
+    const big = await detectLists(detect([0, 1, 2, 3, 4].map((i) => candidate(i, 80, 5000))), { url: "https://a.test/list" });
+    expect(JSON.stringify(big).length).toBeLessThanOrEqual(24_000);
+    expect(big.candidates.every((c) => c.use.candidate === c.index && c.use.item === c.item)).toBe(true);
+  });
+
   describe("fields_rare: the leaves the auto fields left out", () => {
     const rare = (n: number, css = "span.badge") => Array.from({ length: n }, (_, i) => ({ name: `r${i}`, css, ...(i % 2 ? { attr: "href" } : {}), items: n - i }));
     const answer = (fields_rare?: unknown) => detectLists(detect([{ ...candidate(0, 3, 20), ...(fields_rare ? { fields_rare } : {}) }]), { url: "https://a.test/list" });
@@ -110,8 +122,9 @@ describe("detect_lists answers within the budget", () => {
     });
 
     it("is absent when there is none, also when the extension sent an empty list", async () => {
-      expect(await answer()).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [candidate(0, 3, 20)] });
-      expect(await detectLists(detect([{ ...candidate(0, 3, 20), fields_rare: [] }]), { url: "https://a.test/list" })).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [candidate(0, 3, 20)] });
+      const c0 = { use: { item: "li.item0", candidate: 0 }, ...candidate(0, 3, 20) };
+      expect(await answer()).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [c0] });
+      expect(await detectLists(detect([{ ...candidate(0, 3, 20), fields_rare: [] }]), { url: "https://a.test/list" })).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [c0] });
     });
 
     it("candidates come first: rare leaves fill what the budget leaves, the others are counted", async () => {
@@ -189,7 +202,7 @@ describe("detect_lists answers within the budget", () => {
 
   it("a small page answers as before: no _more counts, cells whole", async () => {
     const r = await detectLists(detect([candidate(0, 3, 20)]), { url: "https://a.test/list" });
-    expect(r).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [candidate(0, 3, 20)] });
+    expect(r).toEqual({ url: "https://a.test/list", browser: "headless", candidates: [{ use: { item: "li.item0", candidate: 0 }, ...candidate(0, 3, 20) }] });
   });
 });
 
@@ -1819,7 +1832,7 @@ describe("a page that answered an error is not taken for an empty one", () => {
   it("detect_lists: healthy pages answer as before — no hint, with or without candidates, from an extension that answers an array", async () => {
     expect(await detectLists(detect([]), { url: "https://a.test/x" })).toEqual({ url: "https://a.test/x", browser: "headless", candidates: [] });
     const c = { index: 0, item: "li.a", container: "ul", count: 5, fields: ["t"], sample: [{ t: "x" }] };
-    expect(await detectLists(detect([c]), { url: "https://a.test/x" })).toEqual({ url: "https://a.test/x", browser: "headless", candidates: [c] });
+    expect(await detectLists(detect([c]), { url: "https://a.test/x" })).toEqual({ url: "https://a.test/x", browser: "headless", candidates: [{ use: { item: "li.a", candidate: 0 }, ...c }] });
     expect(await detectLists(detect({ candidates: [c] }), { url: "https://a.test/x" })).toMatchObject({ candidates: [c] });
   });
 
