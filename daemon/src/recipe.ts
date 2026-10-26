@@ -120,6 +120,7 @@ export const recipeObject = z.object({
           removeEchoColumns: z.boolean(),
           sortColumnsByDensity: z.boolean(),
           addAmountColumns: z.boolean(),
+          addDestinationColumns: z.boolean(),
           sparseThreshold: z.number().min(0).max(1),
           repeatingThreshold: z.number().min(0).max(1),
         })
