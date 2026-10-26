@@ -46,6 +46,12 @@ describe("detectLists", () => {
     const lists = detectLists(document);
     expect(lists[0]).toMatchObject({ count: 20, list: { item: "li.shot" } });
     expect(lists.filter((l) => !l.list.fields.length && !l.rare.length)).toEqual([]);
+    // a rare leaf alone is no column either: one icon of 60 holds a link
+    const liked = '<div class="shot-thumbnail-extras-icon"><a href="/likes/0"><svg><path d="M0 0"></path></svg></a></div>';
+    document.body.innerHTML = `<main><ol class="shots">${Array.from({ length: 20 }, (_, i) => shot(i).replace(icon, i ? icon : liked)).join("")}</ol></main>`;
+    const some = detectLists(document);
+    expect(some[0]).toMatchObject({ count: 20, list: { item: "li.shot" } });
+    expect(some.filter((l) => !l.list.fields.length)).toEqual([]);
     // icons alone: the empty candidate is still the answer, as before
     document.body.innerHTML = `<div class="extras">${icon.repeat(5)}</div>`;
     expect(detectLists(document)).toMatchObject([{ count: 5, list: { item: "div.shot-thumbnail-extras-icon", fields: [] } }]);

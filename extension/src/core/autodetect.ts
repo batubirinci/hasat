@@ -351,8 +351,8 @@ export function detectLists(doc: Document, max = 5): DetectedList[] {
   const all = (f: Found) => f.rows?.flat() ?? f.items;
   const reports = new Map<Found, ReturnType<typeof autoFieldsReport>>();
   const reportOf = (f: Found) => reports.get(f) ?? reports.set(f, autoFieldsReport(f.items, f.span ?? 1)).get(f)!;
-  // a list with nothing to read (Dribbble's icons in every shot: no field, no rare leaf) is offered only when nothing else is
-  const readable = (f: Found) => reportOf(f).fields.length > 0 || reportOf(f).rare.length > 0;
+  // a list with no column (Dribbble's icons in every shot: no field — a rare leaf alone is none) is offered only when nothing else is
+  const readable = (f: Found) => reportOf(f).fields.length > 0;
   const choose = (ok: (f: Found) => boolean) => {
     const chosen: Found[] = [];
     const taken = new Set<Element>();
