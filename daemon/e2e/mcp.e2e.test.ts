@@ -244,6 +244,20 @@ describe("Hasat over MCP (headless)", () => {
     expect(readFileSync(r.path, "utf8").trim().split("\r\n")).toHaveLength(13);
   });
 
+  it("get_run and export_run take a view of the run: where, sort, columns (the run stays as it is)", async () => {
+    const titles = ((await call("get_run", { run_id: listRun, limit: 500 })).rows as Record<string, string>[]).map((x) => x.title);
+    const natural = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare; // text sorts in natural order, case ignored
+    const r = await call("get_run", { run_id: listRun, where: `title != '${titles[0]}'`, sort: [{ by: "title", desc: true }], columns: ["title", "title_url"], limit: 3 });
+    expect(r).toMatchObject({ row_count: 12, matched: 11, next_offset: 3, columns: ["title", "title_url"] });
+    expect(r.rows.map((x: Record<string, string>) => x.title)).toEqual(titles.slice(1).sort(natural).reverse().slice(0, 3));
+    expect(Object.keys(r.rows[0])).toEqual(["title", "title_url"]);
+    await expect(call("get_run", { run_id: listRun, where: "nope > 1" })).rejects.toThrow(/where: no column nope — columns: /);
+    await expect(call("get_run", { run_id: listRun, where: "title = 'x'" })).rejects.toThrow(/bad where/);
+    const e = await call("export_run", { run_id: listRun, format: "csv", columns: ["title"], sort: [{ by: "title" }], path: "view.csv" });
+    expect(readFileSync(e.path, "utf8").replace(/^﻿/, "").trim().split("\r\n")).toEqual(["title", ...[...titles].sort(natural)]);
+    await expect(call("export_run", { run_id: listRun, sink: "hook", where: "title != 'x'" })).rejects.toThrow(/a sink gets every row of the run: write the view to a file instead/);
+  });
+
   it("explains invalid pagination", async () => {
     await expect(
       call("scrape", {

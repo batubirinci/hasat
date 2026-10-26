@@ -15,6 +15,7 @@ import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
 import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listRunsArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { ColumnsChanged, DataColumns, RunRecord, Store } from "./store";
+import { checkColumns, notNumbersHint, project, viewOf, viewRows, withoutView, type View } from "./view";
 
 type Browser = "auto" | "chrome" | "headless";
 export type Deps = {
@@ -394,9 +395,14 @@ async function startWithSession(d: Deps, conn: HubConn, job: RemoteJob, spec: ob
 }
 
 /** Waits up to wait_seconds for the run, then returns its view (the run continues in the background). */
-async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Budget = BUDGET) {
+async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Budget = BUDGET, w?: View) {
   await within(s.done, waitSeconds);
-  return view(d, s.runId, 0, rows, b);
+  try {
+    return view(d, s.runId, 0, rows, b, w);
+  } catch (e) {
+    if (!w) throw e;
+    throw new Error(`${errorText(e)} — the run ${s.runId} was started: get_run ${JSON.stringify({ run_id: s.runId })} with a fixed where, columns or sort reads it`);
+  }
 }
 
 type RunSpec = { mode?: string; url?: string; urls?: string[]; urls_skipped?: UrlsSkipped; recipe?: string; scheduled?: boolean; respect_robots?: boolean; robots_reason?: string; picked?: boolean; aggregate?: unknown; api?: { fields?: unknown[] }; json?: { fields?: unknown[] } };
@@ -467,9 +473,9 @@ const typeCounts = (t: Record<string, string>) => Object.values(t).reduce<Record
  * A run and a page of its rows. b: the budget goes to the meta first — when it and one row cut hardest would not fit, shape groups
  * shrink to key + count, column types to a count per type (column_types_cut) and the columns shown halve down to 10 — then rows are dropped from the
  * end to fit (next_offset then points at the first row left out) and a lone row over it is cut harder (row_cut); with b off
- * only the 1 MB page cap applies.
+ * only the 1 MB page cap applies. w: where → sort → offset/limit → columns over the rows (matched counts those passing where; next_offset pages them).
  */
-function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET) {
+function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET, w?: View) {
   // ponytail: error, url, sink_errors, hint, join stats and failed-URL text are never cut — a run whose meta is still over the budget at 10 columns answers over it
   const r = d.store.getRun(runId);
   if (!r) throw new Error(`unknown run_id ${runId}`);
@@ -478,8 +484,12 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const cells = b.cellChars ?? BUDGET.cellChars;
   const keep = b.cellChars === undefined && s.mode === "contacts" ? keepData : undefined;
   const all = d.store.columns(runId);
-  // Maps' image URLs are long and alike: an agent's answer leaves them out, export_run (and the masa) has them
-  const hidden: string[] = b.responseChars && s.mode === "maps" ? all.filter((c) => c === "images") : [];
+  const unknown = w && checkColumns(w, all, r.status === "running");
+  // the view's rows, once: matched (where) and the page come from one pass over the run
+  const sel = w && viewRows(d.store, runId, w, offset, limit);
+  const viewHint = sel && [unknown, notNumbersHint(sel.notNumbers, all)].filter(Boolean).join("; ");
+  // Maps' image URLs are long and alike: an agent's answer leaves them out (unless columns names them), export_run (and the masa) has them
+  const hidden: string[] = b.responseChars && s.mode === "maps" && !w?.columns ? all.filter((c) => c === "images") : [];
   const types = d.store.columnTypes(runId);
   // a failed run says why in its error: the "no rows" hint (json.filter, items_path…) would blame the wrong thing
   const empty = s.row_count === 0 && r.status !== "running" && r.status !== "cancelled" && !(r.status === "failed" && r.error);
@@ -526,10 +536,12 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   let laterN = laterShown.length;
   // Google's captcha met a Maps search (blocked place rows, or the search itself with no rows): the hint is the pace, not the URL
   const blocked = s.mode === "maps" && (quality.blocked || (!s.row_count && r.error?.startsWith("blocked:"))) ? MAPS_BLOCKED : undefined;
+  const noneMatched = w?.where && s.row_count && !sel!.matched && `where kept none of the ${s.row_count} rows`;
   /** The answer without its rows, showing the first n columns; slim: shape groups as key + count, column types as counts. */
   const meta = (n: number, slim: boolean) => {
-    const columns = b.responseChars ? all.filter((c) => !hidden.includes(c)).slice(0, n) : all;
-    const columnsMore = all.length - hidden.length - columns.length || undefined;
+    const base = w?.columns ?? all.filter((c) => !hidden.includes(c));
+    const columns = b.responseChars ? base.slice(0, n) : base;
+    const columnsMore = base.length - columns.length || undefined;
     const ct = columnTypes(types, new Set(columns));
     const rest = failedUrls
       ? failedUrls
@@ -542,6 +554,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
             : shapeHint;
     return {
       ...s,
+      matched: w?.where ? sel!.matched : undefined,
       browser: r.browser,
       error: r.error ?? undefined,
       sink_errors: r.sink_errors ? (JSON.parse(r.sink_errors) as string[]) : undefined,
@@ -562,12 +575,12 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
       join: joins,
       shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
-      hint: [r.stop_reason === "login_required" ? LOGIN_WALL : "", ...(empty ? [HINTS[s.mode]] : [skippedHint, changedHint, firstTaken, rest])].filter(Boolean).join("; ") || undefined,
+      hint: [viewHint, r.stop_reason === "login_required" ? LOGIN_WALL : "", ...(empty ? [HINTS[s.mode]] : [noneMatched, skippedHint, changedHint, firstTaken, rest])].filter(Boolean).join("; ") || undefined,
     };
   };
   let n = MAX_COLUMNS;
   let slim = false;
-  const first = limit ? d.store.rows(runId, offset, 1)[0] : undefined;
+  const first = limit ? (sel ? sel.rows[0] : d.store.rows(runId, offset, 1)[0]) : undefined;
   // a page always shows one row: the meta shrinks until it fits beside that row cut hardest (row_cut's 10 characters)
   const over = () => {
     if (!b.responseChars) return false;
@@ -581,12 +594,12 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   while (n > MIN_COLUMNS && over()) n = Math.max(MIN_COLUMNS, n >> 1);
   const v = meta(n, slim);
   const shown = new Set(v.columns);
-  const only = (row: Row): Row => (v.columns.length < all.length ? Object.fromEntries(Object.entries(row).filter(([k]) => shown.has(k))) : row);
+  const only = (row: Row): Row => (w?.columns ? project(row, v.columns) : v.columns.length < all.length ? Object.fromEntries(Object.entries(row).filter(([k]) => shown.has(k))) : row);
   const rows = v.rows;
   const raws: Row[] = [];
   const cuts: number[] = []; // cells cut per row
   let bytes = 0;
-  for (const raw of d.store.rows(runId, offset, limit)) {
+  for (const raw of sel ? sel.rows : d.store.rows(runId, offset, limit)) {
     const cut = { n: 0 };
     const row = cutRow(only(raw), cells, cut, keep);
     bytes += Buffer.byteLength(JSON.stringify(row));
@@ -598,14 +611,14 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     rows.push(row);
     cuts.push(cut.n);
   }
-  v.next_offset = offset + rows.length < s.row_count ? offset + rows.length : null;
+  v.next_offset = offset + rows.length < (v.matched ?? s.row_count) ? offset + rows.length : null;
   // the next call, ready: an agent that sees …(+N) and no way on fetches the data around Hasat. Set before fit so the
   // budget counts it; fewer rows only shorten it.
   const hint = v.hint;
   const noteCuts = () => {
     const n = cuts.slice(0, rows.length).reduce((a, x) => a + x, 0);
     v.cells_cut = n || undefined;
-    v.hint = hint ?? (n ? `${n} cells cut${v.row_cut ? "" : ` to ${cells} characters`} — get_run ${JSON.stringify({ run_id: runId, max_cell_chars: 0 })} returns them whole` : undefined);
+    v.hint = hint ?? (n ? `${n} cells cut${v.row_cut ? "" : ` to ${cells} characters`} — get_run ${JSON.stringify({ run_id: runId, ...w?.args, max_cell_chars: 0 })} returns them whole` : undefined);
   };
   noteCuts();
   if (fit(v, ["rows"], b.responseChars, 1).rows) Object.assign(v, { truncated: true, next_offset: offset + rows.length });
@@ -700,7 +713,7 @@ export async function scrape(d: Deps, given: unknown) {
   const a = scrapeArgs.parse(raw);
   if (a.mode === "join") {
     const p = joinPlan(d, a);
-    return waitView(d, startJoin(d, p, { ...a, base: { run_id: p.base } }), a.wait_seconds, a.preview_rows, budgetOf(a));
+    return waitView(d, startJoin(d, p, { ...withoutView(a), base: { run_id: p.base } }), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
   }
   if (a.base) throw new Error('base is for mode "join" (a table from runs, no pages)');
   const { job, skipped } = firstUrls(toRemoteJob(a, a.urls_from ? sourceRows(d, a.urls_from) : undefined));
@@ -708,8 +721,8 @@ export async function scrape(d: Deps, given: unknown) {
   const conn = await d.instance(a.browser ?? "auto");
   const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const cleaning = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
-  const spec = skipped ? { ...a, urls_skipped: skipped } : a;
-  const v = await waitView(d, await startWithSession(d, conn, job, spec, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a));
+  const spec = skipped ? { ...withoutView(a), urls_skipped: skipped } : withoutView(a);
+  const v = await waitView(d, await startWithSession(d, conn, job, spec, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
   const said = [...warnings, ...noReason(a.respect_robots, a.robots_reason), ...(job.mode === "list" ? byIndex(job, job.urls?.length ?? 1) : [])];
   return { ...v, warnings: said.length ? said : undefined };
 }
@@ -725,26 +738,37 @@ export async function getRun(d: Deps, raw: unknown) {
   const a = getRunArgs.parse(raw);
   const running = ending.get(a.run_id);
   if (running && a.wait_seconds) await within(running, a.wait_seconds);
-  return view(d, a.run_id, a.offset, a.limit, budgetOf(a));
+  return view(d, a.run_id, a.offset, a.limit, budgetOf(a), viewOf(a));
 }
 
-/** Writes a file into the exports dir, or (sink) delivers again to a sink named in config.json, e.g. after sink_errors. */
+/** Writes a file into the exports dir, or (sink) delivers again to a sink named in config.json, e.g. after sink_errors. where / sort / columns: the view's rows instead (images_dir: where and sort only). */
 export async function exportRun(d: Deps, raw: unknown) {
   const a = exportArgs.parse(raw);
   const run = d.store.getRun(a.run_id);
   if (!run) throw new Error(`unknown run_id ${a.run_id}`);
-  const rows = d.store.rows(a.run_id);
+  const w = viewOf(a);
+  // sqlite and postgres key a delivered row by its place in the rows given (a later whole delivery would skip the first places), a webhook
+  // counts offset / total in them, Sheets appends: a sink gets every row of the run. An images_dir sink keys nothing: a new folder each time
+  const sinkType = a.sink ? namedSink(d.cfg.sinks, a.sink)?.type : undefined;
+  if (w && sinkType && sinkType !== "images_dir")
+    throw new Error("where, columns and sort make a view, and a sink gets every row of the run: write the view to a file instead (export_run with format, without sink)");
+  const all = d.store.columns(a.run_id);
+  const unknown = w && checkColumns(w, all, run.status === "running");
+  const sel = w ? viewRows(d.store, a.run_id, w, 0, -1) : undefined;
+  const chosen = sel ? sel.rows : d.store.rows(a.run_id);
+  const rows = w?.columns ? chosen.map((r) => project(r, w.columns)) : chosen;
+  const hint = sel && ([unknown, notNumbersHint(sel.notNumbers, all), w?.where && !sel.matched ? `where kept none of the ${d.store.countRows(a.run_id)} rows` : ""].filter(Boolean).join("; ") || undefined);
   const spec = JSON.parse(run.spec) as SinkTarget["spec"];
   if (a.sink) {
     if (a.dir) throw new Error("dir is for files and images_dir: a sink writes where its entry in ~/.hasat/config.json says");
     const def = namedSink(d.cfg.sinks, a.sink);
     if (!def) throw new Error(`no sink named "${a.sink}" in ~/.hasat/config.json`);
     const recipe = run.recipe_id ? d.store.getRecipe(run.recipe_id) : undefined;
-    const result = await deliver(def, { runId: a.run_id, rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id), spec }).catch((e: unknown) => {
+    const result = await deliver(def, { runId: a.run_id, rows: def.type === "images_dir" ? chosen : rows, exportsDir: join(d.cfg.home, "exports"), base: slug(recipe?.name ?? a.run_id), spec }).catch((e: unknown) => {
       if (e instanceof DeliveredWithWarning) return e.message; // delivered: the answer says what to look at, it is no failure to retry
       throw e;
     });
-    return { run_id: a.run_id, sink: a.sink, result, rows: rows.length };
+    return { run_id: a.run_id, sink: a.sink, result, rows: rows.length, hint };
   }
   // dir: only inside export_dirs of config.json or the MCP client's roots — those count only signed with mcp.key by the MCP process for
   // exactly this call (mcp.ts), so neither the agent's arguments nor a caller holding just the daemon token can widen the list
@@ -753,11 +777,11 @@ export async function exportRun(d: Deps, raw: unknown) {
     ? exportDir(a.dir, { exportDirs: d.cfg.exportDirs ?? [], clientRoots: signed?.roots ?? [], rootsNote: signed?.note, signed: !!signed, hasatHome: d.cfg.home, configFile: join(d.cfg.home, "config.json") })
     : { dir: join(d.cfg.home, "exports"), guard: undefined };
   if (a.format === "images_dir") {
-    const { result, path, count } = await toImagesDir({ template: a.template }, { runId: a.run_id, rows, exportsDir: out.dir, base: slug(a.run_id), spec, guard: out.guard });
-    return { run_id: a.run_id, format: a.format, result, path, count, rows: rows.length };
+    const { result, path, count } = await toImagesDir({ template: a.template }, { runId: a.run_id, rows: chosen, exportsDir: out.dir, base: slug(a.run_id), spec, guard: out.guard });
+    return { run_id: a.run_id, format: a.format, result, path, count, rows: rows.length, hint };
   }
-  const path = writeExport(rows, a.format, out.dir, a.path ?? `${a.run_id}.${a.format}`, out.guard);
-  return { run_id: a.run_id, format: a.format, path, rows: rows.length };
+  const path = writeExport(rows, a.format, out.dir, a.path ?? `${a.run_id}.${a.format}`, out.guard, w?.columns ?? all);
+  return { run_id: a.run_id, format: a.format, path, rows: rows.length, hint };
 }
 
 /** Runs newest first, a page at a time (offset/limit, total): an agent recovers a run_id it lost; the masa lists them all. */
@@ -919,7 +943,7 @@ export async function runScheduled(d: Deps, id: string): Promise<void> {
 export async function runRecipe(d: Deps, raw: unknown) {
   const a = runRecipeArgs.parse(raw);
   const { recipe } = getRecipe(d, { id: a.id });
-  const v = await waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session, respectRobots: a.respect_robots, robotsReason: a.robots_reason }), a.wait_seconds, a.preview_rows, budgetOf(a));
+  const v = await waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session, respectRobots: a.respect_robots, robotsReason: a.robots_reason }), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
   const warnings = noReason(a.respect_robots ?? recipe.respectRobots, a.robots_reason ?? recipe.robotsReason);
   return { ...v, warnings: warnings.length ? warnings : undefined };
 }

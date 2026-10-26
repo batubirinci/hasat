@@ -145,7 +145,8 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
   mkdirSync(dir, { mode: 0o700 }); // fails if it exists
   const guard = t.guard && (() => t.guard!(dir));
   const template = def.template ?? "{index}-{name}";
-  const rows = t.rows.filter((r) => /^https?:\/\//i.test(cellText(r.url))).slice(0, MAX_IMAGES);
+  // {index} is the row's place in the rows given (the run, or export_run's view), so a json export of them pairs with the files
+  const rows = t.rows.flatMap((r, i) => (/^https?:\/\//i.test(cellText(r.url)) ? [{ r, i }] : [])).slice(0, MAX_IMAGES);
   const deadline = Date.now() + b.deadlineMs;
   let saved = 0;
   let bytes = 0;
@@ -153,7 +154,7 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
   let unsafe = 0;
   let next = 0;
   const errors: string[] = [];
-  const save = async (r: Row, k: number) => {
+  const save = async ({ r, i: k }: { r: Row; i: number }) => {
     const left = deadline - Date.now();
     if (left <= 0 || bytes >= b.maxBytes) return void skipped++; // ponytail: 4 downloads in flight may overshoot maxBytes by ≤ 80 MB
     const { body, type } = await fetchBody(cellText(r.url), { allowPrivate, maxBytes: Math.min(MAX_IMAGE_BYTES, b.maxBytes - bytes), timeoutMs: Math.min(30_000, left) });
@@ -181,7 +182,7 @@ export async function toImagesDir(def: { template?: string }, t: SinkTarget, b =
   const worker = async () => {
     while (next < rows.length) {
       const k = next++;
-      await save(rows[k], k).catch((e) => {
+      await save(rows[k]).catch((e) => {
         if (e instanceof OutsideError) throw e; // the folder now leads out of the allowed ones: stop, never write on
         errors.push(e instanceof Error ? e.message : String(e));
       });
