@@ -122,6 +122,22 @@ describe("runRemote / detectRemote", () => {
     });
   });
 
+  it("a captcha still guarding the page after the look (the extension's policy) or a sign-in wall on a page without lists: the answer carries it (the daemon's reason is captcha / login_required, not empty)", async () => {
+    for (const category of ["recaptcha_v2", "hcaptcha", "datadome", "custom_captcha"]) {
+      looks = [{ captcha: { category } }];
+      sent.length = 0;
+      expect(await detectRemote("https://a.test"), category).toEqual({ candidates: [], page: { status: 200, title: "Shop", captcha: category } });
+      expect(sent.map((m) => m.cmd), category).not.toContain("detectLists"); // the captcha page's lists are not the content
+    }
+    shown = { lists: [] };
+    byUrl["https://a.test"] = { wall: true };
+    expect(await detectRemote("https://a.test")).toEqual({ candidates: [], page: { status: 200, title: "Shop", wall: true } });
+    shown = { lists }; // lists on a page with a wall: the lists, as before (the wall is asked only when there is none)
+    sent.length = 0;
+    expect(Array.isArray(await detectRemote("https://a.test"))).toBe(true);
+    expect(sent.map((m) => m.cmd)).not.toContain("signInWall");
+  });
+
   it("no list on a page that answered an error: the answer carries the page's status and title; on a healthy page it stays an empty array", async () => {
     shown = { lists: [] };
     facts = { httpStatus: 403, title: "Access Denied" };

@@ -39,7 +39,7 @@ describe("rows that are not ok carry _reason and _next; _status and quality stay
     expect(g.rows.map((x) => x._status)).toEqual(pages.map((p) => p._status));
     expect(g.rows[0]._next).toBeUndefined();
     expect(g.rows[2]).toMatchObject({ _error: "HTTP 404", _next: "the URL does not exist (HTTP 404): check it" });
-    expect(g.rows[4]._next).toBe('a bot check did not let this browser through: try browser: "chrome" (the user\'s own Chrome) or retry later');
+    expect(g.rows[4]._next).toBe('a bot check did not let this browser through: retry later, or with the user\'s consent use browser: "chrome" (their own Chrome)');
     expect(g.columns).toEqual(expect.arrayContaining(["_reason", "_next"]));
   });
 
@@ -74,7 +74,7 @@ describe("rows that are not ok carry _reason and _next; _status and quality stay
 
   it("images: a failed page is an _error row without _status, and gets one; a list's own _error / _status columns get none", async () => {
     const img = await scrape(deps(rowsThen([{ _url: "https://a.test/g", _error: "page load timeout after 2 tries of 30 s each — pass timeout_seconds (up to 120) to wait longer" }])), { mode: "images", urls: ["https://a.test/g"] });
-    expect(img.rows[0]).toMatchObject({ _reason: "timeout", _next: "it did not load in time: retry with a larger timeout_seconds (up to 120)" });
+    expect(img.rows[0]).toMatchObject({ _reason: "timeout", _next: "it did not load or answer in time: retry; a larger timeout_seconds (up to 120) helps a slow page" });
     const list = await scrape(deps(rowsThen([{ id: "1", _error: "x", _status: "gone" }, { id: "2", _error: "y" }])), { url: "https://a.test" });
     expect(list.reasons).toBeUndefined();
     expect(list.columns).not.toContain("_reason");
@@ -91,6 +91,27 @@ describe("rows that are not ok carry _reason and _next; _status and quality stay
     const r = await scrape(deps(rowsThen(rows)), { urls, item: "div.card" });
     expect(r).toMatchObject({ quality: { ok: 1, empty: 1, robots_disallowed: 1, error: 1 }, reasons: { empty: 1, robots_disallowed: 1, site_unreachable: 1 } });
     expect(r.rows[0]._reason ?? "").toBe(""); // cleaning gives a data row the column, empty
+  });
+});
+
+describe("a _reason the extension carries (what the page showed: a bot-check title, AWS WAF) is kept; the daemon adds _next", () => {
+  it("a thin text page of a 200 Robot Check: waf_challenge with its next step, counted in reasons; _status stays partial", async () => {
+    const row: Row = { _url: "https://a.test/p", text: "x", word_count: 6, _status: "partial", _warning: "the page shows little text (paywall, consent wall or content loaded later?)", _reason: "waf_challenge", _http_status: 200 };
+    const r = await scrape(deps(rowsThen([row])), { mode: "text", urls: ["https://a.test/p"] });
+    expect(r.rows[0]).toMatchObject({ _status: "partial", _reason: "waf_challenge", _next: expect.stringContaining('browser: "chrome"') });
+    expect(r).toMatchObject({ quality: { partial: 1 }, reasons: { waf_challenge: 1 } });
+  });
+});
+
+describe("agent-given fields cannot be named like Hasat's own columns (_status, _reason, _next…)", () => {
+  it("fields, fields_add, json.fields and api.fields refuse a name that starts with _", async () => {
+    const d = deps([]);
+    const say = /a column name may not start with _ \(those are Hasat's own columns/;
+    await expect(scrape(d, { url: "https://a.test", fields: [{ name: "_status", css: ".x" }] })).rejects.toThrow(say);
+    await expect(scrape(d, { url: "https://a.test", fields_add: [{ name: "_reason", css: ".x" }] })).rejects.toThrow(say);
+    await expect(scrape(d, { mode: "json", url: "https://a.test/x.json", json: { fields: [{ name: "_next", path: "$.a" }] } })).rejects.toThrow(say);
+    await expect(scrape(d, { mode: "api", url: "https://a.test", api: { url_pattern: "https://a.test/api", items_path: "$.data", fields: [{ name: "_status", path: "$.a" }] } })).rejects.toThrow(say);
+    expect(() => saveRecipe(d, { name: "x", mode: "list", start: { urls: ["https://a.test"] }, item: "li", fields: [{ name: "_reason", css: ".x" }] })).toThrow(say);
   });
 });
 
@@ -113,6 +134,11 @@ describe("a run that failed as a whole says why in run_reason and run_next", () 
     expect(await scrape(deps(rowsThen(rows)), { mode: "text", urls: ["https://a.test/a"] })).toMatchObject({ status: "failed", error: "HTTP 404", run_reason: "not_found" });
   });
 
+  it("a list run that stopped at a sign-in wall is login_required, completed or not", async () => {
+    const r = await scrape(deps(rowsThen([{ t: "a" }], { stopReason: "login_required" })), { url: "https://a.test/wall" });
+    expect(r).toMatchObject({ status: "completed", run_reason: "login_required", run_next: expect.stringContaining("with the user's consent") });
+  });
+
   it("a run without an error has none", async () => {
     const r = await scrape(deps(rowsThen([{ a: "1" }])), { url: "https://a.test" });
     expect(r.run_reason).toBeUndefined();
@@ -126,11 +152,17 @@ describe("detect_lists and capture_api answer reason and next from the same set"
 
   it("detect_lists: a bot check, an error page, a document; no list on a page that loaded is empty; lists on a healthy page have none", async () => {
     const waf = await detectLists(detect({ candidates: [], page: { status: 202, title: "", challenge: "waf_challenge" } }), { url: "https://a.test/s" });
-    expect(waf).toMatchObject({ candidates: [], reason: "waf_challenge", next: 'a bot check did not let this browser through: try browser: "chrome" (the user\'s own Chrome) or retry later' });
+    expect(waf).toMatchObject({ candidates: [], reason: "waf_challenge", next: 'a bot check did not let this browser through: retry later, or with the user\'s consent use browser: "chrome" (their own Chrome)' });
     expect(waf.hint).toContain("the site's bot check (AWS WAF)"); // the hint stays
     expect(await detectLists(detect({ candidates: [candidate], page: { status: 404, title: "Not found" } }), { url: "https://a.test/x" })).toMatchObject({ reason: "not_found", next: "the URL does not exist (HTTP 404): check it" });
     expect(await detectLists(detect({ candidates: [], page: { status: 200, title: "", contentType: "application/json" } }), { url: "https://a.test/x.json" })).toMatchObject({ reason: "unsupported_format" });
-    expect(await detectLists(detect([]), { url: "https://a.test/blank" })).toMatchObject({ candidates: [], reason: "empty", next: expect.stringContaining("capture_api") });
+    const blank = await detectLists(detect([]), { url: "https://a.test/blank" });
+    expect(blank).toMatchObject({ candidates: [], reason: "empty", next: "the page loaded without a list: capture_api shows the data it loads as JSON; scrape mode text reads it as text" });
+    expect(blank.next).not.toContain("detect_lists"); // never back to itself
+    // a captcha the extension's policy left on the page, a sign-in wall on a page without lists
+    const captcha = await detectLists(detect({ candidates: [], page: { status: 200, title: "Shop", captcha: "recaptcha_v2" } }), { url: "https://a.test/s" });
+    expect(captcha).toMatchObject({ reason: "captcha", next: expect.stringContaining("with the user's consent"), hint: expect.stringContaining("guarded by a captcha (recaptcha_v2)") });
+    expect(await detectLists(detect({ candidates: [], page: { status: 200, title: "Shop", wall: true } }), { url: "https://a.test/s" })).toMatchObject({ reason: "login_required", next: expect.stringContaining("use_session: true") });
     const fine = await detectLists(detect([candidate]), { url: "https://a.test/list" });
     expect(fine.reason).toBeUndefined();
     expect(fine.next).toBeUndefined();
@@ -143,6 +175,10 @@ describe("detect_lists and capture_api answer reason and next from the same set"
     expect(await capture({ page_status: 202, page_challenge: "waf_challenge" })).toMatchObject({ verdict: "page_blocked", reason: "waf_challenge" });
     expect(await capture({ page_status: 429 })).toMatchObject({ verdict: "page_blocked", reason: "rate_limited" });
     expect(await capture({ page_status: 200 })).toMatchObject({ verdict: "no_content_seen", reason: "empty", next: expect.stringContaining("capture again with actions") });
+    // a captcha still guarding the page is page_blocked; a sign-in wall on a page that showed nothing is login_required
+    expect(await capture({ page_status: 200, page_title: "Shop", page_captcha: "hcaptcha" })).toMatchObject({ verdict: "page_blocked", reason: "captcha", suggestion: expect.stringContaining("guarded by a captcha (hcaptcha)") });
+    expect(await capture({ page_status: 200, page_captcha: "cloudflare_turnstile" })).toMatchObject({ verdict: "page_blocked", reason: "waf_challenge" });
+    expect(await capture({ page_status: 200, page_wall: true })).toMatchObject({ verdict: "no_content_seen", reason: "login_required", next: expect.stringContaining("with the user's consent") });
     const dom = await capture({ page_status: 200, page_words: 400 });
     expect(dom.verdict).toBe("content_in_dom");
     expect(dom).not.toHaveProperty("reason"); // spread in only when there is one

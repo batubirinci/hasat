@@ -857,7 +857,7 @@ describe("one vocabulary of reasons over MCP (headless)", () => {
     const r = await call("scrape", { mode: "text", urls, delay_ms: 0, browser: "headless" });
     expect(r).toMatchObject({ status: "completed", quality: { partial: 1, http_error: 1, robots_disallowed: 1, blocked: 1 }, reasons: { empty: 1, not_found: 1, robots_disallowed: 1, captcha: 1 } });
     const byUrl = Object.fromEntries((r.rows as Record<string, unknown>[]).map((x) => [x._url, x]));
-    expect(byUrl[urls[0]]).toMatchObject({ _status: "partial", _reason: "empty", _next: expect.stringContaining("detect_lists and capture_api") }); // 17 words: the page loaded, little came
+    expect(byUrl[urls[0]]).toMatchObject({ _status: "partial", _reason: "empty", _next: expect.stringContaining("the page loaded without the data") }); // 17 words: the page loaded, little came
     expect(byUrl[urls[1]]).toMatchObject({ _status: "http_error", _error: "HTTP 404", _reason: "not_found", _next: "the URL does not exist (HTTP 404): check it" });
     expect(byUrl[urls[2]]).toMatchObject({ _status: "robots_disallowed", _reason: "robots_disallowed", _next: expect.stringContaining("respect_robots: false with robots_reason only if the user gives permission") });
     expect(byUrl[urls[3]]).toMatchObject({ _status: "blocked", _error: "blocked:recaptcha_v2", _reason: "captcha", _next: expect.stringContaining('browser: "chrome"') });
@@ -868,6 +868,9 @@ describe("one vocabulary of reasons over MCP (headless)", () => {
 
     const list = await call("scrape", { url: `${base}/seo/`, browser: "headless" });
     expect(list).toMatchObject({ status: "failed", run_reason: "robots_disallowed", run_next: expect.stringContaining("only if the user gives permission") });
+    // a page a captcha guards is no empty page in detect_lists either
+    const guarded = await call("detect_lists", { url: `${base}/blocked/captcha`, browser: "headless" });
+    expect(guarded).toMatchObject({ candidates: [], reason: "captcha", next: expect.stringContaining("with the user's consent"), hint: expect.stringContaining("guarded by a captcha (recaptcha_v2)") });
   });
 });
 

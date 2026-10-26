@@ -8,6 +8,8 @@ import { assertHttp, closeTab, inject, navigateTo, openTab, send, waitLoaded } f
 import { assertRobots, respectsRobots } from "./robots";
 import { CHALLENGE_MS, clearBlockers, passChallenge, unblockerPolicy } from "./unblock";
 
+type Gate = Awaited<ReturnType<typeof passChallenge>>;
+
 const MAX_RECORDS = 200;
 const PREFIX = "s61net-";
 /** After the last load a capture always gets this long: the replay's own settle (the first requests land after load) and 5 s more, whatever the robots.txt check and the loads cost. */
@@ -43,7 +45,7 @@ export async function clearStaleCaptures(): Promise<void> {
  * ponytail: the registration covers every tab on that host for the duration (recordNet ignores the others); a per-tab hook
  * would need the "debugger" permission.
  */
-export async function withCapture<T>(url: string, timeoutMs: number, policy: UnblockerPolicy, signal: AbortSignal | undefined, fn: (tabId: number, take: () => NetRecord[]) => Promise<T>): Promise<T> {
+export async function withCapture<T>(url: string, timeoutMs: number, policy: UnblockerPolicy, signal: AbortSignal | undefined, fn: (tabId: number, take: () => NetRecord[], gate: Gate) => Promise<T>): Promise<T> {
   assertHttp(url);
   const ids: string[] = [];
   const hook = async (u: URL) => {
@@ -74,7 +76,7 @@ export async function withCapture<T>(url: string, timeoutMs: number, policy: Unb
     await inject(t);
     const gate = await passChallenge(t, Math.min(CHALLENGE_MS, end - Date.now()), policy, signal);
     if (gate.waitedMs) buffers.set(t, (buffers.get(t) ?? []).filter((r) => !AWS_WAF.test(hostOf(r.url))));
-    return await fn(t, () => buffers.get(t)?.splice(0) ?? []);
+    return await fn(t, () => buffers.get(t)?.splice(0) ?? [], gate);
   } finally {
     if (tabId !== undefined) {
       buffers.delete(tabId);
@@ -94,7 +96,7 @@ export async function captureRemote(url: string, actions: CaptureAction[], budge
   const end = Date.now() + budgetMs; // from the start of the call: the robots.txt check and the page load use the budget up, they are not given on top
   await assertRobots(url, respectRobots);
   // capture_api has no unblocker of its own: the extension's settings say whether a bot check is waited for
-  return withCapture(url, timeoutMs ?? Math.min(30000, budgetMs), await unblockerPolicy(), undefined, async (tabId, take) => {
+  return withCapture(url, timeoutMs ?? Math.min(30000, budgetMs), await unblockerPolicy(), undefined, async (tabId, take, gate) => {
     // the window ends with the budget, but not before the floor after this (the last) load: a slow check and slow loads must not leave the page no time to be seen
     const stop = Math.max(end, Date.now() + minSettleMs);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -102,6 +104,8 @@ export async function captureRemote(url: string, actions: CaptureAction[], budge
     const complete = await Promise.race([replay(tabId, actions, stop), timeUp]).finally(() => clearTimeout(timer));
     const page = await pageOf(tabId);
     const doc = await send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch(() => undefined); // how the document answered; none when it navigated away
+    const captcha = gate.left && gate.left.category !== "waf_challenge" ? gate.left.category : undefined; // a captcha the policy left guarding it
+    const wall = !!(await send<{ wall?: boolean }>(tabId, { cmd: "signInWall" }, 5000).catch(() => undefined))?.wall;
     const recs = take();
     // only a response that could be JSON counts as content left behind: a big image, font or video is not
     const big = recs.filter((r) => r.skipped === "too_large" && leftBehind(r)).sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0));
@@ -113,6 +117,8 @@ export async function captureRemote(url: string, actions: CaptureAction[], budge
       ...(doc?.httpStatus ? { page_status: doc.httpStatus } : {}),
       ...(doc?.title ? { page_title: doc.title } : {}),
       ...(doc?.challenge ? { page_challenge: doc.challenge } : {}), // still AWS WAF's bot check after the wait: the verdict is page_blocked
+      ...(captcha ? { page_captcha: captcha } : {}), // page_blocked too
+      ...(wall ? { page_wall: true as const } : {}), // a sign-in wall: login_required when nothing else showed
       ...(complete ? {} : { window_cut: true as const }),
     };
   });

@@ -50,18 +50,23 @@ export async function detectRemote(url: string, respectRobots = true, timeoutMs 
   assertHttp(url);
   await assertRobots(url, respectRobots);
   // detect has no unblocker of its own: the extension's settings say whether a bot check is waited for
-  return withTab(url, timeoutMs, await unblockerPolicy(), undefined, async (tabId) => {
+  return withTab(url, timeoutMs, await unblockerPolicy(), undefined, async (tabId, gate) => {
     // what the document is, first: a JSON, CSV or XML document is no list page — the lines of Chrome's XML viewer would be "lists" — so its
     // answer is no candidates and the note, and the lists are not even looked for
     const page = await send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch(() => ({}) as PageInfo);
-    const facts = { status: page.httpStatus, title: page.title, contentType: page.contentType, ...(page.sniffed ? { sniffed: page.sniffed } : {}), ...(page.challenge ? { challenge: page.challenge } : {}) };
-    // still AWS WAF's bot check after the wait: no list to look for, the daemon's hint says why
-    if (structuredNote(page.contentType, page.sniffed) || page.challenge) return { candidates: [], page: facts };
+    // a captcha the policy left guarding the page (AWS WAF's own challenge is page.challenge)
+    const captcha = gate.left && gate.left.category !== "waf_challenge" ? gate.left.category : undefined;
+    const facts = { status: page.httpStatus, title: page.title, contentType: page.contentType, ...(page.sniffed ? { sniffed: page.sniffed } : {}), ...(page.challenge ? { challenge: page.challenge } : {}), ...(captcha ? { captcha } : {}) };
+    // still AWS WAF's bot check after the wait, or a captcha: no list to look for, the daemon's hint says why
+    if (structuredNote(page.contentType, page.sniffed) || page.challenge || captcha) return { candidates: [], page: facts };
     const { lists } = await send<{ lists: DetectedList[] }>(tabId, { cmd: "detectLists" }, 30_000); // bounded: the daemon waits for the whole answer (DETECT_WORK_MS)
     const candidates = lists.map((l, index) => ({ index, item: l.list.item, container: firstCss(l.list.container), count: l.count, fields: l.list.fields.map((f) => f.name), sample: l.sample, ...(l.rare.length ? { fields_rare: l.rare } : {}), ...(l.rareMore ? { fields_rare_more: l.rareMore } : {}) }));
     // a document that answered an error comes with its status and title even when lists were found (a nav menu is not the content); with none, also a block page
     const note = (page.httpStatus ?? 0) >= 400 || (!candidates.length && pageBlocked(facts));
-    return note ? { candidates, page: facts } : candidates;
+    if (note) return { candidates, page: facts };
+    // no list on a page that loaded: a sign-in wall may be why
+    const wall = !candidates.length && !!(await send<{ wall?: boolean }>(tabId, { cmd: "signInWall" }, 5000).catch(() => ({ wall: false })))?.wall;
+    return wall ? { candidates, page: { ...facts, wall: true as const } } : candidates;
   });
 }
 

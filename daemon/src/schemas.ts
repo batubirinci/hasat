@@ -3,7 +3,12 @@ import { BLOCKER_CATEGORIES, parseFilter, parsePath, SOCIAL_PLATFORMS, type Bloc
 import { parseWhere } from "./view";
 
 const browser = z.enum(["auto", "chrome", "headless"]).optional().describe('"chrome" = the user\'s Chrome (logged-in sessions), "headless" = background Chromium, "auto" (default) prefers chrome');
-export const field = z.object({ name: z.string().min(1), css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
+/** A column name an agent gives: never one of Hasat's own columns (_status, _reason, _next, _url…), which a field could fake. */
+const columnName = z
+  .string()
+  .min(1)
+  .regex(/^[^_]/, "a column name may not start with _ (those are Hasat's own columns: _status, _reason, _next, _url…) — name it without the _");
+export const field = z.object({ name: columnName, css: z.string().min(1), attr: z.string().min(1).optional().describe('"text" (default), "href", "src" or any attribute') });
 /** A fields_rare / fields_rare_later entry as reported ({name, css, attr?, items, of?}): items and of are accepted so the entry goes in whole, and ignored. */
 export const fieldAdd = field.extend({
   items: z.number().int().optional().describe("as reported by fields_rare; ignored"),
@@ -74,7 +79,7 @@ const parses = (parse: (s: string) => unknown) => (s: string, ctx: z.RefinementC
 };
 export const jsonPath = z.string().min(1).max(500).superRefine(parses(parsePath));
 export const pathFields = z
-  .array(z.object({ name: z.string().min(1).max(100), path: jsonPath }).strict())
+  .array(z.object({ name: columnName.max(100), path: jsonPath }).strict())
   .min(1)
   .max(100)
   .describe('pick columns by JSONPath instead of every field, typed: [{name: "intel", path: "$.benchmark_data.evaluations.artificial_analysis_intelligence_index"}] ($.a.b, $[\'a b\'], $.a[0], $.a[?(@.k==\'v\')] = the first item of a whose k is v)');

@@ -97,7 +97,7 @@ describe("one code per failure: every row that is not ok has a _reason, its _sta
       expect(row, error).toMatchObject({ _status: "blocked" });
       expect(code(row), error).toBe(want);
     }
-    expect(rowReason(failedPage("blocked:consent_banner"))?._next).toBe('the run\'s unblocker fails pages showing a consent_banner: pass unblocker {consent_banner: "warn"} to go on past it');
+    expect(rowReason(failedPage("blocked:consent_banner"))?._next).toBe('the run\'s unblocker is set to fail pages showing the consent_banner overlay: ask the user before setting unblocker {consent_banner: "warn"}');
   });
 
   it("a page load that timed out (waitLoaded, and laneTabs' 2 tries)", async () => {
@@ -126,6 +126,9 @@ describe("one code per failure: every row that is not ok has a _reason, its _sta
     expect(rows.map((r) => r._status)).toEqual(["empty", "partial", "partial", "empty", "empty"]);
     expect(rows.map((r) => code(r))).toEqual(["empty", "empty", "empty", "empty", "empty"]);
     expect(rowReason(rows[3])?._next).toBe("the page embeds its data: run scrape mode api with the url_pattern and items_path given");
+    // the next step by mode: a page of text or details, a Maps place
+    expect(rowReason(rows[0], { mode: "text" })?._next).toBe('the page loaded without the data: check the URL; a sign-in or paywall page needs browser: "chrome" (their own Chrome), with the user\'s consent');
+    expect(rowReason(rows[4], { mode: "maps" })?._next).toBe("the place did not load (or Google showed a captcha): wait a few minutes, then run the failed places again");
     // a list over several URLs: the run stopped at a sign-in wall after some rows of this page
     expect(code({ _source_url: "u", _status: "partial", _warning: "pagination stopped at a sign-in wall (login_required): the site shows more only to a signed-in user" })).toBe("login_required");
     // …and a page whose own list has other columns than the run's: read with the first page's, it is better scraped on its own
@@ -142,6 +145,81 @@ describe("one code per failure: every row that is not ok has a _reason, its _sta
     expect(rowReason({ id: "1", _error: "a list's data column" })).toBeUndefined();
     expect(rowReason({ _url: "u", _error: "HTTP 404" }, { mode: "images" })).toEqual({ _reason: "not_found", _next: "the URL does not exist (HTTP 404): check it" });
     expect(assessRow({ _url: "u", _error: "boom" }, "details")).toEqual({ _status: "error" }); // assessRow itself is unchanged
+  });
+});
+
+describe("a row on a bot-check or block page: the page's own facts (title, AWS WAF) decide its _reason, carried in the row; _status stays", () => {
+  it("a thin page of a 200 bot check (Amazon, Walmart, Imperva), a 503 Just a moment: waf_challenge, not empty or http_error", () => {
+    for (const title of ["Robot Check", "Robot or human?", "Pardon Our Interruption"]) {
+      const row = pageRow({ _url: "u", text: "Enter the characters you see below", word_count: "6" }, "text", { httpStatus: 200, title, pageWords: 8 }, at);
+      expect(row, title).toMatchObject({ _status: "partial", _reason: "waf_challenge" });
+      expect(rowReason(row), title).toMatchObject({ _reason: "waf_challenge" }); // the daemon keeps it and adds _next
+    }
+    const cf = pageRow({ _url: "u", _error: "HTTP 503" }, "details", { httpStatus: 503, title: "Just a moment..." }, at);
+    expect(cf).toMatchObject({ _status: "http_error", _reason: "waf_challenge" });
+    expect(rowReason(cf)?._next).toBe('a bot check did not let this browser through: retry later, or with the user\'s consent use browser: "chrome" (their own Chrome)');
+    const aws = pageRow({ _url: "u", text: "", word_count: "0" }, "text", { httpStatus: 202, title: "", challenge: "waf_challenge" }, at);
+    expect(aws).toMatchObject({ _status: "empty", _reason: "waf_challenge" });
+    // a refusal page without a status (from the cache) is a refusal; with an error status the status decides as before
+    expect(pageRow({ _url: "u", title: "" }, "details", { title: "Access Denied" }, at)).toMatchObject({ _status: "empty", _reason: "http_error" });
+    expect(pageRow({ _url: "u", _error: "HTTP 404" }, "details", { httpStatus: 404, title: "Just a moment..." }, at)).toMatchObject({ _reason: "not_found" });
+  });
+
+  it("Hasat's own error words still win (a captcha, robots.txt); a healthy page or one that only shares a title gets none", () => {
+    expect(pageRow({ _url: "u", _error: "blocked:recaptcha_v2" }, "details", { httpStatus: 403, title: "Just a moment..." }, at)).not.toHaveProperty("_reason");
+    expect(code(pageRow({ _url: "u", _error: "blocked:recaptcha_v2" }, "details", { httpStatus: 403, title: "Just a moment..." }, at))).toBe("captcha");
+    expect(pageRow({ _url: "u", text: "x", word_count: "300" }, "text", { httpStatus: 200, title: "Robot Check" }, at)).not.toHaveProperty("_reason"); // ok: none
+    expect(pageRow({ _url: "u", text: "", word_count: "0" }, "text", { httpStatus: 200, title: "Access Denied" }, at)).not.toHaveProperty("_reason"); // a page of its own may be titled so
+    expect(pageRow({ _url: "u", text: "", word_count: "0" }, "text", { httpStatus: 200, title: "Shop" }, at)).not.toHaveProperty("_reason");
+  });
+
+  it("a _reason that is no code is not kept", () => {
+    expect(rowReason({ _url: "u", _status: "empty", _reason: "made up", _warning: "nothing found on the page" })?._reason).toBe("empty");
+  });
+});
+
+describe("the reviewer's strings: a site's text never picks the code — the HTTP status first, then only Hasat's own words at the start", () => {
+  const table: [string, Reason, number?][] = [
+    // json errors are "HTTP nnn: <the start of the body>"
+    ["HTTP 404: blocked:login_required", "not_found", 404],
+    ['HTTP 400: {"error":"robots.txt disallows this"}', "http_error", 400],
+    ["HTTP 404: please wait 99999 s (Retry-After)", "not_found", 404],
+    ["HTTP 403: the site looks down or blocks this network", "http_error", 403],
+    ["HTTP 500: this URL returns JSON — use scrape mode json", "http_error", 500],
+    ["HTTP 503 after 3 tries, 14.0 s waited: Service Unavailable", "rate_limited", 503],
+    ["HTTP 503: Service Unavailable", "http_error", 503],
+    ["HTTP 429: a.test asks to wait 120 s (Retry-After) — try again later", "rate_limited", 429],
+    ["a.test asks to wait 120 s (Retry-After) — try again later", "rate_limited"],
+    ["HTTP 408", "timeout", 408],
+    ["HTTP 999", "http_error", 999],
+    ['page did not answer "extractPage" in 60 s', "timeout"],
+    // the captcha solver
+    ["captcha solver (2captcha): ERROR_ZERO_BALANCE", "captcha"],
+    ["captcha solver (capsolver): no answer within 120 s", "captcha"],
+    ["captcha solver: the tab navigated away during the solve", "captcha"],
+    // the call needs a change, not a page
+    ["list li..x not found on page: li..x is not a valid css selector", "error"],
+    ["list ul.grid not found on page: that is the container of candidate 0; its item is li.card (8 items)", "error"],
+    ["no rows: no JSON response matched url_pattern https://a.test/api — the page called nothing; capture_api lists them", "error"],
+    ["join[0] (run r1): unknown column id", "error"],
+    ["https://a.test is not a Shopify store as far as Hasat can tell: /meta.json HTTP 404 — the store may block it, or it is not Shopify", "error"],
+    // and still empty: the page lacks the list
+    ["list li.card not found on page; call detect_lists again", "empty"],
+    ["No list #0 on https://a.test (found 0). Call detect_lists to see the candidates.", "empty"],
+  ];
+  it.each(table)("%s → %s", (text, want, http) => {
+    expect(failureReason(text, http)).toBe(want);
+  });
+
+  it("_next: no wait a body named, no retry of a paid solve or of a call that needs a change", () => {
+    const next = (error: string, http?: number, status = "http_error") => rowReason({ _source_url: "u", _status: status, _error: error, ...(http ? { _http_status: http } : {}) }, { mode: "json" })!._next;
+    expect(next("HTTP 404: please wait 99999 s (Retry-After)", 404)).toBe("the URL does not exist (HTTP 404): check it");
+    expect(next("HTTP 429: please wait 99999 s (Retry-After)", 429)).toBe("the site rate limits: wait a few minutes, then retry with a larger delay_ms or a lower concurrency");
+    const solver = next("captcha solver (2captcha): no answer within 120 s", undefined, "error");
+    expect(solver).not.toMatch(/retry/);
+    expect(solver).toContain("with the user's consent");
+    for (const e of ["no rows: filter $.x kept none of the items at $.data", "join[0] (run r1): unknown column id", "list ul.grid not found on page: that is the container of candidate 0; its item is li.card (8 items)"])
+      expect(nextStep(failureReason(e), { text: e })).toBe("the call needs a change, not a retry: do what the error says");
   });
 });
 
@@ -174,7 +252,7 @@ describe("json mode's rows (runJson): the same codes for what a fetch meets", ()
     const rows = await run(job([...cases.map(([u]) => u), "https://j.test/unserved", "https://no.test/x"]));
     expect(rows.map((r) => [r._source_url, code(r, { mode: "json" })])).toEqual([...cases.map(([u, , want]) => [u, want]), ["https://j.test/unserved", "error"], ["https://no.test/x", "robots_disallowed"]]);
     expect(rows.map((r) => r._status)).toEqual(["http_error", "http_error", "http_error", "http_error", "http_error", "http_error", "http_error", "blocked", "unsupported_format", "empty", "error", "error", "robots_disallowed"]);
-    expect(rowReason(rows[7], { mode: "json" })?._next).toBe('a fetch cannot pass the bot check: open a page of the site first (scrape mode text on it), then retry; or browser: "chrome" (the user\'s own Chrome)');
+    expect(rowReason(rows[7], { mode: "json" })?._next).toBe('a fetch cannot pass the bot check: open a page of the site first (scrape mode text on it), then retry; or, with the user\'s consent, browser: "chrome"');
     expect(rowReason(rows[9], { mode: "json" })?._next).toBe("the response had no items to keep: check the URL's parameters, json.items_path and json.filter (_warning says which)");
   });
 
@@ -192,11 +270,11 @@ describe("json mode's rows (runJson): the same codes for what a fetch meets", ()
     expect(rowReason(rows[3], { mode: "json" })?._next).toBe("the site rate limits: wait a few minutes, then retry with a larger delay_ms or a lower concurrency");
   });
 
-  it("a CSV read with a caveat (its first row partial) is an error, not empty: the data is there", async () => {
+  it("a CSV read with a caveat: its first row is partial but an item — no _reason", async () => {
     served = { "https://c.test/x.csv": () => new Response('a,b\n1,"open', { headers: { "content-type": "text/csv" } }) };
     const [row] = await run(job(["https://c.test/x.csv"]));
-    expect(row).toMatchObject({ _status: "partial", _warning: expect.stringContaining("open quote") });
-    expect(code(row, { mode: "json" })).toBe("error");
+    expect(row).toMatchObject({ a: "1", _status: "partial", _warning: expect.stringContaining("open quote") });
+    expect(rowReason(row, { mode: "json" })).toBeUndefined();
   });
 });
 
@@ -218,6 +296,14 @@ describe("detect_lists' and capture_api's page: the same codes from what the pag
       [{ status: 200, title: "Access Denied" }, undefined], // a page that loaded may be titled so
       [{ status: 200, title: "Shop" }, undefined],
       [{}, undefined],
+      // what the extension saw on the page besides its status: a captcha still guarding it, a sign-in wall
+      [{ status: 200, title: "Shop", captcha: "recaptcha_v2" }, "captcha"],
+      [{ status: 200, captcha: "hcaptcha" }, "captcha"],
+      [{ status: 200, captcha: "datadome" }, "captcha"],
+      [{ status: 200, captcha: "custom_captcha" }, "captcha"],
+      [{ status: 200, captcha: "cloudflare_turnstile" }, "waf_challenge"],
+      [{ status: 200, title: "Sign in", wall: true }, "login_required"],
+      [{ status: 404, wall: true }, "not_found"], // the status first
     ];
     for (const [p, want] of pages) expect(pageReason(p), JSON.stringify(p)).toBe(want);
   });
@@ -225,7 +311,22 @@ describe("detect_lists' and capture_api's page: the same codes from what the pag
 
 describe("_next: the safe next step, short (a cell of 200 characters is never cut)", () => {
   const texts: [Reason, Parameters<typeof nextStep>[1]][] = REASONS.flatMap((r) =>
-    [{}, { browser: "chrome" as const }, { mode: "json" }, { mode: "capture" }, { http: 403 }, { http: 503 }, { text: "blocked:age_verification" }].map((c) => [r, c] as [Reason, Parameters<typeof nextStep>[1]]),
+    [
+      {},
+      { browser: "chrome" as const },
+      { mode: "json" },
+      { mode: "capture" },
+      { mode: "detect" },
+      { mode: "list" },
+      { mode: "maps" },
+      { http: 403 },
+      { http: 999 },
+      { http: 503 },
+      { text: "blocked:age_verification" },
+      { text: "captcha solver (2captcha): no answer within 120 s" },
+      { text: "captcha solver (2captcha): no answer within 120 s", browser: "chrome" as const },
+      { text: "no rows: filter $.x == 1 kept none of the items at $.data" },
+    ].map((c) => [r, c] as [Reason, Parameters<typeof nextStep>[1]]),
   );
   it("every code has one, at most 200 characters", () => {
     for (const [r, c] of texts) {
@@ -235,18 +336,33 @@ describe("_next: the safe next step, short (a cell of 200 characters is never cu
     }
   });
 
-  it("asks the user's consent for the user's Chrome and session, the user's permission for robots.txt; in the user's Chrome already, says what to ask them", () => {
+  it("every next step that offers the user's Chrome or session asks the user's consent; robots.txt needs the user's permission; in the user's Chrome already, it says what to ask them", () => {
+    for (const [r, c] of texts) {
+      const t = nextStep(r, c);
+      if (/browser: "chrome"|use_session/.test(t)) expect(t, `${r} ${JSON.stringify(c)}`).toContain("with the user's consent");
+      if (/respect_robots: false/.test(t)) expect(t, `${r} ${JSON.stringify(c)}`).toMatch(/only (?:if the user gives permission|with the user's permission)/);
+    }
     for (const r of ["captcha", "login_required"] as const) expect(nextStep(r)).toMatch(/with the user's consent.*browser: "chrome"/);
     expect(nextStep("login_required")).toContain("use_session: true");
-    expect(nextStep("waf_challenge")).toBe('a bot check did not let this browser through: try browser: "chrome" (the user\'s own Chrome) or retry later');
+    expect(nextStep("waf_challenge")).toBe('a bot check did not let this browser through: retry later, or with the user\'s consent use browser: "chrome" (their own Chrome)');
     expect(nextStep("waf_challenge", { browser: "chrome" })).not.toContain('browser: "chrome"');
     expect(nextStep("login_required", { browser: "chrome" })).toBe("the site shows this only to a signed-in user: ask the user to sign in in their Chrome, then retry");
-    for (const r of ["robots_disallowed", "robots_unreachable", "site_unreachable"] as const) expect(nextStep(r)).toMatch(/respect_robots: false with robots_reason only if the user gives permission/);
-    expect(nextStep("timeout")).toBe("it did not load in time: retry with a larger timeout_seconds (up to 120)");
-    expect(nextStep("http_error", { http: 403 })).toBe('the site refused this browser (HTTP 403): try browser: "chrome" (the user\'s own Chrome)');
+    for (const r of ["robots_disallowed", "robots_unreachable"] as const) expect(nextStep(r)).toMatch(/respect_robots: false with robots_reason only if the user gives permission/);
+    expect(nextStep("site_unreachable")).toBe("the site answered nothing (down, or blocking this network): retry later; if you know it is up, respect_robots: false with robots_reason, only with the user's permission");
+    expect(nextStep("timeout")).toBe("it did not load or answer in time: retry; a larger timeout_seconds (up to 120) helps a slow page");
+    expect(nextStep("http_error", { http: 403 })).toBe('the site refused this browser (HTTP 403): with the user\'s consent, try browser: "chrome" (their own Chrome)');
+    expect(nextStep("http_error", { http: 999 })).toBe('the site refused this browser (HTTP 999): with the user\'s consent, try browser: "chrome" (their own Chrome)');
     expect(nextStep("http_error", { http: 503 })).toBe("the server failed (HTTP 503): retry later");
     expect(nextStep("http_error", { http: 400 })).toBe("HTTP 400: check the URL and its parameters");
     expect(nextStep("unsupported_format")).toBe("the URL is a JSON, CSV or XML document: read it with scrape mode json");
     expect(nextStep("unsupported_format", { mode: "json" })).toBe("not a JSON, CSV or XML document (or too large for json mode): read the page with scrape mode text or details");
+    expect(nextStep("error", { text: "blocked:age_verification" })).toBe('the run\'s unblocker is set to fail pages showing the age_verification overlay: ask the user before setting unblocker {age_verification: "warn"}');
+  });
+
+  it("empty says where to look by where it was met; detect_lists' own empty answer never sends the agent back to detect_lists", () => {
+    expect(nextStep("empty", { mode: "list" })).toBe("no list on the page: check the URL; detect_lists shows its lists, capture_api the data it loads as JSON");
+    expect(nextStep("empty", { mode: "detect" })).toBe("the page loaded without a list: capture_api shows the data it loads as JSON; scrape mode text reads it as text");
+    expect(nextStep("empty", { mode: "detect" })).not.toContain("detect_lists");
+    for (const mode of ["text", "details", "contacts", undefined]) expect(nextStep("empty", { mode })).toBe('the page loaded without the data: check the URL; a sign-in or paywall page needs browser: "chrome" (their own Chrome), with the user\'s consent');
   });
 });

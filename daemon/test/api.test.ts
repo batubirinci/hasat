@@ -2022,7 +2022,7 @@ describe("a page that answered an error is not taken for an empty one", () => {
   });
 
   it("detect_lists: healthy pages answer as before — no hint, with or without candidates, from an extension that answers an array; no list is reason empty", async () => {
-    expect(await detectLists(detect([]), { url: "https://a.test/x" })).toEqual({ url: "https://a.test/x", browser: "headless", candidates: [], reason: "empty", next: expect.stringContaining("detect_lists and capture_api") });
+    expect(await detectLists(detect([]), { url: "https://a.test/x" })).toEqual({ url: "https://a.test/x", browser: "headless", candidates: [], reason: "empty", next: expect.stringContaining("capture_api") });
     const c = { index: 0, item: "li.a", container: "ul", count: 5, fields: ["t"], sample: [{ t: "x" }] };
     expect(await detectLists(detect([c]), { url: "https://a.test/x" })).toEqual({ url: "https://a.test/x", browser: "headless", candidates: [{ use: { item: "li.a", candidate: 0 }, ...c }] });
     expect(await detectLists(detect({ candidates: [c] }), { url: "https://a.test/x" })).toMatchObject({ candidates: [c] });

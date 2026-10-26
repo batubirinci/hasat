@@ -113,7 +113,7 @@ export type Endpoint = {
   values_from?: { param: string; url_pattern: string; items_path: string; path: string; distinct?: number; alternatives?: { url_pattern: string; items_path: string; path: string; distinct: number }[] };
 };
 /** What the extension answers a capture: endpoints (embedded data as "embedded:…" patterns), the page's word count, the responses not kept, links to the site's API docs; window_cut = the actions did not all run in the time the capture had (the robots.txt check and the page loads used it). */
-export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped; public_api_hints?: string[]; page_status?: number; page_title?: string; page_challenge?: "waf_challenge"; window_cut?: true };
+export type CaptureResult = { endpoints: Endpoint[]; page_words: number; skipped: Skipped; public_api_hints?: string[]; page_status?: number; page_title?: string; page_challenge?: "waf_challenge"; page_captcha?: string; page_wall?: true; window_cut?: true };
 /**
  * What the extension answers a detect: the candidates, as a plain array — except a page with none that answered an error or is a
  * block page, which answers its status and title too (detect_lists then says why there is no list).

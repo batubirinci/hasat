@@ -534,7 +534,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const pages = Object.values(quality).reduce((a, b) => a + b, 0);
   const notOk = pages - (quality.ok ?? 0);
   const reasons = REASONED.has(s.mode) ? d.store.quality(runId, "_reason") : {}; // the rows that are not ok, per code
-  const runReason = r.error ? failureReason(r.error) : undefined; // why the run itself failed or stopped
+  // why the run itself failed, or stopped short: its error, else a list's pagination that ran out at a sign-in wall
+  const runReason = r.error ? failureReason(r.error) : r.stop_reason === "login_required" ? "login_required" : undefined;
   // ponytail: the first 5000 rows of an api / json run, for agents only (the masa reads with the budget off)
   const spec = JSON.parse(r.spec) as RunSpec;
   const shapes = (s.mode === "api" || s.mode === "json") && limit && b.responseChars && !picked(spec) ? shapeGroups(d.store.rows(runId, 0, 5000)) : undefined;
@@ -721,7 +722,7 @@ export async function detectLists(d: Deps, raw: unknown) {
     candidates,
     candidates_more: undefined as number | undefined,
     reason,
-    next: reason && nextStep(reason, { browser: conn.kind, http: blocked?.status }),
+    next: reason && nextStep(reason, { browser: conn.kind, mode: "detect", http: blocked?.status }),
     hint: blocked ? detectHint(blocked, candidates.length, conn.kind) : undefined,
     warnings: warnings.length ? warnings : undefined,
   };
@@ -1144,8 +1145,11 @@ export async function captureApi(d: Deps, raw: unknown) {
     detail ? { ...e, sample: e.sample.map((r) => cutRow(r, BUDGET.cellChars)), next_call: nextCall(e, a.url), fan_out: fanOut(e, guide.shared), values_from: guide.shared ? undefined : e.values_from } : endpointSummary(e, a.url, guide.shared);
   const found = pick(all).length;
   const challenge = got.page_challenge === "waf_challenge" ? "waf_challenge" : undefined;
-  const verdict = a.endpoint ? undefined : captureVerdict({ endpoints: site, embedded, page_words: got.page_words, skipped: got.skipped, page_status: got.page_status, page_title: got.page_title, page_challenge: challenge, browser: conn.kind });
-  const reason = verdict?.verdict === "page_blocked" ? (pageReason({ status: got.page_status, title: got.page_title, challenge }) ?? "http_error") : verdict?.verdict === "no_content_seen" ? "empty" : undefined;
+  const captcha = typeof got.page_captcha === "string" ? got.page_captcha : undefined;
+  const verdict = a.endpoint ? undefined : captureVerdict({ endpoints: site, embedded, page_words: got.page_words, skipped: got.skipped, page_status: got.page_status, page_title: got.page_title, page_challenge: challenge, page_captcha: captcha, browser: conn.kind });
+  // what the page was when nothing came of it: a block page, a captcha, a sign-in wall — else it showed little (empty)
+  const facts: PageFacts = { status: got.page_status, title: got.page_title, challenge, captcha, ...(got.page_wall === true ? { wall: true as const } : {}) };
+  const reason = verdict?.verdict === "page_blocked" ? (pageReason(facts) ?? "http_error") : verdict?.verdict === "no_content_seen" ? (pageReason(facts) ?? "empty") : undefined;
   const res = {
     url: a.url,
     browser: conn.kind,
