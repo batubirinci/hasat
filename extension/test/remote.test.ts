@@ -598,23 +598,29 @@ describe("runRemote / detectRemote", () => {
       expect(rows()).toEqual([]);
     });
 
-    it("a later page whose own list has other columns gets a partial note; the first page's column kinds go with the later pages", async () => {
+    it("a later page whose own list lacks the run's columns where the list moved, or lacks 30% of them, gets a partial note; extra or one optional column missing on the same template do not; the first page's column kinds go with the later pages", async () => {
       const f = (name: string) => ({ name, selector: { candidates: [{ type: "css", value: `.${name}` }] }, attr: "text" });
-      const own = (...names: string[]) => ({ lists: [{ list: { container: { candidates: [{ type: "css", value: "#b" }] }, item: "li.b", fields: names.map(f), auto: true }, count: 4, sample: [], rare: [], rareMore: 0 }] });
-      byUrl[urls[0]] = { shown: own("title", "price"), kinds: { title: ["h3"], price: ["span.price"] } };
-      byUrl[urls[1]] = { shown: own("title", "price", "badge") };
-      byUrl[urls[2]] = { shown: own("price", "title") };
+      const own = (names: string[], container = "#b") => ({ lists: [{ list: { container: { candidates: [{ type: "css", value: container }] }, item: "li.b", fields: names.map(f), auto: true }, count: 4, sample: [], rare: [], rareMore: 0 }] });
+      const pages = [...urls, "https://a.test/5", "https://a.test/6"];
+      const kinds = { title: ["h3"], price: ["span.price"], rating: ["b"], seller: ["em"] };
+      byUrl[pages[0]] = { shown: own(["title", "price", "rating", "seller"]), kinds };
+      byUrl[pages[1]] = { shown: own(["title", "price", "rating", "seller", "badge"]) }; // an extra column: growth's business
+      byUrl[pages[2]] = { shown: own(["price", "title", "seller", "rating"]) }; // the same columns in another order
+      byUrl[pages[3]] = { shown: own(["title", "price", "seller"]) }; // an optional field under the 20% rule here: same template
+      byUrl[pages[4]] = { shown: own(["title", "price", "seller"], "#elsewhere") }; // a column missing and the list moved
+      byUrl[pages[5]] = { shown: own(["title", "byline"]) }; // half the run's columns gone
       runList.mockImplementation(async (...a: unknown[]) => void (await (a[1] as Emit).rows([{ t: (a[0] as { url: string }).url }], 0)));
-      await many({ urls: urls.slice(0, 3) });
+      await many({ urls: pages });
+      const note = (here: string) => `this page's list has other columns (here: ${here}; the run's: title, price, rating, seller) — read with the first page's; cells may be empty or shifted: scrape it on its own`;
       expect(rows().map(({ _source_url, _status, _warning }) => ({ _source_url, _status, _warning }))).toEqual([
-        { _source_url: urls[0], _status: undefined, _warning: undefined },
-        { _source_url: urls[1], _status: undefined, _warning: undefined },
-        { _source_url: urls[1], _status: "partial", _warning: "this page's list has other columns (here: title, price, badge; the run's: title, price) — read with the first page's; cells may be empty or shifted: scrape it on its own" },
-        { _source_url: urls[2], _status: undefined, _warning: undefined }, // the same columns in another order
+        ...pages.slice(0, 4).map((u) => ({ _source_url: u, _status: undefined, _warning: undefined })),
+        { _source_url: pages[4], _status: undefined, _warning: undefined },
+        { _source_url: pages[4], _status: "partial", _warning: note("title, price, seller") },
+        { _source_url: pages[5], _status: undefined, _warning: undefined },
+        { _source_url: pages[5], _status: "partial", _warning: note("title, byline") },
       ]);
       expect(listJob(0).list).not.toHaveProperty("baseKinds"); // the first page reads as it was found
-      expect(listJob(1).list).toMatchObject({ baseKinds: { title: ["h3"], price: ["span.price"] } });
-      expect(listJob(2).list).toMatchObject({ baseKinds: { title: ["h3"], price: ["span.price"] } });
+      for (const n of [1, 2, 3, 4, 5]) expect(listJob(n).list).toMatchObject({ baseKinds: kinds });
     });
 
     it("the pause before a page is its own site's Crawl-delay", async () => {

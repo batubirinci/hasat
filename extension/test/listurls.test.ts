@@ -29,10 +29,11 @@ describe("a list over several URLs reads later pages with the first page's colum
     expect(readList(document, { ...later, baseKinds: undefined }, true).rows[0]).toMatchObject({ price: "NEW" }); // unguarded, as a single page reads
   });
 
-  it("one run over the three pages: the first decides the columns, the others get a partial note; no cell of another kind is read", async () => {
+  /** One list run over the pages (url → html), detected in jsdom as the content script would: its rows without _fetched_at. */
+  async function runOver(site: Record<string, string>, item: string): Promise<Row[]> {
     let at = "";
     const send = async (_t: number, m: { cmd: string; list?: ConcreteList; grow?: boolean; item?: string }) => {
-      document.body.innerHTML = pages[at];
+      document.body.innerHTML = site[at];
       if (m.cmd === "detectLists") {
         const lists = detectLists(document);
         return { lists, ...(m.item === undefined ? {} : { match: matchItem(document, lists, m.item) }) };
@@ -49,11 +50,24 @@ describe("a list over several URLs reads later pages with the first page's colum
       storage: { session: { set: async () => {}, remove: async () => {} }, local: { get: async () => ({}) } },
     });
     const out: ToDaemon[] = [];
-    const urls = Object.keys(pages);
-    const job: RemoteJob = { mode: "list", url: urls[0], urls, candidate: 0, item: "li.result", pagination: { method: "none" }, options: { ...DEFAULT_OPTIONS, delayMs: 0 } };
+    const urls = Object.keys(site);
+    const job: RemoteJob = { mode: "list", url: urls[0], urls, candidate: 0, item, pagination: { method: "none" }, options: { ...DEFAULT_OPTIONS, delayMs: 0 } };
     await runRemote("r", job, (m) => out.push(m), new AbortController().signal);
     vi.unstubAllGlobals();
-    const rows = out.flatMap((m) => (m.type === "rows" ? m.rows : [])).map(({ _fetched_at: _, ...r }) => r as Row);
+    return out.flatMap((m) => (m.type === "rows" ? m.rows : [])).map(({ _fetched_at: _, ...r }) => r as Row);
+  }
+
+  it("pages of one template whose optional field passes the 20% rule on one and not on another get no note", async () => {
+    const card = (i: number, rated: boolean) => `<li class="card"><a href="/p/${i}">Item ${i}</a><span class="price">$${i}.00</span>${rated ? `<b class="rating">4.${i}</b>` : ""}</li>`;
+    const list = (rated: number[]) => `<ul class="cards">${Array.from({ length: 10 }, (_, i) => card(i, rated.includes(i))).join("")}</ul>`;
+    const rows = await runOver({ "https://a.test/1": list([0, 1, 2]), "https://a.test/2": list([5]) }, "li.card");
+    expect(rows.filter((r) => r._status === "partial")).toEqual([]);
+    expect(rows.filter((r) => r._source_url === "https://a.test/2")).toHaveLength(10);
+  });
+
+  it("one run over the three pages: the first decides the columns, the others get a partial note; no cell of another kind is read", async () => {
+    const urls = Object.keys(pages);
+    const rows = await runOver(pages, "li.result");
     const of = (u: string) => rows.filter((r) => r._source_url === u);
     expect(of(urls[0])[0]).toEqual({ _source_url: urls[0], a: "Item 1", url: "https://shop.test/p/1", price: "$10.00", span: "Acme 1" });
     expect(of(urls[1])).toHaveLength(7);

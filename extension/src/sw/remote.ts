@@ -195,8 +195,10 @@ const runEnd = (list: ConcreteList | undefined, stop?: StopReason): RunEnd => ({
 const WALL_STOP = "pagination stopped at a sign-in wall (login_required): the site shows more only to a signed-in user";
 const WALL_NO_LIST = 'blocked:login_required — no list: the page shows a sign-in wall (the site shows it only to a signed-in user) — use browser: "chrome" or use_session: true if the user agrees';
 
-/** A list's columns as what they read (css|attr), whatever their names and order. */
-const colSet = (fields: Field[]) => new Set(fields.map((f) => `${f.selector?.candidates[0]?.value ?? ":scope"}|${f.attr}`));
+/** A column as what it reads (css|attr), whatever its name and place. */
+const colKey = (f: Field) => `${f.selector?.candidates[0]?.value ?? ":scope"}|${f.attr}`;
+/** A list's columns by name, each with what it reads. */
+const colMap = (fields: Field[]) => new Map(fields.map((f) => [f.name, colKey(f)]));
 const names = (fields: Field[]) => fields.slice(0, 10).map((f) => f.name).join(", ") + (fields.length > 10 ? ` and ${fields.length - 10} more` : "");
 const isNotFound = (e: unknown) => !!(e as { notFound?: true } | null)?.notFound;
 
@@ -205,7 +207,7 @@ const isNotFound = (e: unknown) => !!(e as { notFound?: true } | null)?.notFound
  * before each: each page's list (its item, else its candidate index; a recipe's list) is read with the run's columns — the first page
  * that gives rows decides them (detected, or fields / fieldsAdd), its own pagination (max_pages per URL) — and an automatic list's columns
  * grow on any page after it, as on any later page. Pages should share one template: on the later pages a column reads only elements of
- * the kinds it read on the first (baseKinds), and a page whose own list has other columns gets a partial note. maxItems counts the run's
+ * the kinds it read on the first (baseKinds), and a page whose own list is of another layout (it lacks or reads otherwise columns of the run where the list moved, or 30% of them) gets a partial note. maxItems counts the run's
  * rows. Rows carry _source_url and _fetched_at; a URL that gave no row (robots.txt, a load error, a captcha, an error page, a document,
  * no such list, an empty one, a sign-in wall) is one row {_source_url, _status, _error} and the run goes on; one cut short after its rows
  * (an error, a sign-in wall, other columns) adds a partial row. A page that did not load in time is tried once more. A stop ends it
@@ -216,7 +218,7 @@ async function runListUrls(job: ListRun, urls: string[], policy: UnblockerPolicy
   const max = job.options.maxItems ?? Infinity;
   let list: ConcreteList | undefined; // the run's columns once a page gave rows with them, with what they grew
   let kinds: Record<string, string[]> | undefined; // what each column read on that page (an automatic list)
-  let base: { cols: Set<string>; names: string } | undefined; // that page's own columns
+  let base: { cols: Map<string, string>; names: string; item?: string; container: string } | undefined; // that page's own columns, and where its list was
   let stop: StopReason | undefined;
   let index = 0; // the next row's place in the run
   let taken = 0; // the data rows so far (maxItems)
@@ -257,8 +259,15 @@ async function runListUrls(job: ListRun, urls: string[], policy: UnblockerPolicy
         // past the first: this page's list (where it is, what its items are) with the run's columns, read only from the kinds they read there
         const here: ConcreteList = list ? { ...list, container: found.container, item: found.item, deep: found.deep, ...(kinds ? { baseKinds: kinds } : {}) } : jobColumns(job, found);
         if (list?.auto && base) {
-          const own = colSet(found.fields);
-          if (own.size !== base.cols.size || [...own].some((c) => !base!.cols.has(c))) other = `here: ${names(found.fields)}; the run's: ${base.names}`;
+          // another layout: columns of the run that this page's own list lacks (nothing reads their css|attr) or reads otherwise (its column
+          // of that name reads another css|attr: a badge in front shifted it), where the list itself moved (another item or container), or
+          // 30% of them. An extra column is growth's business, and one optional leaf can pass the 20% rule on one page and not on the next of
+          // the same template — neither is a reason.
+          const own = colMap(found.fields);
+          const reads = new Set(own.values());
+          const off = [...base.cols].filter(([name, key]) => !reads.has(key) || (own.has(name) && own.get(name) !== key)).length;
+          const moved = found.item !== base.item || firstCss(found.container) !== base.container;
+          if (off && (moved || off >= base.cols.size * 0.3)) other = `here: ${names(found.fields)}; the run's: ${base.names}`;
         }
         const k = !list && here.auto ? (await send<{ kinds?: Record<string, string[]> }>(tabId, { cmd: "listKinds", list: here }, 5000).catch(() => ({ kinds: undefined }))).kinds : undefined;
         const lj: ListJob = { kind: "list", title: "", url, tabId, list: here, pagination: await pagingFor(tabId, job.pagination, firstCss(found.container)), options: { ...o, maxItems: max - taken }, clean: false, unblocker: job.unblocker, respectRobots: respect, later: !!list };
@@ -268,7 +277,7 @@ async function runListUrls(job: ListRun, urls: string[], policy: UnblockerPolicy
           return s;
         } finally {
           // the first page that gives rows decides the columns
-          if (list || taken > before) [list, kinds, base] = [lj.list, kinds ?? k, base ?? { cols: colSet(found.fields), names: names(found.fields) }];
+          if (list || taken > before) [list, kinds, base] = [lj.list, kinds ?? k, base ?? { cols: colMap(found.fields), names: names(found.fields), item: found.item, container: firstCss(found.container) }];
         }
       });
     let note: Row | undefined; // the URL's own row: why it gave no rows, or what cut them short

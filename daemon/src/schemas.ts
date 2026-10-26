@@ -261,7 +261,7 @@ export const scrapeShape = {
     .max(5000)
     .optional()
     .describe(
-      "details, contacts, images, text: pages to visit; json: URLs to GET (or urls_from); list (not with url): several pages of one site's template read in one run with the same list — item, fields / fields_add and pagination (max_pages per page) on each, the columns of the first page that gives rows, each page once, every row with its _source_url, a page that gave none one row with _status and _error, a page whose own list has other columns a partial row",
+      "details, contacts, images, text: pages to visit; json: URLs to GET (or urls_from); list (not with url): several pages of one site's template read in one run with the same list — item, fields / fields_add and pagination (max_pages per page) on each, the columns of the first page that gives rows, each page once, every row with its _source_url, a page that gave none one row with _status and _error, a page whose own list is of another layout a partial row (it lacks or reads otherwise columns of the run where the list moved — another item or container — or 30% of them; an extra column or one optional field missing is no other layout)",
     ),
   item: z.string().min(1).optional().describe("the chosen candidate's item from detect_lists (its use.item) — pass it: it finds the same list even if the ranking changes, and on every page of urls. Never the candidate's container: that is only where the list lives"),
   candidate: z.number().int().min(0).optional().describe("list index from detect_lists (its use.candidate; default 0 = best); used when item is absent or to pick among lists with the same item — with urls it is each page's own index, which may be another list there: pass item"),
