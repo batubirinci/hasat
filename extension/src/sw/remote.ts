@@ -15,7 +15,8 @@ import { pagingFor } from "./paging";
 import { runShopify } from "./shopify";
 import { assertRobots, politeOptions, respectsRobots, robotsCheck } from "./robots";
 import { jitter, sleep } from "../core/pool";
-import { assertHttp, assertOk, closeTab, explainDownload, inject, openTab, pageInfo, send, timedOut, triedTwice, waitLoaded } from "./tabs";
+import { tabNote } from "./insecure";
+import { assertHttp, assertOk, closeTab, explainDownload, inject, openTab, pageInfo, recoverInsecure, send, timedOut, triedTwice, waitLoaded } from "./tabs";
 import { blockedError, CHALLENGE_MS, clearBlockers, passChallenge, unblockerPolicy } from "./unblock";
 
 /** What withTab's look at the loaded page found: the captcha still guarding it after the policy (and the wait) had their say, and the wait. */
@@ -35,6 +36,7 @@ async function withTab<T>(url: string, timeoutMs: number, policy: UnblockerPolic
   try {
     try {
       await waitLoaded(tabId, timeoutMs);
+      await recoverInsecure(tabId, timeoutMs);
       await inject(tabId);
     } catch (e) {
       throw await explainDownload(e, url); // a download (a CSV) closes the tab: say what the URL is
@@ -172,8 +174,10 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
     // runList leaves on lj.list the columns grown on later pages and the tally of later leaves that never became columns (runEnd). A run
     // that fails part way carries them on its error: its rows are in, and the bridge sends them with the failed done.
     let stop: StopReason | undefined; // why the pagination ended, when the page said (a sign-in wall)
+    const note = tabNote(tabId);
+    const noted: Emit = note ? { progress: emit.progress, rows: (rows, start) => emit.rows(rows.map((r) => (r._note ? r : { ...r, _note: note })), start) } : emit;
     try {
-      stop = await runList(lj, emit, signal);
+      stop = await runList(lj, noted, signal);
     } catch (e) {
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { runEnd: runEnd(lj.list) });
     }
@@ -234,12 +238,13 @@ async function runListUrls(job: ListRun, urls: string[], policy: UnblockerPolicy
     if (signal.aborted) break;
     const at = index;
     const before = taken;
+    let downgrade: "insecure_redirect" | undefined;
     const out: Emit = {
       async rows(rows, k) {
         const now = new Date().toISOString();
         index = Math.max(index, at + k + rows.length);
         taken = before + (index - at);
-        await emit.rows(rows.map((r) => ({ _source_url: url, ...r, _fetched_at: now })), at + k);
+        await emit.rows(rows.map((r) => ({ _source_url: url, ...r, ...(downgrade && !r._note ? { _note: downgrade } : {}), _fetched_at: now })), at + k);
       },
       progress: (done, _total, message) => emit.progress(before + done, undefined, `URL ${n + 1} of ${urls.length}${message ? ` · ${message}` : ""}`),
     };
@@ -248,6 +253,7 @@ async function runListUrls(job: ListRun, urls: string[], policy: UnblockerPolicy
     let other: string | undefined; // this page's own columns, when they are not the run's
     const visit = () =>
       withTab(url, o.timeoutMs, policy, signal, async (tabId, gate) => {
+        downgrade = tabNote(tabId);
         const facts = () => send<PageInfo>(tabId, { cmd: "pageInfo" }, 5000).catch((): PageInfo => ({}));
         const walled = async () => void (wall = !!(await send<{ wall?: boolean }>(tabId, { cmd: "signInWall" }, 5000).catch(() => ({ wall: false }))).wall);
         let found: ConcreteList;

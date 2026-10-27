@@ -1,6 +1,7 @@
 import { pageKind, pageRow, type PageInfo, type Row } from "@hasat/shared";
 import { jitter, pool, sleep } from "../core/pool";
 import type { DetailsJob, Emit } from "../jobs";
+import { tabNote } from "./insecure";
 import { assertHttp, assertOk, inject, laneTabs, pageInfo, send } from "./tabs";
 import { politeOptions, respectsRobots } from "./robots";
 import { clearBlockers, unblockerPolicy } from "./unblock";
@@ -24,9 +25,11 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
         let row: Row;
         let page: PageInfo = {};
         let pageWords: number | undefined;
+        let opened: number | undefined;
         try {
           assertHttp(url); // whoever built the list, never chrome:, file:, javascript:… in the user's Chrome
           const tabId = await tabs.load(w, url);
+          opened = tabId;
           await inject(tabId);
           await clearBlockers(tabId, policy, signal); // first: a Cloudflare challenge answers 403 until it passes
           page = await pageInfo(tabId);
@@ -39,6 +42,8 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
           await tabs.reset(w); // whatever the error was, a closed tab must be recreated for the next URL in this lane
           row = { _url: url, _error: e instanceof Error ? e.message : String(e) };
         }
+        const note = opened !== undefined ? tabNote(opened) : undefined;
+        if (note) row._note = note;
         await emit.rows([pageRow(row, kind, { ...page, pageWords }, new Date().toISOString())], i);
         emit.progress(++done, job.urls.length, url);
         if (!signal.aborted) await sleep(jitter(Math.min(o.delayMs, 10000), o.jitterPct));
