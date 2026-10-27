@@ -22,6 +22,7 @@ export const REASONS = [
   "not_found",
   "empty",
   "unsupported_format",
+  "no_match",
   "error",
 ] as const;
 export type Reason = (typeof REASONS)[number];
@@ -75,6 +76,7 @@ export function failureReason(text: string, http?: number, status?: string): Rea
   const s = http || leadingHttp(text);
   if (s >= 400) return byStatus(s);
   if (/^page did not answer "/.test(text)) return "timeout"; // a page that hung: after its status, an error page's is the cause
+  if (/ matched nothing on /.test(text)) return "no_match"; // an explicit item css that selected no element
   if (FIX_CALL.test(text)) return "error";
   if (NO_LIST.test(text)) return "empty";
   if (status === "robots_disallowed" || status === "unsupported_format" || status === "empty" || status === "http_error") return status;
@@ -177,6 +179,8 @@ export function nextStep(reason: Reason, c: ReasonContext & { http?: number; tex
       return `the page loaded without the data: check the URL; a sign-in or paywall page needs ${CHROME}, ${CONSENT}`;
     case "unsupported_format":
       return c.mode === "json" ? "not a JSON, CSV or XML document (or too large for json mode): read the page with scrape mode text or details" : "the URL is a JSON, CSV or XML document: read it with scrape mode json";
+    case "no_match":
+      return "the item selector matched nothing on this page: check it; detect_lists shows the lists the page does have";
     case "error": {
       if (text.includes("list has other columns")) return "this page has another layout than the first page: scrape it on its own (detect_lists on it, then scrape with its item)";
       const overlay = /^blocked:(\w+)/.exec(text)?.[1];

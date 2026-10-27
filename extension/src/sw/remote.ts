@@ -81,6 +81,8 @@ const near = (item: string, lists: DetectedList[], m?: ItemMatch | null) => {
 type ListRun = Extract<RemoteJob, { mode: "list" }>;
 /** listFor's error for a page that has no such list (it loaded, nothing blocked it): in a list over several URLs that page's row is empty. */
 const notFound = (message: string) => Object.assign(new Error(message), { notFound: true });
+/** An explicit item css matched no element. Not an empty list: the row's _reason is no_match. */
+const noMatch = (message: string) => Object.assign(new Error(message), { noMatch: true });
 
 /**
  * The job's list on the open page: a recipe's list as is, else the detected candidate (by item: its signature, or a css that selects
@@ -99,24 +101,26 @@ async function listFor(tabId: number, job: ListRun, gate: Gate, policy: Unblocke
     if (!list) throw notFound(`the recipe's list was not found on ${job.url} — the page changed; pick the list again`);
     return list;
   }
-  const { lists, match } = await send<{ lists: DetectedList[]; match?: ItemMatch | null }>(tabId, { cmd: "detectLists", ...(job.item === undefined ? {} : { item: job.item }) });
-  // by item signature when given (the index shifts when the page changes); the index breaks ties between same-signature lists
+  const { lists, match, direct, hits } = await send<{ lists: DetectedList[]; match?: ItemMatch | null; hits?: number; direct?: ConcreteList }>(tabId, { cmd: "detectLists", ...(job.item === undefined ? {} : { item: job.item }) });
+  // by item signature when given (the index shifts when the page changes); the index breaks ties between same-signature lists.
+  // an explicit item the detector did not offer (a page with one item: the detector wants three) is the list of the elements it matches
   const byIndex = lists[job.candidate];
   const found =
     job.item === undefined ? byIndex : byIndex?.list.item === job.item ? byIndex : (lists.find((l) => l.list.item === job.item) ?? (match && "exact" in match ? lists[match.index] : undefined));
+  if (found) return found.list;
+  if (job.item !== undefined && direct) return direct;
   if (!found) {
     const page = await pageInfo(tabId);
     const e = page.embedded;
-    if (e && !lists.length)
+    if (e && !lists.length && hits === undefined)
       throw notFound(`no list in ${job.url}'s HTML, but the page embeds one (${e.count} items): scrape mode api with this url and api {url_pattern: "${e.url_pattern}", items_path: "${e.items_path}"}`);
   }
-  if (!found)
-    throw notFound(
-      job.item === undefined
-        ? `No list #${job.candidate} on ${job.url} (found ${lists.length}). Call detect_lists to see the candidates.`
-        : `list ${job.item} not found on page${near(job.item, lists, match)}`,
-    );
-  return found.list;
+  if (job.item !== undefined && hits === 0 && !(match && ("invalid" in match || match.container))) throw noMatch(`list ${job.item} matched nothing on ${job.url}`);
+  throw notFound(
+    job.item === undefined
+      ? `No list #${job.candidate} on ${job.url} (found ${lists.length}). Call detect_lists to see the candidates.`
+      : `list ${job.item} not found on page${near(job.item, lists, match)}`,
+  );
 }
 
 /** Runs a daemon job with the Phase-1 runners; rows/progress are streamed in batches of ≤50. Throws on failure; returns early when cancelled. Returns what goes with the run's done. */
@@ -201,6 +205,7 @@ const colKey = (f: Field) => `${f.selector?.candidates[0]?.value ?? ":scope"}|${
 const colMap = (fields: Field[]) => new Map(fields.map((f) => [f.name, colKey(f)]));
 const names = (fields: Field[]) => fields.slice(0, 10).map((f) => f.name).join(", ") + (fields.length > 10 ? ` and ${fields.length - 10} more` : "");
 const isNotFound = (e: unknown) => !!(e as { notFound?: true } | null)?.notFound;
+const isNoMatch = (e: unknown) => !!(e as { noMatch?: true } | null)?.noMatch;
 
 /**
  * A list over several start URLs, one after another, each in a tab of its own, the run's delay (raised to the page's site's Crawl-delay)
@@ -307,7 +312,9 @@ async function runListUrls(job: ListRun, urls: string[], policy: UnblockerPolicy
             ? failed(url, page, WALL_NO_LIST, "blocked")
             : isNotFound(e) && status >= 400
               ? failed(url, page, `HTTP ${status}`) // the page is an error: that is why the list is not on it
-              : failed(url, page, error, isNotFound(e) ? "empty" : undefined);
+              : isNoMatch(e)
+                ? { ...failed(url, page, error, "error"), _reason: "no_match" as const }
+                : failed(url, page, error, isNotFound(e) ? "empty" : undefined);
     }
     if (signal.aborted) break;
     if (note) await emit.rows([note], index++);
