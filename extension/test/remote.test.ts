@@ -37,7 +37,9 @@ const waf = { captcha: { category: "waf_challenge" } };
 let settings: Record<string, unknown> = {}; // the extension's settings (chrome.storage.local): the unblocker policy of a detect
 /** What a page of a run over several URLs answers instead (the tab opened last is that URL's): its lists, its facts, a captcha that stays, a sign-in wall. */
 let byUrl: Record<string, { shown?: typeof shown; facts?: typeof facts; stuck?: unknown; wall?: boolean; kinds?: Record<string, string[]> }> = {};
-let opened = ""; // the URL of the tab opened last
+let opened = ""; // the URL of the tab the last command ran in
+const tabUrls = new Map<number, string>();
+let nextTab = 1;
 let stall: Record<string, number> = {}; // how many more tabs of a URL never finish loading
 let loading = false; // the tab opened last never finishes loading
 const answer = (cmd: string) => {
@@ -52,9 +54,11 @@ const tabs = {
     opened = o.url;
     loading = (stall[o.url] ?? 0) > 0;
     if (loading) stall[o.url]--;
-    return { id: 7 };
+    const id = nextTab++;
+    tabUrls.set(id, o.url);
+    return { id };
   }),
-  get: async () => ({ status: loading ? "loading" : "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), m.cmd === hung ? new Promise(() => {}) : answer(m.cmd)) };
+  get: async (id?: number) => ({ status: loading ? "loading" : "complete", url: (id !== undefined && tabUrls.get(id)) || "x" }), remove: vi.fn(async () => {}), sendMessage: async (t: number, m: { cmd: string }) => (tabUrls.has(t) ? (opened = tabUrls.get(t)!) : undefined, sent.push(m), m.cmd === hung ? new Promise(() => {}) : answer(m.cmd)) };
 vi.stubGlobal("chrome", {
   tabs,
   scripting: { executeScript: async () => [] },
@@ -79,6 +83,8 @@ describe("runRemote / detectRemote", () => {
     byUrl = {};
     stall = {};
     loading = false;
+    tabUrls.clear();
+    nextTab = 1;
     disallowed.clear();
     for (const h of Object.keys(crawlDelay)) delete crawlDelay[h];
   });
@@ -623,16 +629,19 @@ describe("runRemote / detectRemote", () => {
       for (const n of [1, 2, 3, 4, 5]) expect(listJob(n).list).toMatchObject({ baseKinds: kinds });
     });
 
-    it("the pause before a page is its own site's Crawl-delay", async () => {
+    it("the pause before a page is its own site's Crawl-delay, and a later page does not wait out another site's", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       try {
         crawlDelay["b.test"] = 3000;
-        const done = many({ urls: ["https://a.test/1", "https://b.test/1", "https://a.test/2"], options: { ...DEFAULT_OPTIONS, delayMs: 0, jitterPct: 0 } });
+        runList.mockImplementation(async (...a: unknown[]) => void (await (a[1] as Emit).rows([{ t: (a[0] as { url: string }).url }], 0)));
+        const done = many({ urls: ["https://a.test/1", "https://b.test/1", "https://a.test/2"], options: { ...DEFAULT_OPTIONS, delayMs: 0, jitterPct: 0, concurrency: 3 } });
         await vi.advanceTimersByTimeAsync(2500);
-        expect(tabs.create).toHaveBeenCalledTimes(1); // b.test's page waits 3 s
+        expect(tabs.create).toHaveBeenCalledTimes(2); // a.test/2 starts while b.test still waits out its 3 s
+        expect(rows().map((r) => r._source_url)).toEqual(["https://a.test/1"]); // a.test/2's row waits so the URLs stay in order
         await vi.advanceTimersByTimeAsync(1000);
-        expect(tabs.create).toHaveBeenCalledTimes(3); // then a.test's, which asks for no pause, at once
+        expect(tabs.create).toHaveBeenCalledTimes(3);
         await done;
+        expect(rows().map((r) => r._source_url)).toEqual(["https://a.test/1", "https://b.test/1", "https://a.test/2"]);
       } finally {
         vi.useRealTimers();
       }

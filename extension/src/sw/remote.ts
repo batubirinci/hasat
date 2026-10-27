@@ -14,7 +14,7 @@ import { runMaps } from "./maps";
 import { pagingFor } from "./paging";
 import { runShopify } from "./shopify";
 import { assertRobots, politeOptions, respectsRobots, robotsCheck } from "./robots";
-import { jitter, sleep } from "../core/pool";
+import { jitter, pool, sleep } from "../core/pool";
 import { tabNote } from "./insecure";
 import { assertHttp, assertOk, closeTab, explainDownload, inject, openTab, pageInfo, recoverInsecure, send, timedOut, triedTwice, waitLoaded } from "./tabs";
 import { blockedError, CHALLENGE_MS, clearBlockers, passChallenge, unblockerPolicy } from "./unblock";
@@ -231,20 +231,47 @@ async function runListUrls(job: ListRun, urls: string[], policy: UnblockerPolicy
   let stop: StopReason | undefined;
   let index = 0; // the next row's place in the run
   let taken = 0; // the data rows so far (maxItems)
-  for (const [n, url] of urls.entries()) {
-    if (signal.aborted || taken >= max) break;
+  // delay_ms is a gap between starts. A site's Crawl-delay is a gap between starts to that site, waited without holding the other sites.
+  let slot = Promise.resolve();
+  let nextStart = 0;
+  const hostNext = new Map<string, number>();
+  const pace = async (url: string, delayMs: number) => {
+    const host = new URL(url).host;
+    let wait = 0;
+    const plan = slot.then(() => {
+      const now = Date.now();
+      const prev = hostNext.get(host);
+      wait = prev === undefined ? delayMs : Math.max(0, prev - now);
+      hostNext.set(host, now + wait + delayMs);
+    });
+    slot = plan.then(() => {}, () => {});
+    await plan;
+    if (wait) await sleep(wait, signal);
+    const gap = Math.min(job.options.delayMs, 10_000);
+    const go = slot.then(async () => {
+      const hold = Math.max(0, nextStart - Date.now());
+      if (hold) await sleep(hold, signal);
+      nextStart = Date.now() + gap;
+    });
+    slot = go.then(() => {}, () => {});
+    await go;
+  };
+  const runOne = async (n: number, url: string): Promise<{ halt: boolean; produced: Row[]; note?: Row; grown?: ConcreteList }> => {
+    if (signal.aborted || taken >= max) return { halt: true, produced: [] };
     const o = await politeOptions(job.options, url, respect, signal).catch(() => job.options); // its site's Crawl-delay (a stop: the check below)
-    if (n) await sleep(jitter(Math.min(o.delayMs, 10_000), o.jitterPct), signal);
-    if (signal.aborted) break;
-    const at = index;
+    if (n) await pace(url, jitter(Math.min(o.delayMs, 10_000), o.jitterPct));
+    if (signal.aborted) return { halt: true, produced: [] };
     const before = taken;
+    const produced: Row[] = [];
+    let pageTaken = 0;
     let downgrade: "insecure_redirect" | undefined;
+    let grown: ConcreteList | undefined;
     const out: Emit = {
       async rows(rows, k) {
         const now = new Date().toISOString();
-        index = Math.max(index, at + k + rows.length);
-        taken = before + (index - at);
-        await emit.rows(rows.map((r) => ({ _source_url: url, ...r, ...(downgrade && !r._note ? { _note: downgrade } : {}), _fetched_at: now })), at + k);
+        const stamped = rows.map((r) => ({ _source_url: url, ...r, ...(downgrade && !r._note ? { _note: downgrade } : {}), _fetched_at: now }));
+        produced.splice(k, Math.max(0, produced.length - k), ...stamped); // runList replaces from k
+        pageTaken = produced.length;
       },
       progress: (done, _total, message) => emit.progress(before + done, undefined, `URL ${n + 1} of ${urls.length}${message ? ` · ${message}` : ""}`),
     };
@@ -284,11 +311,12 @@ async function runListUrls(job: ListRun, urls: string[], policy: UnblockerPolicy
         const lj: ListJob = { kind: "list", title: "", url, tabId, list: here, pagination: await pagingFor(tabId, job.pagination, firstCss(found.container)), options: { ...o, maxItems: max - taken }, clean: false, unblocker: job.unblocker, respectRobots: respect, later: !!list };
         try {
           const s = await runList(lj, out, signal);
-          if (taken === before && !signal.aborted) await walled(); // no row: a sign-in wall may be why (pagination none never looks)
+          if (pageTaken === 0 && !signal.aborted) await walled(); // no row: a sign-in wall may be why (pagination none never looks)
           return s;
         } finally {
-          // the first page that gives rows decides the columns
-          if (list || taken > before) [list, kinds, base] = [lj.list, kinds ?? k, base ?? { cols: colMap(found.fields), names: names(found.fields), item: found.item, container: firstCss(found.container) }];
+          // the first page that gives rows decides the columns; a later page may grow them, applied in URL order when its rows are emitted
+          if (pageTaken > 0 && !list) [list, kinds, base] = [lj.list, kinds ?? k, base ?? { cols: colMap(found.fields), names: names(found.fields), item: found.item, container: firstCss(found.container) }];
+          else if (pageTaken > 0 && list) grown = lj.list;
         }
       });
     let note: Row | undefined; // the URL's own row: why it gave no rows, or what cut them short
@@ -298,21 +326,21 @@ async function runListUrls(job: ListRun, urls: string[], policy: UnblockerPolicy
       try {
         s = await visit();
       } catch (e) {
-        if (!timedOut(e) || signal.aborted || taken > before) throw e;
+        if (!timedOut(e) || signal.aborted || pageTaken > 0) throw e;
         await sleep(jitter(Math.min(o.delayMs, 10_000), o.jitterPct), signal); // once more, in a new tab, after the delay
         if (signal.aborted) throw e;
         s = await visit().catch((e2: unknown) => Promise.reject(timedOut(e2) ? triedTwice(o.timeoutMs) : e2));
       }
       if (s) stop = s;
       const warns = [s === "login_required" ? WALL_STOP : "", other ? `this page's list has other columns (${other}) — read with the first page's; cells may be empty or shifted: scrape it on its own` : ""].filter(Boolean);
-      if (taken === before && !signal.aborted) note = wall ? failed(url, page, WALL_NO_LIST, "blocked") : failed(url, page, "the list was found but gave no rows", "empty");
+      if (pageTaken === 0 && !signal.aborted) note = wall ? failed(url, page, WALL_NO_LIST, "blocked") : failed(url, page, "the list was found but gave no rows", "empty");
       else if (warns.length) note = { _source_url: url, _status: "partial", _warning: warns.join("; "), _fetched_at: new Date().toISOString() };
     } catch (e) {
-      if (signal.aborted) break;
+      if (signal.aborted) return { halt: true, produced, grown };
       const error = e instanceof Error ? e.message : String(e);
       const status = page.httpStatus ?? 0;
       note =
-        taken > before
+        pageTaken > 0
           ? failed(url, page, error, "partial")
           : wall
             ? failed(url, page, WALL_NO_LIST, "blocked")
@@ -322,8 +350,50 @@ async function runListUrls(job: ListRun, urls: string[], policy: UnblockerPolicy
                 ? { ...failed(url, page, error, "error"), _reason: "no_match" as const }
                 : failed(url, page, error, isNotFound(e) ? "empty" : undefined);
     }
-    if (signal.aborted) break;
-    if (note) await emit.rows([note], index++);
+    if (signal.aborted) return { halt: true, produced, grown };
+    return { halt: false, produced, note, grown };
+  };
+  const emitPage = async (page: { halt: boolean; produced: Row[]; note?: Row; grown?: ConcreteList }) => {
+    if (page.grown) list = page.grown;
+    if (taken >= max) return true;
+    const rows = page.produced.slice(0, Math.max(0, max - taken));
+    const outRows = page.note && rows.length === page.produced.length ? [...rows, page.note] : rows;
+    if (outRows.length) await emit.rows(outRows, index);
+    index += outRows.length;
+    taken += rows.length; // a note is not a data row
+    return page.halt || taken >= max;
+  };
+  // the first page that gives rows decides the columns, so it runs alone; the pages after it run together and emit in URL order
+  let n = 0;
+  for (; n < urls.length; n++) {
+    const page = await runOne(n, urls[n]);
+    if (await emitPage(page)) return runEnd(list, stop);
+    if (list) {
+      n++;
+      break;
+    }
+  }
+  const rest = urls.slice(n).map((url, i) => ({ url, n: n + i }));
+  if (rest.length) {
+    type Page = { halt: boolean; produced: Row[]; note?: Row; grown?: ConcreteList };
+    const done = new Map<number, Page>();
+    let next = n;
+    let stopped = false;
+    let flushing = Promise.resolve();
+    await pool(rest, Math.max(1, job.options.concurrency || 1), async (item) => {
+      if (stopped || signal.aborted) return;
+      done.set(item.n, await runOne(item.n, item.url));
+      const run = flushing.then(async () => {
+        while (!stopped && done.has(next)) {
+          const page = done.get(next)!;
+          done.delete(next);
+          next++;
+          if (await emitPage(page)) stopped = true;
+        }
+      });
+      flushing = run.then(() => {}, () => {});
+      await run;
+    }, signal);
   }
   return runEnd(list, stop);
 }
