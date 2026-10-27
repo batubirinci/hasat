@@ -30,8 +30,8 @@ describe("productRows", () => {
     expect(rows).toHaveLength(3);
     expect(Object.keys(rows[0])).toEqual([...SHOPIFY_COLUMNS]);
     expect(rows[0]).toMatchObject({ Handle: "shoe-1", Title: "Shoe 1", Vendor: "Acme", Type: "Shoes", Tags: "red, sale", Published: "TRUE", "Option1 Name": "Size", "Option1 Value": "40", "Variant SKU": "S1-40", "Variant Price": "59.00", "Variant Requires Shipping": "TRUE", "Image Src": "https://cdn.test/a.jpg", "Image Position": "1", Status: "active" });
-    expect(rows[1]).toMatchObject({ Handle: "shoe-1", Title: "", "Option1 Name": "", "Option1 Value": "41", "Variant Compare At Price": "79.00", "Variant Image": "https://cdn.test/41.jpg", "Image Position": "2" });
-    expect(rows[2]).toMatchObject({ Handle: "shoe-1", "Variant SKU": "", "Image Src": "https://cdn.test/c.jpg", "Image Position": "3", "Image Alt Text": "side" });
+    expect(rows[1]).toMatchObject({ Handle: "shoe-1", Title: "Shoe 1", Vendor: "Acme", Type: "Shoes", Tags: "red, sale", "Option1 Name": "Size", "Option1 Value": "41", "Variant Compare At Price": "79.00", "Variant Image": "https://cdn.test/41.jpg", "Image Position": "2" });
+    expect(rows[2]).toMatchObject({ Handle: "shoe-1", Title: "Shoe 1", Vendor: "Acme", "Variant SKU": "", "Image Src": "https://cdn.test/c.jpg", "Image Position": "3", "Image Alt Text": "side" });
   });
 
   it("detail pass adds barcodes and inventory; inStockOnly drops unavailable variants", () => {
@@ -95,9 +95,9 @@ describe("shopify fetches", () => {
     expect(requests).toEqual(["/meta.json", "/collections/sale/products.json?limit=250&page=1", "/products/shoe-1.js", "/products/shoe-2.js", "/collections/new/products.json?limit=250&page=1"]);
   });
 
-  it("maxItems stops at a product boundary: a product's variant and image rows stay together", async () => {
+  it("maxItems counts products, and a product's variant and image rows stay together", async () => {
     const rows = await run(DEFAULT_SHOPIFY, 2);
-    expect(rows.map((r) => r.Handle)).toEqual(["shoe-1", "shoe-1", "shoe-1"]);
+    expect(rows.map((r) => r.Handle)).toEqual(["shoe-1", "shoe-1", "shoe-1", "shoe-2", "shoe-2", "shoe-2"]);
   });
 
   it("HTTP 429 fails the run (detail pass and store detection) instead of passing as no detail / not a store", async () => {

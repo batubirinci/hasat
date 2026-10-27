@@ -95,9 +95,9 @@ export async function shopifyInfo(origin: string, signal?: AbortSignal, said?: P
 }
 
 /**
- * One product as Shopify import rows: one row per variant (product fields on the first, options and variant fields on
- * each), then image-only rows for images beyond the variant count — the shape of Shopify's own export. detail is the
- * product's /products/{handle}.js (barcodes, inventory). inStockOnly drops unavailable variants; no variant left = no rows.
+ * One product as Shopify import rows: one row per variant (product fields on every row, so a filter on Title sees
+ * each variant), options and variant fields on each, then image-only rows for images beyond the variant count.
+ * detail is the product's /products/{handle}.js (barcodes, inventory). inStockOnly drops unavailable variants; no variant left = no rows.
  */
 export function productRows(p: Json, detail: Json | null, inStockOnly: boolean): Row[] {
   const extra = new Map<unknown, Json>((detail?.variants ?? []).map((v: Json) => [v.id, v]));
@@ -106,22 +106,22 @@ export function productRows(p: Json, detail: Json | null, inStockOnly: boolean):
   const options = (p.options ?? []) as Json[];
   const images = ((p.images ?? []) as Json[]).map((i) => ({ src: https(str(i.src)), alt: str(i.alt) }));
   const empty = () => Object.fromEntries(SHOPIFY_COLUMNS.map((c) => [c, ""])) as Row;
+  const productFields: Row = {
+    Title: str(p.title),
+    "Body (HTML)": str(p.body_html ?? detail?.description),
+    Vendor: str(p.vendor),
+    Type: str(p.product_type),
+    Tags: Array.isArray(p.tags) ? p.tags.join(", ") : str(p.tags),
+    Published: bool(!!p.published_at),
+    "Gift Card": "FALSE",
+    Status: "active",
+  };
+  [1, 2, 3].forEach((n) => (productFields[`Option${n} Name`] = str(options[n - 1]?.name)));
   const rows = variants.map((v, k) => {
     const r = empty();
     r.Handle = str(p.handle);
-    if (k === 0)
-      Object.assign(r, {
-        Title: str(p.title),
-        "Body (HTML)": str(p.body_html ?? detail?.description),
-        Vendor: str(p.vendor),
-        Type: str(p.product_type),
-        Tags: Array.isArray(p.tags) ? p.tags.join(", ") : str(p.tags),
-        Published: bool(!!p.published_at),
-        "Gift Card": "FALSE",
-        Status: "active",
-      });
+    Object.assign(r, productFields);
     [1, 2, 3].forEach((n) => {
-      if (k === 0) r[`Option${n} Name`] = str(options[n - 1]?.name);
       r[`Option${n} Value`] = str(v[`option${n}`]);
     });
     Object.assign(r, {
@@ -141,7 +141,7 @@ export function productRows(p: Json, detail: Json | null, inStockOnly: boolean):
     if (images[k]) Object.assign(r, { "Image Src": images[k].src, "Image Position": String(k + 1), "Image Alt Text": images[k].alt });
     return r;
   });
-  images.slice(variants.length).forEach((i, k) => rows.push({ ...empty(), Handle: str(p.handle), "Image Src": i.src, "Image Position": String(variants.length + k + 1), "Image Alt Text": i.alt }));
+  images.slice(variants.length).forEach((i, k) => rows.push({ ...empty(), Handle: str(p.handle), ...productFields, "Image Src": i.src, "Image Position": String(variants.length + k + 1), "Image Alt Text": i.alt }));
   return rows;
 }
 
