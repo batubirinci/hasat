@@ -271,7 +271,10 @@ describe("the MCP server passes the client's declared roots with export_run's di
   async function daemon() {
     const bodies: Record<string, unknown>[] = [];
     const s = createServer((req, res) => {
-      if (req.url === "/health") return void res.end(JSON.stringify({ ok: true, name: "hasat" }));
+      if (req.url === "/health" || req.url === "/api/mcp_hello" || req.url === "/api/mcp_bye") {
+        req.resume();
+        return void res.end(JSON.stringify({ ok: true, name: "hasat" }));
+      }
       let b = "";
       req.on("data", (c) => (b += c)).on("end", () => (bodies.push(JSON.parse(b)), res.end("{}")));
     });

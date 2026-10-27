@@ -44,7 +44,10 @@ describe("ensureDaemon", () => {
 async function slowDaemon(delayMs: number) {
   const calls: string[] = [];
   const s = createServer((req, res) => {
-    if (req.url === "/health") return void res.end(JSON.stringify({ ok: true, name: "hasat" }));
+    if (req.url === "/health" || req.url === "/api/mcp_hello" || req.url === "/api/mcp_bye") {
+      req.resume();
+      return void res.end(JSON.stringify({ ok: true, name: "hasat" }));
+    }
     calls.push(req.url ?? "");
     req.resume();
     setTimeout(() => res.end(JSON.stringify({ tool: req.url })), delayMs);
@@ -148,7 +151,10 @@ describe("the MCP server's long tools", () => {
   it("a detect_lists candidate's use pasted into scrape or save_recipe reaches the daemon (the MCP schema does not drop it)", async () => {
     const bodies: Record<string, unknown>[] = [];
     const s = createServer((req, res) => {
-      if (req.url === "/health") return void res.end(JSON.stringify({ ok: true, name: "hasat" }));
+      if (req.url === "/health" || req.url === "/api/mcp_hello" || req.url === "/api/mcp_bye") {
+        req.resume();
+        return void res.end(JSON.stringify({ ok: true, name: "hasat" }));
+      }
       let b = "";
       req.on("data", (c) => (b += c));
       req.on("end", () => (bodies.push(JSON.parse(b)), res.end("{}")));
