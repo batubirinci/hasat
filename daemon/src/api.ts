@@ -886,11 +886,30 @@ export function cancelRun(d: Deps, raw: unknown) {
   return view(d, a.run_id, 0, 10, { responseChars: BUDGET.responseChars }); // as get_run's default: after the cancel, a queued run is already cancelled, a started one ends when its browser answers
 }
 
-/** Creates or replaces (same id) a recipe. */
+/** Creates a recipe, or patches one (same id): omitted fields stay, null removes a field. changed names the top-level fields a patch actually moved. */
 export function saveRecipe(d: Deps, given: unknown) {
   // a custom contacts pattern named like a platform (a recipe from before bluesky and mastodon) is renamed, not refused: get_recipe → save_recipe works
   const { raw, warnings: renamed } = renameReservedIn(given);
-  const { robotsReason, ...p } = recipeSchema.parse(raw);
+  const incoming = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const existing = typeof incoming.id === "string" ? d.store.getRecipe(incoming.id) : undefined;
+  let body: unknown = raw;
+  let changed: string[] | undefined;
+  if (existing) {
+    const merged: Record<string, unknown> = { ...(existing as unknown as Record<string, unknown>) };
+    changed = [];
+    for (const [k, v] of Object.entries(incoming)) {
+      if (k === "id" || v === undefined) continue;
+      if (v === null) {
+        if (merged[k] !== undefined) changed.push(k);
+        delete merged[k];
+      } else if (JSON.stringify(merged[k]) !== JSON.stringify(v)) {
+        merged[k] = v;
+        changed.push(k);
+      }
+    }
+    body = merged;
+  }
+  const { robotsReason, ...p } = recipeSchema.parse(body);
   // a reason is for the recipe's own respectRobots false: kept beside one that follows robots.txt, it would excuse a later one-off override
   const stray = robotsReason !== undefined && p.respectRobots !== false;
   const recipe = { ...p, ...(robotsReason && !stray ? { robotsReason } : {}), id: p.id ?? `rcp_${randomUUID()}` } as Recipe;
@@ -905,7 +924,7 @@ export function saveRecipe(d: Deps, given: unknown) {
       .filter((s): s is string => typeof s === "string" && !namedSink(d.cfg.sinks, s))
       .map((s) => `sink "${s}" is not defined (edit ~/.hasat/config.json, then restart the daemon: node daemon/dist/cli.mjs stop)`), // config.json is read at start
   ];
-  return { recipe, warnings };
+  return { recipe, warnings, ...(changed ? { changed } : {}) };
 }
 
 /** The next n fire times of an enabled schedule (ISO); none when it is off. A pattern croner cannot read gives none. */

@@ -577,6 +577,22 @@ describe("recipes", () => {
     expect(() => getRecipe(d, { id: recipe.id })).toThrow(/unknown recipe id/);
   });
 
+  it("an existing id is patched: omitted fields stay, null removes one, and changed names what moved", () => {
+    const d = deps([]);
+    const { recipe } = saveRecipe(d, { ...listRecipe, sinks: [{ type: "csv" }] });
+    const patched = saveRecipe(d, { id: recipe.id, schedule: { cron: "0 9 * * *", enabled: true } });
+    expect(patched.recipe.sinks).toEqual([{ type: "csv" }]);
+    expect(patched.recipe.name).toBe("Laptops");
+    expect(patched.recipe.item).toBe("div.card");
+    expect(patched.recipe.schedule).toEqual({ cron: "0 9 * * *", enabled: true });
+    expect(patched.changed).toEqual(["schedule"]);
+    const cleared = saveRecipe(d, { id: recipe.id, sinks: null });
+    expect(cleared.recipe.sinks).toBeUndefined();
+    expect(cleared.recipe.schedule).toEqual({ cron: "0 9 * * *", enabled: true });
+    expect(cleared.changed).toEqual(["sinks"]);
+    expect(() => saveRecipe(d, { id: recipe.id, name: null })).toThrow();
+  });
+
   it("list_recipes and get_recipe give the next fire times of an enabled schedule", () => {
     const d = deps([]);
     const { recipe } = saveRecipe(d, { ...listRecipe, schedule: { cron: "0 8 * * *", enabled: true } });

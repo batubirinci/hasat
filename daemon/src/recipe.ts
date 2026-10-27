@@ -31,7 +31,7 @@ const cron = z.string().refine((c) => {
 export const recipeObject = z.object({
   kind: z.literal("hasat/recipe").default("hasat/recipe"),
   schemaVersion: z.literal(1).default(1),
-  id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, _ and - only").optional().describe("omit to create; pass an existing id to replace that recipe"),
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, _ and - only").optional().describe("omit to create; pass an existing id to update it (omitted fields stay, null removes a field)"),
   name: z.string().min(1).max(200),
   mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]),
   start: z
