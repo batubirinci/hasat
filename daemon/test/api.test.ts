@@ -564,6 +564,54 @@ describe("list_runs / cancel_run / export_run", () => {
   });
 });
 
+describe("retry_failed_from", () => {
+  it("re-runs only the rows that are not ok and merges them in the original order", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/2", title: "Fixed" }] }, { type: "done", status: "completed" }]);
+    const id = randomUUID();
+    d.store.createRun(id, "headless", JSON.stringify({ mode: "details", urls: ["https://a.test/1", "https://a.test/2", "https://a.test/3"], actions: ["json_ld"] }));
+    d.store.addRows(id, 0, [
+      { _url: "https://a.test/1", title: "One", _status: "ok" },
+      { _url: "https://a.test/2", _status: "error", _error: "HTTP 500" },
+      { _url: "https://a.test/3", title: "Three", _status: "ok" },
+    ]);
+    d.store.finishRun(id, "partial", null);
+    jobs.length = 0;
+    const r = await scrape(d, { retry_failed_from: id });
+    expect(jobs[0]).toMatchObject({ mode: "details", urls: ["https://a.test/2"] });
+    expect(r.rows.map((x) => x.title)).toEqual(["One", "Fixed", "Three"]);
+  });
+
+  it("a failed row with no URL, a run with nothing to retry, and a shopify run are errors", async () => {
+    const d = deps([]);
+    const seed = (spec: object, rows: Row[]) => {
+      const id = randomUUID();
+      d.store.createRun(id, "headless", JSON.stringify(spec));
+      d.store.addRows(id, 0, rows);
+      d.store.finishRun(id, "partial", null);
+      return id;
+    };
+    await expect(scrape(d, { retry_failed_from: seed({ mode: "details" }, [{ _status: "error", _error: "x" }]) })).rejects.toThrow(/no URL/);
+    await expect(scrape(d, { retry_failed_from: seed({ mode: "details" }, [{ _url: "https://a.test/1", _status: "ok" }]) })).rejects.toThrow(/no row that is not ok/);
+    await expect(scrape(d, { retry_failed_from: seed({ mode: "shopify", url: "https://shop.test" }, [{ Handle: "a", _status: "empty" }]) })).rejects.toThrow(/shopify run cannot be retried/);
+  });
+
+  it("a maps run retries the failed place URLs", async () => {
+    const place = "https://www.google.com/maps/place/Cafe";
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _url: place, name: "Cafe", _status: "ok" }] }, { type: "done", status: "completed" }]);
+    const id = randomUUID();
+    d.store.createRun(id, "headless", JSON.stringify({ mode: "maps", url: "https://www.google.com/maps/search/cafes" }));
+    d.store.addRows(id, 0, [
+      { _url: "https://www.google.com/maps/place/Ok", name: "Ok", _status: "ok" },
+      { _url: place, _status: "empty", _error: "no name" },
+    ]);
+    d.store.finishRun(id, "partial", null);
+    jobs.length = 0;
+    const r = await scrape(d, { retry_failed_from: id });
+    expect(jobs[0]).toMatchObject({ mode: "details", urls: [place], steps: [{ kind: "action", action: "google_maps" }] });
+    expect(r.rows.map((x) => x.name)).toEqual(["Ok", "Cafe"]);
+  });
+});
+
 describe("recipes", () => {
   it("save_recipe assigns an id; get/list return it; delete removes it", () => {
     const d = deps([]);

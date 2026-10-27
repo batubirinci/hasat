@@ -348,8 +348,9 @@ export const scrapeShape = {
     .optional()
     .describe("images mode options, all off by default (each page's images — an img's src, lazy data-src and largest srcset candidate are separate rows — each URL once per run); rows keep the page's order"),
   unblocker: unblockerOptions.optional(),
-  max_items: z.number().int().positive().optional().describe("stop after about this many rows (json: rows, a big response is cut; list with urls: the rows of all its pages — once reached no further page is read, the hint counts them; shopify: after the whole product that reaches it; maps: places, default 500; details, text, contacts: the first N URLs, the hint counts the rest)"),
+  max_items: z.number().int().positive().optional().describe("stop after about this many rows (json: rows, a big response is cut; list with urls: the rows of all its pages — once reached no further page is read, the hint counts them; shopify: this many products, every variant and image row of each; maps: places, default 500; details, text, contacts: the first N URLs, the hint counts the rest)"),
   max_urls: z.number().int().positive().optional().describe("json: GET only the first N URLs — try a url_template on a few rows of urls_from first; list: read only the first N of urls (or urls_from), duplicates dropped first"),
+  retry_failed_from: z.string().uuid().optional().describe("re-run only the rows of this run that are not ok, as a new run, merged back in the original order (ok rows kept). The run's spec must still describe the job"),
   concurrency: z.number().int().min(1).max(10).optional().describe("details: parallel tabs (default 3); json: parallel requests (default 4)"),
   delay_ms: z.number().int().min(0).max(10_000).optional().describe("pause before each request / page load after the first, ±50% (default 1000 ms; json 250 ms; list with urls: also between its pages)"),
   timeout_seconds: timeoutSeconds,
@@ -396,6 +397,7 @@ export const recipeIdShape = { id: recipeId };
 export const runRecipeShape = {
   id: recipeId,
   urls: z.array(httpUrl).min(1).max(5000).optional().describe("replace the recipe's start.urls for this run (list, details, text, contacts, images, json recipes; a list recipe reads its list on each)"),
+  retry_failed_from: z.string().uuid().optional().describe("re-run only the rows of this run that are not ok, with this recipe, merged back in the original order"),
   browser,
   use_session: useSession,
   wait_seconds: waitSeconds,

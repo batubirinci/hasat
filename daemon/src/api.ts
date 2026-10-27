@@ -209,7 +209,7 @@ function combineRows(d: Deps, runId: string, c: Combine): string | undefined {
 }
 
 /** autoColumns: an automatic list recipe's run, whose columns are compared with the recipe's previous run (noteColumns). keepColumns: names from fields / json.fields / api.fields, which cleaning must not drop. */
-type RunOpts = { cleaning?: Partial<CleanOptions> | false; combine?: Combine; recipeId?: string; autoColumns?: boolean; keepColumns?: string[]; after?: (runId: string) => Promise<void> };
+type RunOpts = { cleaning?: Partial<CleanOptions> | false; combine?: Combine; recipeId?: string; autoColumns?: boolean; keepColumns?: string[]; mergeFrom?: string; after?: (runId: string) => Promise<void> };
 
 /** Column names the caller asked for (fields, fields_add, json.fields, api.fields). Cleaning never drops them. */
 function namedColumns(a: { fields?: { name: string }[]; fields_add?: { name: string }[]; json?: { fields?: { name: string }[] }; api?: { fields?: { name: string }[] } }): string[] {
@@ -220,7 +220,57 @@ function namedColumns(a: { fields?: { name: string }[]; fields_add?: { name: str
  * grown = the columns an automatic list added on later pages (by design), as the browser sent them with the run's end; undefined =
  * not known (an end without them): such a partial run's columns are not compared.
  */
+const rowUrl = (r: Row) => {
+  for (const k of ["_url", "_source_url", "url"]) {
+    const v = r[k];
+    if (typeof v === "string" && /^https?:\/\//i.test(v)) return v;
+  }
+  return undefined;
+};
+const notOk = (r: Row) => typeof r._status === "string" && r._status !== "ok";
+
+/** URLs of the rows that are not ok, in the order they first appear. A failed row with no URL throws. */
+function failedUrls(rows: Row[]): string[] {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if (!notOk(r)) continue;
+    const u = rowUrl(r);
+    if (!u) throw new Error("a failed row has no URL (_url, _source_url or url)");
+    if (!seen.has(u)) {
+      seen.add(u);
+      urls.push(u);
+    }
+  }
+  return urls;
+}
+
+/** Original order: rows of a URL that was not ok are replaced by the retry's rows for that URL (the old row stays if the retry sent none). */
+function mergeRetry(old: Row[], fresh: Row[]): Row[] {
+  const byUrl = new Map<string, Row[]>();
+  for (const r of fresh) {
+    const u = rowUrl(r);
+    if (!u) continue;
+    const list = byUrl.get(u) ?? [];
+    list.push(r);
+    byUrl.set(u, list);
+  }
+  const retry = new Set(failedUrls(old));
+  const seen = new Set<string>();
+  const out: Row[] = [];
+  for (const r of old) {
+    const u = rowUrl(r);
+    if (u && retry.has(u)) {
+      if (seen.has(u)) continue;
+      seen.add(u);
+      out.push(...(byUrl.get(u) ?? [r]));
+    } else out.push(r);
+  }
+  return out;
+}
+
 function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, error: string | undefined, o: RunOpts, grown?: string[]) {
+  if (o.mergeFrom) d.store.replaceRows(runId, mergeRetry(d.store.rows(o.mergeFrom), d.store.rows(runId)));
   const n = d.store.countRows(runId);
   // every page has _error: nothing was extracted (a list over several pages: no page gave a row)
   const allFailed = status !== "cancelled" && (FAILABLE.has(mode) || (mode === "list" && d.store.sources(runId).pages)) ? d.store.allFailed(runId) : undefined;
@@ -774,9 +824,73 @@ function joinPlan(d: Deps, a: ScrapeArgs) {
   return { base: sourceRun(d, a.base, true), combine: combineOf(d, a.aggregate, a.join, true)! };
 }
 
+const NOT_RETRYABLE = new Set(["shopify", "join", "api", "crawl"]);
+
+/** A new run of only the rows that are not ok, then those rows replaced into the original order. */
+async function retryFailed(
+  d: Deps,
+  a: { retry_failed_from?: string; wait_seconds?: number; preview_rows?: number; browser?: Browser; use_session?: boolean; respect_robots?: boolean; robots_reason?: string; max_cell_chars?: number; max_response_chars: number; where?: string; columns?: string[]; sort?: { by: string; desc?: boolean }[] },
+  recipe?: Recipe,
+) {
+  const runId = a.retry_failed_from!;
+  const run = d.store.getRun(runId);
+  if (!run) throw new Error(`unknown run_id ${runId}`);
+  const spec = (() => {
+    try {
+      return JSON.parse(run.spec) as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  })();
+  const owned = run.recipe_id ? d.store.getRecipe(run.recipe_id) : undefined;
+  if (recipe && run.recipe_id && run.recipe_id !== recipe.id) throw new Error(`run ${runId} belongs to recipe ${run.recipe_id}, not ${recipe.id}`);
+  if (run.recipe_id && !owned && !recipe) throw new Error(`run ${runId}'s recipe ${run.recipe_id} is gone — it cannot be retried`);
+  const useRecipe = recipe ?? owned;
+  const mode = (useRecipe?.mode ?? spec.mode) as string | undefined;
+  if (!mode) throw new Error(`run ${runId} has no mode in its spec — it cannot be retried`);
+  if (NOT_RETRYABLE.has(mode)) throw new Error(`a ${mode} run cannot be retried from its rows: the job is not a list of page URLs`);
+  let urls: string[];
+  try {
+    urls = failedUrls(d.store.rows(runId));
+  } catch (e) {
+    throw new Error(`run ${runId} cannot be retried: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (!urls.length) throw new Error(`run ${runId} has no row that is not ok`);
+  const wait = { wait_seconds: a.wait_seconds, preview_rows: a.preview_rows };
+  const budget = budgetOf(a);
+  const view = viewOf(a);
+  if (mode === "maps") {
+    const job: RemoteJob = { mode: "details", urls, actions: [], steps: [{ kind: "action", action: "google_maps" }], options: useRecipe?.options ?? DEFAULT_OPTIONS };
+    const conn = await d.instance(a.browser ?? useRecipe?.browser ?? "auto");
+    const started = await startWithSession(d, conn, job, { mode: "details", urls, retried_from: runId }, { cleaning: defaultCleaning("details", useRecipe?.cleaning), mergeFrom: runId, recipeId: useRecipe?.id });
+    return waitView(d, started, wait.wait_seconds, wait.preview_rows, budget, view);
+  }
+  if (useRecipe) {
+    const started = await launchRecipe(d, useRecipe, { urls, browser: a.browser, useSession: a.use_session, respectRobots: a.respect_robots, robotsReason: a.robots_reason, mergeFrom: runId });
+    return waitView(d, started, wait.wait_seconds, wait.preview_rows, budget, view);
+  }
+  const { url: _url, urls: _urls, retry_failed_from: _again, urls_skipped: _sk, url_count: _uc, urls_key: _uk, recipe: _name, scheduled: _sch, picked: _pk, ...rest } = spec;
+  let parsed: ScrapeArgs;
+  try {
+    parsed = scrapeArgs.parse({ ...rest, mode, urls });
+  } catch (e) {
+    throw new Error(`run ${runId} cannot be retried from its spec: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  const { job, skipped } = firstUrls(toRemoteJob(parsed));
+  const conn = await d.instance(a.browser ?? parsed.browser ?? "auto");
+  const cleaned = defaultCleaning(parsed.mode, parsed.clean === undefined ? undefined : parsed.clean ? {} : false);
+  const specOut = { ...withoutView(parsed), retried_from: runId, ...(skipped ? { urls_skipped: skipped } : {}), ...pagesSpec(job) };
+  const started = await startWithSession(d, conn, job, specOut, { cleaning: cleaned, keepColumns: namedColumns(parsed), mergeFrom: runId });
+  return waitView(d, started, wait.wait_seconds, wait.preview_rows, budget, view);
+}
+
 export async function scrape(d: Deps, given: unknown) {
   const { raw, warnings } = renameReservedIn(given);
   const a = scrapeArgs.parse(raw);
+  if (a.retry_failed_from) {
+    if (a.url || a.urls || a.urls_from) throw new Error("retry_failed_from re-runs that run's failed rows — drop url, urls and urls_from");
+    return { ...(await retryFailed(d, a)), warnings: undefined };
+  }
   if (a.mode === "join") {
     const p = joinPlan(d, a);
     return waitView(d, startJoin(d, p, { ...withoutView(a), base: { run_id: p.base } }), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
@@ -995,7 +1109,7 @@ export function importRecipe(d: Deps, raw: unknown) {
  * One run of r (run_recipe, the scheduler). A recipe that needs a session runs in the user's Chrome, or, when told to run
  * headless, with the user's cookies for the site (use_session: the user is asked).
  */
-export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean; respectRobots?: boolean; robotsReason?: string } = {}): Promise<Started> {
+export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; browser?: Browser; useSession?: boolean; scheduled?: boolean; respectRobots?: boolean; robotsReason?: string; mergeFrom?: string } = {}): Promise<Started> {
   if (r.mode === "join") {
     if (o.urls) throw new Error("a join recipe opens no page — run_recipe takes no urls for it");
     // a source recipe still running (a fan-out late for its 06:30 join) is waited for, never replaced by its previous run
@@ -1007,8 +1121,8 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const browser = o.browser ?? r.browser ?? "auto";
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
-  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...robotsSpec(job.respectRobots, o.robotsReason ?? ownReason(r)), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }), ...pagesSpec(job) };
-  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r) && !o.urls, keepColumns: namedColumns(r), after: (runId) => deliverSinks(d, runId, r) }, cleanup);
+  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(o.mergeFrom ? { retried_from: o.mergeFrom } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...robotsSpec(job.respectRobots, o.robotsReason ?? ownReason(r)), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }), ...pagesSpec(job) };
+  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r) && !o.urls, keepColumns: namedColumns(r), mergeFrom: o.mergeFrom, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
 /** After a recipe run with a result (completed or partial): every sink gets the rows; failures are recorded on the run. */
@@ -1054,6 +1168,10 @@ export async function runScheduled(d: Deps, id: string): Promise<void> {
 export async function runRecipe(d: Deps, raw: unknown) {
   const a = runRecipeArgs.parse(raw);
   const { recipe } = getRecipe(d, { id: a.id });
+  if (a.retry_failed_from) {
+    if (a.urls) throw new Error("retry_failed_from re-runs that run's failed rows — drop urls");
+    return { ...(await retryFailed(d, a, recipe)), warnings: undefined };
+  }
   const v = await waitView(d, await launchRecipe(d, recipe, { urls: a.urls, browser: a.browser, useSession: a.use_session, respectRobots: a.respect_robots, robotsReason: a.robots_reason }), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
   const warnings = [
     ...noReason(a.respect_robots ?? recipe.respectRobots, a.robots_reason ?? ownReason(recipe)),
