@@ -27,6 +27,17 @@ describe("ensureDaemon", () => {
     await expect(ensureDaemon(d.cfg)).rejects.toThrow(new RegExp(`older scraper61 daemon is running on port ${d.cfg.port} — run \`node .+ stop\``));
     await d.close();
   });
+
+  it("names the port and how to stop the other process when the port is taken by something that is not Hasat", async () => {
+    const s = createServer((_req, res) => {
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+    const cfg = { port: (s.address() as AddressInfo).port } as Config;
+    await expect(ensureDaemon(cfg)).rejects.toThrow(new RegExp(`port ${cfg.port} is in use — is another Hasat daemon running\\? \\(run \`node .+ stop\` or \`hasat stop\` in the Hasat folder\\)`));
+    await new Promise((r) => s.close(r));
+  });
 });
 
 /** A stand-in daemon: /health answers hasat, /api/<tool> answers {tool} after delayMs. */

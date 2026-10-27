@@ -41,6 +41,41 @@ export function startServer(d: Deps, onShutdown: () => void): Promise<{ close():
   mcpKey(d.cfg); // created now if missing, so the MCP server finds it; never handed to the extension
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
 
+  // MCP clients register while they are connected. After the last one leaves, and only if one had connected,
+  // the daemon exits once nothing is scheduled — a daemon the masa started on its own is left running.
+  let mcpClients = 0;
+  let mcpSeen = false;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const idleExitMs = () => {
+    const raw = process.env.HASAT_IDLE_EXIT_MIN;
+    if (raw === undefined || raw === "") return 5 * 60_000;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n * 60_000 : 5 * 60_000;
+  };
+  const scheduled = () => {
+    const list = d.store.listRecipes?.() ?? [];
+    return list.some((r) => r.schedule?.enabled);
+  };
+  const busy = () => d.hub.busy("headless") || d.hub.busy("chrome");
+  const clearIdle = () => {
+    if (idle) clearTimeout(idle);
+    idle = undefined;
+  };
+  const armIdle = () => {
+    clearIdle();
+    if (!mcpSeen || mcpClients > 0 || scheduled()) return;
+    const wait = idleExitMs();
+    idle = setTimeout(() => {
+      idle = undefined;
+      if (mcpClients > 0 || scheduled()) return;
+      if (busy()) {
+        idle = setTimeout(() => armIdle(), Math.max(wait, 1000));
+        return;
+      }
+      onShutdown();
+    }, wait);
+  };
+
   const server = createServer((req, res) => {
     void (async () => {
       // DNS rebinding: a web page's request to evil.test that resolves to 127.0.0.1 still carries Host: evil.test
@@ -54,6 +89,17 @@ export function startServer(d: Deps, onShutdown: () => void): Promise<{ close():
       if (m[1] === "shutdown") {
         json(res, 200, { ok: true });
         return void setImmediate(onShutdown);
+      }
+      if (m[1] === "mcp_hello") {
+        mcpClients++;
+        mcpSeen = true;
+        clearIdle();
+        return json(res, 200, { ok: true, clients: mcpClients });
+      }
+      if (m[1] === "mcp_bye") {
+        mcpClients = Math.max(0, mcpClients - 1);
+        armIdle();
+        return json(res, 200, { ok: true, clients: mcpClients });
       }
       // own keys only: "constructor" and friends must not reach Object's
       const tool = Object.hasOwn(TOOLS, m[1]) ? TOOLS[m[1]] : Object.hasOwn(PAGE_TOOLS, m[1]) ? PAGE_TOOLS[m[1]] : undefined;

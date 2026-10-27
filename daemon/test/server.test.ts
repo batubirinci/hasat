@@ -1,5 +1,7 @@
 import { createHmac } from "node:crypto";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { EXTENSION_ID } from "@hasat/shared";
@@ -97,5 +99,58 @@ describe("http", () => {
     const r = await fetch(url("/api/daemon_info"), { method: "POST", headers: auth });
     expect(await r.json()).toEqual({ sinks: [], proxy: false });
     for (const name of ["constructor", "__proto__", "hasownproperty"]) expect((await fetch(url(`/api/${name}`), { method: "POST", headers: auth })).status, name).toBe(404);
+  });
+});
+
+describe("the daemon exits after the last MCP client disconnects", () => {
+  const idlePort = 21000 + Math.floor(Math.random() * 2000);
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const recipes: { schedule?: { enabled?: boolean } }[] = [];
+  let shut = 0;
+  let idleServer: { close(): Promise<void> };
+  const prev = process.env.HASAT_IDLE_EXIT_MIN;
+  const post = (path: string) => fetch(`http://127.0.0.1:${idlePort}/api/${path}`, { method: "POST", headers: auth });
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  beforeAll(async () => {
+    process.env.HASAT_IDLE_EXIT_MIN = "0.001"; // 60 ms
+    const d = {
+      cfg: { home: mkdtempSync(join(tmpdir(), "hasat-idle-")), port: idlePort, token: TOKEN, extensionDir: "" },
+      store: { listRecipes: () => recipes },
+      hub: createHub(),
+      instance: async () => null,
+    } as unknown as Deps;
+    idleServer = await startServer(d, () => {
+      shut++;
+    });
+  });
+  afterAll(async () => {
+    if (prev === undefined) delete process.env.HASAT_IDLE_EXIT_MIN;
+    else process.env.HASAT_IDLE_EXIT_MIN = prev;
+    await idleServer.close();
+  });
+
+  it("stays up with no MCP client, while one remains, and while a schedule is enabled; then exits", async () => {
+    await wait(150);
+    expect(shut).toBe(0); // the masa can run a daemon that no MCP client has touched
+    expect(await (await post("mcp_hello")).json()).toMatchObject({ clients: 1 });
+    expect(await (await post("mcp_hello")).json()).toMatchObject({ clients: 2 });
+    expect(await (await post("mcp_bye")).json()).toMatchObject({ clients: 1 });
+    await wait(150);
+    expect(shut).toBe(0);
+    recipes.push({ schedule: { enabled: true } });
+    expect(await (await post("mcp_bye")).json()).toMatchObject({ clients: 0 });
+    await wait(150);
+    expect(shut).toBe(0);
+    recipes.length = 0;
+    await post("mcp_hello");
+    await post("mcp_bye");
+    await wait(30);
+    await post("mcp_hello"); // a client came back: the wait is cancelled
+    await wait(150);
+    expect(shut).toBe(0);
+    await post("mcp_bye");
+    await wait(150);
+    expect(shut).toBe(1);
   });
 });
