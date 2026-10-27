@@ -25,6 +25,8 @@ function emptyListPath(body: unknown): string | undefined {
 }
 
 const FEED_ITEMS = ["$.rss.channel.item", "$.feed.entry", "$.rdf:RDF.item"]; // RSS 2.0, Atom, RSS 1.0 as parseXml writes them
+/** A list of numbers, strings, booleans or null (HN topstories): each becomes a {value} row. A single scalar is not a list. */
+const scalarList = (v: unknown): v is (string | number | boolean | null)[] => Array.isArray(v) && v.length > 0 && !v.some(isObj) && v.every((x) => x === null || typeof x === "string" || typeof x === "number" || typeof x === "boolean");
 
 /**
  * A response as rows: the objects at itemsPath that pass filter (an array gives its objects; an object is ONE row, so
@@ -40,9 +42,13 @@ export function jsonRows(body: unknown, spec: { itemsPath?: string; fields?: Pat
   const row = (x: Record<string, unknown>) => ({ ...base, ...itemRow(x, fields) });
   const empty = (why: string): Row[] => [{ ...base, _status: "empty", _warning: why }];
   const feed = FEED_ITEMS.find((p) => isObj(getPath(body, p)) || Array.isArray(getPath(body, p))); // one <item> is an object, several an array
-  const path = itemsPath ?? feed ?? findItemsPath(body) ?? emptyListPath(body);
+  const path = itemsPath ?? feed ?? findItemsPath(body) ?? emptyListPath(body) ?? (scalarList(body) ? "$" : undefined);
   const items = path ? getPath(body, path) : undefined;
   if (Array.isArray(items)) {
+    if (scalarList(items)) {
+      const kept = items.filter((x) => keep({ value: x })).map((x) => row({ value: x }));
+      return kept.length ? kept : empty(`filter ${spec.filter} kept none of the ${items.length} items at ${path}`);
+    }
     const objs = items.filter(isObj);
     const kept = objs.filter(keep).map(row);
     if (kept.length) return kept;

@@ -13,6 +13,13 @@ describe("URL templates over a run's rows", () => {
     expect(templateRequests("https://a.test/{+slug}/{lab}", rows.slice(0, 1))).toEqual([{ url: "https://a.test/lab1/model-1/lab1", vars: { slug: "lab1/model-1", lab: "lab1" } }]);
   });
 
+  it("{value} fills from a scalar array's column", () => {
+    expect(templateRequests("https://hn.test/item?id={value}", [{ value: 1 }, { value: 2 }])).toEqual([
+      { url: "https://hn.test/item?id=1", vars: { value: "1" } },
+      { url: "https://hn.test/item?id=2", vars: { value: "2" } },
+    ]);
+  });
+
   it("a slot without a column, or a template without slots, is an error that names the columns", () => {
     expect(() => templateRequests("https://a.test/?p={permaslug}", rows)).toThrow(/no column permaslug; columns: slug, lab/);
     expect(() => templateRequests("https://a.test/", rows)).toThrow(/no \{column\} slot/);

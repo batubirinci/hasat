@@ -75,7 +75,7 @@ describe("jsonRows: a response with nothing to keep is one empty row", () => {
   it("0 items, a filter that kept none, a list of no objects; an object with a scalar and an empty list stays a row", () => {
     expect(jsonRows({ data: [] }, {}, base)).toEqual([{ _source_url: "u", _status: "empty", _warning: "0 items at $.data" }]);
     expect(jsonRows({ data: [{ t: "a" }] }, { filter: "$.t == 'b'" }, base)).toEqual([{ _source_url: "u", _status: "empty", _warning: "filter $.t == 'b' kept none of the 1 items at $.data" }]);
-    expect(jsonRows({ data: ["a"] }, { itemsPath: "$.data" }, base)[0]._warning).toBe("no objects among the 1 items at $.data");
+    expect(jsonRows({ data: ["a"] }, { itemsPath: "$.data" }, base)).toEqual([{ _source_url: "u", value: "a" }]);
     expect(jsonRows({ total: 0, tags: [] }, {}, base)).toEqual([{ _source_url: "u", total: 0, tags: "[]" }]);
   });
   it("an id-keyed map stays one JSON cell: a column per provider id would be hundreds of columns", () => {
@@ -254,7 +254,16 @@ describe("jsonRows: a scalar or an array at the top says what the response is", 
     expect(jsonRows(42, { itemsPath: "$" }, base)[0]._warning).toBe("no array of objects or object at $ — the response is a number");
     expect(jsonRows("x", {}, base)[0]._warning).toBe("no array of objects at $ — the response is a string");
     expect(jsonRows(null, {}, base)[0]._warning).toBe("no array of objects at $ — the response is null");
-    expect(jsonRows([1, 2], {}, base)[0]._warning).toBe("no array of objects at $ — the response is an array");
+  });
+});
+
+describe("jsonRows: an array of scalars is one {value} row each", () => {
+  const base = { _source_url: "u" };
+  it("numbers and strings, at the top or at items_path; a single scalar stays empty", () => {
+    expect(jsonRows([1, 2, 3], {}, base)).toEqual([{ _source_url: "u", value: 1 }, { _source_url: "u", value: 2 }, { _source_url: "u", value: 3 }]);
+    expect(jsonRows(["a", "b"], {}, base)).toEqual([{ _source_url: "u", value: "a" }, { _source_url: "u", value: "b" }]);
+    expect(jsonRows({ data: ["a"] }, { itemsPath: "$.data" }, base)).toEqual([{ _source_url: "u", value: "a" }]);
+    expect(jsonRows(42, {}, base)[0]._status).toBe("empty");
   });
 });
 
