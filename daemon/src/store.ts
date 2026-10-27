@@ -27,6 +27,8 @@ export type RunRecord = {
   rare_later: string | null;
   /** why a list run's pagination ended, when its page said (StopReason: login_required); null when it did not */
   stop_reason: string | null;
+  /** JSON CleaningDrop[]: columns automatic cleaning removed, and the rule; null when none */
+  cleaning_dropped: string | null;
 };
 /** columns = the data columns as extracted (not _, before cleaning and derived columns) the run started with; grown = the ones it grew on later pages. */
 export type DataColumns = { columns: string[]; grown: string[] };
@@ -53,6 +55,7 @@ export function openStore(file: string) {
   if (!cols.includes("data_columns")) db.exec("ALTER TABLE runs ADD COLUMN data_columns TEXT");
   if (!cols.includes("rare_later")) db.exec("ALTER TABLE runs ADD COLUMN rare_later TEXT");
   if (!cols.includes("stop_reason")) db.exec("ALTER TABLE runs ADD COLUMN stop_reason TEXT");
+  if (!cols.includes("cleaning_dropped")) db.exec("ALTER TABLE runs ADD COLUMN cleaning_dropped TEXT");
   // when a recipe's list (mode, start urls, item / candidate, list, fields, pagination) last changed: what columns_changed compares from
   if (!(db.prepare("PRAGMA table_info(recipes)").all() as { name: string }[]).some((c) => c.name === "list_changed_at")) db.exec("ALTER TABLE recipes ADD COLUMN list_changed_at INTEGER");
   // recipes saved before the rename to Hasat (CASE, not AND: SQLite may evaluate AND terms in any order, and a malformed row throws)
@@ -224,6 +227,9 @@ export function openStore(file: string) {
     },
     setStopReason(id: string, reason: StopReason) {
       db.prepare("UPDATE runs SET stop_reason = ? WHERE id = ?").run(reason, id);
+    },
+    setCleaningDropped(id: string, dropped: { column: string; rule: string }[]) {
+      db.prepare("UPDATE runs SET cleaning_dropped = ? WHERE id = ?").run(dropped.length ? JSON.stringify(dropped) : null, id);
     },
     setDataColumns(id: string, c: DataColumns) {
       db.prepare("UPDATE runs SET data_columns = ? WHERE id = ?").run(JSON.stringify(c), id);

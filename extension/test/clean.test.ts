@@ -94,6 +94,21 @@ describe("clean: missing cells", () => {
   });
 });
 
+describe("clean: a column the caller named is never dropped", () => {
+  it("keeps an explicitly requested column that duplicates another, and reports the column a rule did drop", () => {
+    const rows = Array.from({ length: 6 }, (_, i) => ({ objectID: String(i), id: String(i), noise: "" }));
+    const out = clean(rows, { ...clean.defaults, keep: new Set(["id"]) });
+    expect(out.columns).toContain("id");
+    expect(out.columns).not.toContain("noise");
+    expect(out.rows[0].id).toBe("0");
+    expect(out.dropped.map((d) => d.column)).not.toContain("id");
+    expect(out.dropped).toEqual(expect.arrayContaining([{ column: "noise", rule: "empty" }]));
+    const both = clean(rows, { ...clean.defaults, keep: new Set(["id", "objectID"]) });
+    expect(both.columns).toEqual(expect.arrayContaining(["id", "objectID"]));
+    expect(both.dropped).toEqual([{ column: "noise", rule: "empty" }]);
+  });
+});
+
 describe("clean: rows", () => {
   it("only an empty row is dropped: items that look alike stay, even when column removal makes them identical", () => {
     const laptop = { title: "MSI GL72M 7RDX", price: "$1099", image: "MSI GL72M 7RDX" };

@@ -22,7 +22,12 @@ export type CleanOptions = {
   repeatingThreshold: number;
   /** a cell a row lacks is null (api, json: typed cells), else "" */
   missingAsNull?: boolean;
+  /** columns named by the caller (fields, json.fields, api.fields): no rule drops them */
+  keep?: ReadonlySet<string>;
 };
+
+/** A column automatic cleaning removed, and which rule. */
+export type CleaningDrop = { column: string; rule: string };
 
 const defaults: CleanOptions = {
   removeEmptyRows: true,
@@ -39,8 +44,8 @@ const defaults: CleanOptions = {
   repeatingThreshold: 0.999,
 };
 
-/** Columns starting with "_" (_url, _error) are bookkeeping and never removed. */
-export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; columns: string[] } {
+/** Columns starting with "_" (_url, _error) are bookkeeping and never removed. Named columns (o.keep) are not removed either; a column a rule does remove is listed in dropped. */
+export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; columns: string[]; dropped: CleaningDrop[] } {
   let columns = [...new Set(input.flatMap((r) => Object.keys(r)))];
   const rows = o.removeEmptyRows ? input.filter((r) => columns.some((c) => (r[c] ?? "") !== "")) : input;
   const n = rows.length;
@@ -48,12 +53,22 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
   const missing = o.missingAsNull ? null : "";
   const val = (r: Row, c: string): Cell => derived.get(c)?.(r) ?? (r[c] === undefined ? missing : r[c]);
   const filled = (c: string) => rows.filter((r) => cellText(val(r, c)) !== "").length;
-  const keep = (pred: (c: string) => boolean) => (columns = columns.filter((c) => c.startsWith("_") || pred(c)));
+  const dropped: CleaningDrop[] = [];
+  const protect = o.keep ?? new Set<string>();
+  /** pred still runs for a protected column, so a later duplicate of it can be dropped; the protected column itself stays. */
+  const apply = (rule: string, pred: (c: string) => boolean) => {
+    columns = columns.filter((c) => {
+      if (c.startsWith("_") || pred(c)) return true;
+      if (protect.has(c)) return true;
+      dropped.push({ column: c, rule });
+      return false;
+    });
+  };
 
-  if (o.removeEmptyColumns) keep((c) => filled(c) > 0);
-  if (o.removeSparseColumns && n > 0) keep((c) => 1 - filled(c) / n < o.sparseThreshold);
+  if (o.removeEmptyColumns) apply("empty", (c) => filled(c) > 0);
+  if (o.removeSparseColumns && n > 0) apply("sparse", (c) => 1 - filled(c) / n < o.sparseThreshold);
   if (o.removeRepeatingColumns && n >= 5) {
-    keep((c) => {
+    apply("repeating", (c) => {
       const counts = new Map<string, number>();
       for (const r of rows) counts.set(cellText(r[c]), (counts.get(cellText(r[c])) ?? 0) + 1);
       let max = 0;
@@ -63,7 +78,7 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
   }
   if (o.removeDuplicateColumns) {
     const seen = new Set<string>();
-    keep((c) => {
+    apply("duplicate", (c) => {
       const sig = rows.map((r) => cellText(r[c])).join("\u0000");
       if (seen.has(sig)) return false;
       seen.add(sig);
@@ -80,7 +95,7 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
       const word = at >= 0 && !/[\p{L}\d]/u.test(w[at - 1] ?? "") && !/[\p{L}\d]/u.test(w[at + v.length] ?? "");
       return !v || (word && !/\d/.test(w.replace(v, "")));
     });
-    keep((c) => {
+    apply("echo", (c) => {
       if (c.endsWith("_amount") || !rows.every((r) => !cellText(r[c]) || NUM.test(cellText(r[c]))) || !rows.some((r) => cellText(r[c]))) return true;
       return !columns.some((d) => d !== c && !d.startsWith("_") && echoes(c, d));
     });
@@ -111,6 +126,6 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
     const density = new Map(columns.map((c) => [c, filled(c)]));
     columns = [...columns].sort((a, b) => density.get(b)! - density.get(a)!);
   }
-  return { rows: rows.map((r) => Object.fromEntries(columns.map((c) => [c, val(r, c)]))), columns };
+  return { rows: rows.map((r) => Object.fromEntries(columns.map((c) => [c, val(r, c)]))), columns, dropped };
 }
 clean.defaults = defaults;

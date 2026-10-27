@@ -208,8 +208,13 @@ function combineRows(d: Deps, runId: string, c: Combine): string | undefined {
   }
 }
 
-/** autoColumns: an automatic list recipe's run, whose columns are compared with the recipe's previous run (noteColumns). */
-type RunOpts = { cleaning?: Partial<CleanOptions> | false; combine?: Combine; recipeId?: string; autoColumns?: boolean; after?: (runId: string) => Promise<void> };
+/** autoColumns: an automatic list recipe's run, whose columns are compared with the recipe's previous run (noteColumns). keepColumns: names from fields / json.fields / api.fields, which cleaning must not drop. */
+type RunOpts = { cleaning?: Partial<CleanOptions> | false; combine?: Combine; recipeId?: string; autoColumns?: boolean; keepColumns?: string[]; after?: (runId: string) => Promise<void> };
+
+/** Column names the caller asked for (fields, fields_add, json.fields, api.fields). Cleaning never drops them. */
+function namedColumns(a: { fields?: { name: string }[]; fields_add?: { name: string }[]; json?: { fields?: { name: string }[] }; api?: { fields?: { name: string }[] } }): string[] {
+  return [a.fields, a.fields_add, a.json?.fields, a.api?.fields].flatMap((fs) => fs?.map((f) => f.name) ?? []);
+}
 
 /**
  * grown = the columns an automatic list added on later pages (by design), as the browser sent them with the run's end; undefined =
@@ -222,7 +227,11 @@ function finish(d: Deps, runId: string, mode: string, status: RemoteStatus, erro
   // the columns as extracted, before cleaning drops or derives any (an empty column, price_amount) and before aggregate / join; the
   // ones the list grew on later pages are its design, not a change: only the columns the run started with are compared
   const data = o.autoColumns && o.recipeId && n ? d.store.columns(runId).filter((c) => !c.startsWith("_") && !grown?.includes(c)) : [];
-  if (o.cleaning !== false && n) d.store.replaceRows(runId, clean(d.store.rows(runId), { ...clean.defaults, ...o.cleaning }).rows);
+  if (o.cleaning !== false && n) {
+    const cleaned = clean(d.store.rows(runId), { ...clean.defaults, ...o.cleaning, ...(o.keepColumns?.length ? { keep: new Set(o.keepColumns) } : {}) });
+    d.store.replaceRows(runId, cleaned.rows);
+    if (cleaned.dropped.length) d.store.setCleaningDropped(runId, cleaned.dropped);
+  }
   const combineError = n > 0 && allFailed === undefined && o.combine ? combineRows(d, runId, o.combine) : undefined;
   if (allFailed !== undefined) d.store.finishRun(runId, "failed", allFailed);
   else d.store.finishRun(runId, (status === "failed" && n > 0) || (combineError && status !== "cancelled") ? "partial" : status, [error, combineError].filter(Boolean).join("; ") || null);
@@ -618,6 +627,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       fields_rare_later: laterN ? laterShown.slice(0, laterN) : undefined,
       fields_rare_later_more: later.length - laterN || undefined,
       robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
+      cleaning_dropped: r.cleaning_dropped ? (JSON.parse(r.cleaning_dropped) as { column: string; rule: string }[]) : undefined,
       join: joins,
       shape_groups: slim ? shapes?.groups.map(({ key, count }) => ({ key, count })) : shapes?.groups,
       hint: [viewHint, r.stop_reason === "login_required" ? (sources?.walls.length ? LOGIN_WALL.replace("(login_required)", `(login_required) on ${sources.walls.join(", ")}`) : LOGIN_WALL) : "", ...(empty ? [HINTS[s.mode]] : [noneMatched, skippedHint, changedHint, firstTaken, rest])].filter(Boolean).join("; ") || undefined,
@@ -779,7 +789,7 @@ export async function scrape(d: Deps, given: unknown) {
   const cleaned = defaultCleaning(a.mode, a.clean === undefined ? undefined : a.clean ? {} : false);
   const cleaning = cleaned !== false && a.destinations === false ? { ...cleaned, addDestinationColumns: false } : cleaned;
   const spec = { ...withoutView(a), ...(skipped ? { urls_skipped: skipped } : {}), ...pagesSpec(job) };
-  const v = await waitView(d, await startWithSession(d, conn, job, spec, { cleaning, combine }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
+  const v = await waitView(d, await startWithSession(d, conn, job, spec, { cleaning, combine, keepColumns: namedColumns(a) }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
   const dropped = job.mode === "list" && a.urls ? a.urls.length - new Set(a.urls).size : 0;
   const said = [
     ...warnings,
@@ -979,7 +989,7 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; bro
   const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
   const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...robotsSpec(job.respectRobots, o.robotsReason ?? ownReason(r)), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }), ...pagesSpec(job) };
-  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r) && !o.urls, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
+  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r) && !o.urls, keepColumns: namedColumns(r), after: (runId) => deliverSinks(d, runId, r) }, cleanup);
 }
 
 /** After a recipe run with a result (completed or partial): every sink gets the rows; failures are recorded on the run. */
