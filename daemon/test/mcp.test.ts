@@ -175,6 +175,17 @@ describe("the MCP server's long tools", () => {
     await d.close();
   });
 
+  it("tools/list stays under 15k tokens", async () => {
+    const client = await connect({ port: 1, token: "t", home: "/tmp" } as Config, {});
+    const listed = await client.listTools();
+    const json = JSON.stringify(listed);
+    const tokens = Math.ceil(json.length / 3.5);
+    const stripped = JSON.stringify(listed, (k, v) => (k === "description" ? undefined : v));
+    const parts = listed.tools.map((t) => `${t.name} desc=${(t.description ?? "").length} schema=${JSON.stringify(t.inputSchema).length}`).join("\n");
+    expect(tokens, `${json.length} chars, without descriptions ${stripped.length} (${Math.ceil(stripped.length / 3.5)} tokens)\n${parts}`).toBeLessThanOrEqual(15_000);
+    await client.close();
+  });
+
   it("the daemon call outlasts every hub wait, which stays under it: no silent ceiling at timeout_seconds 120", () => {
     expect(DAEMON_CALL_TIMEOUT_MS).toBeGreaterThan(HUB_WAIT_CAP_MS);
     expect(detectTimeoutMs(120_000)).toBeLessThanOrEqual(HUB_WAIT_CAP_MS);
