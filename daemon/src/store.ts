@@ -164,6 +164,17 @@ export function openStore(file: string) {
       const first = rs.filter((r) => r.d !== null).sort((a, b) => a.d! - b.d!)[0];
       return { quality, pages: rs.length, notOk: rs.filter((r) => r.s !== "ok").slice(0, 5).map((r) => r.u), walls: rs.filter((r) => r.w).slice(0, 5).map((r) => r.u), columnsFrom: first?.u };
     },
+    /** The one _source_url every row of the run carries, or undefined when the run has none, several, or a row without one. */
+    uniformSource(runId: string): string | undefined {
+      const r = db
+        .prepare(
+          `SELECT count(*) AS n, count(DISTINCT json_extract(data, '$._source_url')) AS d,
+             min(json_extract(data, '$._source_url')) AS u,
+             sum(json_extract(data, '$._source_url') IS NULL) AS missing FROM rows WHERE run_id = ?`,
+        )
+        .get(runId) as { n: number; d: number; u: string | null; missing: number | null };
+      return Number(r.n) > 0 && Number(r.missing) === 0 && Number(r.d) === 1 && r.u ? r.u : undefined;
+    },
     /**
      * The JSON type of each column that holds something besides text: number, boolean, null, or mixed. Empty text and
      * null do not count when the column has other values (a field one item lacks).

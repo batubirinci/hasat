@@ -60,6 +60,26 @@ export const defaultCleaning = (mode: string, given?: Partial<CleanOptions> | fa
 };
 /** The columns a contacts run's default cut spares: its data (emails, social links, custom patterns), not the _ columns (_url, _warning, _error…). */
 const keepData = (column: string) => !column.startsWith("_");
+/** Columns the default cut leaves whole: a contacts run's data, or a text run's text. An explicit max_cell_chars cuts them too. */
+const spare = (mode: string): ((column: string) => boolean) | undefined => (mode === "contacts" ? keepData : mode === "text" ? (column) => column === "text" : undefined);
+/** Empty cells cleaning added so the columns line up. An ok row (no status, or ok) does not send them. */
+const BLANK_ON_OK = ["_error", "_reason", "_next"];
+function quietRow(row: Row, source?: string, keepSource = false): Row {
+  const ok = row._status === undefined || row._status === "" || row._status === "ok";
+  const out: Row = { ...row };
+  let changed = false;
+  if (ok)
+    for (const k of BLANK_ON_OK)
+      if (out[k] === "" || out[k] === null) {
+        delete out[k];
+        changed = true;
+      }
+  if (source !== undefined && !keepSource && out._source_url === source) {
+    delete out._source_url;
+    changed = true;
+  }
+  return changed ? out : row;
+}
 /** The answer budget an agent asked for (zod fills ~24k characters; max_cell_chars stays unset when not given: 200, and a contacts run's data columns whole). */
 const budgetOf = (a: { max_cell_chars?: number; max_response_chars: number }): Budget => ({ cellChars: a.max_cell_chars, responseChars: a.max_response_chars });
 /** timeout_seconds as the milliseconds of a page load's timeout; undefined = the extension's default. */
@@ -578,9 +598,12 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const r = d.store.getRun(runId);
   if (!r) throw new Error(`unknown run_id ${runId}`);
   const s = summary(d, r);
-  // max_cell_chars not given: 200, except that a contacts run's data columns (emails, social links, custom patterns: whatever does not start with _) stay whole — the response budget still applies
+  // max_cell_chars not given: 200, except a contacts run's data columns and a text run's text stay whole — the response budget still applies
   const cells = b.cellChars ?? BUDGET.cellChars;
-  const keep = b.cellChars === undefined && s.mode === "contacts" ? keepData : undefined;
+  const keep = b.cellChars === undefined ? spare(s.mode) : undefined;
+  const source = d.store.uniformSource(runId);
+  const keepSource = !!w?.columns?.includes("_source_url");
+  const shape = (row: Row) => quietRow(row, source, keepSource);
   const all = d.store.columns(runId);
   const unknown = w && checkColumns(w, all, r.status === "running");
   // the view's rows, once: matched (where) and the page come from one pass over the run
@@ -640,7 +663,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   const noneMatched = w?.where && s.row_count && !sel!.matched && `where kept none of the ${s.row_count} rows`;
   /** The answer without its rows, showing the first n columns; slim: shape groups as key + count, column types as counts. */
   const meta = (n: number, slim: boolean) => {
-    const base = w?.columns ?? all.filter((c) => !hidden.includes(c));
+    const base0 = w?.columns ?? all.filter((c) => !hidden.includes(c));
+    const base = source && !keepSource ? base0.filter((c) => c !== "_source_url") : base0;
     const columns = b.responseChars ? base.slice(0, n) : base;
     const columnsMore = base.length - columns.length || undefined;
     const ct = columnTypes(types, new Set(columns));
@@ -676,6 +700,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       reasons: Object.keys(reasons).length ? reasons : undefined,
       fields_rare_later: laterN ? laterShown.slice(0, laterN) : undefined,
       fields_rare_later_more: later.length - laterN || undefined,
+      ...(source ? { source_url: source } : {}),
       robots: robotsOf(spec, r.error, quality, pages, quality.robots_disallowed || quality.error ? d.store.robotsUnreachable(runId) : undefined),
       cleaning_dropped: r.cleaning_dropped ? (JSON.parse(r.cleaning_dropped) as { column: string; rule: string }[]) : undefined,
       join: joins,
@@ -685,7 +710,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   };
   let n = MAX_COLUMNS;
   let slim = false;
-  const first = limit ? (sel ? sel.rows[0] : d.store.rows(runId, offset, 1)[0]) : undefined;
+  const rawFirst = limit ? (sel ? sel.rows[0] : d.store.rows(runId, offset, 1)[0]) : undefined;
+  const first = rawFirst ? shape(rawFirst) : undefined;
   // a page always shows one row: the meta shrinks until it fits beside that row cut hardest (row_cut's 10 characters)
   const over = () => {
     if (!b.responseChars) return false;
@@ -706,7 +732,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   let bytes = 0;
   for (const raw of sel ? sel.rows : d.store.rows(runId, offset, limit)) {
     const cut = { n: 0 };
-    const row = cutRow(only(raw), cells, cut, keep);
+    const row = cutRow(only(shape(raw)), cells, cut, keep);
     bytes += Buffer.byteLength(JSON.stringify(row));
     if (rows.length && bytes > MAX_RESPONSE_BYTES) {
       v.truncated = true;
@@ -731,7 +757,7 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   for (const n of [50, 10])
     if (b.responseChars && rows.length === 1 && JSON.stringify(v).length > b.responseChars) {
       const cut = { n: 0 };
-      rows[0] = cutRow(only(raws[0]), n, cut);
+      rows[0] = cutRow(only(shape(raws[0])), n, cut);
       cuts[0] = cut.n;
       v.row_cut = true;
     }
@@ -1389,8 +1415,9 @@ export function diffRuns(d: Deps, raw: unknown) {
   const r = diffRows(rowsA, rowsB, key);
   const b = budgetOf(a);
   const cells = b.cellChars ?? BUDGET.cellChars;
-  // max_cell_chars not given and both runs are contacts runs: their data columns stay whole, as in get_run
-  const keep = b.cellChars === undefined && summary(d, A).mode === "contacts" && summary(d, B).mode === "contacts" ? keepData : undefined;
+  // max_cell_chars not given and both runs are the same mode: a contacts run's data, or a text run's text, stays whole, as in get_run
+  const modeA = summary(d, A).mode;
+  const keep = b.cellChars === undefined && modeA === summary(d, B).mode ? spare(modeA) : undefined;
   const lists = { added: r.added.slice(0, a.limit), removed: r.removed.slice(0, a.limit), changed: r.changed.slice(0, a.limit) };
   /** The lists' first n entries with their cells cut to `chars` (default: as asked; the columns keep accepts stay whole): always cut from the whole values. */
   const shown = (n: { added: number; removed: number; changed: number }, chars = cells, whole: ((column: string) => boolean) | null | undefined = keep) => {

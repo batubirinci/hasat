@@ -2365,3 +2365,52 @@ describe("contacts: the default cut leaves the emails and social cells whole", (
     expect(scrapeArgs.parse({ mode: "contacts", urls: ["https://a.test/"], max_cell_chars: 0 }).max_cell_chars).toBe(0);
   });
 });
+
+describe("an answer leaves out noise the run itself keeps", () => {
+  const ok = { title: "One", _status: "ok", _error: "", _reason: "", _next: "", _source_url: "https://a.test/list" };
+  const bad = { title: "", _status: "empty", _error: "the list was found but gave no rows", _reason: "no_match", _next: "try another item", _source_url: "https://a.test/list" };
+
+  it("ok rows omit empty _error, _reason and _next; a row that is not ok keeps them; the stored rows and the export keep every cell", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [ok, bad] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "list", url: "https://a.test/list" });
+    expect(r.rows[0]).not.toHaveProperty("_error");
+    expect(r.rows[0]).not.toHaveProperty("_reason");
+    expect(r.rows[0]).not.toHaveProperty("_next");
+    expect(r.rows[1]).toMatchObject({ _error: bad._error, _reason: "no_match" });
+    expect(String(r.rows[1]._next).length).toBeGreaterThan(0);
+    expect(d.store.rows(r.run_id)[0]).toMatchObject({ _error: "", _reason: "", _next: "" });
+    const out = (await exportRun(d, { run_id: r.run_id, format: "json", path: "kept.json" })) as { path: string };
+    expect(JSON.parse(readFileSync(out.path, "utf8"))[0]).toMatchObject({ _error: "", _reason: "", _next: "" });
+  });
+
+  it("a _source_url shared by every row of the run is named once, on the answer, and left off the rows", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [ok, { ...ok, title: "Two" }] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "list", url: "https://a.test/list" });
+    expect(r).toMatchObject({ source_url: "https://a.test/list" });
+    expect(r.rows[0]).not.toHaveProperty("_source_url");
+    expect(r.columns).not.toContain("_source_url");
+    const page = await getRun(d, { run_id: r.run_id, limit: 1 });
+    expect(page).toMatchObject({ source_url: "https://a.test/list" });
+    expect(page.rows[0]).not.toHaveProperty("_source_url");
+    const asked = await getRun(d, { run_id: r.run_id, columns: ["title", "_source_url"] });
+    expect(asked.rows[0]).toMatchObject({ title: "One", _source_url: "https://a.test/list" });
+    expect(asked).toMatchObject({ source_url: "https://a.test/list" });
+  });
+
+  it("two source URLs stay on the rows", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [ok, { ...bad, _source_url: "https://a.test/other" }] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "list", url: "https://a.test/list" });
+    expect(r.source_url).toBeUndefined();
+    expect(r.rows.map((row) => row._source_url)).toEqual(["https://a.test/list", "https://a.test/other"]);
+  });
+
+  it("text mode returns the text column whole unless max_cell_chars is set", async () => {
+    const text = "w".repeat(500);
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/p", text, title: "t".repeat(300) }] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "text", urls: ["https://a.test/p"] });
+    expect(r.rows[0].text).toBe(text);
+    expect(r.rows[0].title).toBe(`${"t".repeat(200)}…(+100)`);
+    const cut = await getRun(d, { run_id: r.run_id, max_cell_chars: 50 });
+    expect(cut.rows[0].text).toBe(`${"w".repeat(50)}…(+450)`);
+  });
+});
