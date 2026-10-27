@@ -186,7 +186,9 @@ export function nextStep(reason: Reason, c: ReasonContext & { http?: number; tex
       const overlay = /^blocked:(\w+)/.exec(text)?.[1];
       if (overlay && OVERLAYS.has(overlay)) return `the run's unblocker is set to fail pages showing the ${overlay} overlay: ask the user before setting unblocker {${overlay}: "warn"}`;
       if (FIX_CALL.test(text)) return "the call needs a change, not a retry: do what the error says";
-      return "see the error: retry once; if it fails again, tell the user what it says";
+      if (/https to http/i.test(text)) return "the page redirected from https to http, which Chromium will not show: open the http URL (HASAT_INSECURE_REDIRECT opens it unless set to 0)";
+      if (/ECONNRESET|ETIMEDOUT|socket hang up|temporarily unavailable|HTTP 502|HTTP 503|HTTP 504/.test(text)) return "see the error: retry once; if it fails again, tell the user what it says";
+      return "see the error and tell the user what it says";
     }
   }
 }

@@ -26,7 +26,7 @@ vi.stubGlobal("chrome", {
 });
 
 import { runDetails } from "../src/sw/details";
-import { takeDowngrade, urlToOpen, watchDowngrade } from "../src/sw/insecure";
+import { frameCause, takeDowngrade, urlToOpen, watchDowngrade } from "../src/sw/insecure";
 
 /** The quotes.toscrape author shape: https → 308 → http with a trailing slash. */
 const redirect = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -47,6 +47,10 @@ afterEach(() => {
 });
 
 describe("an https to http redirect is opened as http", () => {
+  it("an error page names the https to http redirect instead of the frame", async () => {
+    await expect(frameCause("https://quotes.test/author/Albert-Einstein")).resolves.toContain("https to http");
+  });
+
   it("follows the chain and names the downgrade", async () => {
     await expect(urlToOpen("https://quotes.test/author/Albert-Einstein")).resolves.toEqual({ url: "http://quotes.test/author/Albert-Einstein/", note: "insecure_redirect" });
   });

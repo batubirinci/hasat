@@ -122,6 +122,36 @@ export async function probeResult(tabId: number): Promise<OpenTarget | undefined
   return result;
 }
 
+/**
+ * Why a tab showed an error page ("Frame with ID 0 is showing error page"): the redirect, the HTTP status, or the DNS/TLS error.
+ * An https → http redirect is named so the next step does not say to retry.
+ */
+export async function frameCause(url: string): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch(url, { redirect: "manual", credentials: "omit", signal: AbortSignal.timeout(4_000) });
+  } catch (e) {
+    const m = e instanceof Error ? e.message : String(e);
+    if (/ENOTFOUND|getaddrinfo|EAI_/i.test(m)) return `${url}: DNS lookup failed (${m})`;
+    if (/cert|TLS|SSL|UNABLE_TO_VERIFY/i.test(m)) return `${url}: TLS error (${m})`;
+    return `${url}: ${m}`;
+  }
+  const loc = res.headers.get("location");
+  if (res.status >= 300 && res.status < 400 && loc) {
+    let next = loc;
+    try {
+      next = new URL(loc, url).href;
+    } catch {
+      /* keep the header */
+    }
+    if (proto(url) === "https:" && proto(next) === "http:") return `${url} redirected to ${next} (https to http); Chromium will not show that page`;
+    return `${url} redirected (${res.status}) to ${next}`;
+  }
+  if (res.status >= 400) return `${url}: HTTP ${res.status}`;
+  if (res.status === 0 || res.type === "opaqueredirect") return `${url} redirected and the browser hid where (often https to http)`;
+  return `${url}: the browser showed an error page`;
+}
+
 export function stopProbe(tabId: number): void {
   const p = probes.get(tabId);
   probes.delete(tabId);

@@ -37,7 +37,7 @@ async function withTab<T>(url: string, timeoutMs: number, policy: UnblockerPolic
     try {
       await waitLoaded(tabId, timeoutMs);
       await recoverInsecure(tabId, timeoutMs);
-      await inject(tabId);
+      await inject(tabId, url);
     } catch (e) {
       throw await explainDownload(e, url); // a download (a CSV) closes the tab: say what the URL is
     }

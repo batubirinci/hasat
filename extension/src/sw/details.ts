@@ -30,7 +30,7 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
           assertHttp(url); // whoever built the list, never chrome:, file:, javascript:… in the user's Chrome
           const tabId = await tabs.load(w, url);
           opened = tabId;
-          await inject(tabId);
+          await inject(tabId, url);
           await clearBlockers(tabId, policy, signal); // first: a Cloudflare challenge answers 403 until it passes
           page = await pageInfo(tabId);
           assertOk(page);

@@ -336,6 +336,12 @@ describe("_next: the safe next step, short (a cell of 200 characters is never cu
     }
   });
 
+  it("retry once only for a transient error; an https to http redirect is not one", () => {
+    expect(nextStep("error", { text: "something unexpected broke" })).not.toContain("retry once");
+    expect(nextStep("error", { text: "HTTP 503" })).toContain("retry once");
+    expect(nextStep("error", { text: "https://q.test redirected to http://q.test/ (https to http); Chromium will not show that page" })).not.toContain("retry once");
+  });
+
   it("every next step that offers the user's Chrome or session asks the user's consent; robots.txt needs the user's permission; in the user's Chrome already, it says what to ask them", () => {
     for (const [r, c] of texts) {
       const t = nextStep(r, c);

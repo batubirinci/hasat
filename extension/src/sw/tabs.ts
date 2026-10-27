@@ -1,5 +1,5 @@
 import { assertRobots } from "./robots";
-import { probeResult, setTabNote, startProbe, stopProbe, tabNote, takeDowngrade, watchDowngrade } from "./insecure";
+import { frameCause, probeResult, setTabNote, startProbe, stopProbe, tabNote, takeDowngrade, watchDowngrade } from "./insecure";
 import { structuredNote, type PageInfo, type RunOptions } from "@hasat/shared";
 import { jitter, sleep } from "../core/pool";
 import type { ContentMsg } from "../messages";
@@ -28,8 +28,15 @@ export async function closeOrphanTabs(): Promise<void> {
   await chrome.storage.session.remove(keys);
 }
 
-export async function inject(tabId: number): Promise<void> {
-  await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+export async function inject(tabId: number, pageUrl?: string): Promise<void> {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+  } catch (e) {
+    if (!(e instanceof Error) || !/showing error page/.test(e.message)) throw e;
+    const url = pageUrl || (await chrome.tabs.get(tabId).catch(() => ({ url: undefined }))).url;
+    if (!url || url.startsWith("chrome")) throw e;
+    throw new Error(await frameCause(url));
+  }
 }
 
 /**

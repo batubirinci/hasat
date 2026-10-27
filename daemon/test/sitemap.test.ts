@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { fetchText, pathTree, privateAddress, registrableDomain, sitemapUrls } from "../src/sitemap";
+import { fetchText, pathTree, privateAddress, registrableDomain, sitemapUrls, startAllowsPrivate } from "../src/sitemap";
 
 let base = "";
 let other = ""; // the same server under another host name: another site
@@ -50,7 +50,7 @@ describe("sitemapUrls", () => {
     const r = await sitemapUrls(`${base}/any/page`, 100);
     expect(r.sitemaps).toEqual([`${base}/index.xml`, `${base}/a.xml`, `${base}/b.xml`]);
     expect(r.urls).toEqual([1, 2, 3].map((i) => `${base}/product/${i}?c=1&d=2`).concat(`${base}/blog/x`));
-    expect(r.warnings).toEqual([`${base}/old.xml.gz: gzip sitemaps are not supported`, `${base}/sitemap.xml: fetch failed`]);
+    expect(r.warnings).toEqual([`${base}/old.xml.gz: gzip sitemaps are not supported`, `${base}/sitemap.xml: HTTP 404`]);
     expect((await sitemapUrls(base, 100, /\/product\//)).urls).toHaveLength(3);
     expect((await sitemapUrls(base, 2)).urls).toHaveLength(2);
     expect(pathTree(r.urls)).toEqual({ "/product": 3, "/blog": 1 });
@@ -63,7 +63,7 @@ describe("sitemapUrls", () => {
       const r = await sitemapUrls(`${base}/`, 100);
       expect(r.urls).toEqual([`${base}/blog/x`]);
       expect(r.sitemaps).toEqual([`${base}/here.xml`]);
-      expect(r.warnings).toEqual([`${other}/evil.xml: skipped: not same site`, `${base}/moved.xml: skipped: not same site`, `${base}/sitemap.xml: fetch failed`]);
+      expect(r.warnings).toEqual([`${other}/evil.xml: skipped: not same site`, `${base}/moved.xml: skipped: not same site`, `${base}/sitemap.xml: HTTP 404`]);
     } finally {
       robots = saved;
     }
@@ -110,5 +110,10 @@ describe("sitemapUrls", () => {
     await expect(fetchText("http://[::1]:1/")).rejects.toThrow(/skipped: private address/);
     expect([checked, hits]).toEqual([1, 0]);
     expect(await fetchText(`${other}/robots.txt`, { allowPrivate: true })).toContain("Sitemap:");
+    expect(privateAddress("198.18.0.1")).toBe(true);
+    await expect(fetchText("http://198.18.0.1/sitemap.xml")).rejects.toThrow(/198\.18\.0\.1 was blocked for safety/);
+    expect(startAllowsPrivate("books.toscrape.com")).toBe(false);
+    expect(startAllowsPrivate("127.0.0.1")).toBe(true);
+    expect(startAllowsPrivate("localhost")).toBe(true);
   });
 });
