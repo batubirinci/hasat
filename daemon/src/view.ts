@@ -76,12 +76,14 @@ const blank = (v: Cell | undefined) => !cellText(v).trim();
 const sign = (x: number | bigint, y: number | bigint) => (x < y ? -1 : x > y ? 1 : 0);
 const passes = (op: string, c: number) => (op === "==" ? c === 0 : op === "!=" ? c !== 0 : op === ">" ? c > 0 : op === ">=" ? c >= 0 : op === "<" ? c < 0 : c <= 0);
 /**
- * == null holds for an empty or missing cell, != null for a filled one, and an empty cell passes no other test but !=. A number compares
- * with numerals only (text that is no numeral passes != only); quoted text and true / false compare as text — == and != exactly, < > in natural order.
+ * == null and == '' hold for an empty or missing cell (empty text and null are the same); != null and != '' for a filled one.
+ * An empty cell passes no other test but != of a non-empty literal. A number compares with numerals only (text that is no numeral passes != only);
+ * quoted text and true / false compare as text — == and != exactly, < > in natural order.
  */
 function holds(v: Cell | undefined, { op, lit }: Test): boolean {
-  if (lit === null || blank(v)) {
-    const same = lit === null && blank(v);
+  const emptyLit = lit === null || lit === "";
+  if (lit === null || (lit === "" && (op === "==" || op === "!=")) || blank(v)) {
+    const same = emptyLit && blank(v);
     return op === "==" ? same : op === "!=" ? !same : false;
   }
   const a = cellText(v);

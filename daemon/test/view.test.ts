@@ -102,6 +102,8 @@ describe("where: values", () => {
     expect(titles(await rows("rating == 'N/A'"))).toEqual(["Delta"]);
     expect(titles(await rows("rating == null"))).toEqual(["Echo", "Foxtrot"]);
     expect(titles(await rows("rating != null"))).toEqual(["Alpha", "Bravo", "Charlie", "Delta", "Golf"]);
+    expect(titles(await rows("rating != ''"))).toEqual(["Alpha", "Bravo", "Charlie", "Delta", "Golf"]);
+    expect(titles(await rows("rating == ''"))).toEqual(["Echo", "Foxtrot"]);
     expect(titles(await rows("rating != 7.5"))).toEqual(["Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf"]);
     expect(titles(await rows("rating < 'z'"))).toEqual(["Alpha", "Bravo", "Charlie", "Delta", "Golf"]);
   });
