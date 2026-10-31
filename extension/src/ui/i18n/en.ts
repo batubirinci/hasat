@@ -155,8 +155,8 @@ export const en = {
   "shopify.inStock": "In-stock variants only",
   "shopify.collectionsField": "Collections (optional)",
   "shopify.collectionsHint": "handles, separated by commas",
-  "shopify.maxRows": "Maximum rows",
-  "shopify.maxRowsHint": "stops after a whole product",
+  "shopify.maxRows": "Maximum products",
+  "shopify.maxRowsHint": "each with all its variant and image rows",
 
   "maps.intro": "Search Google Maps in this tab (for example “coffee in Berlin”), then continue.",
   "maps.how": "The results list is scrolled in this tab; each place is opened in a background tab.",

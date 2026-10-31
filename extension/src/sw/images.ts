@@ -2,6 +2,7 @@ import { structuredNote, type RemoteJob, type Row } from "@hasat/shared";
 import { imageRow, pickImages, type FoundImage } from "../core/images";
 import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";
+import { tabNote } from "./insecure";
 import { assertHttp, inject, laneTabs, pageInfo, send } from "./tabs";
 import { politeOptions, respectsRobots } from "./robots";
 import { clearBlockers, unblockerPolicy } from "./unblock";
@@ -27,8 +28,10 @@ export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emi
       o.concurrency,
       async (url, _i, w) => {
         let rows: Row[];
+        let downgrade: "insecure_redirect" | undefined;
         try {
           const tabId = await tabs.load(w, url);
+          downgrade = tabNote(tabId); // this page's: the lane's next load clears it
           await inject(tabId);
           await clearBlockers(tabId, policy, signal);
           const page = await pageInfo(tabId);
@@ -41,6 +44,7 @@ export async function runImages(job: Extract<RemoteJob, { mode: "images" }>, emi
           await tabs.reset(w);
           rows = [{ _url: url, _error: e instanceof Error ? e.message : String(e) }];
         }
+        if (downgrade) for (const r of rows) r._note = downgrade;
         rows = rows.slice(0, (o.maxItems ?? Infinity) - count);
         const at = count;
         count += rows.length; // reserved before the await: lanes emit concurrently

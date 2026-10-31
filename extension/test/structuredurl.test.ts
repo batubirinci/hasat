@@ -65,8 +65,6 @@ vi.stubGlobal("chrome", {
   storage: { session: { set: async () => {}, remove: async () => {} }, local: { get: async () => ({}) } },
 });
 
-/** The download check: a header read. Opening a tab also looks up an https→http redirect, which is a different fetch. */
-const headerProbes = () => probes.filter((p) => new Headers(p.init.headers).get("range") === "bytes=0-0");
 const O = { ...DEFAULT_OPTIONS, concurrency: 1, delayMs: 0, jitterPct: 0, timeoutMs: 50 };
 const emit = (rows: Row[]) => ({ rows: async (r: Row[]) => void rows.push(...r), progress: () => {} });
 const signal = () => new AbortController().signal;
@@ -93,12 +91,12 @@ describe("a URL Chrome downloads (a CSV) says what it is, not 'No tab with id'",
     const rows: Row[] = [];
     await runDetails({ kind: "details", title: "", url: "https://s.test/f.csv", urls: ["https://s.test/f.csv"], steps: [{ kind: "elements", fields: [] }], options: O, clean: false, respectRobots: true }, emit(rows), signal());
     expect(rows).toMatchObject([{ _url: "https://s.test/f.csv", _status: "unsupported_format", _error: csv }]);
-    expect(headerProbes().map((p) => p.url)).toEqual(["https://s.test/f.csv"]);
+    expect(probes.map((p) => p.url)).toEqual(["https://s.test/f.csv"]);
   });
 
   it("the probe is a header read, not a visit: no cookies, a one-byte range, no body, tied to a timeout", async () => {
     await details(["https://s.test/f.csv"]);
-    const { init } = headerProbes()[0];
+    const { init } = probes[0];
     expect(init.credentials).toBe("omit");
     expect(new Headers(init.headers).get("range")).toBe("bytes=0-0");
     // asked as a browser navigating asks: a URL that serves HTML to a browser and JSON to */* is not misreported as JSON
@@ -113,7 +111,7 @@ describe("a URL Chrome downloads (a CSV) says what it is, not 'No tab with id'",
     expect(rows[1]).toMatchObject({ _url: "https://s.test/f.csv", _status: "unsupported_format", _error: csv });
     expect(rows[1].title).toBeUndefined();
     expect(rows[2]).toMatchObject({ _url: "https://s.test/p2", _status: "ok", title: "T" }); // the lane goes on
-    expect(headerProbes().map((p) => p.url)).toEqual(["https://s.test/f.csv"]); // pages are never probed
+    expect(probes.map((p) => p.url)).toEqual(["https://s.test/f.csv"]); // pages are never probed
   });
 
   it("a first URL that downloads, then pages: the lane opens a new tab and goes on", async () => {
@@ -144,16 +142,16 @@ describe("a URL Chrome downloads (a CSV) says what it is, not 'No tab with id'",
     const ac = new AbortController();
     const rows: Row[] = [];
     const p = runDetails({ kind: "details", title: "", url: "https://s.test/f.csv", urls: ["https://s.test/f.csv"], steps: [{ kind: "elements", fields: [] }], options: O, clean: false, respectRobots: true }, emit(rows), ac.signal);
-    await vi.waitFor(() => expect(headerProbes()).toHaveLength(1));
+    await vi.waitFor(() => expect(probes).toHaveLength(1));
     ac.abort();
     await p;
     expect(rows).toEqual([]); // a stopped run: no row for the page it did not get to
-    expect((headerProbes()[0].init.signal as AbortSignal).aborted).toBe(true);
+    expect((probes[0].init.signal as AbortSignal).aborted).toBe(true);
     const stopped = new AbortController();
     stopped.abort();
     probes = [];
     await runDetails({ kind: "details", title: "", url: "https://s.test/f.csv", urls: ["https://s.test/f.csv"], steps: [{ kind: "elements", fields: [] }], options: O, clean: false, respectRobots: true }, emit([]), stopped.signal);
-    expect(headerProbes()).toEqual([]);
+    expect(probes).toEqual([]);
   });
 
   it("contacts and images: the same row", async () => {

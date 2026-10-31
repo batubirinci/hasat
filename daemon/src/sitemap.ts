@@ -104,12 +104,16 @@ const locs = (xml: string) =>
       return end < 0 ? [] : [decode(c.slice(0, end).trim().replace(/^<!\[CDATA\[\s*([\s\S]*?)\s*\]\]>$/, "$1"))];
     });
 const SKIPPED = /^skipped: /;
-/** The fetch's own error: a private-address block (with the IP), an HTTP status, DNS or TLS — not a generic "fetch failed". */
-const warning = (url: string, e: unknown) => {
+/**
+ * The fetch's own error when it is a private-address block (with the IP), an HTTP status, DNS or TLS. Anything else — refused, reset,
+ * an answer that is not HTTP — is "fetch failed", and so is a TLS failure where private addresses are reached (local: a start on
+ * this machine or its network): no per-port state that would turn discover_urls into a network probe.
+ */
+const warning = (url: string, e: unknown, local: boolean) => {
   const msg = e instanceof Error ? e.message : String(e);
-  if (!msg) return `${url}: fetch failed`;
-  if (SKIPPED.test(msg) || msg.startsWith(`${url}:`) || msg.startsWith(url)) return msg.startsWith(url) ? msg : `${url}: ${msg}`;
-  return `${url}: ${msg}`;
+  const tls = /certificate|\bTLS\b|\bSSL\b|EPROTO/i.test(msg);
+  const said = SKIPPED.test(msg) || /(?:^|: )HTTP \d{3}\b/.test(msg) || /ENOTFOUND|EAI_AGAIN|getaddrinfo/.test(msg) ? msg : tls && !local ? (/certificate/i.test(msg) ? msg.split("\n")[0].trim() : "TLS handshake failed") : "fetch failed";
+  return said.startsWith(url) ? said : `${url}: ${said}`;
 };
 
 /** Local development: the start host is itself a private address, localhost — not a public name that merely resolves to one. */
@@ -141,7 +145,7 @@ export async function sitemapUrls(start: string, max: number, pattern?: RegExp, 
     for (const m of text.matchAll(/^\s*sitemap:\s*(\S+)/gim)) queue.push(m[1]);
     if (respectRobots && !/^\s*<(?:!doctype|html)/i.test(text)) rules = parseRobots(text);
   } catch (e) {
-    warnings.push(warning(`${origin}/robots.txt`, e));
+    warnings.push(warning(`${origin}/robots.txt`, e, local));
   }
   queue.push(`${origin}/sitemap.xml`);
   const seen = new Set<string>();
@@ -160,7 +164,7 @@ export async function sitemapUrls(start: string, max: number, pattern?: RegExp, 
     try {
       xml = await fetchText(sm, o);
     } catch (e) {
-      warnings.push(warning(sm, e));
+      warnings.push(warning(sm, e, local));
       continue;
     }
     sitemaps.push(sm);

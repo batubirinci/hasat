@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { fetchText, pathTree, privateAddress, registrableDomain, sitemapUrls, startAllowsPrivate } from "../src/sitemap";
 
@@ -115,5 +115,23 @@ describe("sitemapUrls", () => {
     expect(startAllowsPrivate("books.toscrape.com")).toBe(false);
     expect(startAllowsPrivate("127.0.0.1")).toBe(true);
     expect(startAllowsPrivate("localhost")).toBe(true);
+  });
+
+  it("a closed port and one that answers something other than HTTP both say fetch failed: no port state to probe", async () => {
+    const socks = new Set<import("node:net").Socket>();
+    const raw = createNetServer((s) => (socks.add(s), s.end("SSH-2.0-OpenSSH_9.6\r\n")));
+    await new Promise<void>((r) => raw.listen(0, "127.0.0.1", r));
+    const open = (raw.address() as AddressInfo).port;
+    const closed = createNetServer();
+    await new Promise<void>((r) => closed.listen(0, "127.0.0.1", r));
+    const shut = (closed.address() as AddressInfo).port;
+    await new Promise((r) => closed.close(r));
+    try {
+      for (const scheme of ["http", "https"])
+        for (const port of [open, shut]) expect((await sitemapUrls(`${scheme}://127.0.0.1:${port}/`, 10)).warnings).toEqual([`${scheme}://127.0.0.1:${port}/robots.txt: fetch failed`, `${scheme}://127.0.0.1:${port}/sitemap.xml: fetch failed`]);
+    } finally {
+      for (const s of socks) s.destroy();
+      await new Promise((r) => raw.close(r));
+    }
   });
 });

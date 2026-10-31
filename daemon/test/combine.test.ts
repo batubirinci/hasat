@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { aggregate, joinRows } from "../src/combine";
+import type { Row } from "@hasat/shared";
 
 const U1 = "11111111-1111-1111-1111-111111111111";
 const U2 = "22222222-2222-2222-2222-222222222222";
 const U3 = "33333333-3333-3333-3333-333333333333";
 const day = (slug: string, x: string, y: Record<string, number>) => ({ permaslug: slug, _source_url: `https://a.test/s?permaslug=${slug}`, x, y: JSON.stringify(y) });
+const P1 = "https://a.test/p1";
+const P2 = "https://a.test/p2";
 
 describe("aggregate", () => {
   it("a failed or empty URL's row passes through without the of columns (no y: null column left over)", () => {
@@ -76,6 +79,29 @@ describe("aggregate", () => {
 
   it("a by column no row has is an error naming the columns", () => {
     expect(() => aggregate([{ slug: "a" }], { by: "permaslug", columns: [{ name: "n", of: "y", fn: "count" }] })).toThrow(/aggregate.by: no column permaslug; columns: slug/);
+  });
+
+  it("a list over several pages, cleaned: the ok rows' \"\" _status is ok, so they are grouped; the failed page's row passes through", () => {
+    const rows = [
+      { _source_url: P1, model: "m", score: "1", _status: "", _error: "" },
+      { _source_url: P1, model: "m", score: "3", _status: "", _error: "" },
+      { _source_url: P2, model: "", score: "", _status: "error", _error: "HTTP 500" },
+    ];
+    expect(aggregate(rows, { by: "model", columns: [{ name: "best", of: "score", fn: "max" }] })).toEqual([
+      { _source_url: P1, model: "m", _status: "", _error: "", best: 3 },
+      { _source_url: P2, model: "", _status: "error", _error: "HTTP 500" },
+    ]);
+  });
+
+  it("a by or last column empty in every row that did not fail is an error, not rows passed through ungrouped or every row counted", () => {
+    // the failed row's own cells do not count
+    const failedPage = { model: "x", day: "2026-01-01", score: "9", _status: "error", _error: "HTTP 500" };
+    const columns = [{ name: "best", of: "score", fn: "max" as const }];
+    expect(() => aggregate([{ model: "", day: "", score: "1" }, { model: "", day: "", score: "2" }, failedPage], { by: "model", columns })).toThrow("aggregate.by: column model is empty in every row");
+    expect(() => aggregate([{ model: "a", day: "", score: "1" }, { model: "a", day: null, score: "2" }, failedPage], { by: "model", last: "day", columns })).toThrow("aggregate.last: column day is empty in every row");
+    expect(() => aggregate([{ model: "a", score: "" }, { model: "a", score: null }, failedPage], { by: "model", columns })).toThrow("aggregate.columns[0].of: column score is empty in every row");
+    // only failed rows: nothing to group, they pass through
+    expect(aggregate([failedPage], { by: "model", last: "day", columns })).toEqual([{ model: "x", day: "2026-01-01", _status: "error", _error: "HTTP 500" }]);
   });
 });
 
@@ -160,6 +186,19 @@ describe("joinRows", () => {
       rows: [{ id: "a", v: 5 }],
       stat: { matched: 1, unmatched: 0, duplicate_keys: 0 },
     });
+  });
+
+  it("a list over several pages, cleaned: the ok rows' \"\" _status is ok, so they match; the failed page's row does not", () => {
+    const list = [
+      { _source_url: P1, model: "m", score: "3", _status: "", _error: "" },
+      { _source_url: P2, model: "m", score: "", _status: "error", _error: "HTTP 500" },
+    ];
+    expect(joinRows([{ model: "m" }], list, { on: { model: "model" } })).toEqual({ rows: [{ model: "m", score: "3" }], stat: { matched: 1, unmatched: 0, duplicate_keys: 0 } });
+  });
+
+  it("a pick column with no number in any row says first was taken, not max", () => {
+    const other: Row[] = [{ k: "a", intel: "", v: "High" }, { k: "a", intel: "", v: "Max" }, { k: "a", intel: "7", v: "Gone", _status: "error" }];
+    expect(joinRows([{ k: "a" }], other, { on: { k: "k" }, pick: { max: "intel" } })).toEqual({ rows: [{ k: "a", intel: "", v: "High" }], stat: { matched: 1, unmatched: 0, duplicate_keys: 1, picked: "first" } });
   });
 
   it("two key columns", () => {

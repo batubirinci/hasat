@@ -32,6 +32,18 @@ describe("jsonRows", () => {
     expect(jsonRows({ total: 3, name: "x" }, {}, base)).toEqual([{ _source_url: "u", total: 3, name: "x" }]);
     expect(jsonRows({ data: [], meta: {} }, { itemsPath: "$.items" }, base)).toEqual([{ _source_url: "u", _status: "empty", _warning: 'no array of objects or object at $.items — top-level keys: data, meta (items_path "$" makes the response object one row)' }]);
   });
+
+  it("a url_template's {column} value keeps its name: an item field of that name (a series' readings, a scalar list) is <name>_2", () => {
+    const base = { value: "s1", _source_url: "https://api.test/series/s1.json" };
+    expect(jsonRows([{ date: "2026-10-01", value: 5 }], { itemsPath: "$" }, base)).toEqual([{ value: "s1", _source_url: base._source_url, date: "2026-10-01", value_2: 5 }]);
+    expect(jsonRows([7, 8], {}, base)).toEqual([
+      { ...base, value_2: 7 },
+      { ...base, value_2: 8 },
+    ]);
+    // equal to the value: the item's own, typed; a json.fields name is the caller's and wins, as it always did
+    expect(jsonRows({ id: 7, name: "x" }, { itemsPath: "$" }, { id: "7", _source_url: "u" })).toEqual([{ id: 7, _source_url: "u", name: "x" }]);
+    expect(jsonRows({ provider: { slug: "together" } }, { itemsPath: "$", fields: [{ name: "slug", path: "$.provider.slug" }] }, { slug: "lab1/model-1", _source_url: "u" })).toEqual([{ slug: "together", _source_url: "u" }]);
+  });
 });
 
 describe("jsonRows: an object at items_path is one row", () => {

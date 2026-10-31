@@ -95,8 +95,10 @@ export async function shopifyInfo(origin: string, signal?: AbortSignal, said?: P
 }
 
 /**
- * One product as Shopify import rows: one row per variant (product fields on every row, so a filter on Title sees
- * each variant), options and variant fields on each, then image-only rows for images beyond the variant count.
+ * One product as Shopify import rows: one row per variant, each naming its product (Title, Vendor, Type, Tags, option
+ * names, so a filter on Title sees every variant) beside its options and variant fields; the rest of the product (Body
+ * (HTML), Published, Gift Card, Status) on the first row only, as Shopify exports it; then image-only rows for images
+ * beyond the variant count: Handle and the image, so they do not read as variants.
  * detail is the product's /products/{handle}.js (barcodes, inventory). inStockOnly drops unavailable variants; no variant left = no rows.
  */
 export function productRows(p: Json, detail: Json | null, inStockOnly: boolean): Row[] {
@@ -108,19 +110,17 @@ export function productRows(p: Json, detail: Json | null, inStockOnly: boolean):
   const empty = () => Object.fromEntries(SHOPIFY_COLUMNS.map((c) => [c, ""])) as Row;
   const productFields: Row = {
     Title: str(p.title),
-    "Body (HTML)": str(p.body_html ?? detail?.description),
     Vendor: str(p.vendor),
     Type: str(p.product_type),
     Tags: Array.isArray(p.tags) ? p.tags.join(", ") : str(p.tags),
-    Published: bool(!!p.published_at),
-    "Gift Card": "FALSE",
-    Status: "active",
   };
   [1, 2, 3].forEach((n) => (productFields[`Option${n} Name`] = str(options[n - 1]?.name)));
   const rows = variants.map((v, k) => {
     const r = empty();
     r.Handle = str(p.handle);
     Object.assign(r, productFields);
+    // Body (HTML) is often KBs; the constant flags on every variant would match a variant column (Variant Requires Shipping) in clean's duplicate rule
+    if (k === 0) Object.assign(r, { "Body (HTML)": str(p.body_html ?? detail?.description), Published: bool(!!p.published_at), "Gift Card": "FALSE", Status: "active" });
     [1, 2, 3].forEach((n) => {
       r[`Option${n} Value`] = str(v[`option${n}`]);
     });
@@ -141,7 +141,7 @@ export function productRows(p: Json, detail: Json | null, inStockOnly: boolean):
     if (images[k]) Object.assign(r, { "Image Src": images[k].src, "Image Position": String(k + 1), "Image Alt Text": images[k].alt });
     return r;
   });
-  images.slice(variants.length).forEach((i, k) => rows.push({ ...empty(), Handle: str(p.handle), ...productFields, "Image Src": i.src, "Image Position": String(variants.length + k + 1), "Image Alt Text": i.alt }));
+  images.slice(variants.length).forEach((i, k) => rows.push({ ...empty(), Handle: str(p.handle), "Image Src": i.src, "Image Position": String(variants.length + k + 1), "Image Alt Text": i.alt }));
   return rows;
 }
 

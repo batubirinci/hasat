@@ -1,5 +1,6 @@
-import { getPath, isObj, itemRow, parseFilter, structuredKind, XML_START, type PathField, type RemoteJob, type Row } from "@hasat/shared";
+import { cellText, getPath, isObj, itemRow, parseFilter, structuredKind, XML_START, type PathField, type RemoteJob, type Row } from "@hasat/shared";
 import { parseCsv } from "../core/csv";
+import { unique } from "../core/fields";
 import { findItemsPath } from "../core/netapi";
 import { jitter, pool, sleep } from "../core/pool";
 import { parseXml } from "../core/xml";
@@ -39,7 +40,16 @@ const scalarList = (v: unknown): v is (string | number | boolean | null)[] => Ar
 export function jsonRows(body: unknown, spec: { itemsPath?: string; fields?: PathField[]; filter?: string }, base: Row): Row[] {
   const { itemsPath, fields } = spec;
   const keep = spec.filter ? parseFilter(spec.filter) : () => true;
-  const row = (x: Record<string, unknown>) => ({ ...base, ...itemRow(x, fields) });
+  // a url_template's {column} value keeps its name (the rows' key, a join's) when an item's own field of that name holds
+  // something else (a series' readings called value): that field is <name>_2. A field equal to it stays as it is (typed:
+  // {id} and id 7), and json.fields names are the caller's: they win, as always.
+  const vars = new Set(Object.keys(base).filter((k) => !k.startsWith("_")));
+  const row = (x: Record<string, unknown>): Row => {
+    const r = itemRow(x, fields);
+    if (!vars.size || fields?.length) return { ...base, ...r };
+    const used = new Set([...Object.keys(base), ...Object.keys(r)]);
+    return { ...base, ...Object.fromEntries(Object.entries(r).map(([k, v]) => [vars.has(k) && cellText(v) !== cellText(base[k]) ? unique(k, used) : k, v])) };
+  };
   const empty = (why: string): Row[] => [{ ...base, _status: "empty", _warning: why }];
   const feed = FEED_ITEMS.find((p) => isObj(getPath(body, p)) || Array.isArray(getPath(body, p))); // one <item> is an object, several an array
   const path = itemsPath ?? feed ?? findItemsPath(body) ?? emptyListPath(body) ?? (scalarList(body) ? "$" : undefined);

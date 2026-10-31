@@ -30,4 +30,10 @@ describe("URL templates over a run's rows", () => {
     expect(() => columnValues(rows, "url")).toThrow(/no column url; columns: slug, lab/);
     expect(columnValues([], "url")).toEqual([]);
   });
+
+  it("a column the source keeps but left empty in every row (a picked selector that stopped matching) is an error, not a run of 0 URLs", () => {
+    const blank = [{ title: "a", slug: "" }, { title: "b", slug: null }];
+    expect(() => templateRequests("https://a.test/items/{slug}", blank)).toThrow("the source run's column slug is empty in every row");
+    expect(() => columnValues(blank, "slug")).toThrow("urls_from gave no URLs: no row of the run has a value in column slug");
+  });
 });

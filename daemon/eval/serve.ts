@@ -49,15 +49,17 @@ await client.connect(
   }),
 );
 const { tools } = await client.listTools();
+const instructions = client.getInstructions(); // what a real MCP client shows its model beside the tools
 await client.close();
 writeFileSync(
   join(dir, "tools.md"),
-  tools
-    .map(
-      (t) =>
-        `### ${t.name}\n\n${t.description}\n\nInput schema: ${JSON.stringify(t.inputSchema)}\n`,
-    )
-    .join("\n"),
+  (instructions ? `## Server instructions\n\n${instructions}\n\n` : "") +
+    tools
+      .map(
+        (t) =>
+          `### ${t.name}\n\n${t.description}\n\nInput schema: ${JSON.stringify(t.inputSchema)}\n`,
+      )
+      .join("\n"),
 );
 
 const stop = async () => {

@@ -1,7 +1,7 @@
 // @vitest-environment node
 // node, not jsdom: runShopify needs AbortSignal.any, which jsdom lacks (Chrome has it since 116)
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_OPTIONS, DEFAULT_SHOPIFY, type Row } from "@hasat/shared";
+import { clean, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, type Row } from "@hasat/shared";
 import { productRows, SHOPIFY_COLUMNS, shopifyInfo } from "../src/core/shopify";
 import { runShopify } from "../src/sw/shopify";
 
@@ -25,13 +25,34 @@ const product = (id: number, extra: object = {}) => ({
 });
 
 describe("productRows", () => {
-  it("Shopify import rows: product fields once, a row per variant, then extra image rows", () => {
+  it("Shopify import rows: a row per variant, each naming its product, then extra image rows", () => {
     const rows = productRows(product(1), null, false);
     expect(rows).toHaveLength(3);
     expect(Object.keys(rows[0])).toEqual([...SHOPIFY_COLUMNS]);
     expect(rows[0]).toMatchObject({ Handle: "shoe-1", Title: "Shoe 1", Vendor: "Acme", Type: "Shoes", Tags: "red, sale", Published: "TRUE", "Option1 Name": "Size", "Option1 Value": "40", "Variant SKU": "S1-40", "Variant Price": "59.00", "Variant Requires Shipping": "TRUE", "Image Src": "https://cdn.test/a.jpg", "Image Position": "1", Status: "active" });
     expect(rows[1]).toMatchObject({ Handle: "shoe-1", Title: "Shoe 1", Vendor: "Acme", Type: "Shoes", Tags: "red, sale", "Option1 Name": "Size", "Option1 Value": "41", "Variant Compare At Price": "79.00", "Variant Image": "https://cdn.test/41.jpg", "Image Position": "2" });
-    expect(rows[2]).toMatchObject({ Handle: "shoe-1", Title: "Shoe 1", Vendor: "Acme", "Variant SKU": "", "Image Src": "https://cdn.test/c.jpg", "Image Position": "3", "Image Alt Text": "side" });
+    expect(rows[2]).toMatchObject({ Handle: "shoe-1", Title: "", Vendor: "", "Variant SKU": "", "Image Src": "https://cdn.test/c.jpg", "Image Position": "3", "Image Alt Text": "side" });
+  });
+
+  it("Body (HTML), Published, Gift Card and Status go on the first row only, and an image-only row is Handle and the image, as Shopify exports them", () => {
+    const rows = productRows(product(1), null, false);
+    expect(rows.filter((r) => r.Title === "Shoe 1").map((r) => r["Variant SKU"])).toEqual(["S1-40", "S1-41"]); // the variants, not the image row
+    expect(rows.map((r) => [r["Body (HTML)"], r.Published, r["Gift Card"], r.Status])).toEqual([["<p>Nice</p>", "TRUE", "FALSE", "active"], ["", "", "", ""], ["", "", "", ""]]);
+    expect(clean(rows).columns).toContain("Variant Requires Shipping"); // with Published on every variant, clean: true dropped it as Published's duplicate
+    expect(Object.entries(rows[2]).filter(([, v]) => v)).toEqual([["Handle", "shoe-1"], ["Image Src", "https://cdn.test/c.jpg"], ["Image Position", "3"], ["Image Alt Text", "side"]]);
+  });
+
+  it("the first row left gets them: a sold-out first variant does not take them along; without body_html Body (HTML) is the detail's description", () => {
+    const [v40, v41] = product(1).variants;
+    const p = product(1, { variants: [v41, v40, { ...v40, id: 13, option1: "42", sku: "S1-42" }] }); // S1-41 is sold out
+    expect(productRows(p, null, true).map((r) => [r["Variant SKU"], r["Body (HTML)"], r.Published, r["Gift Card"], r.Status])).toEqual([["S1-40", "<p>Nice</p>", "TRUE", "FALSE", "active"], ["S1-42", "", "", "", ""], ["", "", "", "", ""]]);
+    expect(productRows(product(1, { body_html: undefined }), { description: "<p>From .js</p>" }, false).map((r) => r["Body (HTML)"])).toEqual(["<p>From .js</p>", "", ""]);
+  });
+
+  it("every variant row names all its options", () => {
+    const [v40, v41] = product(1).variants;
+    const p = product(1, { options: [{ name: "Size" }, { name: "Color" }, { name: "Fit" }], variants: [{ ...v40, option2: "Red", option3: "Slim" }, { ...v41, option2: "Blue", option3: "Wide" }] });
+    expect(productRows(p, null, false).slice(0, 2).map((r) => [r["Option1 Name"], r["Option2 Name"], r["Option3 Name"], r["Option2 Value"]])).toEqual([["Size", "Color", "Fit", "Red"], ["Size", "Color", "Fit", "Blue"]]);
   });
 
   it("detail pass adds barcodes and inventory; inStockOnly drops unavailable variants", () => {

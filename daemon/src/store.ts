@@ -217,7 +217,8 @@ export function openStore(file: string) {
     },
     /** The first row's _error when the run has rows and every one of them failed, else undefined. */
     allFailed(runId: string): string | undefined {
-      const ok = Number((db.prepare("SELECT count(*) AS n FROM rows WHERE run_id = ? AND json_extract(data, '$._error') IS NULL").get(runId) as { n: number }).n);
+      // an _error cleaning left blank is no error (the rows of a run cleaned already: a retry's merge)
+      const ok = Number((db.prepare("SELECT count(*) AS n FROM rows WHERE run_id = ? AND nullif(json_extract(data, '$._error'), '') IS NULL").get(runId) as { n: number }).n);
       if (ok || !countRows(runId)) return undefined;
       return (db.prepare("SELECT json_extract(data, '$._error') AS e FROM rows WHERE run_id = ? ORDER BY idx LIMIT 1").get(runId) as { e: string }).e;
     },

@@ -1,13 +1,12 @@
 import { assertRobots } from "./robots";
-import { frameCause, probeResult, setTabNote, startProbe, stopProbe, tabNote, takeDowngrade, watchDowngrade } from "./insecure";
+import { frameCause, setTabNote, tabNote, takeDowngrade, watchDowngrade } from "./insecure";
 import { structuredNote, type PageInfo, type RunOptions } from "@hasat/shared";
 import { jitter, sleep } from "../core/pool";
 import type { ContentMsg } from "../messages";
 
-/** Background tab for a run, tracked in session storage so a restarted worker can close what a dead one left open. An https → http redirect is opened as http once the probe (or the tab itself) shows it. */
+/** Background tab for a run, tracked in session storage so a restarted worker can close what a dead one left open. An https → http redirect is opened as http once the tab shows it (recoverInsecure). */
 export async function openTab(url: string): Promise<number> {
   const id = (await chrome.tabs.create({ url, active: false })).id!;
-  startProbe(id, url);
   watchDowngrade(id, url);
   await chrome.storage.session.set({ [`tab:${id}`]: true });
   return id;
@@ -15,7 +14,6 @@ export async function openTab(url: string): Promise<number> {
 
 export async function closeTab(id: number): Promise<void> {
   takeDowngrade(id);
-  stopProbe(id);
   setTabNote(id, undefined);
   await chrome.tabs.remove(id).catch(() => {});
   await chrome.storage.session.remove(`tab:${id}`).catch(() => {});
@@ -103,24 +101,22 @@ export async function waitLoaded(tabId: number, timeoutMs: number, fromUrl?: str
 }
 
 export async function navigateTo(tabId: number, url: string, timeoutMs: number): Promise<void> {
-  startProbe(tabId, url);
-  watchDowngrade(tabId, url);
   const from = (await chrome.tabs.get(tabId)).url;
+  setTabNote(tabId, undefined); // the note is a page's: a lane's next URL starts without the last one's
+  watchDowngrade(tabId, url, from);
   await chrome.tabs.update(tabId, { url });
   const navigated = await waitLoaded(tabId, timeoutMs, from === url ? undefined : from);
   if (!navigated && from !== url) throw new Error("navigation did not start"); // never save the old page under the new URL
 }
 
-/** After a load: the chain (or the tab) downgraded https to http. Open the http URL and mark the tab. */
+/**
+ * After a load: the tab was sent from https to http. Open the http URL and mark the tab. Opened even when the tab shows that URL
+ * already: an error page Chromium put there for the redirect is no page.
+ */
 export async function recoverInsecure(tabId: number, timeoutMs: number): Promise<void> {
-  const watched = takeDowngrade(tabId);
-  const probed = await probeResult(tabId);
-  const http = watched ?? (probed?.note ? probed.url : undefined);
+  const http = takeDowngrade(tabId);
   if (!http || tabNote(tabId)) return;
-  const from = (await chrome.tabs.get(tabId)).url;
-  await chrome.tabs.update(tabId, { url: http });
-  const navigated = await waitLoaded(tabId, timeoutMs, from === http ? undefined : from);
-  if (!navigated && from !== http) throw new Error("navigation did not start");
+  await navigateTo(tabId, http, timeoutMs);
   setTabNote(tabId, "insecure_redirect");
 }
 

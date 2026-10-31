@@ -456,9 +456,9 @@ export function matchItem(doc: Document, lists: DetectedList[], item: string): I
 export type PageLists = { lists: DetectedList[]; match?: ItemMatch | null; hits?: number; direct?: ConcreteList };
 
 /**
- * The lists on a page. An explicit item css is applied to the elements it matches (one is a list); the detector is used for
- * their columns. An exact candidate, or a css that selects a candidate's container, stays the detector's answer so the runner
- * can keep that candidate or say the css is the container. hits 0: it matched nothing.
+ * The lists on a page. An explicit item css that selects nothing of any candidate is applied to the elements it matches (one is a
+ * list); the detector is used for their columns. A css that touches a candidate (exactly, its container, or its items plus others: a
+ * nav menu's li, a drifted recipe item) stays the detector's answer, so the runner keeps that candidate or names it. hits 0: it matched nothing.
  */
 export function pageLists(doc: Document, item?: string): PageLists {
   const lists = detectLists(doc);
@@ -471,7 +471,7 @@ export function pageLists(doc: Document, item?: string): PageLists {
   } catch {
     return { lists, match: { invalid: true }, hits: 0 };
   }
-  if (match && (match.exact || match.container)) return { lists, match, hits: els.length };
+  if (match) return { lists, match, hits: els.length };
   if (!els.length) return { lists, match, hits: 0 };
   const fields = autoFields(els);
   const direct: ConcreteList = { container: selectorSetFor(doc.documentElement), item, fields, auto: true, deep: true };

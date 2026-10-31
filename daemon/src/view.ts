@@ -48,16 +48,20 @@ export function viewOf(a: ViewArgs): View | undefined {
 /** The args out of a run's spec: it says how the run was made, not how it was read. */
 export const withoutView = <T extends ViewArgs>({ where: _w, columns: _c, sort: _s, ...rest }: T) => rest;
 
+/** == / != of null or '': a test for an empty cell (empty text and null are the same). */
+const emptyTest = ({ op, lit }: Test) => lit === null || (lit === "" && (op === "==" || op === "!="));
+
 const listed = (cols: string[]) => cols.slice(0, 30).join(", ") + (cols.length > 30 ? ` …(+${cols.length - 30})` : "");
 /**
- * The columns the view names that the run (all = its columns) does not have — a test == null / != null may name one (every row is empty
- * there). An ended run with rows: an error listing its columns; a run still running (they may come on later pages) or with no rows: the
- * words for the answer's hint. undefined when every name is there.
+ * The columns the view names that the run (all = its columns) does not have. An ended run with rows: an error listing its columns, unless
+ * only tests == / != of null or '' name them — every row is empty there (as in a column cleaning dropped for being empty), and the hint
+ * says so; a run still running (they may come on later pages) or with no rows: the words for the answer's hint. undefined when every name
+ * is there.
  */
 export function checkColumns(v: View, all: string[], running: boolean): string | undefined {
   const have = new Set(all);
   const named: [string, string[] | undefined][] = [
-    ["where", v.where?.filter((t) => t.lit !== null).map((t) => t.column)],
+    ["where", v.where?.map((t) => t.column)],
     ["columns", v.columns],
     ["sort", v.sort?.map((s) => s.by)],
   ];
@@ -69,6 +73,10 @@ export function checkColumns(v: View, all: string[], running: boolean): string |
   const text = said.join("; ");
   if (running) return `${text} — not yet: the run is still running and they may come on later pages${all.length ? ` (columns so far: ${listed(all)})` : ""}`;
   if (!all.length) return `${text} — the run has no rows`;
+  // ponytail: a wrong name in == / != of null or '' gets this hint, not an error — the run's columns cannot tell it from a column cleaning
+  // dropped as empty; refuse it once a run records which columns were empty in every row (retry and join runs too)
+  const needed = [...(v.where ?? []).filter((t) => !emptyTest(t)).map((t) => t.column), ...(v.columns ?? []), ...(v.sort ?? []).map((s) => s.by)];
+  if (needed.every((c) => have.has(c))) return `${text} — read as empty in every row; get_run's cleaning_dropped says whether cleaning dropped it and why (a duplicate or echo column had data) (columns: ${listed(all)})`;
   throw new Error(`${text} — columns: ${listed(all)}`);
 }
 
@@ -80,10 +88,10 @@ const passes = (op: string, c: number) => (op === "==" ? c === 0 : op === "!=" ?
  * An empty cell passes no other test but != of a non-empty literal. A number compares with numerals only (text that is no numeral passes != only);
  * quoted text and true / false compare as text — == and != exactly, < > in natural order.
  */
-function holds(v: Cell | undefined, { op, lit }: Test): boolean {
-  const emptyLit = lit === null || lit === "";
-  if (lit === null || (lit === "" && (op === "==" || op === "!=")) || blank(v)) {
-    const same = emptyLit && blank(v);
+function holds(v: Cell | undefined, t: Test): boolean {
+  const { op, lit } = t;
+  if (emptyTest(t) || blank(v)) {
+    const same = emptyTest(t) && blank(v);
     return op === "==" ? same : op === "!=" ? !same : false;
   }
   const a = cellText(v);

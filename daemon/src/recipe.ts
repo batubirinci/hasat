@@ -31,27 +31,27 @@ const cron = z.string().refine((c) => {
 export const recipeObject = z.object({
   kind: z.literal("hasat/recipe").default("hasat/recipe"),
   schemaVersion: z.literal(1).default(1),
-  id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, _ and - only").optional().describe("omit to create; pass an existing id to update it (omitted fields stay,"),
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/, "letters, digits, _ and - only").optional().describe("omit to create; an existing id updates that recipe"),
   name: z.string().min(1).max(200),
   mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]),
   start: z
     .object({ urls: z.array(httpUrl).min(1).max(5000).optional() })
     .default({})
-    .describe("api, shopify, maps: [the page / store / search]; list: [the page], or"),
+    .describe("api, shopify, maps: [the page / store / search]; list: [the page] or several; details, contacts, images, text, json: the URLs"),
   list: z
     .object({ container: selectorSet, item: z.string().min(1).optional(), fields: z.union([z.literal("auto"), z.array(pickedField).min(1)]), deep: z.boolean().optional() })
     .optional()
     .describe("a list picked in the side panel or imported; agents use item instead"),
   item: z.string().min(1).optional().describe("list mode: the item signature from detect_lists"),
   candidate: z.number().int().min(0).optional().describe("list mode: the candidate index from detect_lists (default 0)"),
-  use: listUse.optional().describe("list mode: a detect_lists candidate's use as it is, {item, candidate};"),
+  use: listUse.optional().describe("list mode: a detect_lists candidate's use as it is, {item, candidate}, saved as item and candidate"),
   fields: z.array(cssField).optional().describe("CSS fields: relative to each list item (list) or to the page (details)"),
   pagination: z
     .object({
-      method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]).describe("auto: follows a rel=next link, an aria-label next or a control whose"),
+      method: z.enum(["none", "auto", "scroll", "navigate", "click_button"]).describe("auto follows a rel=next link or a Next / Load more control, else scrolls; navigate and click_button need next or nextCss"),
       next: selectorSet.optional(),
       nextCss: z.string().min(1).optional(),
-      maxPages: z.number().int().positive().optional().describe("the most pages to read; pagination also stops when a page comes back"),
+      maxPages: z.number().int().positive().optional().describe("the most pages to read; pagination also stops at a page it has already read"),
       delays: z.object({ navigationMs: ms, pageLoadMs: ms, contentLoadMs: ms }).partial().optional(),
     })
     .optional(),
@@ -65,37 +65,37 @@ export const recipeObject = z.object({
   api: z
     .object({ urlPattern: z.string().min(1), itemsPath: jsonPath, fields: pathFields.optional(), filter: itemFilter.optional() })
     .optional()
-    .describe("api mode: an endpoint from capture_api (urlPattern = its url_pattern,"),
+    .describe("api mode: an endpoint from capture_api (urlPattern = its url_pattern, itemsPath = its items_path)"),
   json: z
     .object({ itemsPath: jsonPath.optional(), urlTemplate: z.string().min(1).optional(), fields: pathFields.optional(), filter: itemFilter.optional(), retries: z.number().int().min(0).max(5).optional() })
     .strict()
     .optional()
-    .describe("json mode (reads JSON, CSV and XML): itemsPath (an array gives its"),
+    .describe("json mode (JSON, CSV and XML) as scrape's json, in camelCase; urlTemplate is filled from urlsFrom's rows"),
   urlsFrom: z
     .object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), column: z.string().min(1).optional() })
     .strict()
     .optional()
-    .describe("json, list, details, text, contacts, images: the urls (column, default"),
+    .describe("json, list, details, text, contacts, images: take the urls from this recipe's last completed run (column, default url)"),
   base: z
     .object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/) })
     .strict()
     .optional()
-    .describe("join mode: the recipe whose last completed run the table starts from"),
+    .describe("join mode: the table starts from this recipe's running run (waited for), else its last completed run"),
   aggregate: aggregateSpec.optional(),
   join: z
     .array(z.object({ recipeId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), ...joinOptions }).strict())
     .min(1)
     .max(10)
     .optional()
-    .describe("like scrape's join, from these recipes' last completed runs at every"),
-  contacts: contactsOptions.optional().describe("contacts mode options; a custom pattern named like a built-in column (a"),
+    .describe("like scrape's join, from these recipes' last completed runs at every run; only a join mode recipe waits for one still running"),
+  contacts: contactsOptions.optional().describe("contacts mode options"),
   shopify: shopifyOptions.optional().describe("shopify mode options"),
   text: textOptions.optional().describe("text mode options"),
   images: z
     .object({ minWidth: z.number().int().min(1).max(10_000).optional(), largestOnly: z.boolean().optional(), exclude: z.array(z.enum(["avatar", "icon"])).min(1).optional() })
     .strict()
     .optional()
-    .describe("images mode options, as scrape's images: minWidth (min_width),"),
+    .describe("images mode options, as scrape's images in camelCase"),
   options: z
     .object({
       concurrency: z.number().int().min(1).max(10),
@@ -106,7 +106,7 @@ export const recipeObject = z.object({
     })
     .partial()
     .default({})
-    .describe("run options as in scrape: concurrency, delayMs, jitterPct, timeoutMs (a"),
+    .describe("run options as in scrape, in camelCase; timeoutMs is one page load in ms"),
   cleaning: z
     .union([
       z.literal(false),
@@ -128,12 +128,12 @@ export const recipeObject = z.object({
         .strict(),
     ])
     .optional()
-    .describe("false keeps rows as scraped; default drops empty rows/columns and"),
+    .describe("false keeps rows as scraped; an object cleans as clean: true, with the steps it names changed; default as scrape's clean"),
   unblocker: unblockerOptions.optional(),
   key: z.string().min(1).optional().describe("the column that identifies an item, for diff_runs (e.g. title_url)"),
   requiresSession: z.boolean().optional().describe("needs the user's logged-in Chrome"),
-  respectRobots: z.boolean().optional().describe("false: do not follow robots.txt (the user takes responsibility, with"),
-  robotsReason: z.string().trim().min(3).max(300).optional().describe("with respectRobots false: why, in a few words — the user's permission;"),
+  respectRobots: z.boolean().optional().describe("false: do not follow robots.txt (the user takes responsibility, with robotsReason); default true"),
+  robotsReason: z.string().trim().min(3).max(300).optional().describe("with respectRobots false: why, in a few words — the user's permission"),
   browser: z.enum(["auto", "chrome", "headless"]).optional(),
   // a name refers to ~/.hasat/config.json (secrets live only there); an inline sink is a secret-free file (strict: no url/secret/path keys)
   sinks: z
@@ -146,9 +146,19 @@ export const recipeObject = z.object({
     )
     .max(10)
     .optional()
-    .describe("sink names from ~/.hasat/config.json, or {type:"),
+    .describe('sink names from ~/.hasat/config.json, or inline files such as {type: "csv"} written to ~/.hasat/exports'),
   schedule: z.object({ cron, enabled: z.boolean() }).optional().describe('e.g. {cron: "0 8 * * *", enabled: true}'),
 });
+
+/** A field without its default or optional wrapper (the description stays): a patch must not fill what it leaves out. */
+const bare = (s: z.ZodTypeAny): z.ZodTypeAny => (s instanceof z.ZodDefault ? bare(s.removeDefault()) : s instanceof z.ZodOptional ? bare(s.unwrap()) : s);
+/** MCP save_recipe's arguments: every field optional, none filled — an id's patch sends only what changes (null removes a field); saveRecipe checks the recipe it makes. */
+export const recipePatchShape = Object.fromEntries(
+  Object.entries(recipeObject.shape).map(([k, s]) => {
+    const b = bare(s).nullable().optional();
+    return [k, s.description ? b.describe(s.description) : b];
+  }),
+);
 
 export const recipeSchema = recipeObject.superRefine((r, ctx) => {
   const bad = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message });

@@ -2,9 +2,11 @@
 // node, not jsdom: runJson needs AbortSignal.any, which jsdom lacks (Chrome has it since 116)
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assessRow, DEFAULT_OPTIONS, DEFAULT_UNBLOCKER, failureReason, nextStep, pageReason, pageRow, REASONS, rowReason, siteDown, structuredNote, type PageInfo, type Reason, type RemoteJob, type Row } from "@hasat/shared";
+import { getJson } from "../src/core/shopify";
+import { frameCause } from "../src/sw/insecure";
 import { runJson } from "../src/sw/json";
 import { assertRobots, clearRobotsCache } from "../src/sw/robots";
-import { assertOk, waitLoaded } from "../src/sw/tabs";
+import { assertOk, inject, waitLoaded } from "../src/sw/tabs";
 import { blockedError } from "../src/sw/unblock";
 
 // no real waits: robots.txt's retries and json's backoff pass at once
@@ -78,6 +80,72 @@ describe("one code per failure: every row that is not ok has a _reason, its _sta
     }
     // a page that failed otherwise on a document that answered an error: its status decides
     expect(code(failedPage('page did not answer "extractPage" in 60 s', { httpStatus: 404 }))).toBe("not_found");
+  });
+
+  it("an error page Chrome showed for a URL that answers an error status (frameCause, e.g. an empty 404) is http_error, coded by the status, and names the page: the tab's may not be the row's", async () => {
+    const byStatus: [number, Reason][] = [
+      [404, "not_found"],
+      [410, "not_found"],
+      [401, "login_required"],
+      [429, "rate_limited"],
+      [403, "http_error"],
+      [500, "http_error"],
+    ];
+    const later = "https://a.test/list?page=2"; // what the tab shows: a list's next page, not the row's _url (nor the run's)
+    vi.stubGlobal("chrome", { scripting: { executeScript: async () => Promise.reject(new Error("Frame with ID 0 is showing error page")) }, tabs: { get: async () => ({ url: later }) } });
+    for (const [status, want] of byStatus) {
+      served = { [later]: () => new Response(null, { status }) };
+      const error = await thrown(() => inject(1)); // inject asks frameCause about the tab's page; the page told nothing, so no _http_status
+      expect(code(failedPage(error)), String(status)).toBe(want);
+      expect(error).toBe(`HTTP ${status}: ${later}`); // the page that failed: the row's _url does not say it
+      expect(failedPage(error), String(status)).toMatchObject({ _status: "http_error" }); // as assertOk's "HTTP 404"
+    }
+    expect(rowReason(failedPage(`HTTP 500: ${later}`))?._next).toBe("the server failed (HTTP 500): retry later");
+  });
+
+  it("a list URL whose later page was such an error page: its row is coded by the status its error starts with, not by the first page's _http_status on it; the next step points at the page the error names", async () => {
+    const later = "https://a.test/list?page=2";
+    vi.stubGlobal("chrome", { scripting: { executeScript: async () => Promise.reject(new Error("Frame with ID 0 is showing error page")) }, tabs: { get: async () => ({ url: later }) } });
+    const rows: Row[] = [];
+    for (const [status, want] of [
+      [404, "not_found"],
+      [429, "rate_limited"],
+    ] as const) {
+      served = { [later]: () => new Response(null, { status }) };
+      const error = await thrown(() => inject(1));
+      // the URL's own row, as remote.ts failed(url, page, error, "partial") makes it: page 1 answered 200 and gave rows, page 2 failed
+      const row = { ...pageRow({ _source_url: "https://a.test/list", _error: error }, "details", { httpStatus: 200 }, at), _status: "partial" };
+      rows.push(row);
+      expect(row, String(status)).toMatchObject({ _error: `HTTP ${status}: ${later}`, _http_status: 200 });
+      expect(code(row, { mode: "list" }), String(status)).toBe(want);
+    }
+    const page = "the page the error names does not exist (HTTP 404): check it";
+    expect(rowReason(rows[0], { mode: "list" })?._next).toBe(page);
+    const gone = String(rows[0]._error); // a list run whose page 2 failed: the run's error
+    expect(nextStep(failureReason(gone), { browser: "headless", mode: "list", text: gone })).toBe(page);
+    expect(nextStep("http_error", { mode: "list", text: `HTTP 400: ${later}` })).toBe("HTTP 400: check the page the error names and its parameters");
+    // no page named: the row's or run's URL; json's "HTTP nnn: " is followed by the site's body, which never picks the words
+    expect(nextStep("not_found", { text: "HTTP 404" })).toBe("the URL does not exist (HTTP 404): check it");
+    expect(nextStep("not_found", { mode: "json", text: `HTTP 404: ${later}` })).toBe("the URL does not exist (HTTP 404): check it");
+  });
+
+  it("a crawl's start page says its cause after its own words: coded as that cause anywhere else (a page that hung, an error page's status)", async () => {
+    const hung = 'could not load https://a.test/: page did not answer "links" in 60 s';
+    expect(failureReason(hung)).toBe("timeout");
+    const url = "https://a.test/";
+    served = { [url]: () => new Response(null, { status: 500 }) };
+    const crawl = `could not load ${url}: ${await frameCause(url)}`;
+    expect(nextStep(failureReason(crawl), { text: crawl })).toBe("the server failed (HTTP 500): retry later");
+    served = { [url]: () => new Response(null, { status: 404 }) };
+    expect(failureReason(`could not load ${url}: ${await frameCause(url)}`)).toBe("not_found");
+  });
+
+  it("a Shopify store's 429 fails the run rate_limited, as json's does", async () => {
+    served = { "https://shop.test/products.json": () => new Response("", { status: 429 }) };
+    const e = await thrown(() => getJson("https://shop.test/products.json"));
+    expect(e).toBe("rate limited by shop.test (HTTP 429) — raise delayMs");
+    expect(failureReason(e)).toBe("rate_limited");
+    expect(nextStep(failureReason(e), { mode: "shopify", text: e })).toBe("the site rate limits: wait a few minutes, then retry with a larger delay_ms or a lower concurrency");
   });
 
   it("a captcha or bot check the policy did not clear (blockedError, clearBlockers' blocked:<category>)", () => {
@@ -254,6 +322,8 @@ describe("json mode's rows (runJson): the same codes for what a fetch meets", ()
     expect(rows.map((r) => r._status)).toEqual(["http_error", "http_error", "http_error", "http_error", "http_error", "http_error", "http_error", "blocked", "unsupported_format", "empty", "error", "error", "robots_disallowed"]);
     expect(rowReason(rows[7], { mode: "json" })?._next).toBe('a fetch cannot pass the bot check: open a page of the site first (scrape mode text on it), then retry; or, with the user\'s consent, browser: "chrome"');
     expect(rowReason(rows[9], { mode: "json" })?._next).toBe("the response had no items to keep: check the URL's parameters, json.items_path and json.filter (_warning says which)");
+    expect(rows[11]).toMatchObject({ _error: "network: Failed to fetch" }); // a network failure: worth one more try
+    expect(rowReason(rows[11], { mode: "json" })?._next).toBe("see the error: retry once; if it fails again, tell the user what it says");
   });
 
   it("a Retry-After too long to wait and the breaker are rate_limited; _next says how long when the site said", async () => {
@@ -326,6 +396,7 @@ describe("_next: the safe next step, short (a cell of 200 characters is never cu
       { text: "captcha solver (2captcha): no answer within 120 s" },
       { text: "captcha solver (2captcha): no answer within 120 s", browser: "chrome" as const },
       { text: "no rows: filter $.x == 1 kept none of the items at $.data" },
+      { text: "HTTP 404: https://a.test/list?page=2" },
     ].map((c) => [r, c] as [Reason, Parameters<typeof nextStep>[1]]),
   );
   it("every code has one, at most 200 characters", () => {
@@ -340,6 +411,52 @@ describe("_next: the safe next step, short (a cell of 200 characters is never cu
     expect(nextStep("error", { text: "something unexpected broke" })).not.toContain("retry once");
     expect(nextStep("error", { text: "HTTP 503" })).toContain("retry once");
     expect(nextStep("error", { text: "https://q.test redirected to http://q.test/ (https to http); Chromium will not show that page" })).not.toContain("retry once");
+  });
+
+  it("retry once for what a second try may get past: a fetch that failed or ran out of time, an error page whose URL answers, a lost tab or page, the extension or daemon gone or busy; not a redirect", async () => {
+    const retry = "see the error: retry once; if it fails again, tell the user what it says";
+    served = {
+      "https://ok.test/p": () => new Response("<html></html>"),
+      "https://slow.test/p": () => {
+        throw new DOMException("signal timed out", "TimeoutError"); // Chrome's words when frameCause's 4 s run out
+      },
+    };
+    const pages = [
+      await frameCause("https://ok.test/p"), // the error page's URL answers now
+      await frameCause("https://down.test/p"), // Chrome's fetch cannot reach it either: it says so for a DNS or TLS error too (no cause named)
+      await frameCause("https://slow.test/p"),
+      "navigation did not start", // tabs.ts: a lane's tab stayed on the page before
+      "No tab with id: 12.", // Chrome: the lane's tab was closed
+      "the tab was closed while its bot check was waited for", // unblock.ts passChallenge: the same, during the wait
+      "Tabs cannot be edited right now (user may be dragging a tab).", // Chrome, in the user's own: a tab dragged meanwhile
+      "Could not establish connection. Receiving end does not exist.", // Chrome: the page went away before its content script answered
+      "A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received", // or while it did
+      "The page keeping the extension port is moved into back/forward cache, so the message channel is closed.", // or the tab went on to another page
+      "Tab containing frame with ID 0 was removed.", // Chrome's executeScript (inject): the tab closed during the injection
+      "Frame with ID 0 was removed.", // its page went away during it
+      "Frame with ID 0 is not ready", // its page was not live yet (or had crashed)
+      "the page did not settle", // unblock.ts clearBlockers: the page kept dropping its answers
+    ];
+    expect(pages.slice(0, 3)).toEqual(["https://ok.test/p: the browser showed an error page", "https://down.test/p: Failed to fetch", "https://slow.test/p: signal timed out"]);
+    for (const e of pages) expect(rowReason(failedPage(e))?._next, e).toBe(retry);
+    // the run errors of the daemon and the extension's bridge (run_next)
+    const runs = [
+      "browser extension disconnected",
+      "browser extension disconnected while the run waited its turn",
+      "queued for 10 minutes — the browser stayed busy",
+      "busy: too many concurrent runs",
+      "daemon restarted during the run", // store.ts recoverOrphans
+      "run r1 did not end within 30 minutes — join it with a later call",
+    ];
+    for (const e of runs) expect(nextStep(failureReason(e), { text: e }), e).toBe(retry);
+    // a redirect, named or hidden, is the same on a second try; so is a join's source that failed
+    served = {
+      "https://hid.test/p": () => ({ status: 0, type: "opaqueredirect", headers: new Headers() }) as Response,
+      "https://moved.test/p": () => new Response(null, { status: 301, headers: { location: "/q" } }),
+    };
+    const lasting = [await frameCause("https://hid.test/p"), await frameCause("https://moved.test/p"), "run r1 ended failed — nothing to join"];
+    expect(lasting.slice(0, 2)).toEqual(["https://hid.test/p redirected and the browser hid where", "https://moved.test/p redirected (301) to https://moved.test/q"]);
+    for (const e of lasting) expect(nextStep(failureReason(e), { text: e }), e).toBe("see the error and tell the user what it says");
   });
 
   it("every next step that offers the user's Chrome or session asks the user's consent; robots.txt needs the user's permission; in the user's Chrome already, it says what to ask them", () => {

@@ -1,16 +1,10 @@
 /**
  * Chromium treats an https → http redirect as an error page ("Frame with ID 0 is showing error page") and drops the page.
- * Following the chain here and opening the http URL avoids that. Default on; HASAT_INSECURE_REDIRECT=0 (or false, or off) leaves the https URL to the browser.
+ * The tab's own updates show the http URL it was sent to, and that URL is opened. A fetch cannot find it: in Chrome a
+ * redirect: "manual" answer is opaque (status 0, no Location), same-origin or not.
  */
 
-export type OpenTarget = { url: string; note?: "insecure_redirect" };
-
 const notes = new Map<number, "insecure_redirect">();
-
-export const insecureRedirectEnabled = () => {
-  const v = typeof process !== "undefined" ? process.env.HASAT_INSECURE_REDIRECT : undefined;
-  return v !== "0" && v !== "false" && v !== "off";
-};
 
 export const tabNote = (id: number) => notes.get(id);
 
@@ -18,33 +12,6 @@ export const setTabNote = (id: number, note: "insecure_redirect" | undefined) =>
   if (note) notes.set(id, note);
   else notes.delete(id);
 };
-
-/** Redirect hops of url (manual, so a downgrade is visible), at most 5. A hop that fails to fetch ends the chain at the last URL. */
-export async function redirectChain(url: string, signal?: AbortSignal): Promise<{ final: string; hops: { status: number; to: string }[] }> {
-  const hops: { status: number; to: string }[] = [];
-  let current = url;
-  for (let i = 0; i < 5; i++) {
-    let res: Response;
-    const limit = AbortSignal.timeout(2_000); // a host that does not answer must not hold the navigation
-    try {
-      res = await fetch(current, { redirect: "manual", credentials: "omit", signal: signal ? AbortSignal.any([signal, limit]) : limit });
-    } catch {
-      break;
-    }
-    if (res.status < 300 || res.status >= 400) break;
-    const loc = res.headers.get("location");
-    if (!loc) break;
-    let next: string;
-    try {
-      next = new URL(loc, current).href;
-    } catch {
-      break;
-    }
-    hops.push({ status: res.status, to: next });
-    current = next;
-  }
-  return { final: current, hops };
-}
 
 const proto = (u: string) => {
   try {
@@ -54,36 +21,23 @@ const proto = (u: string) => {
   }
 };
 
-/** The URL to open: the http address when the chain downgrades https to http and following is on; the URL as asked otherwise. */
-export async function urlToOpen(url: string, signal?: AbortSignal): Promise<OpenTarget> {
-  if (!insecureRedirectEnabled() || proto(url) !== "https:") return { url };
-  const chain = await redirectChain(url, signal);
-  let from = url;
-  let downgraded = false;
-  for (const h of chain.hops) {
-    if (proto(from) === "https:" && proto(h.to) === "http:") downgraded = true;
-    from = h.to;
-  }
-  if (!downgraded) return { url };
-  // the end of the chain when it stayed on http; otherwise the first http URL, which the browser may follow onward
-  const firstHttp = chain.hops.find((h) => proto(h.to) === "http:");
-  return { url: proto(chain.final) === "http:" ? chain.final : (firstHttp?.to ?? url), note: "insecure_redirect" };
-}
-
 type TabUpdate = { url?: string; pendingUrl?: string };
 type Updated = { addListener(l: (id: number, change: TabUpdate, tab: TabUpdate) => void): void; removeListener(l: (id: number, change: TabUpdate, tab: TabUpdate) => void): void };
 const watches = new Map<number, { http?: string; stop: () => void }>();
 
 /**
- * Chrome's fetch hides Location on a cross-origin redirect (an opaque response), so the probe above sees nothing.
- * While the tab loads, remember an http URL it was sent to: that is the downgrade, and the caller opens it.
+ * While the tab loads startUrl, remember an http URL it was sent to: that is the downgrade, and the caller opens it. from = the page the
+ * tab showed before (a lane's last one): Chrome reports it as tab.url until the new page commits, so it is never taken for the target.
+ * One watch per tab: a crawl navigates the same tab page after page.
  */
-export function watchDowngrade(tabId: number, startUrl: string): void {
+export function watchDowngrade(tabId: number, startUrl: string, from?: string): void {
+  watches.get(tabId)?.stop();
+  watches.delete(tabId);
   const onUpdated = (chrome.tabs as { onUpdated?: Updated }).onUpdated;
-  if (!onUpdated || !insecureRedirectEnabled() || proto(startUrl) !== "https:" || tabNote(tabId)) return;
+  if (!onUpdated || proto(startUrl) !== "https:") return;
   const listener = (id: number, change: TabUpdate, tab: TabUpdate) => {
     if (id !== tabId) return;
-    const http = [change?.pendingUrl, change?.url, tab?.pendingUrl, tab?.url].find((u) => typeof u === "string" && proto(u) === "http:");
+    const http = [change?.pendingUrl, change?.url, tab?.pendingUrl, tab?.url].find((u) => typeof u === "string" && u !== from && proto(u) === "http:");
     const w = watches.get(tabId);
     if (http && w) w.http = http;
   };
@@ -99,42 +53,17 @@ export function takeDowngrade(tabId: number): string | undefined {
   return w?.http;
 }
 
-const probes = new Map<number, { ac: AbortController; pending: Promise<OpenTarget> }>();
-
-/** Look up the redirect chain without holding the navigation: the page opens at once, and a downgrade found in time is applied after the load. */
-export function startProbe(tabId: number, url: string): void {
-  probes.get(tabId)?.ac.abort();
-  const ac = new AbortController();
-  probes.set(tabId, { ac, pending: urlToOpen(url, ac.signal).catch(() => ({ url })) });
-}
-
 /**
- * The probe's answer when it already has one. A fetch still waiting is aborted: the page has loaded (or failed) and is not held for it.
- * One turn first, so a probe that resolved while the page loaded is visible.
- */
-export async function probeResult(tabId: number): Promise<OpenTarget | undefined> {
-  const p = probes.get(tabId);
-  if (!p) return;
-  await Promise.resolve();
-  const result = await Promise.race([p.pending, Promise.resolve(undefined)]);
-  probes.delete(tabId);
-  if (!result) p.ac.abort();
-  return result;
-}
-
-/**
- * Why a tab showed an error page ("Frame with ID 0 is showing error page"): the redirect, the HTTP status, or the DNS/TLS error.
- * An https → http redirect is named so the next step does not say to retry.
+ * Why a tab showed an error page ("Frame with ID 0 is showing error page"): the redirect, the HTTP status, or what a fetch of it met.
+ * An https → http redirect is named so the next step does not say to retry. Chrome's fetch names no cause: a DNS or TLS error, a
+ * refused or dropped connection are all "Failed to fetch" (a 4 s wait that ran out: "signal timed out").
  */
 export async function frameCause(url: string): Promise<string> {
   let res: Response;
   try {
     res = await fetch(url, { redirect: "manual", credentials: "omit", signal: AbortSignal.timeout(4_000) });
   } catch (e) {
-    const m = e instanceof Error ? e.message : String(e);
-    if (/ENOTFOUND|getaddrinfo|EAI_/i.test(m)) return `${url}: DNS lookup failed (${m})`;
-    if (/cert|TLS|SSL|UNABLE_TO_VERIFY/i.test(m)) return `${url}: TLS error (${m})`;
-    return `${url}: ${m}`;
+    return `${url}: ${e instanceof Error ? e.message : String(e)}`;
   }
   const loc = res.headers.get("location");
   if (res.status >= 300 && res.status < 400 && loc) {
@@ -147,13 +76,13 @@ export async function frameCause(url: string): Promise<string> {
     if (proto(url) === "https:" && proto(next) === "http:") return `${url} redirected to ${next} (https to http); Chromium will not show that page`;
     return `${url} redirected (${res.status}) to ${next}`;
   }
-  if (res.status >= 400) return `${url}: HTTP ${res.status}`;
-  if (res.status === 0 || res.type === "opaqueredirect") return `${url} redirected and the browser hid where (often https to http)`;
+  // the status leads, so the code and next step go by it; then the URL: the tab's page may not be the row's or run's (a later page, a redirect's target)
+  if (res.status >= 400) return `HTTP ${res.status}: ${url}`;
+  // Chrome hides every redirect's target from a fetch: followed once, an error status where it led is said as above (an empty 404 behind a
+  // trailing-slash redirect); a dead host or a loop (that fetch fails too), or a page there that answers, stays hidden
+  if (res.status === 0 || res.type === "opaqueredirect") {
+    const to = await fetch(url, { credentials: "omit", signal: AbortSignal.timeout(4_000) }).catch(() => undefined);
+    return to && to.status >= 400 ? `HTTP ${to.status}: ${to.url || url}` : `${url} redirected and the browser hid where`;
+  }
   return `${url}: the browser showed an error page`;
-}
-
-export function stopProbe(tabId: number): void {
-  const p = probes.get(tabId);
-  probes.delete(tabId);
-  p?.ac.abort();
 }

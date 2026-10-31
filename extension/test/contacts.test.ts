@@ -4,9 +4,11 @@ import { contactsRow, findEmails, pageContacts, socialLinks, subPages } from "..
 import { runContacts } from "../src/sw/contacts";
 import { DESTRUCTIVE } from "../src/sw/crawl";
 
-// robots.txt is its own test (robotsfetch.test.ts): here every page is allowed, without a network fetch
+// robots.txt is its own test (robotsfetch.test.ts): here every page but /private is allowed, without a network fetch
 vi.mock("../src/sw/robots", () => ({
-  assertRobots: async () => {},
+  assertRobots: async (u: string) => {
+    if (u.endsWith("/private")) throw new Error("robots.txt disallows /private (Disallow: /private)");
+  },
   robotsCheck: async () => ({ allowed: true }),
   respectsRobots: async (j?: boolean) => j ?? true,
   politeOptions: async (o: unknown) => o,
@@ -202,16 +204,38 @@ describe("runContacts", () => {
     [`${B}/`]: `<p>hello</p><a href="/contact">Contact</a><a href="/logout">Log out</a><a href="/team">Team</a>`,
     [`${B}/contact`]: `<p>mail: hi (at) s (dot) test</p><a href="https://github.com/s-test">gh</a><a href="/deep">deeper</a>`,
     [`${B}/team`]: `<p>ceo AT s DOT test</p>`,
+    "http://s.test/old/": `<p>old AT s DOT test</p><a href="/contact">Contact</a>`,
+    [`${B}/plain`]: `<a href="/staff">Staff</a>`,
+    "http://s.test/staff/": `<p>staff AT s DOT test</p>`,
   };
-  let url = "";
+  // https → http redirects: the tab shows the http URL and tells its onUpdated listeners by the time it reads "complete", as Chrome does
+  const redirects: Record<string, string> = { [`${B}/old`]: "http://s.test/old/", [`${B}/staff`]: "http://s.test/staff/", [`${B}/moved`]: "http://s.test/missing" };
+  type Listener = (id: number, change: { url: string }, tab: { url: string }) => void;
+  const listeners = new Set<Listener>();
+  const shown = new Map<number, string>(); // one tab per lane, each on its own page
+  const updates = new Map<number, string>();
   const opened: string[] = [];
+  let ids = 0;
+  const go = (id: number, to: string) => {
+    opened.push(to);
+    const url = redirects[to] ?? to;
+    shown.set(id, url);
+    if (url !== to) updates.set(id, url);
+  };
   vi.stubGlobal("chrome", {
     tabs: {
-      create: async (p: { url: string }) => ((url = p.url), opened.push(p.url), { id: 3 }),
-      get: async () => ({ status: "complete", url }),
-      update: async (_id: number, p: { url: string }) => void ((url = p.url), opened.push(p.url)),
+      create: async (p: { url: string }) => (go(++ids, p.url), { id: ids }),
+      get: async (id: number) => {
+        const u = updates.get(id);
+        updates.delete(id);
+        if (u) listeners.forEach((l) => l(id, { url: u }, { url: u }));
+        return { status: "complete", url: shown.get(id) };
+      },
+      update: async (id: number, p: { url: string }) => void go(id, p.url),
       remove: async () => {},
-      sendMessage: async (_t: number, m: { cmd: string; options?: typeof DEFAULT_CONTACTS }) => {
+      onUpdated: { addListener: (l: Listener) => void listeners.add(l), removeListener: (l: Listener) => void listeners.delete(l) },
+      sendMessage: async (id: number, m: { cmd: string; options?: typeof DEFAULT_CONTACTS }) => {
+        const url = shown.get(id)!;
         if (m.cmd === "pageInfo") return url.endsWith("/missing") ? { httpStatus: 404, finalUrl: url } : { httpStatus: 200, finalUrl: url };
         if (m.cmd !== "contacts") return {}; // unblock: nothing to clear
         // /gen/… pages each link to 50 new pages: an endless site. Answered without a DOM: 100 jsdom parses + pageContacts
@@ -228,10 +252,10 @@ describe("runContacts", () => {
     storage: { session: { set: async () => {}, remove: async () => {} }, local: { get: async () => ({}) } },
   });
 
-  async function run(urls: string[], maxDepth: number, maxLinksPerPage = 10): Promise<Row[]> {
+  async function run(urls: string[], maxDepth: number, maxLinksPerPage = 10, concurrency = 1): Promise<Row[]> {
     const rows: Row[] = [];
     opened.length = 0;
-    const job = { mode: "contacts" as const, urls, contacts: { ...DEFAULT_CONTACTS, maxDepth, maxLinksPerPage }, options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 1 } };
+    const job = { mode: "contacts" as const, urls, contacts: { ...DEFAULT_CONTACTS, maxDepth, maxLinksPerPage }, options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency } };
     await runContacts(job, { rows: async (r) => void rows.push(...r), progress: () => {} }, new AbortController().signal);
     return rows;
   }
@@ -253,5 +277,35 @@ describe("runContacts", () => {
   it("stops at 100 pages per start URL", async () => {
     expect((await run([`${B}/gen`], 3, 50))[0]).toMatchObject({ pages_scanned: "100" });
     expect(opened).toHaveLength(100);
+  });
+
+  it("a start page the browser was sent to http for is read there and its row carries _note insecure_redirect; the note is the start page's, never a sub-page's", async () => {
+    const rows = await run([`${B}/old`, `${B}/plain`], 1);
+    expect(rows.map((r) => [r._url, r._final_url, r.emails, r._note ?? ""])).toEqual([
+      [`${B}/old`, "http://s.test/old/", "old@s.test; hi@s.test", "insecure_redirect"], // its sub-page /contact was not sent anywhere
+      [`${B}/plain`, `${B}/plain`, "staff@s.test", ""], // its sub-page /staff was, and is the lane's last page
+    ]);
+  });
+
+  it("a start page sent to http that fails there is an _error row with the note too", async () => {
+    // the 404 is the http page's answer: the row says how it got there
+    expect((await run([`${B}/moved`], 1))[0]).toMatchObject({ _url: `${B}/moved`, _error: "HTTP 404", _status: "http_error", _http_status: 404, _final_url: "http://s.test/missing", _note: "insecure_redirect" });
+  });
+
+  it("the note is decided per start URL: one refused after a downgraded one in the same lane has none", async () => {
+    const rows = await run([`${B}/old`, `${B}/private`], 0);
+    expect(rows.map((r) => [r._url, r._error ?? r.emails, r._note ?? ""])).toEqual([
+      [`${B}/old`, "old@s.test", "insecure_redirect"],
+      [`${B}/private`, "robots.txt disallows /private (Disallow: /private)", ""], // never opened: the lane's tab still shows /old's http page, with its note
+    ]);
+  });
+
+  it("each lane keeps its own start page's note: two lanes at once, only the downgraded start URL's row carries it", async () => {
+    // a sub-page waits the run's delay: both start pages are read before either row is made
+    const rows = await run([`${B}/old`, `${B}/plain`], 1, 10, 2);
+    expect(rows.map((r) => [r._url, r._final_url, r.emails, r._note ?? ""]).sort()).toEqual([
+      [`${B}/old`, "http://s.test/old/", "old@s.test; hi@s.test", "insecure_redirect"],
+      [`${B}/plain`, `${B}/plain`, "staff@s.test", ""], // its sub-page /staff was sent to http in its own lane's tab
+    ]);
   });
 });

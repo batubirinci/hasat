@@ -72,7 +72,8 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
   if (!err && note) return { _status: "unsupported_format", _error: note };
   if (err)
     return {
-      _status: err.startsWith("blocked:") ? "blocked" : err.startsWith("robots.txt") ? "robots_disallowed" : err.startsWith("this URL returns") ? "unsupported_format" : /^HTTP \d{3}$/.test(err) || (page.httpStatus ?? 0) >= 400 ? "http_error" : "error",
+      // the status leads our own words: assertOk's "HTTP 404", an error page's "HTTP 404: <url>" (frameCause)
+      _status: err.startsWith("blocked:") ? "blocked" : err.startsWith("robots.txt") ? "robots_disallowed" : err.startsWith("this URL returns") ? "unsupported_format" : /^HTTP \d{3}\b/.test(err) || (page.httpStatus ?? 0) >= 400 ? "http_error" : "error",
     };
   if (kind === "text") {
     const words = Number(row.word_count) || 0;
