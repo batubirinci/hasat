@@ -1,5 +1,5 @@
 import type { DetailsStep, PageInfo, Row } from "@hasat/shared";
-import { concreteList, detectLists, findNextButton, matchItem } from "../core/autodetect";
+import { concreteList, findNextButton, pageLists } from "../core/autodetect";
 import { findList } from "../core/detect";
 import { pageContacts } from "../core/contacts";
 import { norm } from "../core/dom";
@@ -138,8 +138,7 @@ async function handle(m: ContentMsg): Promise<unknown> {
     }
     case "detectLists": {
       await waitForContent(document, 8000, 400, 2);
-      const lists = detectLists(document);
-      return { lists, ...(m.item === undefined ? {} : { match: matchItem(document, lists, m.item) }) };
+      return pageLists(document, m.item);
     }
     case "findNext": {
       let container: Element | null = null;

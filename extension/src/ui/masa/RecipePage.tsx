@@ -81,8 +81,8 @@ export function RecipePage({ id }: { id: string }) {
   const saveSchedule = (enabled: boolean) =>
     act(async () => {
       const c = cron.trim();
-      const { recipe: now } = await daemonCall<{ recipe: Recipe }>("get_recipe", { id }); // save_recipe replaces it whole: start from what the daemon has now
-      await daemonCall("save_recipe", { ...now, schedule: c ? { cron: c, enabled } : undefined }); // undefined: no schedule (dropped by JSON)
+      const { recipe: now } = await daemonCall<{ recipe: Recipe }>("get_recipe", { id }); // start from what the daemon has now
+      await daemonCall("save_recipe", { ...now, schedule: c ? { cron: c, enabled } : null }); // save_recipe patches by id: null removes the schedule
       return t("settings.saved");
     });
   const runNow = () =>

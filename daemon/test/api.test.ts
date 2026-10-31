@@ -564,6 +564,221 @@ describe("list_runs / cancel_run / export_run", () => {
   });
 });
 
+describe("retry_failed_from", () => {
+  it("re-runs only the rows that are not ok and merges them in the original order", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/2", title: "Fixed" }] }, { type: "done", status: "completed" }]);
+    const id = randomUUID();
+    d.store.createRun(id, "headless", JSON.stringify({ mode: "details", urls: ["https://a.test/1", "https://a.test/2", "https://a.test/3"], actions: ["json_ld"] }));
+    d.store.addRows(id, 0, [
+      { _url: "https://a.test/1", title: "One", _status: "ok" },
+      { _url: "https://a.test/2", _status: "error", _error: "HTTP 500" },
+      { _url: "https://a.test/3", title: "Three", _status: "ok" },
+    ]);
+    d.store.finishRun(id, "partial", null);
+    jobs.length = 0;
+    const r = await scrape(d, { retry_failed_from: id });
+    expect(jobs[0]).toMatchObject({ mode: "details", urls: ["https://a.test/2"] });
+    expect(r.rows.map((x) => x.title)).toEqual(["One", "Fixed", "Three"]);
+  });
+
+  it("a failed row with no URL, a run with nothing to retry, and a shopify run are errors", async () => {
+    const d = deps([]);
+    const seed = (spec: object, rows: Row[]) => {
+      const id = randomUUID();
+      d.store.createRun(id, "headless", JSON.stringify(spec));
+      d.store.addRows(id, 0, rows);
+      d.store.finishRun(id, "partial", null);
+      return id;
+    };
+    await expect(scrape(d, { retry_failed_from: seed({ mode: "details" }, [{ _status: "error", _error: "x" }]) })).rejects.toThrow(/no URL/);
+    await expect(scrape(d, { retry_failed_from: seed({ mode: "details" }, [{ _url: "https://a.test/1", _status: "ok" }]) })).rejects.toThrow(/no row that is not ok/);
+    await expect(scrape(d, { retry_failed_from: seed({ mode: "shopify", url: "https://shop.test" }, [{ Handle: "a", _status: "empty" }]) })).rejects.toThrow(/shopify run cannot be retried/);
+  });
+
+  it("a maps run retries the failed place URLs", async () => {
+    const place = "https://www.google.com/maps/place/Cafe";
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _url: place, name: "Cafe", _status: "ok" }] }, { type: "done", status: "completed" }]);
+    const id = randomUUID();
+    d.store.createRun(id, "headless", JSON.stringify({ mode: "maps", url: "https://www.google.com/maps/search/cafes" }));
+    d.store.addRows(id, 0, [
+      { _url: "https://www.google.com/maps/place/Ok", name: "Ok", _status: "ok" },
+      { _url: place, _status: "empty", _error: "no name" },
+    ]);
+    d.store.finishRun(id, "partial", null);
+    jobs.length = 0;
+    const r = await scrape(d, { retry_failed_from: id });
+    expect(jobs[0]).toMatchObject({ mode: "details", urls: [place], steps: [{ kind: "action", action: "google_maps" }] });
+    expect(r.rows.map((x) => x.name)).toEqual(["Ok", "Cafe"]);
+  });
+
+  const seeded = (d: Deps, spec: object, rows: Row[], status: "partial" | "running" = "partial") => {
+    const id = randomUUID();
+    d.store.createRun(id, "headless", JSON.stringify(spec));
+    d.store.addRows(id, 0, rows);
+    if (status !== "running") d.store.finishRun(id, status, null);
+    return id;
+  };
+  const [pa, pb, pc] = ["https://a.test/1", "https://a.test/2", "https://a.test/3"];
+
+  it("a list over several pages retries only the page that is not ok: an ok row's blank _status is cleaning's filler", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _source_url: pb, title: "b1" }, { _source_url: pb, title: "b2" }] }, { type: "done", status: "completed" }]);
+    const ok = (u: string, title: string) => ({ _source_url: u, title, _status: "", _error: "" });
+    const id = seeded(d, { mode: "list", urls: [pa, pb, pc], item: "li" }, [ok(pa, "a1"), ok(pa, "a2"), { _source_url: pb, title: "", _status: "empty", _error: "list li not found on page" }, ok(pc, "c1"), ok(pc, "c2")]);
+    jobs.length = 0;
+    const r = await scrape(d, { retry_failed_from: id });
+    expect(jobs[0]).toMatchObject({ mode: "list", url: pb });
+    expect((jobs[0] as { urls?: string[] }).urls ?? [pb]).toEqual([pb]);
+    expect(r.rows.map((x) => x.title)).toEqual(["a1", "a2", "b1", "b2", "c1", "c2"]);
+    expect(r.status).toBe("completed"); // the source's ok rows carry cleaning's blank _error: no error
+  });
+
+  it("a column only the retried rows make look redundant stays theirs; a details or text page's partial row is kept when the retry is blocked", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _url: pb, title: "Two", sku: "X2", mpn: "X2", _status: "ok" }] }, { type: "done", status: "completed" }]);
+    const id = seeded(d, { mode: "details", urls: [pa, pb, pc] }, [
+      { _url: pa, title: "One", sku: "S1", mpn: "M1", _status: "ok", _error: "" },
+      { _url: pb, title: "", sku: "", mpn: "", _status: "error", _error: "HTTP 500" },
+      { _url: pc, title: "Three", sku: "S3", mpn: "M3", _status: "ok", _error: "" },
+    ]);
+    const r = await scrape(d, { retry_failed_from: id });
+    expect(r.rows.map((x) => [x.title, x.sku, x.mpn])).toEqual([
+      ["One", "S1", "M1"],
+      ["Two", "X2", "X2"],
+      ["Three", "S3", "M3"],
+    ]);
+    const t = deps([{ type: "rows", startIdx: 0, rows: [{ _url: pa, text: "", _status: "blocked", _error: "captcha" }] }, { type: "done", status: "completed" }]);
+    const text = seeded(t, { mode: "text", urls: [pa] }, [{ _url: pa, text: "Short note about the launch.", _status: "partial", _warning: "little text" }]);
+    expect((await scrape(t, { retry_failed_from: text })).rows).toMatchObject([{ text: "Short note about the launch.", _status: "partial" }]);
+  });
+
+  it("a column the source dropped as a duplicate keeps that reason on the retry run, though the retried page left it empty", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _url: pb, title: "Two", sku: "S2", mpn: "", _status: "ok" }] }, { type: "done", status: "completed" }]);
+    const id = seeded(d, { mode: "details", urls: [pa, pb, pc] }, [
+      { _url: pa, title: "One", sku: "S1", _status: "ok", _error: "" },
+      { _url: pb, title: "", sku: "", _status: "error", _error: "HTTP 500" },
+      { _url: pc, title: "Three", sku: "S3", _status: "ok", _error: "" },
+    ]);
+    d.store.setCleaningDropped(id, [{ column: "mpn", rule: "duplicate" }]);
+    expect((await scrape(d, { retry_failed_from: id })).cleaning_dropped).toEqual([{ column: "mpn", rule: "duplicate" }]);
+  });
+
+  it("a recipe run's retry takes the call's timeout; a Maps retry of a retry is still the Maps run with its own options", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _url: pb, title: "Two", _status: "ok" }] }, { type: "done", status: "completed" }]);
+    const { recipe } = saveRecipe(d, { name: "Pages", mode: "details", start: { urls: [pa, pb] } });
+    const id = randomUUID();
+    d.store.createRun(id, "headless", JSON.stringify({ mode: "details", recipe: "Pages" }), recipe.id);
+    d.store.addRows(id, 0, [{ _url: pb, _status: "error", _error: "page load timeout after 30 s" }]);
+    d.store.finishRun(id, "partial", null);
+    jobs.length = 0;
+    await scrape(d, { retry_failed_from: id, timeout_seconds: 90 });
+    expect(jobs[0].options.timeoutMs).toBe(90_000);
+
+    const place = "https://www.google.com/maps/place/Cafe";
+    const m = deps([{ type: "rows", startIdx: 0, rows: [{ _url: place, _status: "blocked", _error: "captcha" }] }, { type: "done", status: "completed" }]);
+    const first = seeded(m, { mode: "maps", url: "https://www.google.com/maps/search/cafes", concurrency: 1, delay_ms: 5000 }, [{ _url: place, _status: "blocked", _error: "captcha" }]);
+    const again = (await scrape(m, { retry_failed_from: first })).run_id;
+    jobs.length = 0;
+    await scrape(m, { retry_failed_from: again });
+    expect(jobs[0]).toMatchObject({ mode: "details", options: { concurrency: 1, delayMs: 5000 } });
+  });
+
+  it("a page the retry sent nothing for, or only a failure where it had rows, keeps all its old rows", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _source_url: pa, title: "", _status: "blocked", _error: "captcha" }] }, { type: "done", status: "cancelled" }]);
+    const id = seeded(d, { mode: "list", urls: [pa, pb], item: "li" }, [
+      { _source_url: pa, title: "a1", _status: "" },
+      { _source_url: pa, title: "a2", _status: "" },
+      { _source_url: pa, title: "", _status: "partial", _warning: "pagination stopped" },
+      { _source_url: pb, title: "", _status: "error", _error: "HTTP 500" },
+      { _source_url: pb, title: "", _status: "error", _error: "HTTP 500 again" },
+    ]);
+    const r = await scrape(d, { retry_failed_from: id, preview_rows: 10 });
+    expect(r.rows.map((x) => `${x.title}|${x._status}`)).toEqual(["a1|", "a2|", "|partial", "|error", "|error"]);
+  });
+
+  it("the retried rows are cleaned and joined like any run's; an aggregated run is refused", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _url: pb, title: "Two", price: "$20.00", _status: "ok" }] }, { type: "done", status: "completed" }]);
+    const stock = seeded(d, { mode: "details" }, [{ title: "One", stock: "5" }, { title: "Two", stock: "7" }]);
+    const id = seeded(d, { mode: "details", urls: [pa, pb], join: [{ run_id: stock, on: { title: "title" }, columns: ["stock"] }] }, [
+      { _url: pa, title: "One", price: "$10.00", price_amount: 10, stock: "5", _status: "ok" },
+      { _url: pb, title: "", price: "", price_amount: "", stock: "", _status: "error", _error: "HTTP 500" },
+    ]);
+    const r = await scrape(d, { retry_failed_from: id });
+    expect(r.rows.map((x) => [x.title, x.price_amount, x.stock])).toEqual([
+      ["One", 10, "5"],
+      ["Two", 20, "7"],
+    ]);
+    const agg = seeded(d, { mode: "details", urls: [pa, pb], aggregate: { by: ["title"], columns: [{ name: "n", fn: "count" }] } }, [{ _url: pb, _status: "error", _error: "x" }]);
+    await expect(scrape(d, { retry_failed_from: agg })).rejects.toThrow(/aggregated/);
+  });
+
+  it("a run still running is refused: its failed rows are not all in", async () => {
+    const d = deps([]);
+    const id = seeded(d, { mode: "details", urls: [pa, pb] }, [{ _url: pa, _status: "error", _error: "HTTP 503" }], "running");
+    await expect(scrape(d, { retry_failed_from: id })).rejects.toThrow(/still running/);
+  });
+
+  it("a json url_template fan-out retries its failed requests with their {column} values", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ slug: "b", _source_url: "https://api.test/items/b", name: "B" }] }, { type: "done", status: "completed" }]);
+    const src = seeded(d, { mode: "json", url: "https://api.test/slugs" }, [{ slug: "a" }, { slug: "b" }]);
+    const id = seeded(d, { mode: "json", urls_from: { run_id: src }, json: { url_template: "https://api.test/items/{slug}" } }, [
+      { slug: "a", _source_url: "https://api.test/items/a", name: "A", _status: null, _error: null },
+      { slug: "b", _source_url: "https://api.test/items/b", name: null, _status: "http_error", _error: "HTTP 503", _http_status: 503 },
+    ]);
+    jobs.length = 0;
+    const r = await scrape(d, { retry_failed_from: id });
+    expect(jobs[0]).toMatchObject({ mode: "json", requests: [{ url: "https://api.test/items/b", vars: { slug: "b" } }] });
+    expect(r.rows.map((x) => [x.slug, x.name])).toEqual([
+      ["a", "A"],
+      ["b", "B"],
+    ]);
+  });
+
+  it("an images run's failed page is retried and its images take the failed row's place", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ url: "https://cdn.test/2.jpg", page: pb, width: "800" }] }, { type: "done", status: "completed" }]);
+    const id = seeded(d, { mode: "images", urls: [pa, pb] }, [{ url: "https://cdn.test/1.jpg", page: pa, width: "640" }, { _url: pb, _error: "timeout" }]);
+    jobs.length = 0;
+    const r = await scrape(d, { retry_failed_from: id });
+    expect(jobs[0]).toMatchObject({ mode: "images", urls: [pb] });
+    expect(r.rows.map((x) => x.url)).toEqual(["https://cdn.test/1.jpg", "https://cdn.test/2.jpg"]);
+  });
+
+  it("a maps retry keeps the run's own options and stays a maps run; the call's timeout is taken", async () => {
+    const place = "https://www.google.com/maps/place/Cafe";
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _url: place, name: "Cafe", _status: "ok" }] }, { type: "done", status: "completed" }]);
+    const id = seeded(d, { mode: "maps", url: "https://www.google.com/maps/search/cafes", concurrency: 1, delay_ms: 5000, max_items: 40 }, [{ _url: place, _status: "blocked", _error: "captcha" }]);
+    jobs.length = 0;
+    const r = await scrape(d, { retry_failed_from: id, timeout_seconds: 90 });
+    expect(jobs[0]).toMatchObject({ mode: "details", options: { concurrency: 1, delayMs: 5000, timeoutMs: 90_000 } });
+    expect(jobs[0].options.maxItems).toBeUndefined();
+    expect(JSON.parse(d.store.getRun(r.run_id)!.spec)).toMatchObject({ mode: "maps", retried_from: id });
+  });
+
+  it("the retry of a list page of 100k rows beside a failed one groups the rows in one pass, not a copy of the page per row", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _source_url: pb, title: "b1" }] }, { type: "done", status: "completed" }]);
+    const page: Row[] = Array.from({ length: 100_000 }, (_, i) => ({ _source_url: pa, title: `a${i}`, _status: "", _error: "" }));
+    const id = seeded(d, { mode: "list", urls: [pa, pb], item: "li" }, [...page, { _source_url: pb, title: "", _status: "error", _error: "HTTP 500" }]);
+    const cpu = () => (([u]) => (u.user + u.system) / 1000)([process.cpuUsage()]); // CPU time, not the clock: other processes on a busy machine do not count
+    const t = cpu();
+    const r = await scrape(d, { retry_failed_from: id, wait_seconds: 60 });
+    const ms = cpu() - t;
+    expect(r).toMatchObject({ status: "completed", row_count: 100_001 });
+    expect(ms).toBeLessThan(4_000); // about 0.6 s idle; grouping the rows by a copy per row took 10 s
+  }, 60_000);
+
+  it("a failed CSV URL that answers 150k rows on the retry takes their place and the retry ends", async () => {
+    const hub = createHub(); // the real one: a listener that throws (the merge) is logged and the run stays running
+    const sock = Object.assign(new EventEmitter(), { send: () => {}, close() {} });
+    const conn = hub.attach(sock, "headless", "m");
+    const d = { ...deps([]), hub, instance: async () => conn };
+    const csv = "https://data.test/export.csv";
+    const id = seeded(d, { mode: "json", urls: [csv] }, [{ _source_url: csv, _status: "http_error", _error: "HTTP 503", _http_status: 503 }]);
+    const r = await scrape(d, { retry_failed_from: id, wait_seconds: 0 });
+    const reply = (m: object) => sock.emit("message", Buffer.from(JSON.stringify({ runId: r.run_id, ...m })));
+    reply({ type: "rows", startIdx: 0, rows: Array.from({ length: 150_000 }, (_, i) => ({ id: i, _source_url: csv })) });
+    reply({ type: "done", status: "completed" });
+    expect(await getRun(d, { run_id: r.run_id, limit: 0 })).toMatchObject({ status: "completed", row_count: 150_000 }); // push(...rows) of one URL's rows overflowed the stack past about 125k
+  }, 60_000);
+});
+
 describe("recipes", () => {
   it("save_recipe assigns an id; get/list return it; delete removes it", () => {
     const d = deps([]);
@@ -575,6 +790,22 @@ describe("recipes", () => {
     expect(listRecipes(d, {}).recipes).toHaveLength(1);
     expect(deleteRecipe(d, { id: recipe.id })).toEqual({ deleted: true });
     expect(() => getRecipe(d, { id: recipe.id })).toThrow(/unknown recipe id/);
+  });
+
+  it("an existing id is patched: omitted fields stay, null removes one, and changed names what moved", () => {
+    const d = deps([]);
+    const { recipe } = saveRecipe(d, { ...listRecipe, sinks: [{ type: "csv" }] });
+    const patched = saveRecipe(d, { id: recipe.id, schedule: { cron: "0 9 * * *", enabled: true } });
+    expect(patched.recipe.sinks).toEqual([{ type: "csv" }]);
+    expect(patched.recipe.name).toBe("Laptops");
+    expect(patched.recipe.item).toBe("div.card");
+    expect(patched.recipe.schedule).toEqual({ cron: "0 9 * * *", enabled: true });
+    expect(patched.changed).toEqual(["schedule"]);
+    const cleared = saveRecipe(d, { id: recipe.id, sinks: null });
+    expect(cleared.recipe.sinks).toBeUndefined();
+    expect(cleared.recipe.schedule).toEqual({ cron: "0 9 * * *", enabled: true });
+    expect(cleared.changed).toEqual(["sinks"]);
+    expect(() => saveRecipe(d, { id: recipe.id, name: null })).toThrow();
   });
 
   it("list_recipes and get_recipe give the next fire times of an enabled schedule", () => {
@@ -1480,6 +1711,20 @@ describe("mode json", () => {
     expect(r).toMatchObject({ status: "completed", quality: { empty: 2 }, hint: "2 URLs answered no items — their rows have _status empty and a _warning saying why" });
   });
 
+  it("a CSV URL read with a caveat (its first row partial, no _error) is no failed URL, and that ok row omits the blank _error, _reason and _next", async () => {
+    const csv = "https://a.test/s.csv";
+    const rows: Row[] = [{ id: 1, _source_url: csv, _status: "partial", _warning: 'the file ends inside an open quote — the last row holds the rest of the file (a stray " in a field?)' }, { id: 2, _source_url: csv }];
+    const caveat = "1 URLs read with a caveat — their first row has _status partial and a _warning saying why";
+    const alone = await scrape(deps([{ type: "rows", startIdx: 0, rows }, { type: "done", status: "completed" }]), { mode: "json", url: csv });
+    expect(alone).toMatchObject({ status: "completed", quality: { partial: 1 }, hint: caveat });
+    const failed = { _source_url: "https://a.test/s?p=2", _status: "http_error", _error: "HTTP 503", _http_status: 503 };
+    const r = await scrape(deps([{ type: "rows", startIdx: 0, rows: [...rows, failed] }, { type: "done", status: "completed" }]), { mode: "json", urls: [csv, failed._source_url] });
+    expect(r).toMatchObject({ status: "completed", quality: { partial: 1, http_error: 1 }, reasons: { http_error: 1 } });
+    expect(r.hint).toBe(`1 URLs failed — their rows have _status and _error (an HTTP error keeps the start of the response body); ${caveat}`);
+    for (const k of ["_error", "_reason", "_next"]) expect(r.rows[0]).not.toHaveProperty(k); // cleaning gave it nulls beside the failed URL's row
+    expect(r.rows[0]).toMatchObject({ id: 1, _status: "partial", _warning: rows[0]._warning });
+  });
+
   it("max_urls takes the first URLs only; json recipes default to concurrency 4 and delay 250 like scrape", () => {
     expect(toRemoteJob(scrapeArgs.parse({ mode: "json", urls: ["https://a.test/1", "https://a.test/2", "https://a.test/3"], max_urls: 2 }))).toMatchObject({ requests: [{ url: "https://a.test/1" }, { url: "https://a.test/2" }] });
     const d = deps([]);
@@ -2299,5 +2544,81 @@ describe("contacts: the default cut leaves the emails and social cells whole", (
   it("max_cell_chars is optional in the schema (its default is the mode's)", () => {
     expect(scrapeArgs.parse({ mode: "contacts", urls: ["https://a.test/"] }).max_cell_chars).toBeUndefined();
     expect(scrapeArgs.parse({ mode: "contacts", urls: ["https://a.test/"], max_cell_chars: 0 }).max_cell_chars).toBe(0);
+  });
+});
+
+describe("an answer leaves out noise the run itself keeps", () => {
+  const ok = { title: "One", _status: "ok", _error: "", _reason: "", _next: "", _source_url: "https://a.test/list" };
+  const bad = { title: "", _status: "empty", _error: "the list was found but gave no rows", _reason: "no_match", _next: "try another item", _source_url: "https://a.test/list" };
+
+  it("ok rows omit empty _error, _reason and _next; a row that is not ok keeps them; the stored rows and the export keep every cell", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [ok, bad] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "list", url: "https://a.test/list" });
+    expect(r.rows[0]).not.toHaveProperty("_error");
+    expect(r.rows[0]).not.toHaveProperty("_reason");
+    expect(r.rows[0]).not.toHaveProperty("_next");
+    expect(r.rows[1]).toMatchObject({ _error: bad._error, _reason: "no_match" });
+    expect(String(r.rows[1]._next).length).toBeGreaterThan(0);
+    expect(d.store.rows(r.run_id)[0]).toMatchObject({ _error: "", _reason: "", _next: "" });
+    const out = (await exportRun(d, { run_id: r.run_id, format: "json", path: "kept.json" })) as { path: string };
+    expect(JSON.parse(readFileSync(out.path, "utf8"))[0]).toMatchObject({ _error: "", _reason: "", _next: "" });
+  });
+
+  it("an ok row omits the blank _error, _reason and _next cleaning gave it, whether its _status is null (a json item beside a failed URL), \"\" or missing", async () => {
+    const item = { id: 1, name: "A", _source_url: "https://a.test/s?p=1" };
+    const failed = { _source_url: "https://a.test/s?p=2", _status: "http_error", _error: "HTTP 503", _http_status: 503 };
+    const d = deps([{ type: "rows", startIdx: 0, rows: [item, failed] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "json", urls: ["https://a.test/s?p=1", "https://a.test/s?p=2"] });
+    expect(d.store.rows(r.run_id)[0]).toMatchObject({ _status: null, _error: null, _reason: null, _next: null }); // missingAsNull's filler
+    for (const k of ["_error", "_reason", "_next"]) expect(r.rows[0]).not.toHaveProperty(k);
+    expect(r.rows[0]).toMatchObject({ id: 1, name: "A" });
+    expect(r.rows[1]).toMatchObject({ _status: "http_error", _error: "HTTP 503", _reason: expect.any(String), _next: expect.any(String) });
+    // "": a list over two pages, one failed (cleaning's filler of the ok page's rows)
+    const pages = deps([{ type: "rows", startIdx: 0, rows: [{ _source_url: "https://a.test/1", title: "a1" }, { _source_url: "https://a.test/2", title: "", _status: "error", _error: "HTTP 500" }] }, { type: "done", status: "completed" }]);
+    const list = await scrape(pages, { mode: "list", urls: ["https://a.test/1", "https://a.test/2"], item: "li" });
+    expect(pages.store.rows(list.run_id)[0]).toMatchObject({ _status: "", _error: "", _reason: "", _next: "" });
+    for (const k of ["_error", "_reason", "_next"]) expect(list.rows[0]).not.toHaveProperty(k);
+    // missing: an images run cleaned on, whose rows have no _status (a failed page is a row with _error)
+    const pics = deps([{ type: "rows", startIdx: 0, rows: [{ url: "https://cdn.test/1.jpg", page: "https://a.test/1", width: "640" }, { _url: "https://a.test/2", _error: "timeout" }] }, { type: "done", status: "completed" }]);
+    const images = await scrape(pics, { mode: "images", urls: ["https://a.test/1", "https://a.test/2"], clean: true });
+    expect(pics.store.rows(images.run_id)[0]).not.toHaveProperty("_status");
+    expect(pics.store.rows(images.run_id)[0]).toMatchObject({ _error: "" });
+    expect(images.rows[0]).not.toHaveProperty("_error");
+    expect(images.rows[1]).toMatchObject({ _error: "timeout", _reason: expect.any(String) });
+  });
+
+  it("a _source_url shared by every row of the run is named once, on the answer, and left off the rows", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [ok, { ...ok, title: "Two" }] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "list", url: "https://a.test/list" });
+    expect(r).toMatchObject({ source_url: "https://a.test/list" });
+    expect(r.rows[0]).not.toHaveProperty("_source_url");
+    expect(r.columns).not.toContain("_source_url");
+    const page = await getRun(d, { run_id: r.run_id, limit: 1 });
+    expect(page).toMatchObject({ source_url: "https://a.test/list" });
+    expect(page.rows[0]).not.toHaveProperty("_source_url");
+    const asked = await getRun(d, { run_id: r.run_id, columns: ["title", "_source_url"] });
+    expect(asked.rows[0]).toMatchObject({ title: "One", _source_url: "https://a.test/list" });
+    expect(asked).toMatchObject({ source_url: "https://a.test/list" });
+    // no response budget (the masa's whole read, which its CSV/XLSX/JSON exports are built from): the rows as stored
+    const whole = await getRun(d, { run_id: r.run_id, limit: 500, max_cell_chars: 0, max_response_chars: 0 });
+    expect(whole.rows[0]).toMatchObject({ title: "One", _source_url: "https://a.test/list" });
+    expect(whole.columns).toContain("_source_url");
+  });
+
+  it("two source URLs stay on the rows", async () => {
+    const d = deps([{ type: "rows", startIdx: 0, rows: [ok, { ...bad, _source_url: "https://a.test/other" }] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "list", url: "https://a.test/list" });
+    expect(r.source_url).toBeUndefined();
+    expect(r.rows.map((row) => row._source_url)).toEqual(["https://a.test/list", "https://a.test/other"]);
+  });
+
+  it("text mode returns the text column whole unless max_cell_chars is set", async () => {
+    const text = "w".repeat(500);
+    const d = deps([{ type: "rows", startIdx: 0, rows: [{ _url: "https://a.test/p", text, title: "t".repeat(300) }] }, { type: "done", status: "completed" }]);
+    const r = await scrape(d, { mode: "text", urls: ["https://a.test/p"] });
+    expect(r.rows[0].text).toBe(text);
+    expect(r.rows[0].title).toBe(`${"t".repeat(200)}…(+100)`);
+    const cut = await getRun(d, { run_id: r.run_id, max_cell_chars: 50 });
+    expect(cut.rows[0].text).toBe(`${"w".repeat(50)}…(+450)`);
   });
 });

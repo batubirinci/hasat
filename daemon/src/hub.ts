@@ -139,6 +139,8 @@ export function createHub() {
     list: () => [...conns.values()].map((c) => ({ id: c.id, kind: c.kind, runs: c.runs.size, queued: c.queue.length })),
     pick,
     busy: (kind: Instance) => [...conns.values()].some((c) => c.kind === kind && c.runs.size > 0),
+    /** A request still waiting for its browser's answer (detect_lists, capture_api, a session's cookies). */
+    requesting: () => pending.size > 0,
     waitFor(kind: Instance, timeoutMs: number): Promise<HubConn> {
       const now = pick(kind);
       if (now) return Promise.resolve(now);

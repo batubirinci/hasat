@@ -18,7 +18,7 @@ export function registrableDomain(host: string): string {
 }
 
 const PRIVATE = new BlockList(); // v4 rules also match ::ffff:-mapped v6 addresses
-for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16]] as const) PRIVATE.addSubnet(net, bits, "ipv4");
+for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16], ["198.18.0.0", 15]] as const) PRIVATE.addSubnet(net, bits, "ipv4"); // 198.18/15 is the benchmarking range (RFC 2544), the address a sinkhole DNS returns
 for (const [net, bits] of [["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10]] as const) PRIVATE.addSubnet(net, bits, "ipv6");
 
 /** Loopback, private, link-local, CGNAT or unique-local (v4, v6 or v4-mapped v6). */
@@ -31,13 +31,14 @@ export async function privateHost(host: string): Promise<boolean> {
   return (await lookup(h, { all: true })).some((a) => privateAddress(a.address));
 }
 
-const PRIVATE_SKIP = "skipped: private address";
+const blocked = (ip: string) => `skipped: private address ${ip} was blocked for safety`;
 
 /** dns.lookup refusing private addresses: the addresses checked are the ones connected to (no DNS rebinding window). */
 const publicLookup: LookupFunction = (host, o, cb) =>
   dnsLookup(host, { ...o, all: true }, (err, addrs) => {
     if (err) return cb(err, "");
-    if (addrs.some((a) => privateAddress(a.address))) return cb(new Error(PRIVATE_SKIP), "");
+    const priv = addrs.find((a) => privateAddress(a.address));
+    if (priv) return cb(new Error(blocked(priv.address)), "");
     if (o.all) cb(null, addrs);
     else cb(null, addrs[0].address, addrs[0].family);
   });
@@ -46,7 +47,7 @@ const publicLookup: LookupFunction = (host, o, cb) =>
 function get(u: URL, allowPrivate: boolean, signal: AbortSignal): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
     const h = u.hostname.replace(/^\[|\]$/g, "");
-    if (!allowPrivate && isIP(h) && privateAddress(h)) return reject(new Error(PRIVATE_SKIP)); // an IP literal is never looked up
+    if (!allowPrivate && isIP(h) && privateAddress(h)) return reject(new Error(blocked(h))); // an IP literal is never looked up
     const lookup = allowPrivate ? undefined : publicLookup;
     (u.protocol === "https:" ? httpsGet : httpGet)(u, { agent: false, signal, lookup, headers: { "user-agent": "hasat" } }, resolve).on("error", reject);
   });
@@ -103,8 +104,24 @@ const locs = (xml: string) =>
       return end < 0 ? [] : [decode(c.slice(0, end).trim().replace(/^<!\[CDATA\[\s*([\s\S]*?)\s*\]\]>$/, "$1"))];
     });
 const SKIPPED = /^skipped: /;
-// generic on purpose: no per-host/port status that would turn discover_urls into a network probe
-const warning = (url: string, e: unknown) => `${url}: ${e instanceof Error && SKIPPED.test(e.message) ? e.message : "fetch failed"}`;
+/**
+ * The fetch's own error when it is a private-address block (with the IP), an HTTP status, DNS or TLS. Anything else — refused, reset,
+ * an answer that is not HTTP — is "fetch failed", and so is a TLS failure where private addresses are reached (local: a start on
+ * this machine or its network): no per-port state that would turn discover_urls into a network probe.
+ */
+const warning = (url: string, e: unknown, local: boolean) => {
+  const msg = e instanceof Error ? e.message : String(e);
+  const tls = /certificate|\bTLS\b|\bSSL\b|EPROTO/i.test(msg);
+  const said = SKIPPED.test(msg) || /(?:^|: )HTTP \d{3}\b/.test(msg) || /ENOTFOUND|EAI_AGAIN|getaddrinfo/.test(msg) ? msg : tls && !local ? (/certificate/i.test(msg) ? msg.split("\n")[0].trim() : "TLS handshake failed") : "fetch failed";
+  return said.startsWith(url) ? said : `${url}: ${said}`;
+};
+
+/** Local development: the start host is itself a private address, localhost — not a public name that merely resolves to one. */
+export const startAllowsPrivate = (hostname: string) => {
+  const h = hostname.replace(/^\[|\]$/g, "");
+  if (isIP(h)) return privateAddress(h);
+  return /^(?:localhost|.*\.localhost)$/i.test(h);
+};
 
 /**
  * URLs from robots.txt Sitemap: lines and /sitemap.xml, following sitemap indexes (≤ 50 files; .gz is skipped). Every fetch
@@ -113,7 +130,7 @@ const warning = (url: string, e: unknown) => `${url}: ${e instanceof Error && SK
 export async function sitemapUrls(start: string, max: number, pattern?: RegExp, respectRobots = true): Promise<{ urls: string[]; sitemaps: string[]; warnings: string[]; disallowed: number }> {
   const { origin, hostname } = new URL(start);
   const site = registrableDomain(hostname);
-  const local = await privateHost(hostname).catch(() => false);
+  const local = startAllowsPrivate(hostname);
   const o = {
     allowPrivate: local,
     check: async (u: URL) => {
@@ -128,7 +145,7 @@ export async function sitemapUrls(start: string, max: number, pattern?: RegExp, 
     for (const m of text.matchAll(/^\s*sitemap:\s*(\S+)/gim)) queue.push(m[1]);
     if (respectRobots && !/^\s*<(?:!doctype|html)/i.test(text)) rules = parseRobots(text);
   } catch (e) {
-    warnings.push(warning(`${origin}/robots.txt`, e));
+    warnings.push(warning(`${origin}/robots.txt`, e, local));
   }
   queue.push(`${origin}/sitemap.xml`);
   const seen = new Set<string>();
@@ -147,7 +164,7 @@ export async function sitemapUrls(start: string, max: number, pattern?: RegExp, 
     try {
       xml = await fetchText(sm, o);
     } catch (e) {
-      warnings.push(warning(sm, e));
+      warnings.push(warning(sm, e, local));
       continue;
     }
     sitemaps.push(sm);

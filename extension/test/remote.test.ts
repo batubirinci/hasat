@@ -37,7 +37,9 @@ const waf = { captcha: { category: "waf_challenge" } };
 let settings: Record<string, unknown> = {}; // the extension's settings (chrome.storage.local): the unblocker policy of a detect
 /** What a page of a run over several URLs answers instead (the tab opened last is that URL's): its lists, its facts, a captcha that stays, a sign-in wall. */
 let byUrl: Record<string, { shown?: typeof shown; facts?: typeof facts; stuck?: unknown; wall?: boolean; kinds?: Record<string, string[]> }> = {};
-let opened = ""; // the URL of the tab opened last
+let opened = ""; // the URL of the tab the last command ran in
+const tabUrls = new Map<number, string>();
+let nextTab = 1;
 let stall: Record<string, number> = {}; // how many more tabs of a URL never finish loading
 let loading = false; // the tab opened last never finishes loading
 const answer = (cmd: string) => {
@@ -52,9 +54,11 @@ const tabs = {
     opened = o.url;
     loading = (stall[o.url] ?? 0) > 0;
     if (loading) stall[o.url]--;
-    return { id: 7 };
+    const id = nextTab++;
+    tabUrls.set(id, o.url);
+    return { id };
   }),
-  get: async () => ({ status: loading ? "loading" : "complete", url: "x" }), remove: vi.fn(async () => {}), sendMessage: async (_t: number, m: { cmd: string }) => (sent.push(m), m.cmd === hung ? new Promise(() => {}) : answer(m.cmd)) };
+  get: async (id?: number) => ({ status: loading ? "loading" : "complete", url: (id !== undefined && tabUrls.get(id)) || "x" }), remove: vi.fn(async () => {}), sendMessage: async (t: number, m: { cmd: string }) => (tabUrls.has(t) ? (opened = tabUrls.get(t)!) : undefined, sent.push(m), m.cmd === hung ? new Promise(() => {}) : answer(m.cmd)) };
 vi.stubGlobal("chrome", {
   tabs,
   scripting: { executeScript: async () => [] },
@@ -79,6 +83,8 @@ describe("runRemote / detectRemote", () => {
     byUrl = {};
     stall = {};
     loading = false;
+    tabUrls.clear();
+    nextTab = 1;
     disallowed.clear();
     for (const h of Object.keys(crawlDelay)) delete crawlDelay[h];
   });
@@ -424,12 +430,18 @@ describe("runRemote / detectRemote", () => {
       found.auto = true;
     });
 
-    it("fieldsAdd are appended to the detected columns, with names made unique, and the list no longer grows (not auto)", async () => {
+    it("fieldsAdd are appended to the detected columns under the names the agent gave (one named like a detected column takes its place), and the list no longer grows (not auto)", async () => {
       const { list } = await given({ fieldsAdd: [{ name: "title", css: "span.badge" }, { name: "price", css: ":scope", attr: "data-price" }] });
-      expect(list.fields.map((f) => f.name)).toEqual(["title", "title_2", "price"]);
-      expect(list.fields[1]).toMatchObject({ attr: "text", selector: { candidates: [{ type: "css", value: "span.badge" }] } });
-      expect(list.fields[2]).toMatchObject({ attr: "data-price", selector: null }); // :scope is the item itself
+      expect(list.fields.map((f) => f.name)).toEqual(["title", "price"]); // the daemon's cleaning keeps the agent's columns by its names
+      expect(list.fields[0]).toMatchObject({ attr: "text", selector: { candidates: [{ type: "css", value: "span.badge" }] } });
+      expect(list.fields[1]).toMatchObject({ attr: "data-price", selector: null }); // :scope is the item itself
       expect(list.auto).toBeUndefined(); // the agent named columns of its own: the list does not add any behind its back
+    });
+
+    it("a detected series keeps its numbers when a fieldsAdd takes the place of one member; two fieldsAdd of one name are numbered past every column", async () => {
+      found.fields = [title, { ...title, name: "title_2" }];
+      expect((await given({ fieldsAdd: [{ name: "title", css: "span.badge" }] })).list.fields.map((f) => f.name)).toEqual(["title_2", "title"]);
+      expect((await given({ fieldsAdd: [{ name: "x", css: "b" }, { name: "x", css: "i" }, { name: "title_2", css: "em" }] })).list.fields.map((f) => f.name)).toEqual(["title", "x", "x_2", "title_2"]);
     });
 
     it("fields replace every detected column and end the auto: those columns are the agent's, they do not grow", async () => {
@@ -539,10 +551,102 @@ describe("runRemote / detectRemote", () => {
       expect(listJob(0)).toMatchObject({ url: urls[3], later: false }); // the first list found decides the columns
     });
 
+    it("the URL whose turn it is sends its rows as it reads them; one read beside it holds its rows until its turn, then sends what it read at once", async () => {
+      let ahead!: () => void;
+      const third = new Promise<void>((r) => (ahead = r)); // the third URL has read its first row
+      const looks: unknown[][] = []; // the rows out when the second URL, then the third, looked
+      const sent = () => rows().map((r) => r.t);
+      runList.mockImplementation(async (...a: unknown[]) => {
+        const [j, e] = a as [{ url: string }, Emit];
+        await e.rows([{ t: j.url }], 0);
+        if (j.url === urls[1]) await third.then(() => looks.push(sent()));
+        if (j.url !== urls[2]) return;
+        ahead();
+        await vi.waitFor(() => expect(sent()).toContain(urls[2])); // the second is out: the third's turn, before it reads on
+        looks.push(sent());
+        await e.rows([{ t: "more" }], 1);
+      });
+      await many({ urls: urls.slice(0, 3), options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 2 } });
+      expect(looks).toEqual([[urls[0], urls[1]], [urls[0], urls[1], urls[2]]]);
+      expect(rows().map((r) => [r.t, r.i])).toEqual([[urls[0], 0], [urls[1], 1], [urls[2], 2], ["more", 3]]);
+    });
+
+    it("rows a URL reads again from k take the places of the ones there, also once they are out", async () => {
+      runList.mockImplementation(async (...a: unknown[]) => {
+        const [j, e] = a as [{ url: string }, Emit];
+        await e.rows([{ t: "a" }, { t: "b" }], 0);
+        if (j.url === urls[0]) await e.rows([{ t: "B" }, { t: "c" }], 1);
+      });
+      await many({ urls: urls.slice(0, 2) });
+      expect([...new Map(rows().map((r) => [r.i, r.t]))]).toEqual([[0, "a"], [1, "B"], [2, "c"], [3, "a"], [4, "b"]]); // a place keeps its last row, as the daemon does
+    });
+
+    it("a URL max_items still has room for is read while the one whose turn it is reads on: the rows that one sent count once", async () => {
+      // max_items 35, two at a time, 10 rows each: URL 2 (its turn) has sent its 10 and reads on, URL 3 has read its 10: room for 5 of URL 4's
+      let out3 = 0; // the rows out when URL 3 read
+      runList.mockImplementation(async (...a: unknown[]) => {
+        const [j, e] = a as [{ url: string }, Emit];
+        if (j.url === urls[2]) out3 = rows().length;
+        await e.rows(Array.from({ length: 10 }, () => ({ t: j.url })), 0);
+        if (j.url === urls[1]) await vi.waitFor(() => expect(tabs.create.mock.calls.map(([o]) => o.url)).toContain(urls[3])); // on until URL 4 is opened
+      });
+      await many({ options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 2, maxItems: 35 } });
+      expect(out3).toBe(20); // URL 2's 10 were out too
+      expect(tabs.create.mock.calls.map(([o]) => o.url)).toEqual(urls);
+      const of = (u: string, k: number): string[] => Array(k).fill(u);
+      expect(rows().map((r) => r._source_url)).toEqual([...of(urls[0], 10), ...of(urls[1], 10), ...of(urls[2], 10), ...of(urls[3], 5)]);
+      expect(rows().map((r) => r.i)).toEqual([...Array(35).keys()]);
+    });
+
+    it("the URL whose turn it is keeps its stop reason, its own row and the columns it grew when its rows reach max_items as they go out", async () => {
+      runList.mockImplementation(async (...a: unknown[]) => {
+        const [j, e] = a as [{ url: string; list: Record<string, unknown> & { fields: unknown[] } }, Emit];
+        if (j.url === urls[0]) return void (await e.rows([{ t: "a" }], 0));
+        j.list = { ...j.list, fields: [...j.list.fields, field("badge")], grown: 1 };
+        await e.rows([{ t: "b", badge: "new" }], 0); // out at once: max_items is reached before this read ends
+        return "login_required";
+      });
+      expect(await many({ urls: urls.slice(0, 2), options: { ...DEFAULT_OPTIONS, delayMs: 0, maxItems: 2 } })).toEqual({ grown: ["badge"], stopReason: "login_required" });
+      expect(rows().map((r) => [r.t, r.badge, r._status, r.i])).toEqual([["a", undefined, undefined, 0], ["b", "new", undefined, 1], [undefined, undefined, "partial", 2]]);
+    });
+
     it("max_items counts the run's rows: once reached, no other page is opened", async () => {
       await many({ options: { ...DEFAULT_OPTIONS, delayMs: 0, maxItems: 3 } });
       expect(rows()).toHaveLength(3);
       expect(tabs.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("a stop while the URL whose turn it is and one beside it read: no row of the one beside it goes out after the stop", async () => {
+      const ac = new AbortController();
+      let third = false;
+      runList.mockImplementation(async (...a: unknown[]) => {
+        const [j, e] = a as [{ url: string }, Emit];
+        if (j.url === urls[0]) return void (await e.rows([{ t: "a" }], 0));
+        if (j.url === urls[1]) {
+          await e.rows([{ t: "b" }], 0);
+          await vi.waitFor(() => expect(third).toBe(true)); // URL 3 reads beside it
+          return void ac.abort();
+        }
+        third = true;
+        await new Promise((r) => setTimeout(r, 50)); // its read was in flight when the stop came
+        await e.rows([{ t: "c" }], 0);
+      });
+      await many({ urls: urls.slice(0, 3), options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 2 } }, ac.signal);
+      expect(rows().map((r) => r.t)).toEqual(["a", "b"]);
+    });
+
+    it("rows read beside the URL whose turn it is, not out yet, count for max_items: no URL is opened past them", async () => {
+      // max_items 25, three at a time: URL 1 gave 10; URL 2 (its turn) sent 10 and reads on; URL 3 read 10 and reads on; URL 4 gives none
+      const five = [...urls, "https://a.test/5"];
+      runList.mockImplementation(async (...a: unknown[]) => {
+        const [j, e] = a as [{ url: string }, Emit];
+        if (j.url === five[3]) return;
+        await e.rows(Array.from({ length: 10 }, () => ({ t: j.url })), 0);
+        if (j.url === five[1] || j.url === five[2]) await new Promise((r) => setTimeout(r, 100));
+      });
+      await many({ urls: five, options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 3, maxItems: 25 } });
+      expect(rows().filter((r) => !r._status)).toHaveLength(25);
+      expect(tabs.create.mock.calls.map(([o]) => o.url)).toEqual(five.slice(0, 4));
     });
 
     it("a stopped run opens no other page and writes no row for the one it was on", async () => {
@@ -623,16 +727,19 @@ describe("runRemote / detectRemote", () => {
       for (const n of [1, 2, 3, 4, 5]) expect(listJob(n).list).toMatchObject({ baseKinds: kinds });
     });
 
-    it("the pause before a page is its own site's Crawl-delay", async () => {
+    it("the pause before a page is its own site's Crawl-delay, and a later page does not wait out another site's", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       try {
         crawlDelay["b.test"] = 3000;
-        const done = many({ urls: ["https://a.test/1", "https://b.test/1", "https://a.test/2"], options: { ...DEFAULT_OPTIONS, delayMs: 0, jitterPct: 0 } });
+        runList.mockImplementation(async (...a: unknown[]) => void (await (a[1] as Emit).rows([{ t: (a[0] as { url: string }).url }], 0)));
+        const done = many({ urls: ["https://a.test/1", "https://b.test/1", "https://a.test/2"], options: { ...DEFAULT_OPTIONS, delayMs: 0, jitterPct: 0, concurrency: 3 } });
         await vi.advanceTimersByTimeAsync(2500);
-        expect(tabs.create).toHaveBeenCalledTimes(1); // b.test's page waits 3 s
+        expect(tabs.create).toHaveBeenCalledTimes(2); // a.test/2 starts while b.test still waits out its 3 s
+        expect(rows().map((r) => r._source_url)).toEqual(["https://a.test/1"]); // a.test/2's row waits so the URLs stay in order
         await vi.advanceTimersByTimeAsync(1000);
-        expect(tabs.create).toHaveBeenCalledTimes(3); // then a.test's, which asks for no pause, at once
+        expect(tabs.create).toHaveBeenCalledTimes(3);
         await done;
+        expect(rows().map((r) => r._source_url)).toEqual(["https://a.test/1", "https://b.test/1", "https://a.test/2"]);
       } finally {
         vi.useRealTimers();
       }

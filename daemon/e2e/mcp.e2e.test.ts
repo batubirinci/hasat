@@ -459,7 +459,8 @@ describe("mode json over MCP (headless)", () => {
   it("a JSON URL's items as rows; a long cell is cut in the answer, whole in get_run with max_cell_chars 0 and in export_run", async () => {
     const r = await call("scrape", { mode: "json", url: `${base}/api/v1/models`, json: { items_path: "$.data" }, browser: "headless" });
     expect(r).toMatchObject({ status: "completed", row_count: 30 });
-    expect(r.columns).toEqual(expect.arrayContaining(["slug", "model_type", "elo", "elo_video", "benchmark_data.categories", "_source_url"])); // every shape's fields
+    expect(r.columns).toEqual(expect.arrayContaining(["slug", "model_type", "elo", "elo_video", "benchmark_data.categories"])); // every shape's fields
+    expect(r.source_url).toBe(`${base}/api/v1/models`); // the one URL every row came from, named once on the answer
     const llm = r.rows.find((x: Record<string, unknown>) => x.model_type === "llm");
     expect(llm).toMatchObject({ open_weights: false, "benchmark_data.evaluations.artificial_analysis_intelligence_index": 21.5, "pricing.output": 0.3 }); // typed, opened to its own column
     expect(r.column_types).toMatchObject({ "benchmark_data.evaluations.artificial_analysis_intelligence_index": "number", open_weights: "boolean", elo: "number" });
@@ -494,7 +495,8 @@ describe("mode json over MCP (headless)", () => {
       browser: "headless",
     });
     expect(llms).toMatchObject({ status: "completed", row_count: 12, column_types: { intel: "number" } });
-    expect(llms.rows[0]).toEqual({ slug: "lab1/model-1", intel: 21.5, _source_url: `${base}/api/v1/models` });
+    expect(llms.rows[0]).toEqual({ slug: "lab1/model-1", intel: 21.5 });
+    expect(llms.source_url).toBe(`${base}/api/v1/models`);
     const stats = await call("scrape", { mode: "json", json: { url_template: `${base}/stats/throughput?permaslug={slug}`, items_path: "$.data.providers" }, urls_from: { run_id: llms.run_id }, browser: "headless", wait_seconds: 120 });
     expect(stats).toMatchObject({ status: "completed", row_count: 36 });
   });

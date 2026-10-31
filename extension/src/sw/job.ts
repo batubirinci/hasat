@@ -7,6 +7,10 @@ import { runDetails } from "./details";
 import { runList } from "./list";
 import { runMode } from "./remote";
 
+/** The columns picked in the panel (a list's fields, a details run's elements steps): cleaning keeps them, as the daemon keeps a saved recipe's. */
+const picked = (job: Job): string[] =>
+  job.kind === "list" ? job.list.fields.map((f) => f.name) : job.kind === "details" ? job.steps.flatMap((s) => (s.kind === "elements" ? s.fields.map((f) => f.name) : [])) : [];
+
 export async function runJob(job: Job, post: (m: JobProgress) => void, signal: AbortSignal, onTable?: (tableId: number) => void): Promise<JobResult> {
   const t0 = Date.now();
   const kind = job.kind === "mode" ? job.job.mode : job.kind;
@@ -39,7 +43,7 @@ export async function runJob(job: Job, post: (m: JobProgress) => void, signal: A
       status = "failed";
       error = cellText(raw[0]._error);
     }
-    const out = job.clean ? clean(raw) : { rows: raw, columns: columnsOf(raw) };
+    const out = job.clean ? clean(raw, { ...clean.defaults, keep: new Set(picked(job)) }) : { rows: raw, columns: columnsOf(raw) };
     await replaceRows(tableId, out.rows);
     const ms = Date.now() - t0;
     await updateTable(tableId, { columns: out.columns, rowCount: out.rows.length, status, ms });

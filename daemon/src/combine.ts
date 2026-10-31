@@ -1,8 +1,8 @@
 import { cellText, NUMERIC, type Aggregate, type Cell, type JoinSpec, type Row } from "@hasat/shared";
 
 const columnsOf = (rows: Row[]) => [...new Set(rows.flatMap((r) => Object.keys(r)))];
-/** A failed or empty URL's row (json), a failed page (page modes): no data to group. */
-const failed = (r: Row) => r._status != null && r._status !== "ok";
+/** A failed or empty URL's row (json), a failed page (page modes): no data to group. "" is cleaning's filler of an ok row (a list over several pages). */
+const failed = (r: Row) => !!r._status && r._status !== "ok";
 
 /** The numbers in a cell: a number, a number as text, or the number values of a JSON object / array cell (an id-keyed map). */
 function numbers(v: Cell | undefined): number[] {
@@ -58,12 +58,18 @@ function groupRow(g: Row[], a: Aggregate): Row {
  * One row per value of a.by, in order of first appearance: the columns that hold one value across the group, the group's
  * greatest a.last, and per column fn over the numbers of `of` — in the rows at that greatest a.last only (the last day of a
  * series), else in every row of the group. A failed or empty URL's row (_status) passes through without the of columns, a row without a.by as it is.
+ * a.by, a.last and every `of` must be filled in some row that did not fail, else it throws.
  */
 export function aggregate(rows: Row[], a: Aggregate): Row[] {
-  for (const [what, c] of [["by", a.by], ["last", a.last]] as const)
+  const data = rows.filter((r) => !failed(r));
+  for (const [what, c] of [["by", a.by], ["last", a.last]] as const) {
     if (c !== undefined && rows.length && !rows.some((r) => Object.hasOwn(r, c))) throw new Error(`aggregate.${what}: no column ${c}; columns: ${listed(columnsOf(rows))}`);
+    // cleaning gives every row the column (a named one even when empty): by would group nothing, last would count every row
+    if (c !== undefined && data.length && !data.some((r) => cellText(r[c]))) throw new Error(`aggregate.${what}: column ${c} is empty in every row`);
+  }
   a.columns.forEach((c, i) => {
     if (rows.length && !rows.some((r) => Object.keys(r).some((k) => reads(k, c.of)))) throw new Error(`aggregate.columns[${i}].of: no column ${c.of}; columns: ${listed(columnsOf(rows))}`);
+    if (data.length && !data.some((r) => Object.keys(r).some((k) => reads(k, c.of) && cellText(r[k])))) throw new Error(`aggregate.columns[${i}].of: column ${c.of} is empty in every row`);
   });
   const order: (Row | string)[] = [];
   const groups = new Map<string, Row[]>();
@@ -105,9 +111,9 @@ const num = (v: Cell | undefined) => {
  * in order, plus `columns` (default: other's columns but its key and _ columns) of the other row with the same key — null
  * when none has it or the key is empty. A repeated key in other is counted (duplicate_keys) and never multiplies base rows:
  * the first row is used, or with pick the one whose pick column holds the greatest (max) / least (min) number (a tie keeps
- * the first; a row without a number never wins); picked says which. A column base already has is never overwritten
- * (skipped_columns lists the other run's column names; prefix renames the added ones). A failed / empty row of the other run
- * (_status) never matches.
+ * the first; a row without a number never wins); picked says which ("first" when no row had a number). A column base already
+ * has is never overwritten (skipped_columns lists the other run's column names; prefix renames the added ones). A failed /
+ * empty row of the other run (_status) never matches.
  */
 export function joinRows(base: Row[], other: Row[], j: JoinSpec): { rows: Row[]; stat: JoinCounts } {
   const left = Object.keys(j.on);
@@ -150,6 +156,7 @@ export function joinRows(base: Row[], other: Row[], j: JoinSpec): { rows: Row[];
     if (m) matched++;
     return { ...r, ...Object.fromEntries(add.map(([c, n]) => [n, m?.[c] ?? null])) };
   });
-  const picked = duplicates ? { picked: by ? `${sign > 0 ? "max" : "min"}:${by}` : "first" } : {};
+  const numbered = by && other.some((r) => !failed(r) && num(r[by]) !== undefined);
+  const picked = duplicates ? { picked: numbered ? `${sign > 0 ? "max" : "min"}:${by}` : "first" } : {};
   return { rows, stat: { matched, unmatched: base.length - matched, duplicate_keys: duplicates, ...picked, ...(skipped.length ? { skipped_columns: skipped } : {}) } };
 }

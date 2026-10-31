@@ -579,7 +579,7 @@ describe("images_dir sink", () => {
   it("private addresses only when the run's own start URL is private — never because of a row's page column", async () => {
     hits.length = 0;
     const rows = [{ url: `${base}/img/a.png`, page: `${base}/` }]; // a hostile API row claiming a local page
-    await expect(toImagesDir({}, { ...run({ mode: "images", urls: ["https://public.example/p"] }), rows })).rejects.toThrow(/no image could be saved \(skipped: private address\)/);
+    await expect(toImagesDir({}, { ...run({ mode: "images", urls: ["https://public.example/p"] }), rows })).rejects.toThrow(/no image could be saved \(skipped: private address 127\.0\.0\.1 was blocked for safety\)/);
     expect(hits).toEqual([]);
     const some = await toImagesDir({}, { ...run(), rows: [{ url: `${base}/img/b.png`, page: "https://public.example/" }, { url: `${base}/gone.png`, page: `${base}/` }] });
     expect(some.result).toMatch(/^1 images → .* \(1 failed, e\.g\. .*HTTP 404\)$/);

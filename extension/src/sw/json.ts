@@ -1,5 +1,6 @@
-import { getPath, isObj, itemRow, parseFilter, structuredKind, XML_START, type PathField, type RemoteJob, type Row } from "@hasat/shared";
+import { cellText, getPath, isObj, itemRow, parseFilter, structuredKind, XML_START, type PathField, type RemoteJob, type Row } from "@hasat/shared";
 import { parseCsv } from "../core/csv";
+import { unique } from "../core/fields";
 import { findItemsPath } from "../core/netapi";
 import { jitter, pool, sleep } from "../core/pool";
 import { parseXml } from "../core/xml";
@@ -25,6 +26,8 @@ function emptyListPath(body: unknown): string | undefined {
 }
 
 const FEED_ITEMS = ["$.rss.channel.item", "$.feed.entry", "$.rdf:RDF.item"]; // RSS 2.0, Atom, RSS 1.0 as parseXml writes them
+/** A list of numbers, strings, booleans or null (HN topstories): each becomes a {value} row. A single scalar is not a list. */
+const scalarList = (v: unknown): v is (string | number | boolean | null)[] => Array.isArray(v) && v.length > 0 && !v.some(isObj) && v.every((x) => x === null || typeof x === "string" || typeof x === "number" || typeof x === "boolean");
 
 /**
  * A response as rows: the objects at itemsPath that pass filter (an array gives its objects; an object is ONE row, so
@@ -37,12 +40,25 @@ const FEED_ITEMS = ["$.rss.channel.item", "$.feed.entry", "$.rdf:RDF.item"]; // 
 export function jsonRows(body: unknown, spec: { itemsPath?: string; fields?: PathField[]; filter?: string }, base: Row): Row[] {
   const { itemsPath, fields } = spec;
   const keep = spec.filter ? parseFilter(spec.filter) : () => true;
-  const row = (x: Record<string, unknown>) => ({ ...base, ...itemRow(x, fields) });
+  // a url_template's {column} value keeps its name (the rows' key, a join's) when an item's own field of that name holds
+  // something else (a series' readings called value): that field is <name>_2. A field equal to it stays as it is (typed:
+  // {id} and id 7), and json.fields names are the caller's: they win, as always.
+  const vars = new Set(Object.keys(base).filter((k) => !k.startsWith("_")));
+  const row = (x: Record<string, unknown>): Row => {
+    const r = itemRow(x, fields);
+    if (!vars.size || fields?.length) return { ...base, ...r };
+    const used = new Set([...Object.keys(base), ...Object.keys(r)]);
+    return { ...base, ...Object.fromEntries(Object.entries(r).map(([k, v]) => [vars.has(k) && cellText(v) !== cellText(base[k]) ? unique(k, used) : k, v])) };
+  };
   const empty = (why: string): Row[] => [{ ...base, _status: "empty", _warning: why }];
   const feed = FEED_ITEMS.find((p) => isObj(getPath(body, p)) || Array.isArray(getPath(body, p))); // one <item> is an object, several an array
-  const path = itemsPath ?? feed ?? findItemsPath(body) ?? emptyListPath(body);
+  const path = itemsPath ?? feed ?? findItemsPath(body) ?? emptyListPath(body) ?? (scalarList(body) ? "$" : undefined);
   const items = path ? getPath(body, path) : undefined;
   if (Array.isArray(items)) {
+    if (scalarList(items)) {
+      const kept = items.filter((x) => keep({ value: x })).map((x) => row({ value: x }));
+      return kept.length ? kept : empty(`filter ${spec.filter} kept none of the ${items.length} items at ${path}`);
+    }
     const objs = items.filter(isObj);
     const kept = objs.filter(keep).map(row);
     if (kept.length) return kept;

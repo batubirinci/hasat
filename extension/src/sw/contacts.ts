@@ -3,6 +3,7 @@ import { contactsRow, subPages, type PageContacts, type PageEmails } from "../co
 import { jitter, pool, sleep } from "../core/pool";
 import type { Emit } from "../jobs";
 import { ASSET, DESTRUCTIVE } from "./crawl";
+import { tabNote } from "./insecure";
 import { assertHttp, assertOk, inject, laneTabs, pageInfo, send } from "./tabs";
 import { politeOptions, respectsRobots } from "./robots";
 import { clearBlockers, unblockerPolicy } from "./unblock";
@@ -33,8 +34,10 @@ export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>,
       async (start, i, w) => {
         const pages: PageEmails[] = []; // a page's links are only needed until its sub-pages are picked
         let page: PageInfo = {};
+        let downgrade: "insecure_redirect" | undefined;
         const visit = async (url: string, start = false): Promise<string[]> => {
           const tabId = await tabs.load(w, url, start); // only the start page is tried twice: a sub-page that hangs is skipped
+          if (start) downgrade = tabNote(tabId); // the start page's, like its status: a sub-page's load clears the tab's
           await inject(tabId);
           await clearBlockers(tabId, policy, signal);
           if (start) {
@@ -65,6 +68,7 @@ export async function runContacts(job: Extract<RemoteJob, { mode: "contacts" }>,
           await tabs.reset(w);
           row = { _url: start, _error: e instanceof Error ? e.message : String(e) };
         }
+        if (downgrade) row._note = downgrade;
         row = pageRow(row, "contacts", page, new Date().toISOString());
         await emit.rows([row], i);
         emit.progress(++done, job.urls.length, start);

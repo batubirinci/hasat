@@ -34,25 +34,29 @@ export async function runShopify(job: Extract<RemoteJob, { mode: "shopify" }>, e
   if (!(await shopifyInfo(origin, abort(), said))) throw new Error(notShopify(origin, said));
   const sources = job.shopify.collections?.length ? job.shopify.collections.map((h) => `${origin}/collections/${encodeURIComponent(h)}/products.json`) : [`${origin}/products.json`];
   const done = new Set<unknown>(); // a product in two collections is listed once
-  let count = 0;
+  let taken = 0; // maxItems counts products, not the variant and image rows of each
+  let at = 0; // the next row's place
   for (const src of sources) {
     const listed = new Set<unknown>(); // this source's products: a page adding none = a store ignoring ?page=
-    for (let page = 1; page <= MAX_PAGES && count < max && !signal.aborted; page++) {
+    for (let page = 1; page <= MAX_PAGES && taken < max && !signal.aborted; page++) {
       const products = (await get(`${src}?limit=250&page=${page}`))?.products;
       if (!Array.isArray(products) || !products.length) break;
       const size = listed.size;
       for (const p of products) listed.add(p.id);
       if (listed.size === size) break;
       for (const p of products) {
-        if (signal.aborted || count >= max || done.has(p.id)) continue;
+        if (signal.aborted || taken >= max || done.has(p.id)) continue;
         done.add(p.id);
         const detail = job.shopify.detailPass ? await get(`${origin}/products/${encodeURIComponent(p.handle)}.js`).catch(unless429) : null;
         if (signal.aborted) return;
         // whole products only (variant and image rows): maxItems is reached at a product boundary, the import stays valid
         const rows: Row[] = productRows(p, detail, job.shopify.inStockOnly);
-        if (rows.length) await emit.rows(rows, count);
-        count += rows.length;
-        emit.progress(count, undefined, `${done.size} products`);
+        if (rows.length) {
+          await emit.rows(rows, at);
+          at += rows.length;
+          taken += 1;
+        }
+        emit.progress(taken, undefined, `${done.size} products`);
       }
       if (products.length < 250) break;
     }

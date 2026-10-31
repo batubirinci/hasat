@@ -22,6 +22,7 @@ export const REASONS = [
   "not_found",
   "empty",
   "unsupported_format",
+  "no_match",
   "error",
 ] as const;
 export type Reason = (typeof REASONS)[number];
@@ -33,14 +34,28 @@ const BOT_CHECKS = new Set(["waf_challenge", "cloudflare_turnstile"]); // bot ch
 const OVERLAYS = new Set(["consent_banner", "age_verification", "newsletter_popup", "other_popup", "country_chooser"]); // the policy said error
 const isReason = (x: string): x is Reason => (REASONS as readonly string[]).includes(x);
 
-/** The status a failure's text starts with ("HTTP 404", "HTTP 429 after 3 tries, 6.0 s waited: …"), else 0 — never further in: what follows is the site's text. */
-const leadingHttp = (text: string) => Number(/^HTTP (\d{3})\b/.exec(text)?.[1] ?? 0);
+/** A crawl's start page says what failed after its own words ("could not load <url>: "): read from there, as the same failure anywhere else. */
+const cause = (text: string) => text.replace(/^could not load \S+: /, "");
+/** The status a failure's text starts with ("HTTP 404", "HTTP 429 after 3 tries, 6.0 s waited: …"), after a crawl's own words, else 0 — never further in: what follows is the site's text. */
+const leadingHttp = (text: string) => Number(/^HTTP (\d{3})\b/.exec(cause(text))?.[1] ?? 0);
+/** An error page's own words (frameCause): its status, then the page that answered it — a list's later page, a redirect's target: not always the row's or run's URL. */
+const NAMED = /^HTTP \d{3}: https?:\/\/\S+$/;
 /** json's own words for a Retry-After too long to wait, alone (the host's other URLs) or after the status of the response that sent it; [1] = the seconds. */
 const ASKED = /^(?:HTTP (?:429|503)(?: after \d+ tries, [\d.]+ s waited)?: )?[\w.-]+(?::\d+)? asks to wait (\d+) s \(Retry-After\) — try again later$/;
 /** Errors that ask for another call, not another try: a css that is no list item, an api / join / Shopify / Maps call the run cannot do. */
 const FIX_CALL = /^list .+ not found on page: (?:.+ is not a valid css selector|that is the container of candidate \d+)|^no rows: |^join\[\d+\] |^\S+ is not a Shopify store as far as Hasat can tell|^this Maps search shows no results list|^This pagination mode needs a selected button/;
 /** A page that loaded without the list asked for. */
 const NO_LIST = /^No list #\d+ on |^list .+ not found on page|^the recipe's list was not found on |^no list in |^the list was found but gave no rows/;
+/**
+ * What a second try often gets past (anything else is told to the user): a dropped connection or a 5xx (Node's words); a fetch that failed
+ * or ran out of time, an error page whose URL answers now (frameCause, json); a tab that closed, did not navigate, could not be edited (the
+ * user dragging one) or whose page went away before it answered (into the back/forward cache too), a tab or frame removed or not live yet
+ * while the content script was injected, a page that did not settle; the extension gone or busy, a daemon restart that cut the run, a
+ * join's wait that ran out. A redirect, named or hidden, is not one.
+ * ponytail: what does not say which gets the one retry too — Chrome's "Failed to fetch" for a DNS or TLS error (webNavigation.onErrorOccurred
+ * would tell them apart, for one more permission), a tab lost to a download explainDownload could not name (it could name more than JSON, CSV, XML).
+ */
+const TRANSIENT = /ECONNRESET|ETIMEDOUT|socket hang up|temporarily unavailable|HTTP 502|HTTP 503|HTTP 504|Failed to fetch|signal timed out|the browser showed an error page|navigation did not start|No tab with id|tab was closed|Tabs cannot be edited right now|Receiving end does not exist|message channel (?:is )?closed|with ID \d+ (?:was removed|is not ready)|the page did not settle|extension disconnected|the browser stayed busy|too many concurrent runs|daemon restarted during the run|join it with a later call/;
 
 /** By the HTTP status alone. */
 const byStatus = (s: number): Reason => (s === 404 || s === 410 ? "not_found" : s === 401 ? "login_required" : s === 408 ? "timeout" : s === 429 ? "rate_limited" : "http_error");
@@ -48,33 +63,35 @@ const byStatus = (s: number): Reason => (s === 404 || s === 410 ? "not_found" : 
 /**
  * What Hasat itself says at the start of an error — never a site's text, which only ever comes after it (a json error's "HTTP nnn: <body>",
  * a list's "<url>: "): robots.txt, the site-down probe, blocked:<category>, the captcha solver, json's Retry-After and breaker, a 429 / 503
- * still answered after the retries, a page that did not load in time, a document instead of a page.
+ * still answered after the retries, a Shopify store's 429, a page that did not load in time, a document instead of a page.
  */
 function ownReason(text: string): Reason | undefined {
-  const t = text.replace(/^could not load \S+: /, ""); // a crawl's start page
+  const t = cause(text);
   if (/^\S+ did not answer \(robots\.txt: /.test(t) && t.includes(SITE_DOWN)) return "site_unreachable";
   if (t.startsWith("robots.txt unreachable")) return "robots_unreachable";
   if (/^(?:robots\.txt disallows |\S+'s robots\.txt disallows )/.test(t)) return "robots_disallowed";
   const blocked = /^blocked:(\w+)/.exec(t)?.[1];
   if (blocked) return blocked === "login_required" ? "login_required" : BOT_CHECKS.has(blocked) ? "waf_challenge" : OVERLAYS.has(blocked) ? "error" : "captcha";
   if (t.startsWith("captcha solver")) return "captcha";
-  if (ASKED.test(t) || /^stopped: \S+ kept answering (?:429|503) — /.test(t) || /^HTTP (?:429|503) after \d+ tries/.test(t)) return "rate_limited";
+  if (ASKED.test(t) || /^stopped: \S+ kept answering (?:429|503) — /.test(t) || /^HTTP (?:429|503) after \d+ tries/.test(t) || /^rate limited by \S+ \(HTTP 429\)/.test(t)) return "rate_limited";
   if (/^page load timeout|^network\b[^:]*: .*(?:timed out|due to timeout)/.test(t)) return "timeout";
   if (/^(?:\S+: )?this URL returns (?:JSON|CSV|XML)\b/.test(t)) return "unsupported_format";
   return undefined;
 }
 
 /**
- * The code of a failure's text — a row's _error, a run's error: Hasat's own words at its start (ownReason), else the HTTP status (the row's
- * _http_status, else the one the text starts with), else a page that hung (timeout), a call to change (error) or a page without the list (empty), else the row's
- * _status; anything else is error. A site's text never picks it.
+ * The code of a failure's text — a row's _error, a run's error: Hasat's own words at its start (ownReason), else the HTTP status (the one
+ * the text starts with, else the row's _http_status: a list URL's row carries its first page's, its error may be a later page's), else a
+ * page that hung (timeout), a call to change (error) or a page without the list (empty), else the row's _status; anything else is error.
+ * A site's text never picks it.
  */
 export function failureReason(text: string, http?: number, status?: string): Reason {
   const own = ownReason(text);
   if (own) return own;
-  const s = http || leadingHttp(text);
+  const s = leadingHttp(text) || http || 0;
   if (s >= 400) return byStatus(s);
-  if (/^page did not answer "/.test(text)) return "timeout"; // a page that hung: after its status, an error page's is the cause
+  if (/^page did not answer "/.test(cause(text))) return "timeout"; // a page that hung: after its status, an error page's is the cause
+  if (/ matched nothing on /.test(text)) return "no_match"; // an explicit item css that selected no element
   if (FIX_CALL.test(text)) return "error";
   if (NO_LIST.test(text)) return "empty";
   if (status === "robots_disallowed" || status === "unsupported_format" || status === "empty" || status === "http_error") return status;
@@ -139,7 +156,9 @@ const ROBOTS = "respect_robots: false with robots_reason only if the user gives 
 export function nextStep(reason: Reason, c: ReasonContext & { http?: number; text?: string } = {}): string {
   const own = c.browser === "chrome";
   const text = c.text ?? "";
-  const s = c.http || leadingHttp(text);
+  const s = leadingHttp(text) || c.http || 0; // as failureReason reads it
+  // the page that failed, when the error names it; json's "HTTP nnn: " is followed by the site's body
+  const url = c.mode !== "json" && NAMED.test(cause(text)) ? "the page the error names" : "the URL";
   switch (reason) {
     case "robots_disallowed":
       return `robots.txt disallows this page: skip it; ${ROBOTS}`;
@@ -163,9 +182,9 @@ export function nextStep(reason: Reason, c: ReasonContext & { http?: number; tex
     case "timeout":
       return "it did not load or answer in time: retry; a larger timeout_seconds (up to 120) helps a slow page";
     case "not_found":
-      return `the URL does not exist (HTTP ${s === 410 ? 410 : 404}): check it`;
+      return `${url} does not exist (HTTP ${s === 410 ? 410 : 404}): check it`;
     case "http_error":
-      if (s && s !== 403 && s !== 999) return s >= 500 ? `the server failed (HTTP ${s}): retry later` : `HTTP ${s}: check the URL and its parameters`;
+      if (s && s !== 403 && s !== 999) return s >= 500 ? `the server failed (HTTP ${s}): retry later` : `HTTP ${s}: check ${url} and its parameters`;
       return own ? `the site refused the user's Chrome too${s ? ` (HTTP ${s})` : ""}: ask the user to open the page there to see why` : `the site refused this browser${s ? ` (HTTP ${s})` : ""}: ${CONSENT}, try ${CHROME}`;
     case "empty":
       if (c.mode === "json") return "the response had no items to keep: check the URL's parameters, json.items_path and json.filter (_warning says which)";
@@ -177,12 +196,16 @@ export function nextStep(reason: Reason, c: ReasonContext & { http?: number; tex
       return `the page loaded without the data: check the URL; a sign-in or paywall page needs ${CHROME}, ${CONSENT}`;
     case "unsupported_format":
       return c.mode === "json" ? "not a JSON, CSV or XML document (or too large for json mode): read the page with scrape mode text or details" : "the URL is a JSON, CSV or XML document: read it with scrape mode json";
+    case "no_match":
+      return "the item selector matched nothing on this page: check it; detect_lists shows the lists the page does have";
     case "error": {
       if (text.includes("list has other columns")) return "this page has another layout than the first page: scrape it on its own (detect_lists on it, then scrape with its item)";
       const overlay = /^blocked:(\w+)/.exec(text)?.[1];
       if (overlay && OVERLAYS.has(overlay)) return `the run's unblocker is set to fail pages showing the ${overlay} overlay: ask the user before setting unblocker {${overlay}: "warn"}`;
       if (FIX_CALL.test(text)) return "the call needs a change, not a retry: do what the error says";
-      return "see the error: retry once; if it fails again, tell the user what it says";
+      if (/https to http/i.test(text)) return "the page redirected from https to http, which Chromium will not show: open the http URL";
+      if (TRANSIENT.test(text)) return "see the error: retry once; if it fails again, tell the user what it says";
+      return "see the error and tell the user what it says";
     }
   }
 }

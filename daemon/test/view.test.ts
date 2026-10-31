@@ -102,6 +102,8 @@ describe("where: values", () => {
     expect(titles(await rows("rating == 'N/A'"))).toEqual(["Delta"]);
     expect(titles(await rows("rating == null"))).toEqual(["Echo", "Foxtrot"]);
     expect(titles(await rows("rating != null"))).toEqual(["Alpha", "Bravo", "Charlie", "Delta", "Golf"]);
+    expect(titles(await rows("rating != ''"))).toEqual(["Alpha", "Bravo", "Charlie", "Delta", "Golf"]);
+    expect(titles(await rows("rating == ''"))).toEqual(["Echo", "Foxtrot"]);
     expect(titles(await rows("rating != 7.5"))).toEqual(["Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf"]);
     expect(titles(await rows("rating < 'z'"))).toEqual(["Alpha", "Bravo", "Charlie", "Delta", "Golf"]);
   });
@@ -175,6 +177,41 @@ describe("unknown columns", () => {
     const id = runOf(d, films);
     expect(await getRun(d, { run_id: id, where: "nope == null" })).toMatchObject({ row_count: 7, matched: 7 });
     expect(await getRun(d, { run_id: id, where: "nope != null && rating > 1" })).toMatchObject({ matched: 0 });
+  });
+
+  it("== '' and != '' take one too, like null, and the hint names it: cleaning drops a column empty in every row; a test of another value still needs a column the run has", async () => {
+    // rating is empty in every row and name repeats title: cleaning drops both, so the run has neither column
+    const d = deps([{ type: "rows", startIdx: 0, rows: films.map((f) => ({ ...f, name: f.title, rating: "" })) }, { type: "done", status: "completed" }]);
+    const v = await scrape(d, { mode: "list", url: "https://a.test/list", item: "li" });
+    expect(v.cleaning_dropped).toEqual([
+      { column: "rating", rule: "empty" },
+      { column: "name", rule: "duplicate" },
+    ]);
+    const said = (c: string) => `where: no column ${c} — read as empty in every row; get_run's cleaning_dropped says whether cleaning dropped it and why (a duplicate or echo column had data) (columns: rank, title, year)`;
+    await expect(getRun(d, { run_id: v.run_id, where: "rating == ''" })).resolves.toMatchObject({ row_count: 7, matched: 7, hint: said("rating") });
+    await expect(getRun(d, { run_id: v.run_id, where: `rating != ""` })).resolves.toMatchObject({ matched: 0, hint: `${said("rating")}; where kept none of the 7 rows` });
+    await expect(exportRun(d, { run_id: v.run_id, format: "json", where: "rating == ''" })).resolves.toMatchObject({ rows: 7, hint: said("rating") });
+    // name had a value in every row: the file holds every row, and the answer says the run has no column name
+    await expect(exportRun(d, { run_id: v.run_id, format: "json", path: "name.json", where: "name == ''" })).resolves.toMatchObject({ rows: 7, hint: said("name") });
+    for (const where of ["rating > ''", "rating == 'x'", "rating != 'x'", "rating == 0", "rating != false"])
+      await expect(getRun(d, { run_id: v.run_id, where }), where).rejects.toThrow(/^where: no column rating — columns: rank, title, year$/);
+  });
+
+  it("a wrong name in == / != of '' or null is read as empty in every row, never silently: the hint names it, also while the run runs or when it has no rows", async () => {
+    const d = deps();
+    const id = runOf(d, films);
+    for (const where of ["titel == ''", "titel == null"])
+      await expect(getRun(d, { run_id: id, where }), where).resolves.toMatchObject({ matched: 7, hint: "where: no column titel — read as empty in every row; get_run's cleaning_dropped says whether cleaning dropped it and why (a duplicate or echo column had data) (columns: rank, title, rating, year)" });
+    await expect(exportRun(d, { run_id: id, format: "json", where: "titel != '' && year > 2003" })).resolves.toMatchObject({
+      rows: 0,
+      hint: "where: no column titel — read as empty in every row; get_run's cleaning_dropped says whether cleaning dropped it and why (a duplicate or echo column had data) (columns: rank, title, rating, year); where kept none of the 7 rows",
+    });
+    const running = randomUUID();
+    d.store.createRun(running, "headless", JSON.stringify({ mode: "list", url: "https://a.test/list" }));
+    d.store.addRows(running, 0, films.slice(0, 2));
+    for (const where of ["score == ''", "score != null"])
+      await expect(getRun(d, { run_id: running, where }), where).resolves.toMatchObject({ hint: expect.stringMatching(/^where: no column score — not yet: the run is still running/) });
+    await expect(getRun(d, { run_id: runOf(d, []), where: "score == null" })).resolves.toMatchObject({ hint: expect.stringMatching(/^where: no column score — the run has no rows/) });
   });
 
   it("a run still running, or one with no rows: an unknown column is a hint, not an error (it may come on later pages)", async () => {

@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { WebSocketServer } from "ws";
 import { z } from "zod";
 import { EXTENSION_ID, type ToDaemon } from "@hasat/shared";
-import { PAGE_TOOLS, TOOLS, type Deps } from "./api";
+import { PAGE_TOOLS, TOOLS, working, type Deps } from "./api";
 import { mcpKey } from "./config";
 
 const MAX_BODY = 10 * 1024 * 1024;
@@ -40,6 +40,46 @@ function readBody(req: IncomingMessage): Promise<string> {
 export function startServer(d: Deps, onShutdown: () => void): Promise<{ close(): Promise<void> }> {
   mcpKey(d.cfg); // created now if missing, so the MCP server finds it; never handed to the extension
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+  const boot = randomBytes(8).toString("hex");
+
+  // MCP clients register while they are connected. After the last one leaves, and only if one had connected,
+  // the daemon exits once nothing is scheduled, running or delivering and no call came for the wait — a daemon the
+  // masa started on its own is left running, and one the masa still uses stays up.
+  let mcpClients = 0;
+  let mcpSeen = false;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  /** HASAT_IDLE_EXIT_MIN as ms (default 5 min); undefined = never: 0, or more than a timer can wait (~24 days). */
+  const idleExitMs = () => {
+    const raw = process.env.HASAT_IDLE_EXIT_MIN;
+    const n = raw === undefined || raw === "" ? 5 : Number(raw);
+    const ms = Number.isFinite(n) && n >= 0 ? n * 60_000 : 5 * 60_000;
+    return ms > 0 && ms <= 2 ** 31 - 1 ? ms : undefined;
+  };
+  const scheduled = () => {
+    const list = d.store.listRecipes?.() ?? [];
+    return list.some((r) => r.schedule?.enabled);
+  };
+  let calls = 0; // API calls still being answered (an export to images_dir, a slow sitemap)
+  const busy = () => calls > 0 || working() || d.hub.busy("headless") || d.hub.busy("chrome") || !!d.hub.requesting?.();
+  const clearIdle = () => {
+    if (idle) clearTimeout(idle);
+    idle = undefined;
+  };
+  const armIdle = () => {
+    clearIdle();
+    if (!mcpSeen || mcpClients > 0 || scheduled()) return;
+    const wait = idleExitMs();
+    if (wait === undefined) return;
+    idle = setTimeout(() => {
+      idle = undefined;
+      if (mcpClients > 0 || scheduled()) return;
+      if (busy()) {
+        idle = setTimeout(() => armIdle(), Math.max(wait, 1000));
+        return;
+      }
+      onShutdown();
+    }, wait);
+  };
 
   const server = createServer((req, res) => {
     void (async () => {
@@ -47,7 +87,8 @@ export function startServer(d: Deps, onShutdown: () => void): Promise<{ close():
       if (req.headers.host !== `127.0.0.1:${d.cfg.port}` && req.headers.host !== `localhost:${d.cfg.port}`) return json(res, 403, { error: "forbidden host" });
       const auth = req.headers.authorization ?? "";
       const authorized = auth.startsWith("Bearer ") && sameHex(auth.slice(7), d.cfg.token);
-      if (req.method === "GET" && req.url === "/health") return json(res, 200, authorized ? { ok: true, name: "hasat", instances: d.hub.list() } : { ok: true, name: "hasat" }); // name: tells an MCP client it is not a scraper61 daemon
+      // name: tells an MCP client it is not a scraper61 daemon; boot: that it is another daemon than the one it said hello to
+      if (req.method === "GET" && req.url === "/health") return json(res, 200, authorized ? { ok: true, name: "hasat", boot, instances: d.hub.list() } : { ok: true, name: "hasat", boot });
       const m = /^\/api\/([a-z_]+)$/.exec(req.url ?? "");
       if (req.method !== "POST" || !m) return json(res, 404, { error: "not found" });
       if (!authorized) return json(res, 401, { error: "unauthorized" });
@@ -55,14 +96,32 @@ export function startServer(d: Deps, onShutdown: () => void): Promise<{ close():
         json(res, 200, { ok: true });
         return void setImmediate(onShutdown);
       }
+      if (m[1] === "mcp_hello") {
+        mcpClients++;
+        mcpSeen = true;
+        clearIdle();
+        return json(res, 200, { ok: true, clients: mcpClients });
+      }
+      if (m[1] === "mcp_bye") {
+        const said = await readBody(req)
+          .then((b) => (JSON.parse(b || "{}") as { boot?: unknown }).boot)
+          .catch(() => undefined);
+        if (said === undefined || said === boot) mcpClients = Math.max(0, mcpClients - 1); // a goodbye to an earlier daemon is not one of ours
+        armIdle();
+        return json(res, 200, { ok: true, clients: mcpClients });
+      }
       // own keys only: "constructor" and friends must not reach Object's
       const tool = Object.hasOwn(TOOLS, m[1]) ? TOOLS[m[1]] : Object.hasOwn(PAGE_TOOLS, m[1]) ? PAGE_TOOLS[m[1]] : undefined;
       if (!tool) return json(res, 404, { error: `unknown tool ${m[1]}` });
+      if (idle) armIdle(); // a call (the masa's, an agent's) is use: the wait starts again
+      calls++;
       try {
         const raw = await readBody(req);
         json(res, 200, await tool(d, raw ? JSON.parse(raw) : {}));
       } catch (e) {
         json(res, 400, { error: errorText(e) });
+      } finally {
+        calls--;
       }
     })();
   });

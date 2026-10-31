@@ -1,6 +1,17 @@
-import { describe, expect, it } from "vitest";
-import { imageFileName } from "@hasat/shared";
+import { describe, expect, it, vi } from "vitest";
+import { DEFAULT_OPTIONS, imageFileName, type Row } from "@hasat/shared";
 import { collectImages, imageRow, largestSrc, sizeCategory, sizeGroup } from "../src/core/images";
+import { runImages } from "../src/sw/images";
+
+// robots.txt is its own test (robotsfetch.test.ts): here every page but /private is allowed, without a network fetch
+vi.mock("../src/sw/robots", () => ({
+  assertRobots: async (u: string) => {
+    if (u.endsWith("/private")) throw new Error("robots.txt disallows /private (Disallow: /private)");
+  },
+  robotsCheck: async () => ({ allowed: true }),
+  respectsRobots: async (j?: boolean) => j ?? true,
+  politeOptions: async (o: unknown) => o,
+}));
 
 const parse = (h: string) => new DOMParser().parseFromString(h, "text/html");
 
@@ -50,5 +61,79 @@ describe("groups and names", () => {
     expect(imageFileName("{index}-{name}", row, 3)).toBe("3-Red_Shoe.png");
     expect(imageFileName("{host}_{alt}_{width}x{height}", row, 1)).toBe("shop.test_Red_shoe_side_300x200.png");
     expect(imageFileName("../{missing}", { url: "https://cdn.test/x", page: "" }, 7, "webp")).toBe("7.webp");
+  });
+});
+
+describe("runImages", () => {
+  // https → http redirects: the tab shows the http URL and tells its onUpdated listeners by the time it reads "complete", as Chrome does
+  const redirects: Record<string, string> = { "https://shop.test/old": "http://shop.test/old/", "https://shop.test/feed": "http://shop.test/feed.json" };
+  type Listener = (id: number, change: { url: string }, tab: { url: string }) => void;
+  const listeners = new Set<Listener>();
+  const shown = new Map<number, string>(); // one tab per lane, each on its own page
+  const updates = new Map<number, string>();
+  let ids = 0;
+  const go = (id: number, to: string) => {
+    const url = redirects[to] ?? to;
+    shown.set(id, url);
+    if (url !== to) updates.set(id, url);
+  };
+  vi.stubGlobal("chrome", {
+    tabs: {
+      create: async (p: { url: string }) => (go(++ids, p.url), { id: ids }),
+      get: async (id: number) => {
+        const u = updates.get(id);
+        updates.delete(id);
+        if (u) listeners.forEach((l) => l(id, { url: u }, { url: u }));
+        return { status: "complete", url: shown.get(id) };
+      },
+      update: async (id: number, p: { url: string }) => void go(id, p.url),
+      remove: async () => {},
+      onUpdated: { addListener: (l: Listener) => void listeners.add(l), removeListener: (l: Listener) => void listeners.delete(l) },
+      sendMessage: async (id: number, m: { cmd: string }) => {
+        const url = shown.get(id)!;
+        if (m.cmd === "pageInfo") return { httpStatus: 200, finalUrl: url, contentType: url.endsWith(".json") ? "application/json" : "text/html" };
+        if (m.cmd !== "images") return {}; // unblock: nothing to clear
+        await new Promise((r) => setTimeout(r)); // a later task, as from a real page: every lane has loaded its page before any row is made
+        return { images: ["a.jpg", "b.jpg"].map((f) => ({ url: new URL(f, url).href, width: 800, height: 600, alt: "", source: "img" })) };
+      },
+    },
+    scripting: { executeScript: async () => [] },
+    storage: { session: { set: async () => {}, remove: async () => {} }, local: { get: async () => ({}) } },
+  });
+
+  it("every row of a page the browser was sent to http for carries _note insecure_redirect, its error row too; the lane's next page has none", async () => {
+    const rows: Row[] = [];
+    const urls = ["https://shop.test/old", "https://shop.test/new", "https://shop.test/feed"];
+    await runImages({ mode: "images", urls, options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 1 } }, { rows: async (r) => void rows.push(...r), progress: () => {} }, new AbortController().signal);
+    expect(rows.map((r) => [r.url ?? r._url, r.page ?? r._error, r._note ?? ""])).toEqual([
+      ["http://shop.test/old/a.jpg", "https://shop.test/old", "insecure_redirect"],
+      ["http://shop.test/old/b.jpg", "https://shop.test/old", "insecure_redirect"],
+      ["https://shop.test/a.jpg", "https://shop.test/new", ""],
+      ["https://shop.test/b.jpg", "https://shop.test/new", ""],
+      ["https://shop.test/feed", "this URL returns JSON (application/json) — use scrape mode json", "insecure_redirect"],
+    ]);
+  });
+
+  it("the note is decided per URL: a URL refused after a downgraded page in the same lane has none", async () => {
+    const rows: Row[] = [];
+    const urls = ["https://shop.test/old", "https://shop.test/private"];
+    await runImages({ mode: "images", urls, options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 1 } }, { rows: async (r) => void rows.push(...r), progress: () => {} }, new AbortController().signal);
+    expect(rows.map((r) => [r.url ?? r._url, r.page ?? r._error, r._note ?? ""])).toEqual([
+      ["http://shop.test/old/a.jpg", "https://shop.test/old", "insecure_redirect"],
+      ["http://shop.test/old/b.jpg", "https://shop.test/old", "insecure_redirect"],
+      ["https://shop.test/private", "robots.txt disallows /private (Disallow: /private)", ""], // never opened: the lane's tab still shows /old's http page, with its note
+    ]);
+  });
+
+  it("each lane keeps its own page's note: two lanes at once, only the downgraded page's rows carry it", async () => {
+    const rows: Row[] = [];
+    const urls = ["https://shop.test/old", "https://shop.test/new"];
+    await runImages({ mode: "images", urls, options: { ...DEFAULT_OPTIONS, delayMs: 0, concurrency: 2 } }, { rows: async (r) => void rows.push(...r), progress: () => {} }, new AbortController().signal);
+    expect(rows.map((r) => [r.url, r.page, r._note ?? ""]).sort()).toEqual([
+      ["http://shop.test/old/a.jpg", "https://shop.test/old", "insecure_redirect"],
+      ["http://shop.test/old/b.jpg", "https://shop.test/old", "insecure_redirect"],
+      ["https://shop.test/a.jpg", "https://shop.test/new", ""],
+      ["https://shop.test/b.jpg", "https://shop.test/new", ""],
+    ]);
   });
 });

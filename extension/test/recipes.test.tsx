@@ -103,6 +103,16 @@ describe("a recipe page", () => {
     expect(el.textContent).toContain("Kahve: Tamamlandı, 4 satır");
   });
 
+  it("clearing the cron and pressing Kaydet removes the schedule: save_recipe patches by id, so it is sent as null", async () => {
+    daemon({ get_recipe: { recipe, next_runs: [] }, list_runs: { runs: [] } });
+    const { el } = render(<RecipePage id="rcp_1" />);
+    await settle();
+    type(el.querySelector(".field input"), "");
+    click(byText(el, "button", "Kaydet"));
+    await settle();
+    expect(calls("save_recipe").at(-1)).toMatchObject({ id: "rcp_1", schedule: null });
+  });
+
   it("turning the schedule off saves it disabled onto the recipe as it is now (an agent may have changed it); Sil asks twice", async () => {
     const answers: Record<string, unknown> = { get_recipe: { recipe, next_runs: [] }, list_runs: { runs: [] } };
     daemon(answers);

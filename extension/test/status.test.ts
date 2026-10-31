@@ -5,6 +5,7 @@ describe("assessRow", () => {
   it("failures keep _error and get a status from it", () => {
     expect(assessRow({ _url: "u", _error: "blocked:recaptcha_v2" }, "text")).toEqual({ _status: "blocked" });
     expect(assessRow({ _url: "u", _error: "HTTP 404" }, "details")).toEqual({ _status: "http_error" });
+    expect(assessRow({ _url: "u", _error: "HTTP 404: https://a.test/list?page=2" }, "contacts")).toEqual({ _status: "http_error" }); // an error page Chrome showed (frameCause): the page told no status
     expect(assessRow({ _url: "u", _error: "page load timeout" }, "contacts")).toEqual({ _status: "error" });
     expect(assessRow({ _url: "u", _error: "page did not answer" }, "text", { httpStatus: 503 })).toEqual({ _status: "http_error" });
     // a host that answered neither robots.txt nor its root is an error, not robots_disallowed

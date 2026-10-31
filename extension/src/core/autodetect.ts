@@ -451,3 +451,29 @@ export function matchItem(doc: Document, lists: DetectedList[], item: string): I
   const best = Math.max(0, ...near);
   return best ? { index: near.indexOf(best) } : null;
 }
+
+/** detectLists' answer: the candidates, where an explicit item points, how many elements it matched, and — when those elements are not a detected candidate — the list built from them. */
+export type PageLists = { lists: DetectedList[]; match?: ItemMatch | null; hits?: number; direct?: ConcreteList };
+
+/**
+ * The lists on a page. An explicit item css that selects nothing of any candidate is applied to the elements it matches (one is a
+ * list); the detector is used for their columns. A css that touches a candidate (exactly, its container, or its items plus others: a
+ * nav menu's li, a drifted recipe item) stays the detector's answer, so the runner keeps that candidate or names it. hits 0: it matched nothing.
+ */
+export function pageLists(doc: Document, item?: string): PageLists {
+  const lists = detectLists(doc);
+  if (item === undefined) return { lists };
+  const match = matchItem(doc, lists, item);
+  if (match && "invalid" in match) return { lists, match, hits: 0 };
+  let els: Element[];
+  try {
+    els = [...doc.querySelectorAll(item)];
+  } catch {
+    return { lists, match: { invalid: true }, hits: 0 };
+  }
+  if (match) return { lists, match, hits: els.length };
+  if (!els.length) return { lists, match, hits: 0 };
+  const fields = autoFields(els);
+  const direct: ConcreteList = { container: selectorSetFor(doc.documentElement), item, fields, auto: true, deep: true };
+  return { lists, match, hits: els.length, direct };
+}

@@ -31,9 +31,10 @@ describe("a list over several URLs reads later pages with the first page's colum
 
   /** One list run over the pages (url → html), detected in jsdom as the content script would: its rows without _fetched_at. */
   async function runOver(site: Record<string, string>, item: string): Promise<Row[]> {
-    let at = "";
-    const send = async (_t: number, m: { cmd: string; list?: ConcreteList; grow?: boolean; item?: string }) => {
-      document.body.innerHTML = site[at];
+    const tabUrl = new Map<number, string>();
+    let nextTab = 1;
+    const send = async (t: number, m: { cmd: string; list?: ConcreteList; grow?: boolean; item?: string }) => {
+      document.body.innerHTML = site[tabUrl.get(t)!];
       if (m.cmd === "detectLists") {
         const lists = detectLists(document);
         return { lists, ...(m.item === undefined ? {} : { match: matchItem(document, lists, m.item) }) };
@@ -45,7 +46,7 @@ describe("a list over several URLs reads later pages with the first page's colum
       return {};
     };
     vi.stubGlobal("chrome", {
-      tabs: { create: async (o: { url: string }) => ((at = o.url), { id: 1 }), get: async () => ({ status: "complete" }), remove: async () => {}, sendMessage: send },
+      tabs: { create: async (o: { url: string }) => { const id = nextTab++; tabUrl.set(id, o.url); return { id }; }, get: async () => ({ status: "complete" }), remove: async () => {}, sendMessage: send },
       scripting: { executeScript: async () => [] },
       storage: { session: { set: async () => {}, remove: async () => {} }, local: { get: async () => ({}) } },
     });

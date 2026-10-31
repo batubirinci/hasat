@@ -13,6 +13,9 @@ export function templateRequests(template: string, rows: Row[]): { url: string; 
   const have = new Set(columnsOf(rows));
   const missing = cols.filter((c) => !have.has(c));
   if (missing.length) throw new Error(`the source run has no column ${missing.join(", ")}; columns: ${[...have].join(", ")}`);
+  // a column the source keeps but left empty in every row (a picked selector that stopped matching) would make a run of 0 URLs
+  const empty = rows.length ? cols.filter((c) => !rows.some((r) => cellText(r[c]))) : [];
+  if (empty.length) throw new Error(`the source run's column ${empty.join(", ")} is empty in every row`);
   const seen = new Set<string>();
   const out: { url: string; vars: Record<string, string> }[] = [];
   for (const r of rows) {
@@ -56,5 +59,7 @@ export function capped<T>(xs: T[]): T[] {
 /** A column's distinct non-empty values (urls_from without a template). */
 export function columnValues(rows: Row[], column: string): string[] {
   if (rows.length && !rows.some((r) => column in r)) throw new Error(`the source run has no column ${column}; columns: ${columnsOf(rows).join(", ")}`);
-  return [...new Set(rows.map((r) => cellText(r[column])).filter(Boolean))];
+  const v = [...new Set(rows.map((r) => cellText(r[column])).filter(Boolean))];
+  if (rows.length && !v.length) throw new Error(`urls_from gave no URLs: no row of the run has a value in column ${column}`);
+  return v;
 }

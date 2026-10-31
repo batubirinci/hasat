@@ -156,8 +156,8 @@ export const tr: Record<Key, string> = {
   "shopify.inStock": "Yalnızca stoktaki varyantlar",
   "shopify.collectionsField": "Koleksiyonlar (isteğe bağlı)",
   "shopify.collectionsHint": "kısa adlar, virgülle ayrılmış",
-  "shopify.maxRows": "En fazla satır",
-  "shopify.maxRowsHint": "bir ürünün tamamından sonra durur",
+  "shopify.maxRows": "En fazla ürün",
+  "shopify.maxRowsHint": "her biri tüm varyant ve görsel satırlarıyla",
 
   "maps.intro": "Bu sekmede Google Maps'te arama yapın (örneğin “Kadıköy kahve”), sonra devam edin.",
   "maps.how": "Sonuç listesi bu sekmede kaydırılır; her yer arka plandaki bir sekmede açılır.",

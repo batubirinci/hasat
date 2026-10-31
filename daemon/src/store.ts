@@ -27,6 +27,8 @@ export type RunRecord = {
   rare_later: string | null;
   /** why a list run's pagination ended, when its page said (StopReason: login_required); null when it did not */
   stop_reason: string | null;
+  /** JSON CleaningDrop[]: columns automatic cleaning removed, and the rule; null when none */
+  cleaning_dropped: string | null;
 };
 /** columns = the data columns as extracted (not _, before cleaning and derived columns) the run started with; grown = the ones it grew on later pages. */
 export type DataColumns = { columns: string[]; grown: string[] };
@@ -53,6 +55,7 @@ export function openStore(file: string) {
   if (!cols.includes("data_columns")) db.exec("ALTER TABLE runs ADD COLUMN data_columns TEXT");
   if (!cols.includes("rare_later")) db.exec("ALTER TABLE runs ADD COLUMN rare_later TEXT");
   if (!cols.includes("stop_reason")) db.exec("ALTER TABLE runs ADD COLUMN stop_reason TEXT");
+  if (!cols.includes("cleaning_dropped")) db.exec("ALTER TABLE runs ADD COLUMN cleaning_dropped TEXT");
   // when a recipe's list (mode, start urls, item / candidate, list, fields, pagination) last changed: what columns_changed compares from
   if (!(db.prepare("PRAGMA table_info(recipes)").all() as { name: string }[]).some((c) => c.name === "list_changed_at")) db.exec("ALTER TABLE recipes ADD COLUMN list_changed_at INTEGER");
   // recipes saved before the rename to Hasat (CASE, not AND: SQLite may evaluate AND terms in any order, and a malformed row throws)
@@ -161,6 +164,17 @@ export function openStore(file: string) {
       const first = rs.filter((r) => r.d !== null).sort((a, b) => a.d! - b.d!)[0];
       return { quality, pages: rs.length, notOk: rs.filter((r) => r.s !== "ok").slice(0, 5).map((r) => r.u), walls: rs.filter((r) => r.w).slice(0, 5).map((r) => r.u), columnsFrom: first?.u };
     },
+    /** The one _source_url every row of the run carries, or undefined when the run has none, several, or a row without one. */
+    uniformSource(runId: string): string | undefined {
+      const r = db
+        .prepare(
+          `SELECT count(*) AS n, count(DISTINCT json_extract(data, '$._source_url')) AS d,
+             min(json_extract(data, '$._source_url')) AS u,
+             sum(json_extract(data, '$._source_url') IS NULL) AS missing FROM rows WHERE run_id = ?`,
+        )
+        .get(runId) as { n: number; d: number; u: string | null; missing: number | null };
+      return Number(r.n) > 0 && Number(r.missing) === 0 && Number(r.d) === 1 && r.u ? r.u : undefined;
+    },
     /**
      * The JSON type of each column that holds something besides text: number, boolean, null, or mixed. Empty text and
      * null do not count when the column has other values (a field one item lacks).
@@ -203,7 +217,8 @@ export function openStore(file: string) {
     },
     /** The first row's _error when the run has rows and every one of them failed, else undefined. */
     allFailed(runId: string): string | undefined {
-      const ok = Number((db.prepare("SELECT count(*) AS n FROM rows WHERE run_id = ? AND json_extract(data, '$._error') IS NULL").get(runId) as { n: number }).n);
+      // an _error cleaning left blank is no error (the rows of a run cleaned already: a retry's merge)
+      const ok = Number((db.prepare("SELECT count(*) AS n FROM rows WHERE run_id = ? AND nullif(json_extract(data, '$._error'), '') IS NULL").get(runId) as { n: number }).n);
       if (ok || !countRows(runId)) return undefined;
       return (db.prepare("SELECT json_extract(data, '$._error') AS e FROM rows WHERE run_id = ? ORDER BY idx LIMIT 1").get(runId) as { e: string }).e;
     },
@@ -224,6 +239,9 @@ export function openStore(file: string) {
     },
     setStopReason(id: string, reason: StopReason) {
       db.prepare("UPDATE runs SET stop_reason = ? WHERE id = ?").run(reason, id);
+    },
+    setCleaningDropped(id: string, dropped: { column: string; rule: string }[]) {
+      db.prepare("UPDATE runs SET cleaning_dropped = ? WHERE id = ?").run(dropped.length ? JSON.stringify(dropped) : null, id);
     },
     setDataColumns(id: string, c: DataColumns) {
       db.prepare("UPDATE runs SET data_columns = ? WHERE id = ?").run(JSON.stringify(c), id);
