@@ -52,15 +52,18 @@ describe("ensureDaemon", () => {
       res.end(JSON.stringify({ ok: true, name: "hasat", boot: o.boot }));
     });
     await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
-    return { o, hellos, cfg: { port: (s.address() as AddressInfo).port } as Config, close: () => new Promise((r) => s.close(r)) };
+    // the late /health's connection may still be open: close does not wait out its keep-alive
+    return { o, hellos, cfg: { port: (s.address() as AddressInfo).port } as Config, close: () => new Promise((r) => (s.close(r), s.closeAllConnections())) };
   }
 
   it("a daemon that answers late is waited for, never taken for another program", async () => {
     const d = await hasat({ boot: "late1", lateMs: 1500 });
+    const t = Date.now();
     await expect(ensureDaemon(d.cfg)).resolves.toBeUndefined();
+    expect(Date.now() - t).toBeLessThan(4000); // /health's 1 s, then its next answer: not the 10 s wait for a daemon it started
     await vi.waitFor(() => expect(d.hellos).toEqual(["late1"]));
     await d.close();
-  });
+  }, 15_000);
 
   it("says hello once to a daemon, and again to one started since (another boot)", async () => {
     const d = await hasat({ boot: "boot1" });

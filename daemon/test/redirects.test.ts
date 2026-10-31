@@ -43,7 +43,7 @@ describe("a 300 KB cell", () => {
       const t = performance.now();
       linkDestination(c, "shop.test/go");
       redirectColumns("c", [c, c, c]);
-      expect(performance.now() - t).toBeLessThan(50);
+      expect(performance.now() - t).toBeLessThan(1000); // linear is a few ms (75 on a CI runner), quadratic seconds
     }
   });
 });
