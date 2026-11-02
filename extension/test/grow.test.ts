@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { extractList, readList, type ConcreteList, type ListRead } from "../src/core/extract";
+import { extractList, growthScanCount, readList, type ConcreteList, type ListRead } from "../src/core/extract";
 import { autoFieldsReport, cssFields } from "../src/core/fields";
 import { selectorSetFor } from "../src/core/selectors";
 
@@ -474,20 +474,20 @@ describe("an automatic list adds the leaves that first show on a later page", ()
     expect(() => autoFieldsReport([...document.querySelectorAll(".card")])).not.toThrow();
   });
 
-  it("a page of 50 items with 150 leaves no column reads: a read again of the same page weighs nothing and costs about a plain read", () => {
+  it("a page of 50 items with 150 leaves no column reads: a read again of the same page weighs nothing", () => {
     const alpha = (n: number) => String.fromCharCode(97 + Math.floor(n / 26), 97 + (n % 26));
     const item = (i: number) => `<div class="card"><h3 class="title">P${i}</h3>${Array.from({ length: 10 }, (_, g) => `<div>${Array.from({ length: 15 }, (_, j) => `<span class="k${alpha(i)}${alpha(g * 15 + j)}">v${j}</span>`).join("")}</div>`).join("")}</div>`;
     html(Array.from({ length: 50 }, (_, i) => item(i)));
     const fields = cssFields([{ name: "title", css: "h3.title" }]);
     const base: ConcreteList = { container: selectorSetFor(document.querySelector(".list")!), item: "div.card", fields };
-    const best = (f: () => void) => Math.min(...[0, 1, 2].map(() => (([t]) => (f(), performance.now() - t))([performance.now()])));
-    const t0 = performance.now();
+    const before = growthScanCount();
     const first = readList(document, { ...base, auto: true });
-    const weigh = performance.now() - t0;
-    const plain = best(() => readList(document, base));
-    const again = best(() => readList(document, after({ ...base, auto: true }, first)));
-    console.log("weigh", weigh.toFixed(0), "plain", plain.toFixed(1), "again", again.toFixed(1));
+    expect(growthScanCount()).toBe(before + 1);
+    const again = readList(document, after({ ...base, auto: true }, first));
+    readList(document, base);
+    expect(growthScanCount()).toBe(before + 1);
     expect(first.rareLater).toHaveLength(50);
-    expect(again / plain).toBeLessThan(1.5);
+    expect(again.fields).toBeUndefined();
+    expect(again.rows).toEqual(first.rows);
   });
 });

@@ -82,6 +82,9 @@ function cellsOf(item: Element, fields: Field[], late: number, kinds: Record<str
  */
 const weighedBy = new Map<string, WeakSet<Element>>();
 let shared = new WeakSet<Element>();
+let growthScans = 0;
+/** Reads that weighed items for new columns. A later read of those same items does not increment it. */
+export const growthScanCount = () => growthScans;
 
 /** The list on the page: the first container candidate match that still holds items (the container may have grown or an earlier look-alike may exist). */
 export function locate(doc: Document, list: ListSpec): { container: Element; items: Element[] } | null {
@@ -120,6 +123,7 @@ export function readList(doc: Document, list: ConcreteList, grow = true): ListRe
   const declined = new Set(list.declined);
   const fresh = grow && items.some((i) => !weighed.has(i));
   if (fresh) {
+    growthScans++;
     for (const i of items) weighed.add(i);
     const leaves = new Set(Object.keys(kinds));
     const s = growFields(items, list.fields, g.grown, raw, leaves);

@@ -33,18 +33,25 @@ const DERIVED = ["offer_country", "offer_currency", "offer_destination", "offer_
 
 describe("a 300 KB cell", () => {
   it("is read in linear time (urldefense v3 without its end, many /v3/__, a long valid one, 15000 parameters)", () => {
-    const cells = [
-      `https://urldefense.com/v3/__https://example.com/${"a".repeat(300_000)}`,
-      `https://urldefense.com/v3/__https://x.test/${"/v3/__".repeat(50_000)}`, // quadratic for the old regex: ~16 s
-      `https://urldefense.com/v3/__https://example.com/${"a".repeat(300_000)}__;!!x$`,
-      `https://shop.test/go?${"url=https%3A%2F%2F&".repeat(15_000)}`,
-    ];
-    for (const c of cells) {
-      const t = performance.now();
+    // Ten reads of a short cell do the same work as one read of a cell ten times as long, when the walk is linear.
+    // The old /v3/__ regex was quadratic: the long cell took about 16 s, ~100× a cell a tenth as long.
+    const once = (c: string) => {
       linkDestination(c, "shop.test/go");
       redirectColumns("c", [c, c, c]);
-      expect(performance.now() - t).toBeLessThan(50);
-    }
+    };
+    const elapsed = (c: string, n: number) => {
+      once(c);
+      const t = performance.now();
+      for (let i = 0; i < n; i++) once(c);
+      return performance.now() - t;
+    };
+    const pairs: [string, string][] = [
+      [`https://urldefense.com/v3/__https://example.com/${"a".repeat(30_000)}`, `https://urldefense.com/v3/__https://example.com/${"a".repeat(300_000)}`],
+      [`https://urldefense.com/v3/__https://x.test/${"/v3/__".repeat(5_000)}`, `https://urldefense.com/v3/__https://x.test/${"/v3/__".repeat(50_000)}`],
+      [`https://urldefense.com/v3/__https://example.com/${"a".repeat(30_000)}__;!!x$`, `https://urldefense.com/v3/__https://example.com/${"a".repeat(300_000)}__;!!x$`],
+      [`https://shop.test/go?${"url=https%3A%2F%2F&".repeat(1_500)}`, `https://shop.test/go?${"url=https%3A%2F%2F&".repeat(15_000)}`],
+    ];
+    for (const [small, big] of pairs) expect(elapsed(big, 1)).toBeLessThan(elapsed(small, 10) * 3);
   });
 });
 
