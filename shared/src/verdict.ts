@@ -1,4 +1,6 @@
 import type { Endpoint, Instance } from "./protocol";
+import type { Reason } from "./reason";
+import type { RowStatus } from "./status";
 
 export type Verdict = "api_has_content" | "embedded_has_content" | "page_blocked" | "response_skipped" | "endpoint_error" | "content_in_dom" | "no_content_seen";
 /**
@@ -22,9 +24,10 @@ const WEAK = 0.3; // a list the page barely shows (a provider filter) loses to a
  * Each phrase is printed as Hasat spells it, never as the page does. ponytail: the English titles only — Cloudflare translates its title, and
  * those pages answer 403 or 503, which the status check catches.
  */
-const VENDORS = "cloudflare|imperva|akamai|nginx|apache|incapsula|sucuri|datadome|perimeterx";
+const VENDORS = "cloudflare|imperva|akamai|nginx|apache|incapsula|sucuri|datadome|perimeterx|ddos-guard|fastly|cloudfront|aws waf";
 const BLOCK_TITLES: { re: RegExp; phrase: string; kind: "challenge" | "refused" }[] = (
   [
+    // English challenges
     ["just a moment", "Just a moment", "challenge"],
     ["attention required", "Attention Required", "challenge"],
     ["robot check", "Robot Check", "challenge"],
@@ -32,6 +35,38 @@ const BLOCK_TITLES: { re: RegExp; phrase: string; kind: "challenge" | "refused" 
     ["making sure you['’]re not a bot", "Making sure you're not a bot", "challenge"],
     ["please wait", "Please Wait", "challenge"],
     ["pardon our interruption", "Pardon Our Interruption", "challenge"],
+    ["human verification", "Human Verification", "challenge"],
+    ["verify you are human", "Verify you are human", "challenge"],
+    ["checking your browser", "Checking your browser", "challenge"],
+    ["security check", "Security Check", "challenge"],
+    // Turkish challenges
+    ["bir dakika(?:\\s+lütfen)?", "Bir dakika", "challenge"],
+    ["bir saniye(?:\\s+lütfen)?", "Bir saniye", "challenge"],
+    ["lütfen bekleyin(?:iz)?", "Lütfen bekleyin", "challenge"],
+    ["güvenlik kontrolü", "Güvenlik kontrolü", "challenge"],
+    ["insan olduğunuzu doğrulayın", "İnsan olduğunuzu doğrulayın", "challenge"],
+    // German challenges
+    ["einen moment(?:,?\\s+bitte)?", "Einen Moment, bitte", "challenge"],
+    ["einen augenblick(?:,?\\s+bitte)?", "Einen Augenblick, bitte", "challenge"],
+    ["bitte warten", "Bitte warten", "challenge"],
+    ["sicherheitsüberprüfung", "Sicherheitsüberprüfung", "challenge"],
+    // French challenges
+    ["un instant(?:,?\\s+veuillez patienter)?", "Un instant", "challenge"],
+    ["un moment", "Un moment", "challenge"],
+    ["veuillez patienter", "Veuillez patienter", "challenge"],
+    ["vérification de sécurité", "Vérification de sécurité", "challenge"],
+    ["attention requise", "Attention requise", "challenge"],
+    // Spanish challenges
+    ["un momento(?:,?\\s+por favor)?", "Un momento", "challenge"],
+    ["por favor,?\\s+espere", "Por favor espere", "challenge"],
+    ["verificación de seguridad", "Verificación de seguridad", "challenge"],
+    ["atención requerida", "Atención requerida", "challenge"],
+    // Japanese challenges
+    ["しばらくお待ちください", "しばらくお待ちください", "challenge"],
+    ["少々お待ちください", "少々お待ちください", "challenge"],
+    ["セキュリティチェック", "セキュリティチェック", "challenge"],
+    ["人間であることを確認しています", "人間であることを確認しています", "challenge"],
+    // English refusals
     ["access denied(?:\\s*\\|\\s*[\\w.-]+ used cloudflare to restrict access)?", "Access Denied", "refused"],
     ["403 forbidden", "403 Forbidden", "refused"],
     ["request rejected", "Request Rejected", "refused"],
@@ -40,8 +75,33 @@ const BLOCK_TITLES: { re: RegExp; phrase: string; kind: "challenge" | "refused" 
     ["request blocked", "Request blocked", "refused"],
     ["you have been blocked", "You have been blocked", "refused"],
     ["error 1020", "Error 1020", "refused"],
+    // Turkish refusals
+    ["erişim engellendi", "Erişim engellendi", "refused"],
+    ["erişim reddedildi", "Erişim reddedildi", "refused"],
+    ["istek reddedildi", "İstek reddedildi", "refused"],
+    ["engellendiniz", "Engellendiniz", "refused"],
+    // German refusals
+    ["zugriff verweigert", "Zugriff verweigert", "refused"],
+    ["zugang verweigert", "Zugang verweigert", "refused"],
+    ["anfrage abgelehnt", "Anfrage abgelehnt", "refused"],
+    ["sie wurden blockiert", "Sie wurden blockiert", "refused"],
+    // French refusals
+    ["accès refusé", "Accès refusé", "refused"],
+    ["accès interdit", "Accès interdit", "refused"],
+    ["requête rejetée", "Requête rejetée", "refused"],
+    ["vous avez été bloqué", "Vous avez été bloqué", "refused"],
+    // Spanish refusals
+    ["acceso denegado", "Acceso denegado", "refused"],
+    ["solicitud rechazada", "Solicitud rechazada", "refused"],
+    ["has sido bloqueado", "Has sido bloqueado", "refused"],
+    ["se ha denegado el acceso", "Se ha denegado el acceso", "refused"],
+    // Japanese refusals
+    ["アクセスが拒否されました", "アクセスが拒否されました", "refused"],
+    ["アクセス拒否", "アクセス拒否", "refused"],
+    ["アクセスがブロックされました", "アクセスがブロックされました", "refused"],
+    ["リクエストが拒否されました", "リクエストが拒否されました", "refused"],
   ] as const
-).map(([src, phrase, kind]) => ({ re: new RegExp(`^\\s*${src}\\s*(?:\\.{1,3}|…|!)?(?:\\s*[|\\-–—]\\s*(?:${VENDORS}))?\\s*$`, "i"), phrase, kind }));
+).map(([src, phrase, kind]) => ({ re: new RegExp(`^\\s*${src}\\s*(?:\\.{1,3}|…|!|。)?(?:\\s*[|\\-–—]\\s*(?:${VENDORS}))?\\s*$`, "i"), phrase, kind }));
 /** The known block-page title a title is (its phrase as Hasat spells it, and its class), or undefined: the page's own text is never passed on. */
 export const blockTitle = (title = ""): { phrase: string; kind: "challenge" | "refused" } | undefined => BLOCK_TITLES.find((b) => b.re.test(title));
 /**
@@ -128,4 +188,144 @@ export function captureVerdict(o: { endpoints: Endpoint[]; embedded: Endpoint[];
     };
   if (o.page_words >= DOM_WORDS) return { verdict: "content_in_dom", suggestion: "the content is in the HTML, not in a JSON response: use detect_lists and scrape mode list, text or details" };
   return { verdict: "no_content_seen", suggestion: "the page showed little: try actions scroll / click / wait, or browser chrome if it needs a login" };
+}
+
+export type HttpClassificationInput = {
+  status: number;
+  headers?: Record<string, string | string[] | undefined>;
+  title?: string;
+  bodySample?: string;
+  visibleWords?: number;
+  contentType?: string;
+};
+
+export type HttpClassification = {
+  blocked: boolean;
+  status: RowStatus;
+  reason?: Reason;
+  kind?: "waf_challenge" | "captcha" | "rate_limited" | "login_required" | "tls_refusal" | "http_error" | "not_found";
+  retryAfterSeconds?: number;
+  vendor?: string;
+  escalateToBrowser?: boolean;
+};
+
+function headerValue(headers: Record<string, string | string[] | undefined> | undefined, name: string): string {
+  if (!headers) return "";
+  const want = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() !== want || v === undefined) continue;
+    return Array.isArray(v) ? v.join(", ") : v;
+  }
+  return "";
+}
+
+/** Parse Retry-After header value (delta-seconds or HTTP-date) into non-negative seconds. */
+export function parseRetryAfterSeconds(raw: string, nowMs = Date.now()): number | undefined {
+  const s = raw.trim();
+  if (!s) return undefined;
+  if (/^\d+$/.test(s)) return Number(s);
+  const ts = Date.parse(s);
+  if (!Number.isNaN(ts)) return Math.max(0, Math.ceil((ts - nowMs) / 1000));
+  return undefined;
+}
+
+const CAPTCHA_WIDGET_RE =
+  /class=["'][^"']*\b(?:g-recaptcha|h-captcha|cf-turnstile)\b|data-sitekey=["']|recaptcha\/api\.js|js\.hcaptcha\.com\/1\/api\.js|challenges\.cloudflare\.com\/turnstile|geo\.captcha-delivery\.com/i;
+const CF_CHALLENGE_BODY_RE =
+  /id=["']cf-wrapper["']|class=["'][^"']*\bcf-browser-verification\b|id=["']challenge-stage["']|\/cdn-cgi\/challenge-platform\//i;
+const AWS_WAF_BODY_RE = /awsWafCookieDomainList|awswaf\.com\/.*\/challenge\.js|x-amzn-waf/i;
+const TLS_REFUSAL_BODY_RE = /\b(?:error\s+1020|ja3|tls\s+fingerprint|automated\s+tls)\b/i;
+const LOGIN_TITLE_RE =
+  /^\s*(?:sign\s*in|log\s*in|login|oturum\s+aç|giriş\s+yap|anmelden|einloggen|connexion|se\s+connecter|iniciar\s+sesión|ログイン)(?:\s*[|\-–—:].{0,60})?\s*$/i;
+const LOGIN_FORM_RE = /<input\b[^>]*type=["']password["'][^>]*>/i;
+
+/**
+ * Multi-lingual HTTP response classifier for direct HTTP & fast-engine fetches.
+ * Distinguishes WAF JS challenges, CAPTCHA gates, 429 rate limits (with Retry-After),
+ * TLS/JA3 403 refusals, 401/soft login walls, and 404/5xx errors without false positives
+ * on technical articles that merely discuss HTTP 403, WAF, or CAPTCHA.
+ */
+export function classifyHttpResponse(input: HttpClassificationInput): HttpClassification {
+  const s = input.status;
+  const body = input.bodySample ?? "";
+  const title = input.title ?? "";
+  const ct = (input.contentType ?? headerValue(input.headers, "content-type")).toLowerCase();
+  const isHtml = !ct || ct.includes("html") || ct.includes("xhtml");
+  const visibleWords =
+    input.visibleWords ??
+    body
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean).length;
+  const isShortPage = visibleWords < 250;
+
+  // 1. Explicit protocol headers first (authoritative, never fooled by article prose)
+  const retryAfter = parseRetryAfterSeconds(headerValue(input.headers, "retry-after"));
+  if (s === 429) {
+    return { blocked: true, status: "http_error", reason: "rate_limited", kind: "rate_limited", retryAfterSeconds: retryAfter };
+  }
+  if (s === 401) {
+    return { blocked: true, status: "http_error", reason: "login_required", kind: "login_required" };
+  }
+  if (s === 404 || s === 410) {
+    return { blocked: true, status: "http_error", reason: "not_found", kind: "not_found" };
+  }
+
+  const awsWaf = headerValue(input.headers, "x-amzn-waf-action").toLowerCase();
+  if (awsWaf === "captcha") {
+    return { blocked: true, status: "blocked", reason: "captcha", kind: "captcha", vendor: "aws_waf" };
+  }
+  if (awsWaf === "challenge" || ((s === 202 || s === 206) && isHtml && isShortPage && AWS_WAF_BODY_RE.test(body))) {
+    return { blocked: true, status: "blocked", reason: "waf_challenge", kind: "waf_challenge", vendor: "aws_waf", escalateToBrowser: true };
+  }
+
+  const cfMitigated = headerValue(input.headers, "cf-mitigated").toLowerCase();
+  if (cfMitigated === "challenge") {
+    if (isHtml && isShortPage && CAPTCHA_WIDGET_RE.test(body)) {
+      return { blocked: true, status: "blocked", reason: "captcha", kind: "captcha", vendor: "cloudflare" };
+    }
+    return { blocked: true, status: "blocked", reason: "waf_challenge", kind: "waf_challenge", vendor: "cloudflare", escalateToBrowser: true };
+  }
+
+  const blockReasonHeader = headerValue(input.headers, "x-block-reason").toLowerCase();
+  if (s === 403 && /tls|ja3|fingerprint/i.test(blockReasonHeader)) {
+    return { blocked: true, status: "http_error", reason: "http_error", kind: "tls_refusal" };
+  }
+
+  // 2. Error statuses >= 400: inspect short HTML error pages for CAPTCHA vs WAF challenge vs TLS refusal vs plain HTTP error
+  if (s >= 400) {
+    const bt = blockTitle(title);
+    if (isHtml && isShortPage && CAPTCHA_WIDGET_RE.test(body)) {
+      return { blocked: true, status: "blocked", reason: "captcha", kind: "captcha" };
+    }
+    if (isHtml && isShortPage && (CF_CHALLENGE_BODY_RE.test(body) || AWS_WAF_BODY_RE.test(body) || bt?.kind === "challenge")) {
+      return { blocked: true, status: "blocked", reason: "waf_challenge", kind: "waf_challenge", escalateToBrowser: true };
+    }
+    if (s === 403 && isHtml && isShortPage && TLS_REFUSAL_BODY_RE.test(body)) {
+      return { blocked: true, status: "http_error", reason: "http_error", kind: "tls_refusal" };
+    }
+    if (s === 503 && retryAfter !== undefined) {
+      return { blocked: true, status: "http_error", reason: "rate_limited", kind: "rate_limited", retryAfterSeconds: retryAfter };
+    }
+    return { blocked: true, status: "http_error", reason: "http_error", kind: "http_error" };
+  }
+
+  // 3. Soft-block checks on 2xx/3xx responses (ONLY on short HTML pages to guarantee 0% false positives on articles!)
+  if (isHtml && isShortPage) {
+    const bt = blockTitle(title);
+    if (CAPTCHA_WIDGET_RE.test(body) && (bt || visibleWords < 120)) {
+      return { blocked: true, status: "blocked", reason: "captcha", kind: "captcha" };
+    }
+    if (bt?.kind === "challenge" || CF_CHALLENGE_BODY_RE.test(body)) {
+      return { blocked: true, status: "blocked", reason: "waf_challenge", kind: "waf_challenge", escalateToBrowser: true };
+    }
+    if (LOGIN_TITLE_RE.test(title) && LOGIN_FORM_RE.test(body) && visibleWords < 150) {
+      return { blocked: true, status: "blocked", reason: "login_required", kind: "login_required" };
+    }
+  }
+
+  return { blocked: false, status: "ok" };
 }

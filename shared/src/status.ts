@@ -52,6 +52,30 @@ export function structuredKind(contentType = ""): "JSON" | "CSV" | "XML" | undef
 /** The start of an XML document (a declaration, or the root of an RSS 2.0, Atom or RSS 1.0 feed): json mode tells XML by it when the content type says text, and so do the page modes. */
 export const XML_START = /^[\s\uFEFF]*<(?:\?xml|rss|feed|rdf:RDF)\b/;
 
+/** PDF file header magic bytes (ISO 32000-1 allows up to 1024 leading bytes before %PDF-). */
+export const PDF_MAGIC = "%PDF-";
+
+/** Whether a Content-Type header designates a PDF document. */
+export function isPdfContentType(contentType = ""): boolean {
+  const t = contentType.split(";")[0].trim().toLowerCase();
+  return t === "application/pdf" || t === "application/x-pdf" || t === "application/acrobat" || t === "applications/vnd.pdf" || t === "text/pdf";
+}
+
+/** Whether a raw byte buffer begins with a PDF signature (%PDF- within the first 1024 bytes). */
+export function isPdfBytes(bytes: Uint8Array): boolean {
+  const limit = Math.min(bytes.length, 1024);
+  for (let i = 0; i <= limit - 5; i++) {
+    if (bytes[i] === 0x25 && bytes[i + 1] === 0x50 && bytes[i + 2] === 0x44 && bytes[i + 3] === 0x46 && bytes[i + 4] === 0x2d) return true;
+  }
+  return false;
+}
+
+/** Whether a Content-Type header designates protocol-native Markdown. */
+export function isMarkdownContentType(contentType = ""): boolean {
+  const t = contentType.split(";")[0].trim().toLowerCase();
+  return t === "text/markdown" || t === "text/x-markdown";
+}
+
 /**
  * What to say of a document that is JSON, CSV or XML instead of a page ("this URL returns XML (…) — use scrape mode json"); undefined for anything else.
  * sniffed: the page's text says XML while the browser shows it as plain text (its content type is then text/plain): named as that, not as an XML type.
@@ -78,7 +102,7 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
   if (kind === "text") {
     const words = Number(row.word_count) || 0;
     if (!words) return { _status: "empty", _warning: `no main text${embeddedTip(page)}` };
-    if (words >= THIN_WORDS || /^text\/plain\b/.test(page.contentType ?? "")) return { _status: "ok" };
+    if (words >= THIN_WORDS || /^(?:text\/(?:plain|markdown|x-markdown)|application\/(?:x-)?pdf)\b/i.test(page.contentType ?? "")) return { _status: "ok" };
     const shown = page.pageWords ?? words;
     return {
       _status: "partial",

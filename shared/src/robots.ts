@@ -57,3 +57,9 @@ export function robotsDecision(groups: RobotsRules, url: string): { allowed: boo
     ...(delay !== undefined ? { crawlDelayMs: delay * 1000 } : {}),
   };
 }
+
+/** Whether a /robots.txt body is actually an HTML error/redirect page (treated as no rules per RFC 9309). */
+export const isHtmlRobotsPayload = (text: string): boolean => /^\s*<(?:!doctype|html)\b/i.test(text);
+
+/** Canonical origin cache key (scheme + host + explicit port) for robots.txt lookups. */
+export const robotsOriginKey = (url: string): string => new URL(url).origin.toLowerCase();

@@ -1,0 +1,443 @@
+import { isMarkdownContentType } from "@hasat/shared";
+import { lookup as dnsLookup } from "node:dns";
+import { get as httpGet, type IncomingMessage } from "node:http";
+import { get as httpsGet } from "node:https";
+import { isIP, type LookupFunction } from "node:net";
+import { Transform } from "node:stream";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
+import { privateAddress, startAllowsPrivate } from "./sitemap";
+
+export const DEFAULT_MAX_BYTES = 5 * 1024 * 1024; // 5 MiB for HTML/Markdown/text
+export const DEFAULT_MAX_DECOMPRESSED_RATIO = 100;
+export const DEFAULT_MAX_REDIRECTS = 5;
+export const DEFAULT_TIMEOUT_MS = 10_000;
+
+export const PROTOCOL_NATIVE_ACCEPT = "text/markdown, text/html;q=0.9, application/xhtml+xml;q=0.8, application/pdf;q=0.8, */*;q=0.5";
+export const HTML_FALLBACK_ACCEPT = "text/html, application/xhtml+xml, application/xml;q=0.9, application/pdf;q=0.8, */*;q=0.7";
+
+export type FastHttpOptions = {
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+  maxBytes?: number;
+  maxRedirects?: number;
+  /** "truncate" stops cleanly at maxBytes without OOM; "error" throws past maxBytes. */
+  overflowPolicy?: "truncate" | "error";
+  /** Disable Accept: text/markdown protocol-native negotiation (ablation flag). */
+  disableProtocolNative?: boolean;
+  /** Explicit override for private-address access (default: auto-allowed ONLY for same-host local dev start URL). */
+  allowPrivate?: boolean;
+  /** Max decompressed/compressed ratio before aborting a decompression bomb. */
+  maxCompressionRatio?: number;
+  /** Optional custom user-agent. */
+  userAgent?: string;
+  /** Optional per-hop URL validator (e.g. same-site check). */
+  checkUrl?: (u: URL) => Promise<void> | void;
+};
+
+export type FastHttpResponse = {
+  url: string;
+  finalUrl: string;
+  status: number;
+  headers: Record<string, string>;
+  contentType: string;
+  body: Buffer;
+  /** Decoded text (undefined for binary payloads like PDF/PNG). */
+  text?: string;
+  bytesRead: number;
+  rawBytesRead: number;
+  truncatedByByteCap: boolean;
+  protocolNativeMarkdown: boolean;
+  mislabeledMarkdown: boolean;
+  retriedFrom406: boolean;
+  redirectChain: string[];
+  elapsedMs: number;
+};
+
+export class FastHttpError extends Error {
+  readonly code: "ssrf_blocked" | "redirect_loop" | "too_many_redirects" | "invalid_protocol" | "size_exceeded" | "decompression_bomb" | "timeout" | "network";
+  readonly url: string;
+  constructor(code: FastHttpError["code"], url: string, message: string) {
+    super(message);
+    this.name = "FastHttpError";
+    this.code = code;
+    this.url = url;
+  }
+}
+
+const blockedMsg = (ip: string) => `skipped: private address ${ip} was blocked for safety`;
+
+/** DNS-time SSRF guard: resolves and validates every IP before Node connects (no DNS rebinding window). */
+export const publicDnsLookup: LookupFunction = (host, opts, cb) => {
+  dnsLookup(host, { ...opts, all: true }, (err, addrs) => {
+    if (err) return cb(err, "");
+    const priv = addrs.find((a) => privateAddress(a.address));
+    if (priv) return cb(new FastHttpError("ssrf_blocked", host, blockedMsg(priv.address)), "");
+    if (opts.all) cb(null, addrs);
+    else cb(null, addrs[0].address, addrs[0].family);
+  });
+};
+
+function isLocalDevAllowedForHop(initialHost: string, hopHost: string, explicitAllowPrivate?: boolean): boolean {
+  if (explicitAllowPrivate === false) return false;
+  if (explicitAllowPrivate === true) return true;
+  // Auto-allow local dev ONLY when the initial URL itself is a local/private host AND the hop stays on that exact same host.
+  // This prevents SSRF pivots such as http://127.0.0.1:18821/s7/redirect-to-private -> http://169.254.169.254/...!
+  const initNorm = initialHost.replace(/^\[|\]$/g, "").toLowerCase();
+  const hopNorm = hopHost.replace(/^\[|\]$/g, "").toLowerCase();
+  return startAllowsPrivate(initNorm) && initNorm === hopNorm;
+}
+
+function requestOnce(
+  u: URL,
+  headers: Record<string, string>,
+  allowPrivate: boolean,
+  signal: AbortSignal,
+): Promise<IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const h = u.hostname.replace(/^\[|\]$/g, "");
+    if (!allowPrivate && isIP(h) && privateAddress(h)) {
+      return reject(new FastHttpError("ssrf_blocked", u.href, blockedMsg(h)));
+    }
+    const lookup = allowPrivate ? undefined : publicDnsLookup;
+    const req = (u.protocol === "https:" ? httpsGet : httpGet)(
+      u,
+      { agent: false, signal, lookup, headers },
+      (res) => resolve(res),
+    );
+    req.on("error", (err) => {
+      if (err instanceof FastHttpError) return reject(err);
+      if (signal.aborted || (err as NodeJS.ErrnoException)?.name === "AbortError" || (err as NodeJS.ErrnoException)?.name === "TimeoutError") {
+        return reject(new FastHttpError("timeout", u.href, `request timed out: ${u.href}`));
+      }
+      reject(new FastHttpError("network", u.href, `${u.href}: ${err.message}`));
+    });
+  });
+}
+
+function normalizeHeaders(raw: IncomingMessage["headers"]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === undefined) continue;
+    out[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : v;
+  }
+  return out;
+}
+
+/**
+ * Stream-read an HTTP response (or raw compressed stream) with strict byte-cap & decompression-bomb guards.
+ * Never trusts Content-Length; enforces limits chunk-by-chunk as bytes arrive.
+ */
+export async function readBoundedStream(
+  res: IncomingMessage,
+  opts: {
+    url: string;
+    encoding: string;
+    maxBytes: number;
+    overflowPolicy: "truncate" | "error";
+    maxCompressionRatio: number;
+  },
+): Promise<{ body: Buffer; bytesRead: number; rawBytesRead: number; truncated: boolean }> {
+  const enc = opts.encoding.split(",")[0].trim().toLowerCase();
+  const isCompressed = enc === "gzip" || enc === "x-gzip" || enc === "deflate" || enc === "br";
+
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let outBytes = 0;
+    let rawBytes = 0;
+    let settled = false;
+    let truncated = false;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve({ body: Buffer.concat(chunks), bytesRead: outBytes, rawBytesRead: rawBytes, truncated });
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      res.destroy();
+      reject(err);
+    };
+
+    // Track raw wire bytes arriving from the socket
+    const rawCounter = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        rawBytes += chunk.length;
+        if (!isCompressed && rawBytes > opts.maxBytes && opts.overflowPolicy === "error") {
+          cb(new FastHttpError("size_exceeded", opts.url, `${opts.url}: larger than ${(opts.maxBytes / 1024 / 1024).toFixed(2)} MB`));
+          return;
+        }
+        cb(null, chunk);
+      },
+    });
+
+    const decompressor =
+      enc === "gzip" || enc === "x-gzip"
+        ? createGunzip()
+        : enc === "deflate"
+          ? createInflate()
+          : enc === "br"
+            ? createBrotliDecompress()
+            : null;
+
+    const sink: NodeJS.ReadableStream = decompressor ? res.pipe(rawCounter).pipe(decompressor) : res.pipe(rawCounter);
+
+    const onError = (err: Error) => {
+      if (settled) return;
+      if (truncated) return finish();
+      fail(err instanceof FastHttpError ? err : new FastHttpError("network", opts.url, `${opts.url}: ${err.message}`));
+    };
+
+    res.on("error", onError);
+    rawCounter.on("error", onError);
+    if (decompressor) decompressor.on("error", onError);
+
+    sink.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      // Decompression bomb ratio guard (only engage once decompressed > 64 KiB so small text isn't tripped)
+      if (isCompressed && outBytes + chunk.length > 65_536) {
+        const denom = Math.max(rawBytes, 1);
+        if ((outBytes + chunk.length) / denom > opts.maxCompressionRatio) {
+          if (decompressor) decompressor.destroy();
+          rawCounter.destroy();
+          fail(
+            new FastHttpError(
+              "decompression_bomb",
+              opts.url,
+              `${opts.url}: decompression ratio exceeded ${opts.maxCompressionRatio}x (possible zip/gzip bomb)`,
+            ),
+          );
+          return;
+        }
+      }
+
+      if (outBytes + chunk.length > opts.maxBytes) {
+        if (opts.overflowPolicy === "error") {
+          if (decompressor) decompressor.destroy();
+          rawCounter.destroy();
+          fail(
+            new FastHttpError(
+              "size_exceeded",
+              opts.url,
+              `${opts.url}: larger than ${(opts.maxBytes / 1024 / 1024).toFixed(2)} MB`,
+            ),
+          );
+          return;
+        }
+        const keep = opts.maxBytes - outBytes;
+        if (keep > 0) {
+          chunks.push(chunk.subarray(0, keep));
+          outBytes += keep;
+        }
+        truncated = true;
+        if (decompressor) decompressor.destroy();
+        rawCounter.destroy();
+        res.destroy();
+        finish();
+        return;
+      }
+
+      chunks.push(chunk);
+      outBytes += chunk.length;
+    });
+
+    sink.on("end", finish);
+    sink.on("close", () => {
+      if (!settled && truncated) finish();
+    });
+  });
+}
+
+function isBinaryContentType(ct: string): boolean {
+  const base = ct.split(";")[0].trim().toLowerCase();
+  if (!base) return false;
+  if (base.startsWith("image/") && base !== "image/svg+xml") return true;
+  if (base.startsWith("audio/") || base.startsWith("video/") || base.startsWith("font/")) return true;
+  return base === "application/pdf" || base === "application/x-pdf" || base === "application/octet-stream" || base === "application/gzip" || base === "application/zip";
+}
+
+function extractCharset(ct: string): string {
+  const m = /charset\s*=\s*["']?([a-z0-9._-]+)["']?/i.exec(ct);
+  return (m?.[1] ?? "utf-8").toLowerCase();
+}
+
+/** Decode buffer to string with non-fatal malformed UTF-8 recovery (never crashes on invalid bytes). */
+export function decodeBufferSafe(buf: Buffer, contentType = ""): string {
+  const charset = extractCharset(contentType);
+  try {
+    return new TextDecoder(charset, { fatal: false }).decode(buf);
+  } catch {
+    return new TextDecoder("utf-8", { fatal: false }).decode(buf);
+  }
+}
+
+const LOOKS_LIKE_HTML_RE = /^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b|<main\b|<div\b)/i;
+
+/**
+ * Streaming HTTP/HTTPS fetch with:
+ * - DNS-time SSRF BlockList guard (and safe same-host local-dev boundary blocking 169.254.169.254 pivots)
+ * - Redirect-loop detection + max redirect hop cap
+ * - Streaming byte-budget cutoff without relying on Content-Length
+ * - Decompression-bomb-safe gzip/deflate/br handling
+ * - Malformed UTF-8 recovery
+ * - Protocol-native Accept: text/markdown negotiation with automatic 406 & mislabeled-HTML fallback
+ */
+export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Promise<FastHttpResponse> {
+  const t0 = performance.now();
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
+  const maxRedirects = opts.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+  const overflowPolicy = opts.overflowPolicy ?? "truncate";
+  const maxCompressionRatio = opts.maxCompressionRatio ?? DEFAULT_MAX_DECOMPRESSED_RATIO;
+  const disableProtocolNative = opts.disableProtocolNative ?? process.env.HASAT_DISABLE_PROTOCOL_NATIVE === "1";
+
+  const runAttempt = async (acceptHeader: string): Promise<Omit<FastHttpResponse, "retriedFrom406" | "elapsedMs">> => {
+    const signal = AbortSignal.timeout(timeoutMs);
+    if (!/^https?:\/\//i.test(url)) {
+      throw new FastHttpError("invalid_protocol", url, `${url}: not http(s)`);
+    }
+    const initialUrl = new URL(url);
+    const visited = new Set<string>();
+    const redirectChain: string[] = [];
+    let currentUrl = initialUrl;
+    let res: IncomingMessage | undefined;
+
+    for (let hop = 0; ; hop++) {
+      const href = currentUrl.href;
+      if (visited.has(href)) {
+        throw new FastHttpError("redirect_loop", href, `${url}: redirect loop detected at ${href}`);
+      }
+      visited.add(href);
+      if (opts.checkUrl) await opts.checkUrl(currentUrl);
+
+      const allowPriv = isLocalDevAllowedForHop(initialUrl.hostname, currentUrl.hostname, opts.allowPrivate);
+      const reqHeaders: Record<string, string> = {
+        "user-agent": opts.userAgent ?? "Hasat/2.0 (+https://github.com/hasat)",
+        accept: acceptHeader,
+        "accept-encoding": "gzip, deflate, br",
+        ...(opts.headers ?? {}),
+      };
+      // Respect caller's explicit Accept header if provided (case-insensitive)
+      if (opts.headers) {
+        for (const k of Object.keys(opts.headers)) {
+          if (k.toLowerCase() === "accept") {
+            delete reqHeaders.accept;
+            reqHeaders[k] = opts.headers[k];
+          }
+        }
+      }
+
+      res = await requestOnce(currentUrl, reqHeaders, allowPriv, signal);
+      const status = res.statusCode ?? 0;
+      if (status >= 300 && status <= 399 && res.headers.location) {
+        const loc = res.headers.location;
+        res.destroy();
+        if (hop >= maxRedirects) {
+          throw new FastHttpError("too_many_redirects", href, `${url}: too many redirects (>${maxRedirects})`);
+        }
+        const nextUrl = new URL(loc, currentUrl);
+        if (!/^https?:$/i.test(nextUrl.protocol)) {
+          throw new FastHttpError("invalid_protocol", nextUrl.href, `${nextUrl.href}: redirect to non-http(s)`);
+        }
+        redirectChain.push(nextUrl.href);
+        currentUrl = nextUrl;
+        continue;
+      }
+      break;
+    }
+
+    const finalRes = res!;
+    const status = finalRes.statusCode ?? 0;
+    const headers = normalizeHeaders(finalRes.headers);
+    const contentType = headers["content-type"] ?? "";
+    const encoding = headers["content-encoding"] ?? "";
+
+    const { body, bytesRead, rawBytesRead, truncated } = await readBoundedStream(finalRes, {
+      url: currentUrl.href,
+      encoding,
+      maxBytes,
+      overflowPolicy,
+      maxCompressionRatio,
+    });
+
+    const binary = isBinaryContentType(contentType);
+    const text = binary ? undefined : decodeBufferSafe(body, contentType);
+    const claimedMd = isMarkdownContentType(contentType);
+    const mislabeledMarkdown = claimedMd && !!text && LOOKS_LIKE_HTML_RE.test(text);
+    const protocolNativeMarkdown = claimedMd && !mislabeledMarkdown;
+
+    return {
+      url,
+      finalUrl: currentUrl.href,
+      status,
+      headers,
+      contentType,
+      body,
+      text,
+      bytesRead,
+      rawBytesRead,
+      truncatedByByteCap: truncated,
+      protocolNativeMarkdown,
+      mislabeledMarkdown,
+      redirectChain,
+    };
+  };
+
+  const hasExplicitAccept = !!opts.headers && Object.keys(opts.headers).some((k) => k.toLowerCase() === "accept");
+  const primaryAccept = disableProtocolNative ? HTML_FALLBACK_ACCEPT : PROTOCOL_NATIVE_ACCEPT;
+  const first = await runAttempt(primaryAccept);
+
+  // Safe 406 Not Acceptable fallback when negotiating text/markdown
+  if (first.status === 406 && !disableProtocolNative && !hasExplicitAccept) {
+    const second = await runAttempt(HTML_FALLBACK_ACCEPT);
+    return { ...second, retriedFrom406: true, elapsedMs: performance.now() - t0 };
+  }
+
+  return { ...first, retriedFrom406: false, elapsedMs: performance.now() - t0 };
+}
+
+/**
+ * Optional protocol-native discovery: probe `<url>.md` (or `/index.md`) when enabled.
+ * Returns the Markdown response only if HTTP 200 and non-HTML Markdown/plain text.
+ */
+export async function discoverMarkdownTwin(url: string, opts: FastHttpOptions = {}): Promise<FastHttpResponse | null> {
+  if (opts.disableProtocolNative || process.env.HASAT_DISABLE_PROTOCOL_NATIVE === "1") return null;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  if (u.pathname.endsWith(".md") || u.pathname.endsWith("llms.txt")) return null;
+  const candidate = new URL(u.href);
+  candidate.pathname = u.pathname.endsWith("/") ? `${u.pathname}index.md` : `${u.pathname}.md`;
+  try {
+    const res = await fastHttpFetch(candidate.href, { ...opts, timeoutMs: Math.min(opts.timeoutMs ?? 3000, 3000) });
+    if (res.status === 200 && res.text && !LOOKS_LIKE_HTML_RE.test(res.text)) {
+      const ct = res.contentType.split(";")[0].trim().toLowerCase();
+      if (ct === "text/markdown" || ct === "text/x-markdown" || ct === "text/plain") {
+        return { ...res, protocolNativeMarkdown: true };
+      }
+    }
+  } catch {
+    // discovery probe is best-effort
+  }
+  return null;
+}
+
+/** Optional discovery of `<origin>/llms.txt` index file. */
+export async function discoverLlmsTxt(url: string, opts: FastHttpOptions = {}): Promise<{ url: string; content: string } | null> {
+  if (opts.disableProtocolNative || process.env.HASAT_DISABLE_PROTOCOL_NATIVE === "1") return null;
+  try {
+    const origin = new URL(url).origin;
+    const target = `${origin}/llms.txt`;
+    const res = await fastHttpFetch(target, { ...opts, timeoutMs: Math.min(opts.timeoutMs ?? 3000, 3000) });
+    if (res.status === 200 && res.text && !LOOKS_LIKE_HTML_RE.test(res.text)) {
+      return { url: target, content: res.text };
+    }
+  } catch {
+    // best-effort
+  }
+  return null;
+}

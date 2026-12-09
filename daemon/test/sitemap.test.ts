@@ -50,7 +50,7 @@ describe("sitemapUrls", () => {
     const r = await sitemapUrls(`${base}/any/page`, 100);
     expect(r.sitemaps).toEqual([`${base}/index.xml`, `${base}/a.xml`, `${base}/b.xml`]);
     expect(r.urls).toEqual([1, 2, 3].map((i) => `${base}/product/${i}?c=1&d=2`).concat(`${base}/blog/x`));
-    expect(r.warnings).toEqual([`${base}/old.xml.gz: gzip sitemaps are not supported`, `${base}/sitemap.xml: HTTP 404`]);
+    expect(r.warnings).toEqual([`${base}/old.xml.gz: HTTP 404`, `${base}/sitemap.xml: HTTP 404`]);
     expect((await sitemapUrls(base, 100, /\/product\//)).urls).toHaveLength(3);
     expect((await sitemapUrls(base, 2)).urls).toHaveLength(2);
     expect(pathTree(r.urls)).toEqual({ "/product": 3, "/blog": 1 });

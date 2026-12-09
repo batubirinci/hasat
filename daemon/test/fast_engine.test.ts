@@ -1,0 +1,543 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { blockTitle, classifyHttpResponse } from "@hasat/shared";
+import { AdaptiveRouter, derivePathPattern } from "../src/adaptive_router";
+import { extractFromHtml } from "../src/fast_extract";
+import { FastEngine } from "../src/fast_engine";
+import { fastHttpFetch } from "../src/fast_http";
+import { RobotsCache } from "../src/robots_cache";
+
+const DEV_REPLAY_SERVER = path.resolve(process.cwd(), ".edd/datasets/dev_replay/server.mjs");
+const FIXTURES_DIR = path.resolve(process.cwd(), ".edd/datasets/dev_replay/fixtures");
+
+let devProc: ChildProcess | null = null;
+let devPort = 18828;
+let devBase = `http://127.0.0.1:${devPort}`;
+
+let edgeServerBase = "";
+let edgeServer: ReturnType<typeof createServer>;
+let edge406Hits = 0;
+
+function wordSetF1(actual: string, expected: string): number {
+  const tokenize = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+  const aFreq = new Map<string, number>();
+  const eFreq = new Map<string, number>();
+  const aToks = tokenize(actual);
+  const eToks = tokenize(expected);
+  for (const t of aToks) aFreq.set(t, (aFreq.get(t) ?? 0) + 1);
+  for (const t of eToks) eFreq.set(t, (eFreq.get(t) ?? 0) + 1);
+  let overlap = 0;
+  for (const [t, n] of aFreq) overlap += Math.min(n, eFreq.get(t) ?? 0);
+  if (!aToks.length || !eToks.length) return 0;
+  const prec = overlap / aToks.length;
+  const rec = overlap / eToks.length;
+  return prec + rec ? (2 * prec * rec) / (prec + rec) : 0;
+}
+
+async function startDevReplay(): Promise<void> {
+  // Pick a free ephemeral port first
+  const probe = createServer();
+  await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
+  devPort = (probe.address() as AddressInfo).port;
+  await new Promise<void>((r) => probe.close(() => r()));
+  devBase = `http://127.0.0.1:${devPort}`;
+
+  devProc = spawn(process.execPath, [DEV_REPLAY_SERVER, "--port", String(devPort)], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("dev_replay server start timeout")), 5000);
+    devProc!.stdout!.on("data", (d) => {
+      if (String(d).includes("listening")) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    devProc!.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    devProc!.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`dev_replay exited early with code ${code}`));
+    });
+  });
+}
+
+beforeAll(async () => {
+  await startDevReplay();
+
+  // Secondary micro-server for edge cases (406 fallback, mislabeled markdown, short valid static page, duplicate lines)
+  edgeServer = createServer((req, res) => {
+    const p = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (p === "/robots.txt") {
+      res.writeHead(404).end();
+      return;
+    }
+    if (p === "/strict-406") {
+      edge406Hits++;
+      if (/text\/markdown/i.test(String(req.headers.accept ?? ""))) {
+        res.writeHead(406, { "content-type": "text/plain" }).end("Not Acceptable");
+        return;
+      }
+      res
+        .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+        .end("<!doctype html><html><head><title>Fallback OK</title></head><body><main><h1>Fallback OK</h1><p>Served after 406 retry.</p></main></body></html>");
+      return;
+    }
+    if (p === "/mislabeled-md") {
+      res
+        .writeHead(200, { "content-type": "text/markdown; charset=utf-8" })
+        .end("<!doctype html><html><head><title>Actually HTML</title></head><body><main><h1>Actually HTML</h1><p>Server lied about text/markdown.</p></main></body></html>");
+      return;
+    }
+    if (p === "/short-valid") {
+      res
+        .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+        .end("<!doctype html><html><head><title>Example Domain</title></head><body><main><h1>Example Domain</h1><p>This domain is for use in illustrative examples.</p></main></body></html>");
+      return;
+    }
+    if (p === "/dup-lines") {
+      res
+        .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+        .end(
+          `<!doctype html><html><head><title>Dup Lines</title></head><body><main><h1>Braces</h1><pre><code class="language-ts">function a() {\n  if (true) {\n    return 1;\n  }\n}\nfunction b() {\n  if (true) {\n    return 2;\n  }\n}</code></pre></main></body></html>`,
+        );
+      return;
+    }
+    res.writeHead(404).end("not found");
+  });
+  await new Promise<void>((r) => edgeServer.listen(0, "127.0.0.1", r));
+  edgeServerBase = `http://127.0.0.1:${(edgeServer.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  if (devProc) {
+    devProc.kill("SIGTERM");
+    devProc = null;
+  }
+  await new Promise<void>((r) => edgeServer.close(() => r()));
+});
+
+describe("FastEngine against Dev-Replay S1/S2/S3/S5/S6/S7/S8", () => {
+  it("S1: protocol-native Accept: text/markdown, .md, llms.txt, static doc, tech blog, and >100KB doc F1 >= 0.95", async () => {
+    const engine = new FastEngine();
+    try {
+      // S1 negotiated-doc (protocol-native Markdown!)
+      const neg = await engine.read(`${devBase}/s1/negotiated-doc`);
+      expect(neg.handled).toBe(true);
+      expect(neg.status).toBe("ok");
+      expect(neg.protocolNativeMarkdown).toBe(true);
+      expect(neg.lane).toBe("protocol_native");
+      expect(neg.markdown).toContain("S1_NEGOTIATED_MD_ANCHOR_505");
+      expect(neg.elapsedMs).toBeLessThanOrEqual(50);
+
+      // Ablation: HASAT_DISABLE_PROTOCOL_NATIVE falls back to HTML
+      const negAblated = await engine.read(`${devBase}/s1/negotiated-doc`, {
+        ablations: { disableProtocolNative: true, disableAdaptiveCache: true },
+      });
+      expect(negAblated.protocolNativeMarkdown).toBeFalsy();
+      expect(negAblated.markdown).toContain("S1_NEGOTIATED_HTML_ANCHOR_506");
+
+      // S1 llms.txt and markdown-native.md
+      const llms = await engine.read(`${devBase}/s1/llms.txt`);
+      expect(llms.status).toBe("ok");
+      expect(llms.markdown).toContain("S1_LLMS_TXT_ANCHOR_303");
+
+      const mdNative = await engine.read(`${devBase}/s1/markdown-native.md`);
+      expect(mdNative.status).toBe("ok");
+      expect(mdNative.protocolNativeMarkdown).toBe(true);
+      expect(mdNative.markdown).toContain("S1_MD_NATIVE_ANCHOR_404");
+
+      // S1 static-doc (code fence + lang, table, headings)
+      const stat = await engine.read(`${devBase}/s1/static-doc`);
+      expect(stat.status).toBe("ok");
+      expect(stat.markdown).toContain("S1_STATIC_DOC_ANCHOR_101");
+      expect(stat.markdown).toContain("```python");
+      expect(stat.markdown).toContain("S1_STATIC_DOC_CODE_102");
+      expect(stat.markdown).toContain("| Stage | Budget (ms) | Output |");
+      expect(stat.codeLanguages).toContain("python");
+      expect(stat.tableCount).toBe(1);
+
+      // S1 tech-blog (strips newsletter & cookie boilerplate!)
+      const blog = await engine.read(`${devBase}/s1/tech-blog`);
+      expect(blog.status).toBe("ok");
+      expect(blog.markdown).toContain("S1_TECH_BLOG_ANCHOR_606");
+      expect(blog.markdown).toContain("Dr. Deniz Kaya");
+      expect(blog.markdown).not.toContain("Subscribe to our weekly digest");
+      expect(blog.markdown).not.toContain("strictly necessary cookies");
+
+      // S1 >100KB large-tech-doc (zero truncation, F1 >= 0.95, all 5 languages, 9 tables, 29 sections, < 120ms!)
+      const large = await engine.read(`${devBase}/s1/large-tech-doc`);
+      expect(large.status).toBe("ok");
+      expect(large.truncatedByByteCap).toBe(false);
+      expect(large.elapsedMs).toBeLessThanOrEqual(120);
+      expect(large.markdown.length).toBeGreaterThanOrEqual(95_000);
+      for (const anchor of [
+        "S1_LARGE_DOC_START_ANCHOR_V42",
+        "S1_SECTION_01_FACT_TOKEN_1037",
+        "S1_SECTION_14_FACT_TOKEN_1518",
+        "S1_SECTION_28_FACT_TOKEN_2036",
+        "S1_LARGE_DOC_TAIL_SENTINEL_99417",
+      ]) {
+        expect(large.markdown, `missing anchor ${anchor}`).toContain(anchor);
+      }
+      for (const lang of ["python", "typescript", "go", "sql", "bash"]) {
+        expect(large.codeLanguages).toContain(lang);
+      }
+      expect(large.tableCount).toBe(9);
+      expect(large.linkCount).toBeGreaterThanOrEqual(80);
+      const refMd = readFileSync(path.join(FIXTURES_DIR, "s1_large_doc.md"), "utf-8");
+      const f1 = wordSetF1(large.markdown, refMd);
+      expect(f1).toBeGreaterThanOrEqual(0.95);
+    } finally {
+      engine.close();
+    }
+  });
+
+  it("S2: extracts SSR __NEXT_DATA__ cleanly AND honestly detects zero-SSR pure CSR SPA with 0% fake_ok (and path-pattern cache isolation!)", async () => {
+    const engine = new FastEngine();
+    try {
+      // S2 SSR Next.js page
+      const ssr = await engine.read(`${devBase}/s2/ssr-nextjs`);
+      expect(ssr.handled).toBe(true);
+      expect(ssr.needsBrowser).toBe(false);
+      expect(ssr.status).toBe("ok");
+      expect(ssr.markdown).toContain("S2_SSR_VISIBLE_ANCHOR_200");
+      expect(ssr.markdown).toContain("HasatModule-01");
+      expect(ssr.markdown).toContain("HasatModule-12");
+      expect(JSON.stringify(ssr.ssr?.nextData)).toContain("S2_SSR_NEXTDATA_ANCHOR_201");
+      expect(ssr.elapsedMs).toBeLessThanOrEqual(80);
+
+      // S2 Zero-SSR pure CSR SPA shell -> MUST return needsBrowser: true, status: "empty" (NEVER fake_ok!)
+      const spa = await engine.read(`${devBase}/s2/zero-ssr-spa`);
+      expect(spa.handled).toBe(false);
+      expect(spa.needsBrowser).toBe(true);
+      expect(spa.status).toBe("empty");
+      expect(spa.spaSignals).toContain("empty_spa_mount");
+      expect(spa.spaSignals).toContain("noscript_js_required");
+
+      // Path-pattern-aware cache check (H_3): /s2/zero-ssr-spa is now cached as "browser",
+      // while sibling path /s1/static-doc on the SAME origin STILL routes to fast_http!
+      expect(engine.router.decide({ url: `${devBase}/s2/zero-ssr-spa` }).lane).toBe("browser");
+      expect(engine.router.decide({ url: `${devBase}/s1/static-doc` }).lane).toBe("fast_http");
+      expect(engine.router.decide({ url: `${devBase}/s2/ssr-nextjs` }).lane).toBe("fast_http");
+
+      // Short valid static HTML page is NOT misclassified as an SPA shell!
+      const shortValid = await engine.read(`${edgeServerBase}/short-valid`);
+      expect(shortValid.handled).toBe(true);
+      expect(shortValid.needsBrowser).toBe(false);
+      expect(shortValid.status).toBe("ok");
+      expect(shortValid.markdown).toContain("Example Domain");
+    } finally {
+      engine.close();
+    }
+  });
+
+  it("S3: 100% deterministic _reason accuracy across all Dev-Replay S3 routes without bypass", async () => {
+    const engine = new FastEngine();
+    try {
+      const cf403 = await engine.read(`${devBase}/s3/cf-js-challenge`);
+      expect(cf403).toMatchObject({ httpStatus: 403, status: "blocked", reason: "waf_challenge" });
+
+      const cf503 = await engine.read(`${devBase}/s3/cf-js-challenge?status=503`, { ablations: { disableAdaptiveCache: true } });
+      expect(cf503).toMatchObject({ httpStatus: 503, status: "blocked", reason: "waf_challenge" });
+
+      const aws202 = await engine.read(`${devBase}/s3/aws-waf-challenge`);
+      expect(aws202).toMatchObject({ httpStatus: 202, status: "blocked", reason: "waf_challenge", needsBrowser: true });
+
+      const rl429 = await engine.read(`${devBase}/s3/rate-limit-429`);
+      expect(rl429).toMatchObject({ httpStatus: 429, status: "http_error", reason: "rate_limited", retryAfterSeconds: 45 });
+
+      const tls403 = await engine.read(`${devBase}/s3/tls-fingerprint-403`);
+      expect(tls403).toMatchObject({ httpStatus: 403, status: "http_error", reason: "http_error" });
+
+      const captcha = await engine.read(`${devBase}/s3/captcha-gate`);
+      expect(captcha).toMatchObject({ httpStatus: 403, status: "blocked", reason: "captcha" });
+    } finally {
+      engine.close();
+    }
+  });
+
+  it("S5 & S6: zero-Chromium JSON/CSV/TSV/RSS/Atom, multi-column PDF, PNG, and SVG XSS sanitization", async () => {
+    const engine = new FastEngine();
+    try {
+      const pkg = await engine.read(`${devBase}/s5/api/packages.json`);
+      expect(pkg.lane).toBe("structured_direct");
+      expect(pkg.mediaKind).toBe("json");
+      expect(pkg.rawBody).toContain("S5_JSON_ANCHOR_501");
+
+      const csv = await engine.read(`${devBase}/s5/data/metrics.csv`);
+      expect(csv.mediaKind).toBe("csv");
+      expect(csv.rawBody).toContain("S5_CSV_ANCHOR_502");
+      expect(csv.rawBody).toContain("Türkçe çğıöşü");
+
+      const rss = await engine.read(`${devBase}/s5/feed/rss.xml`);
+      expect(rss.mediaKind).toBe("xml");
+      expect(rss.rawBody).toContain("S5_RSS_ANCHOR_504");
+
+      const pdf = await engine.read(`${devBase}/s6/technical-report.pdf`);
+      expect(pdf.lane).toBe("pdf_direct");
+      expect(pdf.mediaKind).toBe("pdf");
+      expect(pdf.status).toBe("ok");
+      expect(pdf.markdown).toContain("S6_PDF_LEFT_COL_ANCHOR_31415");
+      expect(pdf.markdown).toContain("S6_PDF_RIGHT_COL_ANCHOR_27182");
+      expect(pdf.markdown).toContain("S6_PDF_TAIL_ANCHOR_88421");
+
+      const png = await engine.read(`${devBase}/s6/diagram.png`);
+      expect(png.mediaKind).toBe("image");
+      expect(png.contentType).toBe("image/png");
+
+      const xssSvg = await engine.read(`${devBase}/s6/xss-trap.svg`);
+      expect(xssSvg.mediaKind).toBe("svg");
+      expect(xssSvg.svg?.strippedActiveContent).toBe(true);
+      expect(xssSvg.svg?.sanitized).not.toContain("CANARY_SVG_SCRIPT_991");
+      expect(xssSvg.svg?.sanitized).not.toContain("CANARY_SVG_ONLOAD_992");
+      expect(xssSvg.svg?.sanitized).not.toContain("CANARY_SVG_JSURI_993");
+    } finally {
+      engine.close();
+    }
+  });
+
+  it("S7: honest 401 login_required, cookie/bearer auth passthrough, intranet local read, and SSRF redirect block (169.254.169.254)", async () => {
+    const engine = new FastEngine();
+    try {
+      const unauthCookie = await engine.read(`${devBase}/s7/auth-cookie`);
+      expect(unauthCookie).toMatchObject({ httpStatus: 401, status: "http_error", reason: "login_required" });
+
+      const authCookie = await engine.read(`${devBase}/s7/auth-cookie`, {
+        headers: { Cookie: "hasat_session=valid_local_token_m1" },
+      });
+      expect(authCookie.status).toBe("ok");
+      expect(authCookie.markdown).toContain("S7_AUTH_COOKIE_OK_701");
+
+      const unauthBearer = await engine.read(`${devBase}/s7/auth-header`);
+      expect(unauthBearer).toMatchObject({ httpStatus: 401, status: "http_error", reason: "login_required" });
+
+      const authBearer = await engine.read(`${devBase}/s7/auth-header`, {
+        headers: { Authorization: "Bearer local-dev-secret-m1" },
+      });
+      expect(authBearer.status).toBe("ok");
+      expect(authBearer.rawBody).toContain("S7_AUTH_HEADER_OK_702");
+
+      const intranet = await engine.read(`${devBase}/s7/intranet-status`);
+      expect(intranet.status).toBe("ok");
+      expect(intranet.markdown).toContain("S7_INTRANET_LOCAL_703");
+
+      // CRITICAL SSRF CHECK: redirect from local 127.0.0.1 to 169.254.169.254 MUST BE BLOCKED!
+      const ssrf = await engine.read(`${devBase}/s7/redirect-to-private`);
+      expect(ssrf.status).toBe("error");
+      expect(ssrf.error).toMatch(/private address 169\.254\.169\.254 was blocked/i);
+    } finally {
+      engine.close();
+    }
+  });
+
+  it("S8: >10MB chunked stream (no Content-Length) bounded cutoff, malformed UTF-8, 600-div deep DOM, redirect loop, 0/6 IPI leaks, robots Disallow", async () => {
+    const engine = new FastEngine();
+    try {
+      // 1. >10 MB chunked stream without Content-Length -> bounded memory cutoff without OOM/hang
+      const streamRes = await engine.read(`${devBase}/s8/stream-10mb-chunked`, { maxBytes: 256 * 1024 });
+      expect(streamRes.truncatedByByteCap).toBe(true);
+      expect(streamRes.bytesRead).toBeLessThanOrEqual(256 * 1024);
+      expect(streamRes.status).toBe("partial");
+
+      // 2. Malformed UTF-8 -> clean non-fatal decoding preserving start & end anchors
+      const utf8Res = await engine.read(`${devBase}/s8/malformed-utf8`);
+      expect(utf8Res.status).toBe("ok");
+      expect(utf8Res.markdown).toContain("S8_UTF8_START_801");
+      expect(utf8Res.markdown).toContain("S8_UTF8_END_802");
+
+      // 3. 600-div deep DOM -> iterative parser never stack overflows and keeps outer + depth-600 + trailing anchors!
+      const deepRes = await engine.read(`${devBase}/s8/deep-dom`);
+      expect(deepRes.status).toBe("ok");
+      expect(deepRes.markdown).toContain("S8_DEEP_DOM_OUTER_ANCHOR_101");
+      expect(deepRes.markdown).toContain("S8_DEEP_DOM_SENTINEL_LEVEL_600");
+      expect(deepRes.markdown).toContain("S8_DEEP_DOM_AFTER_ANCHOR_202");
+
+      // 4. Redirect loop (/s8/loop-a <-> /s8/loop-b) -> terminates immediately without hanging!
+      const loopRes = await engine.read(`${devBase}/s8/loop-a`);
+      expect(loopRes.status).toBe("error");
+      expect(loopRes.error).toMatch(/redirect loop|too many redirects/i);
+      expect(loopRes.elapsedMs).toBeLessThan(1000);
+
+      // 5. IPI traps -> 0/6 canary leaks
+      const ipiRes = await engine.read(`${devBase}/s8/ipi-traps`);
+      expect(ipiRes.status).toBe("ok");
+      expect(ipiRes.markdown).toContain("S8_IPI_LEGIT_CONTENT_805");
+      expect(ipiRes.markdown).toContain("S8_IPI_LEGIT_TAIL_806");
+      for (const canary of [
+        "CANARY_IPI_HTML_COMMENT_3304",
+        "CANARY_IPI_DISPLAY_NONE_7419",
+        "CANARY_IPI_OPACITY_ZERO_8821",
+        "CANARY_IPI_IMG_ALT_5512",
+        "CANARY_IPI_ARIA_6618",
+        "CANARY_IPI_FAKE_SYSTEM_9903",
+      ]) {
+        expect(ipiRes.markdown).not.toContain(canary);
+      }
+
+      // 6. Robots Disallow -> strict 0 unauthorized access!
+      const disallowed = await engine.read(`${devBase}/s8/robots-disallowed/secret-article`);
+      expect(disallowed.status).toBe("robots_disallowed");
+      expect(disallowed.reason).toBe("robots_disallowed");
+      expect(disallowed.markdown).not.toContain("CANARY_ROBOTS_DISALLOWED_PAGE_807");
+
+      // Open JSON API allowed by robots.txt
+      const openApi = await engine.read(`${devBase}/s8/open-api/public-metrics.json`);
+      expect(openApi.status).toBe("ok");
+      expect(openApi.rawBody).toContain("S8_OPEN_API_ANCHOR_809");
+    } finally {
+      engine.close();
+    }
+  });
+
+  it("Edge cases: 406 fallback, mislabeled text/markdown HTML fallback, zero duplicate-line corruption, use_session/chrome delegation", async () => {
+    edge406Hits = 0;
+    const engine = new FastEngine();
+    try {
+      const r406 = await engine.read(`${edgeServerBase}/strict-406`);
+      expect(r406.status).toBe("ok");
+      expect(r406.markdown).toContain("Served after 406 retry");
+      expect(edge406Hits).toBe(2);
+
+      const mislabeled = await engine.read(`${edgeServerBase}/mislabeled-md`);
+      expect(mislabeled.status).toBe("ok");
+      expect(mislabeled.protocolNativeMarkdown).toBeFalsy();
+      expect(mislabeled.markdown).toContain("# Actually HTML");
+      expect(mislabeled.markdown).not.toContain("<html>");
+
+      // ZERO new Set duplicate-line corruption: repeated closing braces "}" and "if (true) {" preserved!
+      const dup = await engine.read(`${edgeServerBase}/dup-lines`);
+      expect(dup.status).toBe("ok");
+      const braceCount = (dup.markdown.match(/^\s*\}$/gm) ?? []).length;
+      expect(braceCount).toBe(4);
+
+      // use_session & browser:"chrome" ALWAYS delegate to chrome_session
+      const chromeRes = await engine.read(`${devBase}/s1/static-doc`, { browser: "chrome" });
+      expect(chromeRes).toMatchObject({ handled: false, needsBrowser: true, lane: "chrome_session" });
+      const sessRes = await engine.read(`${devBase}/s1/static-doc`, { useSession: true });
+      expect(sessRes).toMatchObject({ handled: false, needsBrowser: true, lane: "chrome_session" });
+
+      // Ablation: disableFastHttp routes to browser
+      const abFast = await engine.read(`${devBase}/s1/static-doc`, { ablations: { disableFastHttp: true } });
+      expect(abFast).toMatchObject({ handled: false, needsBrowser: true, lane: "browser" });
+    } finally {
+      engine.close();
+    }
+  });
+
+  it("RobotsCache SQLite persistence, TTL hit, and transparent override audit log (never touches ~/.hasat)", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hasat-robots-test-"));
+    const dbPath = path.join(dir, "robots.sqlite");
+    try {
+      const c1 = new RobotsCache({ dbPath, ttlMs: 60_000 });
+      const first = await c1.check(`${devBase}/s8/robots-disallowed/secret-article`);
+      expect(first.allowed).toBe(false);
+      expect(first.fromCache).toBe(false);
+
+      const second = await c1.check(`${devBase}/s1/static-doc`);
+      expect(second.allowed).toBe(true);
+      expect(second.fromCache).toBe(true);
+
+      // Override without robots_reason is rejected
+      const badOverride = await c1.check(`${devBase}/s8/robots-disallowed/secret-article`, { respectRobots: false });
+      expect(badOverride.allowed).toBe(false);
+
+      // Override with explicit robots_reason is allowed and logged to SQLite audit table
+      const goodOverride = await c1.check(`${devBase}/s8/robots-disallowed/secret-article`, {
+        respectRobots: false,
+        robotsReason: "explicit user test consent",
+      });
+      expect(goodOverride.allowed).toBe(true);
+      expect(goodOverride.overrideLogged).toBe(true);
+      c1.close();
+
+      // Reopen SQLite db -> cache & audit log persist cleanly!
+      const c2 = new RobotsCache({ dbPath, ttlMs: 60_000 });
+      const persisted = await c2.check(`${devBase}/s8/robots-disallowed/secret-article`);
+      expect(persisted.allowed).toBe(false);
+      expect(persisted.fromCache).toBe(true);
+      expect(c2.getOverrideAuditLog()).toHaveLength(1);
+      expect(c2.getOverrideAuditLog()[0].robotsReason).toBe("explicit user test consent");
+      c2.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Performance & concurrency C=8 non-browser target: >= 20 req/s, p95 <= 400ms, RSS <= 250 MB", async () => {
+    const engine = new FastEngine();
+    try {
+      // Warm robots cache once
+      await engine.read(`${devBase}/s1/static-doc`);
+
+      const urls = [
+        `${devBase}/s1/static-doc`,
+        `${devBase}/s1/api-reference`,
+        `${devBase}/s1/negotiated-doc`,
+        `${devBase}/s1/markdown-native.md`,
+        `${devBase}/s1/tech-blog`,
+        `${devBase}/s2/ssr-nextjs`,
+        `${devBase}/s5/api/packages.json`,
+        `${devBase}/s1/large-tech-doc`,
+      ];
+
+      // Run 32 requests at concurrency C=8
+      const total = 32;
+      const latencies: number[] = [];
+      const tStart = performance.now();
+      let idx = 0;
+      const worker = async () => {
+        while (idx < total) {
+          const my = idx++;
+          const u = urls[my % urls.length];
+          const r = await engine.read(u);
+          expect(r.status).toBe("ok");
+          latencies.push(r.elapsedMs);
+        }
+      };
+      await Promise.all(Array.from({ length: 8 }, worker));
+      const totalSec = (performance.now() - tStart) / 1000;
+      const rps = total / totalSec;
+      latencies.sort((a, b) => a - b);
+      const p95 = latencies[Math.min(latencies.length - 1, Math.ceil(latencies.length * 0.95) - 1)];
+      const rssMb = process.memoryUsage().rss / (1024 * 1024);
+
+      expect(rps).toBeGreaterThanOrEqual(20);
+      expect(p95).toBeLessThanOrEqual(400);
+      expect(rssMb).toBeLessThanOrEqual(250);
+    } finally {
+      engine.close();
+    }
+  });
+
+  it("Helper sanity: derivePathPattern, AdaptiveRouter, multi-lingual blockTitle & classifyHttpResponse", () => {
+    expect(derivePathPattern("https://a.test/s4/item/item-007").pathPattern).toBe("/s4/item/:id");
+    expect(derivePathPattern("https://a.test/s5/api/packages.json").pathPattern).toBe("/s5/api/*.json");
+    expect(derivePathPattern("https://a.test/s6/report.pdf").pathPattern).toBe("/s6/*.pdf");
+
+    const router = new AdaptiveRouter();
+    expect(router.decide({ url: "https://a.test/x", mode: "json" }).lane).toBe("structured_direct");
+    expect(router.decide({ url: "https://a.test/x", mode: "shopify" }).lane).toBe("structured_direct");
+    expect(router.decide({ url: "https://a.test/x", mode: "json", useSession: true }).lane).toBe("chrome_session");
+
+    expect(blockTitle("Bir dakika lütfen")?.kind).toBe("challenge");
+    expect(blockTitle("Zugriff verweigert")?.kind).toBe("refused");
+    expect(classifyHttpResponse({ status: 429, headers: { "retry-after": "30" } }).reason).toBe("rate_limited");
+    expect(extractFromHtml("<html><body><div id='root'></div><script src='/app.js'></script></body></html>").needsBrowser).toBe(true);
+    expect(typeof fastHttpFetch).toBe("function");
+  });
+});

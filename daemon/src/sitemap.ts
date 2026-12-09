@@ -4,8 +4,10 @@ import { lookup } from "node:dns/promises";
 import { get as httpGet, type IncomingMessage } from "node:http";
 import { get as httpsGet } from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
+import { createGunzip } from "node:zlib";
 
 const MAX_BYTES = 10 * 1024 * 1024;
+const MAX_GZIP_RATIO = 100;
 const MAX_FILES = 50;
 const MAX_REDIRECTS = 3;
 const SLD = /^(co|com|net|org|gov|edu|ac|or|ne|go)$/;
@@ -123,12 +125,75 @@ export const startAllowsPrivate = (hostname: string) => {
   return /^(?:localhost|.*\.localhost)$/i.test(h);
 };
 
+const isGzipMagic = (b: Buffer) => b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b;
+
 /**
- * URLs from robots.txt Sitemap: lines and /sitemap.xml, following sitemap indexes (≤ 50 files; .gz is skipped). Every fetch
- * (redirects included) stays on the start URL's site and off private addresses, unless the start itself is private (local dev).
+ * Streaming gzip decompression with strict decompressed byte cap and expansion-ratio bomb guard.
+ * Destroys the zlib stream immediately if either limit is exceeded (never buffers an unbounded bomb).
+ */
+export function gunzipBounded(compressed: Buffer, maxBytes = MAX_BYTES, maxRatio = MAX_GZIP_RATIO): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const gunzip = createGunzip();
+    const parts: Buffer[] = [];
+    let outBytes = 0;
+    let settled = false;
+    const rawLen = Math.max(compressed.length, 1);
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      gunzip.destroy();
+      reject(err);
+    };
+
+    gunzip.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      outBytes += chunk.length;
+      if (outBytes > maxBytes) {
+        fail(new Error(`gzip sitemap larger than ${maxBytes / 1024 / 1024} MB after decompression`));
+        return;
+      }
+      if (outBytes > 65_536 && outBytes / rawLen > maxRatio) {
+        fail(new Error(`gzip decompression bomb rejected (ratio exceeded ${maxRatio}x)`));
+        return;
+      }
+      parts.push(chunk);
+    });
+
+    gunzip.on("error", (err) => fail(new Error(`invalid gzip stream: ${err.message}`)));
+    gunzip.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(parts));
+    });
+
+    // Feed in 16 KiB slices so a huge expansion aborts on the very first slice
+    const SLICE = 16 * 1024;
+    let offset = 0;
+    const pump = () => {
+      while (!settled && offset < compressed.length) {
+        const end = Math.min(offset + SLICE, compressed.length);
+        const ok = gunzip.write(compressed.subarray(offset, end));
+        offset = end;
+        if (!ok) {
+          gunzip.once("drain", pump);
+          return;
+        }
+      }
+      if (!settled) gunzip.end();
+    };
+    pump();
+  });
+}
+
+/**
+ * URLs from robots.txt Sitemap: lines, direct .xml/.xml.gz start URL, and /sitemap.xml, following sitemap indexes
+ * (≤ 50 files; supports streaming gzip-bomb-protected .xml.gz). Every fetch (redirects included) stays on the
+ * start URL's site and off private addresses, unless the start itself is private (local dev).
  */
 export async function sitemapUrls(start: string, max: number, pattern?: RegExp, respectRobots = true): Promise<{ urls: string[]; sitemaps: string[]; warnings: string[]; disallowed: number }> {
-  const { origin, hostname } = new URL(start);
+  const startUrl = new URL(start);
+  const { origin, hostname } = startUrl;
   const site = registrableDomain(hostname);
   const local = startAllowsPrivate(hostname);
   const o = {
@@ -139,6 +204,7 @@ export async function sitemapUrls(start: string, max: number, pattern?: RegExp, 
   };
   const warnings: string[] = [];
   const queue: string[] = [];
+  if (/\.xml(?:\.gz)?$/i.test(startUrl.pathname)) queue.push(startUrl.href);
   let rules: RobotsRules | undefined; // the URLs it disallows are left out (none when robots.txt is missing)
   try {
     const text = await fetchText(`${origin}/robots.txt`, o);
@@ -156,15 +222,16 @@ export async function sitemapUrls(start: string, max: number, pattern?: RegExp, 
     const sm = queue.shift()!;
     if (seen.has(sm)) continue;
     seen.add(sm);
-    if (/\.gz($|\?)/i.test(sm)) {
-      warnings.push(`${sm}: gzip sitemaps are not supported`);
-      continue;
-    }
     let xml: string;
     try {
-      xml = await fetchText(sm, o);
+      const { body, type } = await fetchBody(sm, o);
+      const isGz = /\.gz($|\?)/i.test(sm) || /\bgzip\b/i.test(type) || isGzipMagic(body);
+      const raw = isGz ? await gunzipBounded(body, MAX_BYTES, MAX_GZIP_RATIO) : body;
+      xml = new TextDecoder("utf-8", { fatal: false }).decode(raw);
     } catch (e) {
-      warnings.push(warning(sm, e, local));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/gzip|decompression bomb|invalid gzip/i.test(msg)) warnings.push(`${sm}: ${msg}`);
+      else warnings.push(warning(sm, e, local));
       continue;
     }
     sitemaps.push(sm);
