@@ -279,7 +279,9 @@ async function defaultRobotsCheck(url: string, signal?: AbortSignal): Promise<Ro
   if (cached && cached.expiresAt > now) {
     if (!cached.rules) return { allowed: true };
     const d = robotsDecision(cached.rules, url);
-    return d.allowed ? { allowed: true, crawlDelayMs: d.crawlDelayMs } : { allowed: false, rule: d.rule, reason: `robots.txt disallows ${u.pathname} (${d.rule})` };
+    return d.allowed
+      ? { allowed: true, crawlDelayMs: d.crawlDelayMs }
+      : { allowed: false, rule: d.rule, reason: `robots.txt disallows ${u.pathname} (${d.rule}) — pass respect_robots: false (with robots_reason) only if the user takes responsibility` };
   }
   try {
     const ssrf = await checkRequestTarget(`${origin}/robots.txt`, u.hostname, true);
@@ -298,7 +300,9 @@ async function defaultRobotsCheck(url: string, signal?: AbortSignal): Promise<Ro
       const rules = parseRobots(text);
       robotsCache.set(origin, { rules, expiresAt: now + ROBOTS_CACHE_TTL_MS });
       const d = robotsDecision(rules, url);
-      return d.allowed ? { allowed: true, crawlDelayMs: d.crawlDelayMs } : { allowed: false, rule: d.rule, reason: `robots.txt disallows ${u.pathname} (${d.rule})` };
+      return d.allowed
+      ? { allowed: true, crawlDelayMs: d.crawlDelayMs }
+      : { allowed: false, rule: d.rule, reason: `robots.txt disallows ${u.pathname} (${d.rule}) — pass respect_robots: false (with robots_reason) only if the user takes responsibility` };
     }
     return { allowed: true };
   } catch {
@@ -374,14 +378,22 @@ async function ensureContentBridge(page: Page, extensionDir: string): Promise<vo
 
 async function callContent<T>(page: Page, extensionDir: string, msg: Record<string, unknown>, skipWait = true): Promise<T> {
   await ensureContentBridge(page, extensionDir);
-  return page.evaluate(
-    ([key, payload, fast]) => {
-      const fn = (globalThis as Record<symbol, ((m: unknown, o?: { skipWait?: boolean }) => Promise<unknown>) | undefined>)[Symbol.for(key)];
-      if (!fn) throw new Error("hasat direct bridge unavailable");
-      return fn(payload, { skipWait: fast });
-    },
-    [BRIDGE_SYMBOL_KEY, msg, skipWait] as const,
-  ) as Promise<T>;
+  try {
+    return (await page.evaluate(
+      ([key, payload, fast]) => {
+        const fn = (globalThis as Record<symbol, ((m: unknown, o?: { skipWait?: boolean }) => Promise<unknown>) | undefined>)[Symbol.for(key)];
+        if (!fn) throw new Error("hasat direct bridge unavailable");
+        return fn(payload, { skipWait: fast });
+      },
+      [BRIDGE_SYMBOL_KEY, msg, skipWait] as const,
+    )) as T;
+  } catch (e) {
+    if (e instanceof Error && /^page\.evaluate:\s*/.test(e.message)) {
+      const cleaned = e.message.replace(/^page\.evaluate:\s*(?:Error:\s*)?/, "").split("\n")[0].trim();
+      throw new Error(cleaned);
+    }
+    throw e;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1428,24 +1440,55 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
     if (!pre.allowed) throw new Error(pre.reason);
 
     let response: Response | null = null;
+    let latestNavResp: Response | null = null;
+    const onNavResp = (r: Response) => {
+      try {
+        if (r.request().isNavigationRequest() && r.frame() === s.page.mainFrame()) latestNavResp = r;
+      } catch {
+        // ignore
+      }
+    };
+    s.page.on("response", onNavResp);
     try {
-      response = await s.page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
-    } catch (e) {
-      const ssrf = s.getSsrfError();
-      if (ssrf) throw new Error(ssrf);
-      throw e;
-    }
-    const ssrfAfter = s.getSsrfError();
-    if (ssrfAfter) throw new Error(ssrfAfter);
+      try {
+        response = await s.page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+      } catch (e) {
+        const ssrf = s.getSsrfError();
+        if (ssrf) throw new Error(ssrf);
+        throw e;
+      }
+      const ssrfAfter = s.getSsrfError();
+      if (ssrfAfter) throw new Error(ssrfAfter);
 
-    await waitForPageReady(s.page, s.tracker, {
-      maxWaitMs: Math.min(timeoutMs, mode === "capture_api" ? 4000 : 3500),
-      mode,
-      signal,
-    });
+      const isWafChallenge = (r: Response | null) =>
+        Boolean(r && (r.status() === 202 || r.headers()["x-amzn-waf-action"]?.toLowerCase() === "challenge"));
+
+      // Auto-clearing AWS WAF bot challenge (HTTP 202 + x-amzn-waf-action: challenge): wait up to 15 s for reload
+      if (isWafChallenge(latestNavResp ?? response) && !signal?.aborted) {
+        const deadline = Date.now() + Math.min(timeoutMs, 15_000);
+        while (!signal?.aborted && Date.now() < deadline && isWafChallenge(latestNavResp ?? response)) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        if (latestNavResp && !isWafChallenge(latestNavResp)) {
+          response = latestNavResp;
+          await s.page.waitForLoadState("domcontentloaded", { timeout: Math.min(timeoutMs, 5000) }).catch(() => {});
+        }
+      }
+
+      await waitForPageReady(s.page, s.tracker, {
+        maxWaitMs: Math.min(timeoutMs, mode === "capture_api" ? 4000 : 3500),
+        mode,
+        signal,
+      });
+      if (latestNavResp) response = latestNavResp;
+    } finally {
+      s.page.off("response", onNavResp);
+    }
 
     const httpStatus = response?.status() || undefined;
     const headerCt = response?.headers()["content-type"];
+    const wafStillActive = httpStatus === 202 || response?.headers()["x-amzn-waf-action"]?.toLowerCase() === "challenge";
+
     const docInfo = await callContent<PageInfo>(s.page, opts.cfg.extensionDir, { cmd: "pageInfo" }, true).catch(async () => ({
       httpStatus,
       finalUrl: s.page.url(),
@@ -1458,6 +1501,7 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
       httpStatus: httpStatus ?? docInfo.httpStatus,
       finalUrl: docInfo.finalUrl || s.page.url(),
       contentType: headerCt ?? docInfo.contentType,
+      ...(wafStillActive ? { challenge: "waf_challenge" as const } : {}),
     };
     return { response, pageInfo };
   }
@@ -1546,14 +1590,25 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
 
     return withIsolatedPage("detect_lists", url, { cookies: o.cookies, signal: o.signal }, async (s) => {
       const { pageInfo } = await navigateAndSettle(s, url, "detect_lists", timeoutMs, o.signal);
+      const captcha = await s.page
+        .evaluate<string | undefined>(
+          `(() => {
+            if (document.querySelector(".g-recaptcha, iframe[src*='recaptcha']")) return "recaptcha_v2";
+            if (document.querySelector(".h-captcha, iframe[src*='hcaptcha']")) return "hcaptcha";
+            if (document.querySelector(".cf-turnstile, iframe[src*='challenges.cloudflare.com']")) return "cloudflare_turnstile";
+            return undefined;
+          })()`,
+        )
+        .catch(() => undefined);
       const facts: PageFacts = {
         status: pageInfo.httpStatus,
         title: pageInfo.title,
         contentType: pageInfo.contentType,
         ...(pageInfo.sniffed ? { sniffed: pageInfo.sniffed } : {}),
         ...(pageInfo.challenge ? { challenge: pageInfo.challenge } : {}),
+        ...(captcha ? { captcha } : {}),
       };
-      if (structuredNote(pageInfo.contentType, pageInfo.sniffed) || pageInfo.challenge) {
+      if (structuredNote(pageInfo.contentType, pageInfo.sniffed) || pageInfo.challenge || captcha) {
         return { candidates: [], page: facts };
       }
       const { lists } = await callContent<{ lists: DetectedList[] }>(s.page, opts.cfg.extensionDir, { cmd: "detectLists" }, true);
@@ -1807,7 +1862,7 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
         true,
       ).catch(() => ({ next: null }));
       if (next) return { method: next.kind, next: next.selector, maxPages };
-      return { method: "none", maxPages };
+      return { method: "scroll", maxPages };
     }
     return { method: p.method, next: p.next ?? (p.nextCss ? cssSet(p.nextCss) : undefined), maxPages };
   }
@@ -1872,6 +1927,7 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
       pageNum++;
       if (pag.method === "scroll") {
         await s.page.evaluate(`(() => { window.scrollTo(0, document.documentElement.scrollHeight); window.dispatchEvent(new Event("scroll")); })()`);
+        await new Promise((r) => setTimeout(r, 220));
         await waitForPageReady(s.page, s.tracker, { maxWaitMs: Math.min(timeoutMs, 2500), quietMs: 80, mode: "list", signal });
       } else {
         if (!pag.next) break;
@@ -1890,6 +1946,8 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
             const v = await checkRobots(nowUrl, signal);
             if (!v.allowed) break;
           }
+        } else {
+          await new Promise((r) => setTimeout(r, 220));
         }
         await waitForPageReady(s.page, s.tracker, { maxWaitMs: Math.min(timeoutMs, 3000), quietMs: 60, mode: "list", signal });
       }
@@ -1923,10 +1981,12 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
 
     for (let uIdx = 0; uIdx < urls.length && totalEmitted < maxItems && !runOpts.signal?.aborted; uIdx++) {
       const url = urls[uIdx];
+      let lastInfo: PageInfo = {};
       try {
         await enforceRobots(url, respect, runOpts.signal);
         await withIsolatedPage("list", url, runOpts, async (s) => {
           const { pageInfo } = await navigateAndSettle(s, url, "list", timeoutMs, runOpts.signal);
+          lastInfo = pageInfo;
           const structured = structuredNote(pageInfo.contentType, pageInfo.sniffed);
           if (structured) throw new Error(`${url}: ${structured}`);
           if ((pageInfo.httpStatus ?? 0) >= 400) throw new Error(`HTTP ${pageInfo.httpStatus}`);
@@ -1937,7 +1997,8 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
             if (!r.list) throw new Error(`the recipe's list was not found on ${url}`);
             found = r.list;
           } else {
-            const det = await callContent<{ lists: DetectedList[]; direct?: ConcreteList }>(
+            type ItemMatch = { invalid: true } | { index: number; exact: true } | { index: number; container: true } | { index: number };
+            const det = await callContent<{ lists: DetectedList[]; match?: ItemMatch | null; hits?: number; direct?: ConcreteList }>(
               s.page,
               opts.cfg.extensionDir,
               { cmd: "detectLists", ...(job.item !== undefined ? { item: job.item } : {}) },
@@ -1949,10 +2010,15 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
                 ? byIndex
                 : byIndex?.list.item === job.item
                   ? byIndex
-                  : det.lists.find((l) => l.list.item === job.item);
+                  : (det.lists.find((l) => l.list.item === job.item) ?? (det.match && "exact" in det.match ? det.lists[det.match.index] : undefined));
             if (picked) found = picked.list;
             else if (job.item !== undefined && det.direct) found = det.direct;
-            else throw new Error(`No list #${job.candidate} on ${url} (found ${det.lists.length}). Call detect_lists to see the candidates.`);
+            else
+              throw new Error(
+                job.item !== undefined
+                  ? `list ${job.item} not found on page (found ${det.lists.length}). Call detect_lists to see the candidates.`
+                  : `No list #${job.candidate} on ${url} (found ${det.lists.length}). Call detect_lists to see the candidates.`,
+              );
           }
 
           let currentList: ConcreteList = activeList
@@ -1998,7 +2064,8 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
         if (!multiUrl) throw e;
         if (runOpts.signal?.aborted) break;
         const msg = e instanceof Error ? e.message : String(e);
-        const failRow = pageRow({ _source_url: url, _error: msg }, "details", {}, new Date().toISOString());
+        const failRow = pageRow({ _source_url: url, _error: msg }, "details", lastInfo, new Date().toISOString());
+        if (/^No list #\d+ on |not found on page|was not found on /i.test(msg)) failRow._status = "empty";
         on({ type: "rows", startIdx: totalEmitted++, rows: [failRow] });
       }
     }

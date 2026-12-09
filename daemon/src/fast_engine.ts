@@ -279,13 +279,26 @@ export class FastEngine {
 
     if (classification.blocked) {
       const reason = classification.reason ?? "http_error";
+      const sample = res.text ?? "";
+      const captchaKind =
+        reason === "captcha"
+          ? /class\s*=\s*["'][^"']*\bg-recaptcha\b|recaptcha\/api\.js/i.test(sample)
+            ? "recaptcha_v2"
+            : /class\s*=\s*["'][^"']*\bh-captcha\b|hcaptcha\.com\/1\/api/i.test(sample)
+              ? "hcaptcha"
+              : /class\s*=\s*["'][^"']*\bcf-turnstile\b/i.test(sample)
+                ? "cloudflare_turnstile"
+                : "custom_captcha"
+          : undefined;
       const errText =
         reason === "rate_limited" && classification.retryAfterSeconds !== undefined
           ? `HTTP ${res.status}: ${new URL(res.finalUrl).host} asks to wait ${classification.retryAfterSeconds} s (Retry-After) — try again later`
           : reason === "waf_challenge"
             ? `blocked:waf_challenge — HTTP ${res.status}`
             : reason === "captcha"
-              ? `blocked:custom_captcha — HTTP ${res.status}`
+              ? captchaKind === "custom_captcha"
+                ? `blocked:custom_captcha — HTTP ${res.status}`
+                : `blocked:${captchaKind}`
               : `HTTP ${res.status}`;
 
       // AWS WAF 202/206 or Cloudflare JS challenge: record escalation hint for browser-capable callers

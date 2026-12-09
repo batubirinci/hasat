@@ -61,7 +61,8 @@ const NOSCRIPT_JS_RE = /enable\s+javascript|javascript\s+(?:is\s+)?required|requ
 const HEADING_RE = /^h([1-6])$/;
 
 const countWords = (s: string) => {
-  const m = s.match(/\S+/g);
+  const cleaned = s.replace(/^[ \t]*#{1,6}[ \t]+/gm, "").replace(/^[ \t]*(`{3,}|~{3,})[^\n]*$/gm, "");
+  const m = cleaned.match(/\S+/g);
   return m ? m.length : 0;
 };
 

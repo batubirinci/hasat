@@ -352,6 +352,8 @@ export const scrapeShape = {
   preview_rows: previewRows,
   max_cell_chars: maxCellChars,
   max_response_chars: maxResponseChars,
+  cursor: z.number().int().min(0).optional(),
+  section: z.string().min(1).max(300).optional(),
   ...viewShape,
 };
 export const getRunShape = {
@@ -360,6 +362,8 @@ export const getRunShape = {
   limit: z.number().int().min(0).max(500).default(100).describe("rows in this page (0: the status only)"),
   max_cell_chars: maxCellChars,
   max_response_chars: maxResponseChars,
+  cursor: z.number().int().min(0).optional(),
+  section: z.string().min(1).max(300).optional(),
   wait_seconds: waitSeconds.describe("first wait up to this many seconds (max 240) for a running run to end (default 0)"),
   ...viewShape,
 };
@@ -576,6 +580,8 @@ export const mcpScrapeShape = {
   preview_rows: cNum(),
   max_cell_chars: cMaxCellChars,
   max_response_chars: cMaxResponseChars,
+  cursor: cNum(),
+  section: cStr(),
   where: cStr(),
   columns: cArrStr(),
   sort: cAny().describe("plain numerals as numbers, then text, empty cells last"),
@@ -587,6 +593,8 @@ export const mcpGetRunShape = {
   limit: cNum(),
   max_cell_chars: cMaxCellChars,
   max_response_chars: cMaxResponseChars,
+  cursor: cNum(),
+  section: cStr(),
   wait_seconds: cNum(),
   ...cView,
 };

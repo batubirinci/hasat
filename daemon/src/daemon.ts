@@ -1,5 +1,8 @@
+import { join } from "node:path";
 import { runScheduled, type Deps } from "./api";
 import { dbFile, loadFileConfig, type Config } from "./config";
+import { createDirectBrowser } from "./direct_browser";
+import { FastEngine } from "./fast_engine";
 import { createHeadless } from "./headless";
 import { createHub } from "./hub";
 import { createScheduler } from "./scheduler";
@@ -14,11 +17,26 @@ export async function startDaemon(base: Config): Promise<{ close(): Promise<void
   const store = openStore(dbFile(cfg.home));
   const hub = createHub();
   const headless = createHeadless(cfg, hub);
+  const fastEngine = new FastEngine({
+    robots: { dbPath: join(cfg.home, "robots-cache.db") },
+  });
+  const directBrowser = createDirectBrowser({
+    cfg,
+    acquireLease: headless.acquireDirectLease,
+    robotsCheck: async (url) => {
+      const r = await fastEngine.robots.check(url, { respectRobots: true });
+      return r.allowed
+        ? { allowed: true, crawlDelayMs: r.crawlDelayMs }
+        : { allowed: false, rule: r.rule, reason: r.error ?? r.reason };
+    },
+  });
   const deps: Deps = {
     cfg,
     store,
     hub,
     session: headless.session,
+    fastEngine,
+    directBrowser,
     async instance(browser) {
       if (browser !== "headless") {
         const c = hub.pick("chrome");
@@ -35,13 +53,16 @@ export async function startDaemon(base: Config): Promise<{ close(): Promise<void
   const close = () =>
     (closing ??= (async () => {
       scheduler.stop();
+      await directBrowser.close().catch(() => {});
       await headless.close();
       await server?.close();
+      fastEngine.close();
       store.close();
     })());
   try {
     server = await startServer(deps, () => void close().then(() => process.exit(0)));
   } catch (e) {
+    fastEngine.close();
     store.close();
     throw e;
   }

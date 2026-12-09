@@ -3,17 +3,21 @@ import { join } from "node:path";
 import { Cron } from "croner";
 import { SITE_DOWN, blockedAdvice, captureTimeoutMs, captureVerdict, failureReason, nextStep, pageBlocked, pageReason, rowReason, structuredNote, type Instance, type ReasonContext, type PageFacts, clean, type CleaningDrop, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
-import { BUDGET, cutCell, cutRow, fit, type Budget } from "./budget";
+import { BUDGET, chunkDocument, cutCell, cutRow, DOC_DEFAULT_MAX_CHARS, fit, fitDocumentRow, type Budget, type DocSection } from "./budget";
 import { mcpKey, signedRoots, type Config } from "./config";
+import type { DirectBrowser } from "./direct_browser";
 import { diffRows } from "./diff";
 import { exportDir, writeExport } from "./exportfile";
+import { FastEngine } from "./fast_engine";
+import { runFastJsonJob, runFastShopifyJob, runFastTextJob } from "./fast_jobs";
+import { useMv3Headless } from "./headless";
 import type { Hub, HubConn, RunEvent } from "./hub";
 import { importLegacy } from "./legacy";
 import { JSON_OPTIONS, recipeSchema, recipeToJob } from "./recipe";
 import { DeliveredWithWarning, deliver, deliverAll, namedSink, slug, toImagesDir, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
-import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listPick, listRunsArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
+import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listPick, listRunsArgs, readArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
 import type { ColumnsChanged, DataColumns, RunRecord, Store } from "./store";
 import { checkColumns, notNumbersHint, project, viewOf, viewRows, withoutView, type View } from "./view";
 
@@ -27,6 +31,10 @@ export type Deps = {
   scheduler?: { sync(id: string, r?: Recipe): void };
   /** set by the daemon: in-memory session cookies for the headless browser (use_session) */
   session?: { add(cookies: SessionCookie[]): Promise<void>; remove(cookies: SessionCookie[]): Promise<void> };
+  /** set by the daemon: browser-free fast HTTP/MD/PDF/IPI/robots/router engine (H_1, H_3, H_6, H_7, H_8, H_9) */
+  fastEngine?: FastEngine;
+  /** set by the daemon: isolated direct Playwright engine (H_2) */
+  directBrowser?: DirectBrowser;
 };
 
 const progress = new Map<string, { done: number; total?: number; message?: string }>();
@@ -536,11 +544,106 @@ async function startWithSession(d: Deps, conn: HubConn, job: RemoteJob, spec: ob
   }
 }
 
+/**
+ * Routes a job to the fastest safe execution engine:
+ * 1. Browser-free FastEngine for text, json, and shopify (when !chrome, !use_session, !unblocker, !HASAT_DISABLE_FAST_HTTP, !HASAT_USE_MV3_HEADLESS)
+ * 2. Isolated DirectBrowser for headless list/details/api/contacts/images (passing per-run use_session cookies into isolated BrowserContext)
+ * 3. MV3/Hub fallback for Chrome, Maps, unblocker, HASAT_USE_MV3_HEADLESS=1, or unit test mock Deps.
+ */
+async function startJob(
+  d: Deps,
+  browser: Browser,
+  wantSession: boolean | undefined,
+  job: RemoteJob,
+  spec: object,
+  o: RunOpts,
+  robotsReason?: string,
+): Promise<Started> {
+  const chromeConnected = browser !== "headless" && Boolean(d.hub?.pick?.("chrome"));
+  const chromeOnly = browser === "chrome" || chromeConnected;
+  const mv3Forced = process.env.HASAT_USE_MV3_HEADLESS === "1";
+  const fastAllowed = Boolean(d.fastEngine) && process.env.HASAT_DISABLE_FAST_HTTP !== "1" && !mv3Forced && !chromeOnly && !wantSession && !job.unblocker;
+  const directAllowed = Boolean(d.directBrowser?.isEnabled()) && !useMv3Headless() && !chromeOnly && !job.unblocker;
+
+  const isTextJob = job.mode === "details" && Boolean(job.steps?.some((s) => s.kind === "text"));
+
+  if (fastAllowed && isTextJob) {
+    return startRun(
+      d,
+      "fast",
+      (runId, on) => {
+        const ac = new AbortController();
+        stops.set(runId, () => ac.abort());
+        void runFastTextJob(job, d.fastEngine!, directAllowed ? d.directBrowser : undefined, on, { robotsReason, signal: ac.signal }).finally(() => stops.delete(runId));
+      },
+      spec,
+      o,
+    );
+  }
+
+  if (fastAllowed && job.mode === "json") {
+    return startRun(
+      d,
+      "fast",
+      (runId, on) => {
+        const ac = new AbortController();
+        stops.set(runId, () => ac.abort());
+        void runFastJsonJob(job, d.fastEngine!, on, { robotsReason, signal: ac.signal }).finally(() => stops.delete(runId));
+      },
+      spec,
+      o,
+    );
+  }
+
+  if (fastAllowed && job.mode === "shopify") {
+    return startRun(
+      d,
+      "fast",
+      (runId, on) => {
+        const ac = new AbortController();
+        stops.set(runId, () => ac.abort());
+        void runFastShopifyJob(job, on, { signal: ac.signal }).finally(() => stops.delete(runId));
+      },
+      spec,
+      o,
+    );
+  }
+
+  if (directAllowed && d.directBrowser!.canHandle(job)) {
+    let cookies: SessionCookie[] | undefined;
+    if (wantSession) {
+      const chrome = d.hub.pick("chrome");
+      if (!chrome) throw new Error(NO_SESSION);
+      const url = jobUrl(job);
+      const r = await d.hub.request<{ granted: boolean; cookies?: SessionCookie[] }>(chrome, { type: "cookies", url }, 150_000);
+      if (!r.granted) throw new Error(`the user did not allow using the ${new URL(url).hostname} session (or did not answer within 2 minutes)`);
+      cookies = r.cookies ?? [];
+    }
+    return startRun(
+      d,
+      "headless",
+      (runId, on) => {
+        const ac = new AbortController();
+        stops.set(runId, () => ac.abort());
+        void d.directBrowser!.runJob(job, on, { cookies, signal: ac.signal }).finally(() => stops.delete(runId));
+      },
+      spec,
+      o,
+    );
+  }
+
+  const conn = await d.instance(browser);
+  const cleanup = wantSession && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
+  return startWithSession(d, conn, job, spec, o, cleanup);
+}
+
+type DocChunkOpts = { cursor?: number; section?: string };
+
 /** Waits up to wait_seconds for the run, then returns its view (the run continues in the background). */
-async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Budget = BUDGET, w?: View) {
+async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Budget = BUDGET, w?: View, chunkOpts?: DocChunkOpts) {
   await within(s.done, waitSeconds);
   try {
-    return view(d, s.runId, 0, rows, b, w);
+    return view(d, s.runId, 0, rows, b, w, chunkOpts);
   } catch (e) {
     if (!w) throw e;
     throw new Error(`${errorText(e)} — the run ${s.runId} was started: get_run ${JSON.stringify({ run_id: s.runId })} with a fixed where, columns or sort reads it`);
@@ -635,7 +738,7 @@ const typeCounts = (t: Record<string, string>) => Object.values(t).reduce<Record
  * end to fit (next_offset then points at the first row left out) and a lone row over it is cut harder (row_cut); with b off
  * only the 1 MB page cap applies. w: where → sort → offset/limit → columns over the rows (matched counts those passing where; next_offset pages them).
  */
-function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET, w?: View) {
+function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET, w?: View, chunkOpts?: DocChunkOpts) {
   // ponytail: error, url, sink_errors, hint, join stats and failed-URL text are never cut — a run whose meta is still over the budget at 10 columns answers over it
   const r = d.store.getRun(runId);
   if (!r) throw new Error(`unknown run_id ${runId}`);
@@ -804,16 +907,50 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   };
   noteCuts();
   if (fit(v, ["rows"], b.responseChars, 1).rows) Object.assign(v, { truncated: true, next_offset: offset + rows.length });
-  // a row that alone is over the budget: its cells cut shorter, not the answer — first to the default cut, which a text run's text was spared
-  for (const n of [cells, 50, 10])
-    if (b.responseChars && rows.length === 1 && JSON.stringify(v).length > b.responseChars) {
-      const cut = { n: 0 };
-      rows[0] = cutRow(only(shape(raws[0])), n, cut);
-      cuts[0] = cut.n;
-      v.row_cut = true;
+  // For single-row text/read documents, use lossless section-indexed chunking instead of collapsing the cell to a 209-char stub (H_5).
+  let docMeta: { total_chars: number; returned_range: [number, number]; next_cursor: number | null; sections: DocSection[]; useful_ratio: number; matched_section?: DocSection; section_not_found?: true } | undefined;
+  const isDocMode = s.mode === "text" || s.mode === "read";
+  if (
+    isDocMode &&
+    rows.length === 1 &&
+    s.row_count === 1 &&
+    b.cellChars === undefined &&
+    ((b.responseChars && JSON.stringify(v).length > b.responseChars) || chunkOpts?.cursor !== undefined || chunkOpts?.section !== undefined)
+  ) {
+    const reserve = Math.max(1500, JSON.stringify({ ...v, rows: [] }).length + 450);
+    const fitted = fitDocumentRow(only(shape(raws[0])), {
+      textColumn: "text",
+      maxResponseChars: b.responseChars,
+      cursor: chunkOpts?.cursor,
+      section: chunkOpts?.section,
+      reserveOverhead: reserve,
+    });
+    if (fitted) {
+      rows[0] = fitted.chunk.truncated ? { ...fitted.row, _status: "partial" } : fitted.row;
+      if (fitted.chunk.truncated) v.truncated = true;
+      docMeta = {
+        total_chars: fitted.chunk.total_chars,
+        returned_range: fitted.chunk.returned_range,
+        next_cursor: fitted.chunk.next_cursor,
+        sections: fitted.chunk.sections,
+        useful_ratio: fitted.chunk.useful_ratio,
+        ...(fitted.chunk.matched_section ? { matched_section: fitted.chunk.matched_section } : {}),
+        ...(fitted.chunk.section_not_found ? { section_not_found: true } : {}),
+      };
     }
+  }
+  // a row that alone is over the budget: its cells cut shorter, not the answer — first to the default cut, which a text run's text was spared
+  if (!docMeta) {
+    for (const n of [cells, 50, 10])
+      if (b.responseChars && rows.length === 1 && JSON.stringify(v).length > b.responseChars) {
+        const cut = { n: 0 };
+        rows[0] = cutRow(only(shape(raws[0])), n, cut);
+        cuts[0] = cut.n;
+        v.row_cut = true;
+      }
+  }
   noteCuts();
-  return v;
+  return docMeta ? { ...v, ...docMeta } : v;
 }
 
 /**
@@ -832,9 +969,29 @@ function detectHint(page: PageFacts, found: number, browser: Instance): string |
 
 export async function detectLists(d: Deps, raw: unknown) {
   const a = detectArgs.parse(raw);
-  const conn = await d.instance(a.browser ?? "auto");
+  const browser = a.browser ?? "auto";
+  const chromeConnected = browser !== "headless" && Boolean(d.hub?.pick?.("chrome"));
+  const useDirect = Boolean(d.directBrowser?.isEnabled()) && browser !== "chrome" && !chromeConnected;
+  let kind: Instance;
+  let reply: Awaited<ReturnType<Hub["detect"]>>;
+  if (useDirect) {
+    kind = "headless";
+    reply = await d.directBrowser!.detectLists(a.url, { respectRobots: a.respect_robots !== false, timeoutMs: loadMs(a) });
+    // If an AWS WAF challenge (202) or captcha page was detected with no candidates, let MV3 unblocker attempt its 15 s auto-clear / captcha diagnosis
+    const page = Array.isArray(reply) ? undefined : reply.page;
+    const cands = Array.isArray(reply) ? reply : reply.candidates;
+    if (!cands.length && page && (page.challenge || (page.status ?? 0) === 202)) {
+      const conn = await d.instance(browser);
+      kind = conn.kind;
+      reply = await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined, loadMs(a));
+    }
+  } else {
+    const conn = await d.instance(browser);
+    kind = conn.kind;
+    reply = await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined, loadMs(a));
+  }
+  const conn = { kind };
   const rares: { rare: RareField[]; more: number }[] = [];
-  const reply = await d.hub.detect(conn, a.url, a.respect_robots === false ? false : undefined, loadMs(a));
   // a page with no list that answered an error (or is a block page) comes with its status: the empty answer then says why
   const blocked = Array.isArray(reply) ? undefined : reply.page;
   const candidates = (Array.isArray(reply) ? reply : reply.candidates).map(({ fields_rare = [], fields_rare_more = 0, ...c }) => {
@@ -1001,10 +1158,10 @@ export async function scrape(d: Deps, given: unknown) {
   if (a.base) throw new Error('base is for mode "join" (a table from runs, no pages)');
   const { job, skipped } = firstUrls(toRemoteJob(a, a.urls_from ? sourceRows(d, a.urls_from) : undefined));
   const combine = combineOf(d, a.aggregate, a.join);
-  const conn = await d.instance(a.browser ?? "auto");
-  const cleanup = a.use_session && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
   const spec = { ...withoutView(a), ...(skipped ? { urls_skipped: skipped } : {}), ...pagesSpec(job) };
-  const v = await waitView(d, await startWithSession(d, conn, job, spec, { cleaning: cleaningOf(a), combine, keepColumns: namedColumns(a) }, cleanup), a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a));
+  const started = await startJob(d, a.browser ?? "auto", a.use_session, job, spec, { cleaning: cleaningOf(a), combine, keepColumns: namedColumns(a) }, a.robots_reason);
+  const chunkOpts = a.cursor !== undefined || a.section !== undefined ? { cursor: a.cursor, section: a.section } : undefined;
+  const v = await waitView(d, started, a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a), chunkOpts);
   const dropped = job.mode === "list" && a.urls ? a.urls.length - new Set(a.urls).size : 0;
   const said = [
     ...warnings,
@@ -1042,7 +1199,8 @@ export async function getRun(d: Deps, raw: unknown) {
   const a = getRunArgs.parse(raw);
   const running = ending.get(a.run_id);
   if (running && a.wait_seconds) await within(running, a.wait_seconds);
-  return view(d, a.run_id, a.offset, a.limit, budgetOf(a), viewOf(a));
+  const chunkOpts = a.cursor !== undefined || a.section !== undefined ? { cursor: a.cursor, section: a.section } : undefined;
+  return view(d, a.run_id, a.offset, a.limit, budgetOf(a), viewOf(a), chunkOpts);
 }
 
 /** Writes a file into the exports dir, or (sink) delivers again to a sink named in config.json, e.g. after sink_errors. where / sort / columns: the view's rows instead (images_dir: where and sort only). */
@@ -1220,10 +1378,17 @@ export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; sou
   const { job, skipped } = firstUrls(recipeToJob(o.options ? { ...r, options: { ...r.options, ...o.options } } : r, o.urls, o.source ?? (r.urlsFrom && !o.urls ? sourceRows(d, { recipe_id: r.urlsFrom.recipeId }) : undefined), o.respectRobots));
   const combine = combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, recipe_id: recipeId })));
   const browser = o.browser ?? r.browser ?? "auto";
-  const conn = await d.instance(r.requiresSession && browser !== "headless" ? "chrome" : browser);
-  const cleanup = (o.useSession || r.requiresSession) && conn.kind === "headless" ? await useSession(d, jobUrl(job)) : undefined;
+  const effectiveBrowser: Browser = r.requiresSession && browser !== "headless" ? "chrome" : browser;
   const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(o.mergeFrom ? { retried_from: o.mergeFrom } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...robotsSpec(job.respectRobots, o.robotsReason ?? ownReason(r)), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }), ...pagesSpec(job) };
-  return startWithSession(d, conn, job, spec, { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r) && !o.urls, keepColumns: namedColumns(r), mergeFrom: o.mergeFrom, after: (runId) => deliverSinks(d, runId, r) }, cleanup);
+  return startJob(
+    d,
+    effectiveBrowser,
+    o.useSession || r.requiresSession,
+    job,
+    spec,
+    { cleaning: defaultCleaning(r.mode, r.cleaning), combine, recipeId: r.id, autoColumns: autoList(r) && !o.urls, keepColumns: namedColumns(r), mergeFrom: o.mergeFrom, after: (runId) => deliverSinks(d, runId, r) },
+    o.robotsReason ?? ownReason(r),
+  );
 }
 
 /** After a recipe run with a result (completed or partial): every sink gets the rows; failures are recorded on the run. */
@@ -1382,9 +1547,21 @@ const skippedCall = (url?: string) => (url ? { tool: "scrape", args: { mode: "js
  */
 export async function captureApi(d: Deps, raw: unknown) {
   const a = captureArgs.parse(raw);
-  const conn = await d.instance(a.browser ?? "auto");
+  const browser = a.browser ?? "auto";
+  const chromeConnected = browser !== "headless" && Boolean(d.hub?.pick?.("chrome"));
+  const useDirect = Boolean(d.directBrowser?.isEnabled()) && browser !== "chrome" && !chromeConnected;
   const load = loadMs(a);
-  const reply = await d.hub.request<CaptureResult | Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions, ...(a.respect_robots === false ? { respectRobots: false } : {}), ...(load ? { timeoutMs: load } : {}) }, captureTimeoutMs(load));
+  let kind: Instance;
+  let reply: CaptureResult | Endpoint[];
+  if (useDirect) {
+    kind = "headless";
+    reply = await d.directBrowser!.captureApi(a.url, a.actions, { respectRobots: a.respect_robots !== false, timeoutMs: load });
+  } else {
+    const conn = await d.instance(browser);
+    kind = conn.kind;
+    reply = await d.hub.request<CaptureResult | Endpoint[]>(conn, { type: "capture", url: a.url, actions: a.actions, ...(a.respect_robots === false ? { respectRobots: false } : {}), ...(load ? { timeoutMs: load } : {}) }, captureTimeoutMs(load));
+  }
+  const conn = { kind };
   // an extension from before the verdict answers the endpoints alone
   const got: CaptureResult = Array.isArray(reply) ? { endpoints: reply, page_words: 0, skipped: { too_large: 0, not_json: 0 } } : reply;
   const all = got.endpoints;
@@ -1529,7 +1706,206 @@ export function daemonInfo(d: Deps, _raw: unknown) {
   return { sinks: Object.entries(d.cfg.sinks ?? {}).map(([name, s]) => ({ name, type: s.type })), proxy: !!d.cfg.proxy };
 }
 
+/**
+ * Single-intent compound extraction (H_10) & ephemeral read fast-path (H_5).
+ * Routes via FastEngine first -> escalates to DirectBrowser when needed -> applies lossless chunking.
+ * Skips SQLite writes unless `persist: true`. Bounded auto-list preview caps max_items <= 50, max_pages <= 5,
+ * and returns `other_candidates[]` so callers can override with `use: {item, candidate}`.
+ */
+export async function readPage(d: Deps, raw: unknown) {
+  const a = readArgs.parse(raw);
+  const intent = a.use ? "list" : (a.intent ?? "auto");
+  const persist = Boolean(a.persist);
+  const warnings = noReason(a.respect_robots, a.robots_reason);
+
+  // Bounded compound list preview (H_10 Counterexamples #1 & #2)
+  if (intent === "list") {
+    const det = await detectLists(d, {
+      url: a.url,
+      browser: a.browser,
+      respect_robots: a.respect_robots,
+      robots_reason: a.robots_reason,
+      timeout_seconds: a.timeout_seconds,
+    });
+    if (!det.candidates.length) {
+      return {
+        status: det.reason && det.reason !== "empty" ? "blocked" : "empty",
+        url: a.url,
+        intent: "list",
+        rows: [] as Row[],
+        other_candidates: [] as { item: string; candidate: number; count: number; fields: string[] }[],
+        _reason: det.reason ?? "empty",
+        _next: det.next,
+        hint: det.hint,
+        persisted: false,
+        ...(warnings.length ? { warnings } : {}),
+      };
+    }
+    const chosenUse = a.use ?? det.candidates[0].use;
+    const otherCandidates = det.candidates
+      .filter((c) => c.index !== chosenUse.candidate || c.item !== chosenUse.item)
+      .map((c) => ({ item: c.item, candidate: c.index, count: c.count, fields: c.fields.slice(0, 8) }));
+    const maxItems = Math.min(a.max_items ?? 20, 50);
+    const maxPages = Math.min(a.max_pages ?? 2, 5);
+    const scraped = await scrape(d, {
+      mode: "list",
+      url: a.url,
+      use: chosenUse,
+      pagination: { method: "auto", max_pages: maxPages },
+      max_items: maxItems,
+      preview_rows: Math.min(maxItems, 50),
+      ...(a.where ? { where: a.where } : {}),
+      ...(a.columns ? { columns: a.columns } : {}),
+      browser: a.browser,
+      use_session: a.use_session,
+      respect_robots: a.respect_robots,
+      robots_reason: a.robots_reason,
+      timeout_seconds: a.timeout_seconds,
+    });
+    return {
+      status: scraped.status === "completed" ? "ok" : scraped.status,
+      url: a.url,
+      intent: "list",
+      used: chosenUse,
+      other_candidates: otherCandidates,
+      columns: scraped.columns,
+      row_count: scraped.row_count,
+      rows: scraped.rows,
+      preview_capped: { max_items: maxItems, max_pages: maxPages },
+      persisted: true,
+      run_id: scraped.run_id,
+      ...(scraped.hint ? { hint: scraped.hint } : {}),
+      ...(warnings.length ? { warnings } : {}),
+    };
+  }
+
+  if (intent === "api") {
+    return captureApi(d, {
+      url: a.url,
+      browser: a.browser,
+      respect_robots: a.respect_robots,
+      robots_reason: a.robots_reason,
+      timeout_seconds: a.timeout_seconds,
+    });
+  }
+
+  // Document / data ephemeral fast-path (H_1, H_3, H_5, H_6, H_7, H_8, H_9)
+  const ownedEngine = !d.fastEngine;
+  const engine = d.fastEngine ?? new FastEngine();
+  try {
+    const res = await engine.read(a.url, {
+      mode: intent === "data" ? "json" : "read",
+      browser: a.browser === "chrome" ? "chrome" : "headless",
+      useSession: a.use_session,
+      respectRobots: a.respect_robots !== false,
+      robotsReason: a.robots_reason,
+      timeoutMs: loadMs(a),
+    });
+
+    let content = res.markdown;
+    let title = res.title;
+    let finalUrl = res.finalUrl;
+    let contentType = res.contentType;
+    let status: string = res.status;
+    let reason = res.reason;
+    let next = res.next;
+    let warning = res.warning;
+    let error = res.error;
+    let lane: string = res.lane;
+
+    // Escalate cleanly to DirectBrowser when FastEngine detects zero-SSR SPA or browser-needed page
+    if (res.needsBrowser && d.directBrowser?.isEnabled() && a.browser !== "chrome") {
+      const direct = await d.directBrowser.extractText(a.url, {
+        respectRobots: a.respect_robots !== false,
+        timeoutMs: loadMs(a),
+      });
+      content = typeof direct.row.text === "string" ? direct.row.text : "";
+      title = typeof direct.row.title === "string" ? direct.row.title : title;
+      finalUrl = typeof direct.row._final_url === "string" ? direct.row._final_url : finalUrl;
+      status = typeof direct.row._status === "string" ? direct.row._status : content ? "ok" : "empty";
+      reason = typeof direct.row._reason === "string" ? (direct.row._reason as typeof reason) : undefined;
+      next = typeof direct.row._next === "string" ? direct.row._next : undefined;
+      warning = typeof direct.row._warning === "string" ? direct.row._warning : undefined;
+      error = typeof direct.row._error === "string" ? direct.row._error : undefined;
+      lane = "direct_browser";
+    }
+
+    if (status === "blocked" || status === "robots_disallowed" || status === "http_error" || status === "error") {
+      return {
+        status,
+        url: a.url,
+        final_url: finalUrl,
+        lane,
+        _reason: reason,
+        _next: next,
+        ...(error ? { _error: error } : {}),
+        ...(warning ? { _warning: warning } : {}),
+        persisted: false,
+        ...(warnings.length ? { warnings } : {}),
+      };
+    }
+
+    const maxChars = a.max_chars ?? DOC_DEFAULT_MAX_CHARS;
+    const chunk = chunkDocument(content, { maxChars, cursor: a.cursor, section: a.section });
+
+    let runId: string | undefined;
+    if (persist) {
+      runId = randomUUID();
+      d.store.createRun(runId, lane, JSON.stringify({ mode: "read", url: a.url, ...robotsSpec(a.respect_robots, a.robots_reason) }));
+      d.store.addRows(runId, 0, [
+        {
+          _url: a.url,
+          _final_url: finalUrl,
+          _fetched_at: new Date().toISOString(),
+          _status: status === "ok" ? "ok" : status,
+          title,
+          text: content,
+          word_count: (content.match(/\S+/g) ?? []).length,
+        },
+      ]);
+      d.store.finishRun(runId, "completed", null);
+    }
+
+    let parsedJson: unknown;
+    if (res.mediaKind === "json" && !chunk.truncated) {
+      try {
+        parsedJson = JSON.parse(res.rawBody ?? content);
+      } catch {
+        // leave as text
+      }
+    }
+
+    return {
+      status: status === "empty" ? "empty" : chunk.status,
+      url: a.url,
+      final_url: finalUrl,
+      content_type: contentType,
+      title: title || undefined,
+      lane,
+      format: a.format ?? (parsedJson !== undefined ? "json" : "md"),
+      ...(parsedJson !== undefined ? { data: parsedJson } : { content: chunk.content }),
+      truncated: chunk.truncated,
+      total_chars: chunk.total_chars,
+      returned_range: chunk.returned_range,
+      next_cursor: chunk.next_cursor,
+      sections: chunk.sections,
+      ...(chunk.matched_section ? { matched_section: chunk.matched_section } : {}),
+      ...(chunk.section_not_found ? { section_not_found: true } : {}),
+      useful_ratio: chunk.useful_ratio,
+      persisted: persist,
+      ...(runId ? { run_id: runId } : {}),
+      ...(reason ? { _reason: reason } : {}),
+      ...(next ? { _next: next } : {}),
+      ...(warning ? { _warning: warning } : {}),
+      ...(warnings.length ? { warnings } : {}),
+    };
+  } finally {
+    if (ownedEngine) engine.close();
+  }
+}
+
 export const TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
+  read: readPage,
   capture_api: captureApi,
   diff_runs: diffRuns,
   discover_urls: discoverUrls,

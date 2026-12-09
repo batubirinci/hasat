@@ -111,9 +111,11 @@ describe("Hasat over MCP (headless)", () => {
       "export_run",
       "get_recipe",
       "get_run",
+      "hasat_help",
       "import_recipe",
       "list_recipes",
       "list_runs",
+      "read",
       "run_recipe",
       "save_recipe",
       "scrape",
@@ -767,7 +769,7 @@ describe("phase-4 tools over MCP (headless)", () => {
   it("text: the article without navigation and share blocks, with word count, metadata and a status", async () => {
     const r = await call("scrape", { mode: "text", urls: [`${base}/article`], browser: "headless" });
     expect(r.rows[0]).toMatchObject({ _url: `${base}/article`, title: "An article", description: "An article about text", word_count: 17 });
-    expect(r.rows[0].text).toBe("Readable text\nThe first paragraph has exactly ten words in it, see.\nThe second paragraph is short.");
+    expect(r.rows[0].text).toBe("# Readable text\n\nThe first paragraph has exactly ten words in it, see.\n\nThe second paragraph is short.");
     // 17 words on a page that shows little more: partial, with the thin-page warning
     expect(r.rows[0]).toMatchObject({ _status: "partial", _warning: expect.stringMatching(/little text/), _http_status: 200, _final_url: `${base}/article` });
     expect(Number.isNaN(Date.parse(r.rows[0]._fetched_at))).toBe(false);

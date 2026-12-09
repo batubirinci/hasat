@@ -3,15 +3,17 @@ import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DAEMON_CALL_TIMEOUT_MS } from "@hasat/shared";
 import { chunkDocument, DOC_DEFAULT_MAX_CHARS } from "./budget";
 import { env, loadConfig, type Config } from "./config";
 import { startDaemon } from "./daemon";
+import { FastEngine } from "./fast_engine";
 import { ensureDaemon, runMcp } from "./mcp";
 import { installNative, removeLegacyNative, runNativeHost, stableNodePath, uninstallNative } from "./native";
 import { parseSetupTarget, registrationEnv, setup } from "./setup";
+import { pathTree, sitemapUrls } from "./sitemap";
 
 /** Crisp help text kept strictly < 350 o200k tokens for minimal CLI discovery cost (H_4). */
 export const HELP_TEXT = `hasat — fast local web reader & scraper
@@ -100,6 +102,7 @@ export type FastReadResult = {
   markdown?: string;
   text?: string;
   data?: unknown;
+  needs_browser?: boolean;
   _reason?: string;
   _next?: string;
   run_id?: string;
@@ -170,57 +173,64 @@ async function defaultCallDaemon(cfg: Config, tool: string, args: Record<string,
   return parsed;
 }
 
-/** Lightweight standalone direct HTTP read used when --no-browser is set and Wave 2 fast_engine is not yet wired. */
-async function directHttpRead(url: string, format: "md" | "json" | "text"): Promise<FastReadResult> {
+/** Direct zero-daemon, zero-Chromium read powered by Track A FastEngine (H_1, H_3, H_6, H_7, H_8, H_9). */
+async function directFastEngineRead(
+  cfg: Config,
+  url: string,
+  opts: { format: "md" | "json" | "text"; noBrowser: boolean; mode: "read" | "json" },
+): Promise<FastReadResult> {
   const parsedUrl = new URL(url);
   if (!/^https?:$/.test(parsedUrl.protocol)) throw new Error("must be an http(s) URL");
-  const accept =
-    format === "json"
-      ? "application/json, text/csv, application/xml, text/xml;q=0.9"
-      : "text/markdown, text/plain;q=0.9, application/json;q=0.8, text/html;q=0.7";
-  const res = await fetch(url, { headers: { accept }, redirect: "follow", signal: AbortSignal.timeout(30_000) });
-  const contentType = res.headers.get("content-type") ?? "";
-  const raw = await res.text();
-  if (!res.ok) {
-    return {
-      status: res.status === 401 || res.status === 403 ? "blocked" : "error",
-      url,
-      final_url: res.url,
-      content_type: contentType,
-      _reason: res.status === 401 ? "login_required" : res.status === 404 || res.status === 410 ? "not_found" : res.status === 429 ? "rate_limited" : "http_error",
-      _next: `HTTP ${res.status}`,
-    };
-  }
-  if (/json/i.test(contentType)) {
-    try {
-      const data = JSON.parse(raw);
-      return { status: "ok", url, final_url: res.url, content_type: contentType, data, text: JSON.stringify(data, null, 2) };
-    } catch {
-      // fall through as text
+  const dbPath = existsSync(cfg.home) ? join(cfg.home, "robots-cache.db") : undefined;
+  const engine = new FastEngine({ robots: dbPath ? { dbPath } : undefined });
+  try {
+    const res = await engine.read(url, {
+      mode: opts.mode,
+      noBrowser: opts.noBrowser,
+      respectRobots: true,
+    });
+    if (res.needsBrowser) {
+      return {
+        status: "empty",
+        url,
+        final_url: res.finalUrl,
+        content_type: res.contentType,
+        needs_browser: true,
+        _reason: res.reason ?? "empty",
+        _next: res.next,
+      };
     }
+    if (res.status === "blocked" || res.status === "robots_disallowed" || res.status === "http_error" || res.status === "error") {
+      return {
+        status: res.status === "blocked" || res.status === "robots_disallowed" ? "blocked" : "error",
+        url,
+        final_url: res.finalUrl,
+        content_type: res.contentType,
+        _reason: res.reason,
+        _next: res.next ?? res.error,
+      };
+    }
+    let data: unknown;
+    if (res.mediaKind === "json") {
+      try {
+        data = JSON.parse(res.rawBody ?? res.markdown);
+      } catch {
+        // leave as text
+      }
+    }
+    return {
+      status: res.status === "partial" ? "partial" : res.status === "empty" ? "empty" : "ok",
+      url,
+      final_url: res.finalUrl,
+      content_type: res.contentType,
+      title: res.title || undefined,
+      markdown: res.markdown,
+      text: res.markdown,
+      ...(data !== undefined ? { data } : {}),
+    };
+  } finally {
+    engine.close();
   }
-  const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const title = titleMatch ? titleMatch[1].replace(/\s+/g, " ").trim() : undefined;
-  const cleaned = /html/i.test(contentType)
-    ? raw
-        .replace(/<script[\s\S]*?<\/script>/gi, "")
-        .replace(/<style[\s\S]*?<\/style>/gi, "")
-        .replace(/<!--[\s\S]*?-->/g, "")
-        .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lvl: string, inner: string) => `\n${"#".repeat(Number(lvl))} ${inner.replace(/<[^>]+>/g, "").trim()}\n\n`)
-        .replace(/<\/?(p|div|li|tr|br|section|article)[^>]*>/gi, "\n")
-        .replace(/<[^>]+>/g, "")
-        .replace(/\n{3,}/g, "\n\n")
-        .trim()
-    : raw;
-  return {
-    status: cleaned.length > 0 ? "ok" : "empty",
-    url,
-    final_url: res.url,
-    content_type: contentType,
-    title,
-    markdown: cleaned,
-    text: cleaned,
-  };
 }
 
 export type DoctorReport = {
@@ -351,7 +361,31 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
 
       const fast = deps.fastRead
         ? await deps.fastRead(url, { format, noBrowser, itemsPath, filter })
-        : await directHttpRead(url, format);
+        : await directFastEngineRead(cfg, url, { format, noBrowser, mode: cmd === "fetch" ? "json" : "read" });
+
+      // Auto-escalate zero-SSR SPAs / browser-needed targets to daemon DirectBrowser unless --no-browser was set
+      if (fast.needs_browser && !noBrowser) {
+        const res = await callDaemon("read", {
+          url,
+          intent: "doc",
+          format,
+          ...(section ? { section } : {}),
+          ...(cursor !== undefined ? { cursor } : {}),
+          max_chars: maxChars,
+          persist,
+        });
+        if (format === "json") {
+          emitOutput(JSON.stringify(res), outPath, stdout, writeOut);
+        } else {
+          const textOut = typeof res.content === "string" ? res.content : JSON.stringify(res);
+          const footer =
+            res.truncated && typeof res.next_cursor === "number"
+              ? `\n\n<!-- partial: ${Array.isArray(res.returned_range) ? `${res.returned_range[0]}..${res.returned_range[1]}` : ""}/${res.total_chars ?? ""} next_cursor=${res.next_cursor} -->`
+              : "";
+          emitOutput(`${textOut}${footer}`, outPath, stdout, writeOut);
+        }
+        return 0;
+      }
 
       if (fast.status === "blocked" || fast.status === "error") {
         const payload = JSON.stringify({ status: fast.status, url: fast.url, _reason: fast._reason, _next: fast._next });
@@ -435,6 +469,25 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       }
       const pattern = strFlag(flags, "pattern");
       const max = numFlag(flags, "max");
+      // Direct zero-daemon sitemap discovery (.xml and .xml.gz) unless caller injected callDaemon
+      if (!deps.callDaemon && !flags.persist) {
+        const r = await sitemapUrls(url, max ?? 1000, pattern ? new RegExp(pattern) : undefined, true);
+        emitOutput(
+          JSON.stringify({
+            url,
+            source: "sitemap",
+            count: r.urls.length,
+            tree: pathTree(r.urls),
+            sitemaps: r.sitemaps,
+            ...(r.warnings.length ? { warnings: r.warnings } : {}),
+            urls: r.urls,
+          }),
+          outPath,
+          stdout,
+          writeOut,
+        );
+        return 0;
+      }
       const res = await callDaemon("discover_urls", {
         url,
         source: "sitemap",

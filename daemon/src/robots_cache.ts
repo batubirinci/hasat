@@ -287,12 +287,19 @@ export class RobotsCache {
 
     const dec = robotsDecision(entry.rules, url);
     if (!dec.allowed) {
+      const pathname = (() => {
+        try {
+          return new URL(url).pathname;
+        } catch {
+          return url;
+        }
+      })();
       return {
         allowed: false,
         reason: "robots_disallowed",
         rule: dec.rule,
         crawlDelayMs: dec.crawlDelayMs,
-        error: `robots.txt disallows ${url} (${dec.rule})`,
+        error: `robots.txt disallows ${pathname} (${dec.rule}) — pass respect_robots: false (with robots_reason) only if the user takes responsibility`,
         fromCache,
       };
     }
