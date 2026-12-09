@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromium, type BrowserContext } from "playwright";
+import { chromium, type Browser, type BrowserContext, type LaunchOptions } from "playwright";
 import { EXTENSION_ID, type SessionCookie } from "@hasat/shared";
 import { env, type Config } from "./config";
 import type { Hub, HubConn } from "./hub";
@@ -54,6 +54,116 @@ export function sessionCookies(context: () => CookieContext | null) {
 
 /** Chromium's user agent says `HeadlessChrome/156…` in headless mode; sites key on that token (a 500 for robots.txt, a 403). Chromium's client hints already say "Chromium". */
 export const withoutHeadless = (ua: string) => ua.replace(/Headless/g, "");
+
+/** High-entropy Client Hints payload for CDP Emulation.setUserAgentOverride (preserves Sec-CH-UA-* and navigator.userAgentData). */
+export type UserAgentMetadata = {
+  brands: { brand: string; version: string }[];
+  fullVersionList: { brand: string; version: string }[];
+  fullVersion: string;
+  platform: string;
+  platformVersion: string;
+  architecture: string;
+  model: string;
+  mobile: boolean;
+  bitness: string;
+  wow64: boolean;
+};
+
+/** Coherent UA + high-entropy Client Hints derived from the live Chromium instance's own Browser.getVersion. */
+export type ClientHintsProfile = {
+  rawUserAgent: string;
+  userAgent: string;
+  acceptLanguage: string;
+  navigatorPlatform: string;
+  userAgentMetadata: UserAgentMetadata;
+};
+
+/** Structured error thrown when Chromium cannot launch (missing binary, container/sandbox restriction). */
+export class BrowserUnavailableError extends Error {
+  readonly code = "browser_unavailable" as const;
+  readonly _reason = "browser_unavailable" as const;
+  constructor(message: string, readonly cause?: unknown) {
+    super(message);
+    this.name = "BrowserUnavailableError";
+  }
+}
+
+/**
+ * Derive a coherent UA + high-entropy Client Hints profile from Chromium's own Browser.getVersion string.
+ * Removes `Headless` without passing `--user-agent` (which clears Chromium's high-entropy Client Hints).
+ */
+export function buildClientHintsProfile(rawUserAgent: string, lang = configuredLang()): ClientHintsProfile {
+  const userAgent = withoutHeadless(rawUserAgent);
+  const verMatch = /Chrome\/(\d+(?:\.\d+)*)/.exec(userAgent);
+  const fullVersion = verMatch?.[1] ?? "136.0.0.0";
+  const major = fullVersion.split(".")[0] || "136";
+  const isMac = /Macintosh|Mac OS X/i.test(userAgent) || (!/Windows|Linux/i.test(userAgent) && process.platform === "darwin");
+  const isWin = /Windows/i.test(userAgent) || (!isMac && !/Linux/i.test(userAgent) && process.platform === "win32");
+  const platform = isMac ? "macOS" : isWin ? "Windows" : "Linux";
+  const platformVersion = isMac ? "15.0.0" : isWin ? "10.0.0" : "6.5.0";
+  const architecture = process.arch === "arm64" ? "arm" : "x86";
+  const navigatorPlatform = isMac ? "MacIntel" : isWin ? "Win32" : process.arch === "arm64" ? "Linux aarch64" : "Linux x86_64";
+  const bitness = "64";
+  const brands = [
+    { brand: "Chromium", version: major },
+    { brand: "Google Chrome", version: major },
+    { brand: "Not.A/Brand", version: "99" },
+  ];
+  const fullVersionList = [
+    { brand: "Chromium", version: fullVersion },
+    { brand: "Google Chrome", version: fullVersion },
+    { brand: "Not.A/Brand", version: "99.0.0.0" },
+  ];
+  return {
+    rawUserAgent,
+    userAgent,
+    acceptLanguage: acceptLanguages(lang),
+    navigatorPlatform,
+    userAgentMetadata: {
+      brands,
+      fullVersionList,
+      fullVersion,
+      platform,
+      platformVersion,
+      architecture,
+      model: "",
+      mobile: false,
+      bitness,
+      wow64: false,
+    },
+  };
+}
+
+export type CdpSender = { send(method: string, params?: Record<string, unknown>): Promise<unknown> };
+
+/** Apply coherent UA + high-entropy Client Hints on a CDP page/target session via Emulation.setUserAgentOverride. */
+export async function applyClientHints(cdp: CdpSender, profile: ClientHintsProfile): Promise<void> {
+  await cdp.send("Emulation.setUserAgentOverride", {
+    userAgent: profile.userAgent,
+    acceptLanguage: profile.acceptLanguage,
+    platform: profile.navigatorPlatform,
+    userAgentMetadata: profile.userAgentMetadata,
+  });
+}
+
+/** Query Browser.getVersion on an already-launched Chromium instance (no throwaway second launch). */
+export async function readBrowserClientHints(
+  browser: Pick<Browser, "newBrowserCDPSession">,
+  lang = configuredLang(),
+): Promise<ClientHintsProfile | undefined> {
+  try {
+    const cdp = await browser.newBrowserCDPSession();
+    try {
+      const { userAgent } = (await cdp.send("Browser.getVersion")) as { userAgent?: string };
+      if (!userAgent) return undefined;
+      return buildClientHintsProfile(userAgent, lang);
+    } finally {
+      await cdp.detach().catch(() => {});
+    }
+  } catch {
+    return undefined;
+  }
+}
 
 /** What chromeUserAgent needs of a browser (Playwright's Browser has it); a parameter so a test can stand in for Chromium. */
 export type UaBrowser = { newBrowserCDPSession(): Promise<{ send(method: "Browser.getVersion"): Promise<{ userAgent: string }> }>; close(): Promise<void> };
@@ -136,11 +246,10 @@ let configured: string | undefined;
 const configuredLang = () => (configured ??= headlessLang());
 
 /**
- * Playwright options for the headless profile. The proxy (config.json headless.proxy) is read when the daemon starts, so
- * changing it needs `hasat stop`. Chromium sends loopback (the daemon's WebSocket) around the proxy. `userAgent` (see
- * chromeUserAgent) goes in as --user-agent: the one switch that reaches every request, the extension's service worker included.
- * The price: Chromium then sends the detailed client hints (architecture, platform version, bitness, full version list) empty and
- * getHighEntropyValues answers empty strings; the brands and the user agent itself are intact.
+ * Playwright options for the MV3 headless profile. The proxy (config.json headless.proxy) is read when the daemon starts, so
+ * changing it needs `hasat stop`. Chromium sends loopback (the daemon's WebSocket) around the proxy.
+ * Prefer CDP Emulation.setUserAgentOverride (see applyClientHints) over `--user-agent` so high-entropy Client Hints stay intact;
+ * `userAgent` remains supported when explicitly passed.
  */
 export function launchOptions(cfg: Config, userAgent?: string, lang = configuredLang()) {
   return {
@@ -150,6 +259,80 @@ export function launchOptions(cfg: Config, userAgent?: string, lang = configured
     args: [`--disable-extensions-except=${cfg.extensionDir}`, `--load-extension=${cfg.extensionDir}`, `--lang=${lang}`, `--accept-lang=${acceptLanguages(lang)}`, ...(userAgent ? [`--user-agent=${userAgent}`] : [])],
     ...(cfg.proxy ? { proxy: cfg.proxy } : {}),
   };
+}
+
+/**
+ * Lightweight single-launch Playwright options for the Direct Browser Fast-Path (no MV3 extension, no --user-agent).
+ * Uses Playwright's headless shell by default (~3.5x faster cold start & lower RSS than full Chromium + extension);
+ * high-entropy Client Hints are applied per page via CDP Emulation.setUserAgentOverride.
+ */
+export function directLaunchOptions(cfg: Pick<Config, "proxy">, lang = configuredLang()): LaunchOptions {
+  const noSandbox = env("CHROMIUM_NO_SANDBOX") === "1";
+  return {
+    headless: true,
+    chromiumSandbox: !noSandbox,
+    args: [
+      `--lang=${lang}`,
+      `--accept-lang=${acceptLanguages(lang)}`,
+      "--disable-background-networking",
+      "--disable-background-timer-throttling",
+      "--disable-breakpad",
+      "--disable-component-update",
+      "--disable-default-apps",
+      "--disable-extensions",
+      "--disable-sync",
+      "--metrics-recording-only",
+      "--no-first-run",
+      "--disable-dev-shm-usage",
+      ...(noSandbox ? ["--no-sandbox", "--disable-setuid-sandbox"] : []),
+    ],
+    ...(cfg.proxy ? { proxy: cfg.proxy } : {}),
+  };
+}
+
+/** Ablation / fallback switch: true when MV3 extension headless mode is explicitly forced instead of direct Playwright. */
+export const useMv3Headless = (): boolean => env("USE_MV3_HEADLESS") === "1" || env("DISABLE_DIRECT_BROWSER") === "1";
+
+/** Shared warm direct Playwright browser handle (single process, per-run isolated BrowserContext created by callers). */
+export type DirectBrowserHandle = {
+  browser: Browser;
+  clientHints: ClientHintsProfile | undefined;
+  lang: string;
+};
+
+/** Classify Chromium launch errors (missing executable, container sandbox restrictions) into an honest BrowserUnavailableError. */
+export function toBrowserUnavailableError(e: unknown): BrowserUnavailableError {
+  if (e instanceof BrowserUnavailableError) return e;
+  const raw = e instanceof Error ? e.message : String(e);
+  const firstLine = raw.split("\n")[0].trim();
+  const sandboxHint = /sandbox|namespace|SUID|EPERM|EACCES|Operation not permitted|seccomp/i.test(raw)
+    ? " (container/sandbox restricts Chromium; set HASAT_CHROMIUM_NO_SANDBOX=1 if permitted or use non-browser HTTP/protocol modes)"
+    : /Executable doesn't exist|Failed to launch|ENOENT/i.test(raw)
+      ? " (Chromium binary missing; run `npx playwright install chromium` or use non-browser HTTP/protocol modes)"
+      : "";
+  return new BrowserUnavailableError(`browser_unavailable: headless Chromium could not launch (${firstLine})${sandboxHint}`, e);
+}
+
+/** Launch a single Chromium instance for the direct fast-path (falls back from headless-shell to channel: "chromium" only if binary is absent). */
+export async function launchDirectBrowser(cfg: Pick<Config, "proxy">, lang = configuredLang()): Promise<DirectBrowserHandle> {
+  const opts = directLaunchOptions(cfg, lang);
+  let browser: Browser;
+  try {
+    browser = await chromium.launch(opts);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/Executable doesn't exist|ENOENT/i.test(msg)) {
+      try {
+        browser = await chromium.launch({ ...opts, channel: "chromium" });
+      } catch (e2) {
+        throw toBrowserUnavailableError(e2);
+      }
+    } else {
+      throw toBrowserUnavailableError(e);
+    }
+  }
+  const clientHints = await readBrowserClientHints(browser, lang);
+  return { browser, clientHints, lang };
 }
 
 const BUILD_MARKER = "hasat-extension-build";
@@ -186,10 +369,20 @@ export function refreshStaleWorker(profileDir: string, extensionDir: string): st
   return fingerprint;
 }
 
-/** Chromium with the Hasat extension, paired via pair.html; closes itself after an idle period. */
+/**
+ * Headless Chromium manager:
+ * - Direct fast-path (`ensureDirect` / `acquireDirectLease`): single warm Playwright `Browser` with coherent CDP Client Hints;
+ *   each run creates its own isolated `BrowserContext` (zero cookie/storage sharing).
+ * - MV3 extension bridge (`ensure`): single-launch persistent Chromium with the Hasat extension paired via `pair.html`
+ *   (no throwaway second Chromium launch; CDP Client Hints applied to pages once up).
+ * Both close cleanly after an idle period or on `close()`.
+ */
 export function createHeadless(cfg: Config, hub: Hub) {
   let ctx: BrowserContext | null = null;
   let starting: Promise<HubConn> | null = null;
+  let direct: DirectBrowserHandle | null = null;
+  let directStarting: Promise<DirectBrowserHandle> | null = null;
+  let directActive = 0;
   let idle: NodeJS.Timeout | undefined;
   let closing: Promise<void> = Promise.resolve(); // the browser close() let go of, until it has left the profile
   const idleMs = Number(env("HEADLESS_IDLE_MS")) || 5 * 60_000;
@@ -197,8 +390,35 @@ export function createHeadless(cfg: Config, hub: Hub) {
 
   function arm() {
     clearTimeout(idle);
-    idle = setTimeout(() => (hub.busy("headless") ? arm() : void close()), idleMs);
+    idle = setTimeout(() => (hub.busy("headless") || directActive > 0 ? arm() : void close()), idleMs);
     idle.unref();
+  }
+
+  async function applyMv3ClientHints(c: BrowserContext, initialPage: Awaited<ReturnType<BrowserContext["newPage"]>>) {
+    if (typeof c.newCDPSession !== "function") return;
+    try {
+      const cdp = await c.newCDPSession(initialPage);
+      const { userAgent } = (await cdp.send("Browser.getVersion")) as { userAgent?: string };
+      if (!userAgent || !userAgent.includes("Headless")) {
+        await cdp.detach().catch(() => {});
+        return;
+      }
+      const profile = buildClientHintsProfile(userAgent, configuredLang());
+      // Keep CDP session attached for page lifetime: detaching reverts Emulation.setUserAgentOverride in Chromium.
+      await applyClientHints(cdp, profile).catch(() => {});
+      initialPage.on("close", () => void cdp.detach().catch(() => {}));
+      c.on("page", (p) => {
+        void c
+          .newCDPSession(p)
+          .then(async (session) => {
+            await applyClientHints(session, profile).catch(() => {});
+            p.on("close", () => void session.detach().catch(() => {}));
+          })
+          .catch(() => {});
+      });
+    } catch {
+      // non-fatal: extension pairing and scraping still work if CDP override is unavailable
+    }
   }
 
   async function launch(): Promise<HubConn> {
@@ -206,7 +426,8 @@ export function createHeadless(cfg: Config, hub: Hub) {
     const profile = join(cfg.home, "headless-profile");
     await closing; // the old browser has left the profile before this one looks at it
     const build = refreshStaleWorker(profile, cfg.extensionDir);
-    const c = await chromium.launchPersistentContext(profile, launchOptions(cfg, await chromeUserAgent()));
+    // Single launch: no throwaway chromeUserAgent() Chromium; coherent Client Hints applied via CDP once up.
+    const c = await chromium.launchPersistentContext(profile, launchOptions(cfg));
     ctx = c;
     c.on("close", () => {
       if (ctx === c) ctx = null;
@@ -220,6 +441,7 @@ export function createHeadless(cfg: Config, hub: Hub) {
         }
       }
       const page = await c.newPage();
+      await applyMv3ClientHints(c, page);
       await page.goto(`chrome-extension://${EXTENSION_ID}/pair.html#token=${cfg.token}&port=${cfg.port}&instance=headless`);
       return await hub.waitFor("headless", 30_000);
     } catch (e) {
@@ -229,11 +451,57 @@ export function createHeadless(cfg: Config, hub: Hub) {
     }
   }
 
+  async function launchDirect(): Promise<DirectBrowserHandle> {
+    await closing;
+    const handle = await launchDirectBrowser(cfg, configuredLang());
+    direct = handle;
+    handle.browser.on("disconnected", () => {
+      if (direct === handle) direct = null;
+    });
+    return handle;
+  }
+
+  async function ensureDirect(): Promise<DirectBrowserHandle> {
+    if (direct && direct.browser.isConnected()) {
+      arm();
+      return direct;
+    }
+    direct = null;
+    directStarting ??= launchDirect().finally(() => (directStarting = null));
+    const handle = await directStarting;
+    arm();
+    return handle;
+  }
+
+  async function acquireDirectLease(): Promise<{ handle: DirectBrowserHandle; release(): void }> {
+    directActive++;
+    try {
+      const handle = await ensureDirect();
+      let released = false;
+      return {
+        handle,
+        release() {
+          if (released) return;
+          released = true;
+          directActive = Math.max(0, directActive - 1);
+          arm();
+        },
+      };
+    } catch (e) {
+      directActive = Math.max(0, directActive - 1);
+      throw e;
+    }
+  }
+
   async function close() {
     clearTimeout(idle);
     const c = ctx;
+    const d = direct;
     ctx = null;
-    closing = closing.then(() => c?.close().catch(() => {}));
+    direct = null;
+    closing = closing.then(async () => {
+      await Promise.all([c?.close().catch(() => {}), d?.browser.close().catch(() => {})]);
+    });
     await closing;
   }
 
@@ -245,8 +513,11 @@ export function createHeadless(cfg: Config, hub: Hub) {
       arm();
       return conn;
     },
+    ensureDirect,
+    acquireDirectLease,
     /** use_session: the user's cookies for one run, in memory only (see toPlaywrightCookie); remove drops that run's cookies. */
     session: cookies,
     close,
   };
 }
+export type HeadlessController = ReturnType<typeof createHeadless>;

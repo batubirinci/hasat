@@ -1,0 +1,2219 @@
+import { lookup } from "node:dns/promises";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { isIP } from "node:net";
+import { join } from "node:path";
+import type { BrowserContext, CDPSession, Page, Response } from "playwright";
+import {
+  CAPTURE_WINDOW_MS,
+  DEFAULT_DELAYS,
+  DEFAULT_TEXT,
+  SOCIAL_PLATFORMS,
+  cellText,
+  flatten,
+  getPath,
+  isObj,
+  itemRow,
+  leftBehind,
+  pageBlocked,
+  pageKind,
+  pageRow,
+  parseFilter,
+  parseRobots,
+  robotsDecision,
+  structuredNote,
+  type Candidate,
+  type CaptureAction,
+  type CaptureResult,
+  type ContactsOptions,
+  type CssField,
+  type DetailsStep,
+  type DetectReply,
+  type Endpoint,
+  type Field,
+  type ImagesOptions,
+  type PageFacts,
+  type PageInfo,
+  type PathField,
+  type RareField,
+  type RemoteJob,
+  type RemotePagination,
+  type Row,
+  type RunEnd,
+  type SelectorSet,
+  type SessionCookie,
+  type StopReason,
+  type TextOptions,
+} from "@hasat/shared";
+import { env, type Config } from "./config";
+import {
+  BrowserUnavailableError,
+  applyClientHints,
+  launchDirectBrowser,
+  toBrowserUnavailableError,
+  toPlaywrightCookie,
+  useMv3Headless,
+  type DirectBrowserHandle,
+} from "./headless";
+import type { RunEvent } from "./hub";
+import { privateAddress, startAllowsPrivate } from "./sitemap";
+
+// ---------------------------------------------------------------------------
+// Ablation & feature flags
+// ---------------------------------------------------------------------------
+
+/** True when direct Playwright fast-path is disabled (ablation or explicit MV3 fallback). */
+export const isDirectBrowserDisabled = (): boolean => useMv3Headless();
+
+/** True when selective resource blocking is disabled (ablation flag HASAT_DISABLE_RESOURCE_BLOCK=1). */
+export const isResourceBlockingDisabled = (): boolean => env("DISABLE_RESOURCE_BLOCK") === "1";
+
+/** Modes that direct_browser.ts executes natively on headless Chromium. */
+const DIRECT_MODES = new Set<RemoteJob["mode"]>(["details", "list", "api", "contacts", "images"]);
+
+/** Whether direct_browser.ts can handle this RemoteJob under current flags. */
+export function canDirectHandle(job: RemoteJob): boolean {
+  if (isDirectBrowserDisabled()) return false;
+  if (!DIRECT_MODES.has(job.mode)) return false;
+  // Maps place details (retry_failed_from a Maps run) stay on Chrome/MV3 where Maps heuristics live
+  if (job.mode === "details" && job.steps?.some((s) => s.kind === "action" && s.action === "google_maps")) return false;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Concurrency Semaphore
+// ---------------------------------------------------------------------------
+
+class Semaphore {
+  private active = 0;
+  private peak = 0;
+  private readonly queue: { resolve: () => void; reject: (e: Error) => void; cleanup?: () => void }[] = [];
+
+  constructor(private readonly max: number) {}
+
+  get stats() {
+    return { active: this.active, queued: this.queue.length, peakActive: this.peak, max: this.max };
+  }
+
+  async acquire(signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) throw new Error("aborted");
+    if (this.active < this.max) {
+      this.active++;
+      if (this.active > this.peak) this.peak = this.active;
+      return this.makeRelease();
+    }
+    await new Promise<void>((resolve, reject) => {
+      const entry: { resolve: () => void; reject: (e: Error) => void; cleanup?: () => void } = { resolve, reject };
+      if (signal) {
+        const onAbort = () => {
+          const i = this.queue.indexOf(entry);
+          if (i >= 0) this.queue.splice(i, 1);
+          reject(new Error("aborted"));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        entry.cleanup = () => signal.removeEventListener("abort", onAbort);
+      }
+      this.queue.push(entry);
+    });
+    this.active++;
+    if (this.active > this.peak) this.peak = this.active;
+    return this.makeRelease();
+  }
+
+  private makeRelease(): () => void {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.active = Math.max(0, this.active - 1);
+      const next = this.queue.shift();
+      if (next) {
+        next.cleanup?.();
+        next.resolve();
+      }
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// DNS-time SSRF & Protocol Guard
+// ---------------------------------------------------------------------------
+
+const METADATA_HOSTS = new Set(["metadata.google.internal", "metadata.goog", "169.254.169.254", "fd00:ec2::254"]);
+const isMetadataIp = (ip: string): boolean => {
+  const norm = ip.replace(/^::ffff:/i, "").toLowerCase();
+  return norm.startsWith("169.254.") || norm.startsWith("fe80:") || norm === "0.0.0.0" || norm === "fd00:ec2::254";
+};
+
+const DNS_TTL_MS = 30_000;
+const dnsCache = new Map<string, { ips: string[]; expiresAt: number }>();
+
+async function resolveHostIps(host: string): Promise<string[]> {
+  const bare = host.replace(/^\[|\]$/g, "").toLowerCase();
+  if (isIP(bare)) return [bare];
+  const now = Date.now();
+  const cached = dnsCache.get(bare);
+  if (cached && cached.expiresAt > now) return cached.ips;
+  const addrs = await lookup(bare, { all: true });
+  const ips = addrs.map((a) => a.address);
+  dnsCache.set(bare, { ips, expiresAt: now + DNS_TTL_MS });
+  if (dnsCache.size > 512) {
+    const first = dnsCache.keys().next().value;
+    if (first !== undefined) dnsCache.delete(first);
+  }
+  return ips;
+}
+
+export type SsrfCheckResult = { allowed: true } | { allowed: false; reason: string; code: "protocol_blocked" | "ssrf_blocked" };
+
+/**
+ * Validate a URL against protocol allow-list (http/https only for navigations) and DNS-time SSRF rules.
+ * Cloud metadata / link-local IPs (169.254.0.0/16, fe80::/10, 0.0.0.0) are ALWAYS blocked, even from local start URLs.
+ * Public start URLs cannot navigate or fetch any private/loopback/CGNAT/unique-local address.
+ * Local/intranet start URLs (e.g. 127.0.0.1 in local dev) may reach their own host and public hosts, not other private hosts.
+ */
+export async function checkRequestTarget(rawUrl: string, startHost: string, isNavigation: boolean): Promise<SsrfCheckResult> {
+  if (rawUrl === "about:blank") return { allowed: true };
+  let u: URL;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return { allowed: false, reason: `invalid URL: ${rawUrl}`, code: "protocol_blocked" };
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") {
+    if (!isNavigation && (u.protocol === "data:" || u.protocol === "blob:")) return { allowed: true };
+    return { allowed: false, reason: `blocked non-http(s) protocol ${u.protocol}`, code: "protocol_blocked" };
+  }
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const startBare = startHost.replace(/^\[|\]$/g, "").toLowerCase();
+  if (METADATA_HOSTS.has(host) || (isIP(host) && isMetadataIp(host))) {
+    return { allowed: false, reason: `ssrf_blocked: metadata/link-local host ${host} is forbidden`, code: "ssrf_blocked" };
+  }
+  const startIsPrivate = startAllowsPrivate(startBare);
+  const sameStartHost = host === startBare || (startBare === "localhost" && host === "127.0.0.1") || (startBare === "127.0.0.1" && host === "localhost");
+  let ips: string[];
+  try {
+    ips = await resolveHostIps(host);
+  } catch {
+    // Let Chromium report standard DNS resolution failure if host doesn't resolve
+    return { allowed: true };
+  }
+  for (const ip of ips) {
+    if (isMetadataIp(ip)) {
+      return { allowed: false, reason: `ssrf_blocked: ${host} resolved to forbidden link-local/metadata IP ${ip}`, code: "ssrf_blocked" };
+    }
+    if (privateAddress(ip)) {
+      if (!startIsPrivate || !sameStartHost) {
+        return { allowed: false, reason: `ssrf_blocked: ${host} resolved to private address ${ip}`, code: "ssrf_blocked" };
+      }
+    }
+  }
+  return { allowed: true };
+}
+
+export function assertHttpUrl(url: string): URL {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new Error(`Invalid URL: ${url}`);
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") {
+    throw new Error(`Unsupported URL protocol ${u.protocol}: only http: and https: are allowed`);
+  }
+  return u;
+}
+
+// ---------------------------------------------------------------------------
+// Selective Resource Blocking (Counterexample #1 of H_2 + Ablation Flag)
+// ---------------------------------------------------------------------------
+
+export type DirectMode = "text" | "details" | "list" | "detect_lists" | "api" | "capture_api" | "contacts" | "images";
+
+const TRACKER_HOST = /(?:^|\.)(?:google-analytics\.com|googletagmanager\.com|doubleclick\.net|googlesyndication\.com|hotjar\.com|segment\.io|segment\.com|mixpanel\.com|amplitude\.com|fullstory\.com|intercom\.io|connect\.facebook\.net|clarity\.ms|sentry\.io|newrelic\.com|nr-data\.net|datadoghq\.com)$/i;
+
+/**
+ * Decide whether to block a subresource request for performance/RSS savings.
+ * - NEVER blocks when `HASAT_DISABLE_RESOURCE_BLOCK=1` (ablation).
+ * - NEVER blocks in `images` mode (images + CSS must load in full).
+ * - NEVER blocks `stylesheet` in ANY mode (preserves CSS layout, IntersectionObserver pagination, and getComputedStyle IPI pruning!).
+ * - Blocks heavy `media`, `font`, analytics trackers, and (outside `images` mode) `image` assets.
+ */
+export function shouldBlockResource(mode: DirectMode, resourceType: string, requestUrl: string): boolean {
+  if (isResourceBlockingDisabled()) return false;
+  if (mode === "images") return false;
+  if (resourceType === "document" || resourceType === "script" || resourceType === "xhr" || resourceType === "fetch" || resourceType === "stylesheet") {
+    if (resourceType === "script" || resourceType === "xhr" || resourceType === "fetch") {
+      try {
+        if (TRACKER_HOST.test(new URL(requestUrl).hostname)) return true;
+      } catch {
+        // ignore
+      }
+    }
+    return false;
+  }
+  if (resourceType === "media" || resourceType === "font" || resourceType === "image") return true;
+  if (resourceType === "ping" || resourceType === "beacon") return true;
+  try {
+    if (TRACKER_HOST.test(new URL(requestUrl).hostname)) return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Built-in RFC 9309 Robots.txt Check + Cache (injectable override for Wave 2)
+// ---------------------------------------------------------------------------
+
+export type RobotsVerdict = { allowed: boolean; rule?: string; crawlDelayMs?: number; reason?: string };
+export type RobotsChecker = (url: string, signal?: AbortSignal) => Promise<RobotsVerdict>;
+
+const ROBOTS_CACHE_TTL_MS = 5 * 60_000;
+const robotsCache = new Map<string, { rules: ReturnType<typeof parseRobots> | null; expiresAt: number }>();
+
+async function defaultRobotsCheck(url: string, signal?: AbortSignal): Promise<RobotsVerdict> {
+  const u = new URL(url);
+  const origin = u.origin;
+  const now = Date.now();
+  const cached = robotsCache.get(origin);
+  if (cached && cached.expiresAt > now) {
+    if (!cached.rules) return { allowed: true };
+    const d = robotsDecision(cached.rules, url);
+    return d.allowed ? { allowed: true, crawlDelayMs: d.crawlDelayMs } : { allowed: false, rule: d.rule, reason: `robots.txt disallows ${u.pathname} (${d.rule})` };
+  }
+  try {
+    const ssrf = await checkRequestTarget(`${origin}/robots.txt`, u.hostname, true);
+    if (!ssrf.allowed) return { allowed: true };
+    const res = await fetch(`${origin}/robots.txt`, {
+      headers: { "user-agent": "hasat" },
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(4000)]) : AbortSignal.timeout(4000),
+      redirect: "follow",
+    });
+    if (res.status >= 400 && res.status < 500) {
+      robotsCache.set(origin, { rules: null, expiresAt: now + ROBOTS_CACHE_TTL_MS });
+      return { allowed: true };
+    }
+    if (res.ok) {
+      const text = (await res.text()).slice(0, 512 * 1024);
+      const rules = parseRobots(text);
+      robotsCache.set(origin, { rules, expiresAt: now + ROBOTS_CACHE_TTL_MS });
+      const d = robotsDecision(rules, url);
+      return d.allowed ? { allowed: true, crawlDelayMs: d.crawlDelayMs } : { allowed: false, rule: d.rule, reason: `robots.txt disallows ${u.pathname} (${d.rule})` };
+    }
+    return { allowed: true };
+  } catch {
+    return { allowed: true };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Content Bridge: Reuse Hasat's Proven extension/dist/content.js Core Extractors
+// ---------------------------------------------------------------------------
+
+const BRIDGE_SYMBOL_KEY = "hasat.direct.bridge";
+const contentScriptCache = new Map<string, { mtimeMs: number; wrapped: string }>();
+
+function loadWrappedContentScript(extensionDir: string): string {
+  const file = join(extensionDir, "content.js");
+  if (!existsSync(file)) {
+    throw new Error(`extension content bundle not found at ${file} — run npm run build`);
+  }
+  const mtimeMs = statSync(file).mtimeMs;
+  const cached = contentScriptCache.get(file);
+  if (cached && cached.mtimeMs === mtimeMs) return cached.wrapped;
+  const source = readFileSync(file, "utf8");
+  // Wrap content.js in a lexical IIFE so it never pollutes window.chrome or window.setTimeout.
+  // When skipWait is true (after our event-driven readiness has already settled), turn waitForContent's
+  // 400ms fixed sleep into 0ms while keeping all other timeouts (e.g. images measure 3000ms) intact.
+  const wrapped = `(() => {
+    const KEY = Symbol.for(${JSON.stringify(BRIDGE_SYMBOL_KEY)});
+    if (window[KEY]) return;
+    let _listener = null;
+    let _skipWait = false;
+    const _origSetTimeout = window.setTimeout.bind(window);
+    const chrome = {
+      runtime: {
+        sendMessage: () => Promise.resolve(),
+        onMessage: { addListener: (fn) => { _listener = fn; } },
+      },
+    };
+    const setTimeout = (cb, ms, ...rest) => _origSetTimeout(cb, _skipWait && ms === 400 ? 0 : ms, ...rest);
+    ${source}
+    window[KEY] = (msg, opts) => new Promise((resolve, reject) => {
+      if (!_listener) return reject(new Error("hasat direct bridge listener not registered"));
+      const prev = _skipWait;
+      _skipWait = !!(opts && opts.skipWait);
+      try {
+        _listener(msg, {}, (res) => {
+          _skipWait = prev;
+          if (res && typeof res === "object" && "error" in res && typeof res.error === "string" && Object.keys(res).length === 1) {
+            reject(new Error(res.error));
+          } else {
+            resolve(res);
+          }
+        });
+      } catch (err) {
+        _skipWait = prev;
+        reject(err);
+      }
+    });
+  })();`;
+  contentScriptCache.set(file, { mtimeMs, wrapped });
+  return wrapped;
+}
+
+async function ensureContentBridge(page: Page, extensionDir: string): Promise<void> {
+  const already = await page.evaluate(
+    `Boolean(window[Symbol.for(${JSON.stringify(BRIDGE_SYMBOL_KEY)})])`,
+  );
+  if (already) return;
+  const wrapped = loadWrappedContentScript(extensionDir);
+  // Evaluating as a string uses CDP Runtime.evaluate, which bypasses page Content-Security-Policy!
+  await page.evaluate(wrapped);
+}
+
+async function callContent<T>(page: Page, extensionDir: string, msg: Record<string, unknown>, skipWait = true): Promise<T> {
+  await ensureContentBridge(page, extensionDir);
+  return page.evaluate(
+    ([key, payload, fast]) => {
+      const fn = (globalThis as Record<symbol, ((m: unknown, o?: { skipWait?: boolean }) => Promise<unknown>) | undefined>)[Symbol.for(key)];
+      if (!fn) throw new Error("hasat direct bridge unavailable");
+      return fn(payload, { skipWait: fast });
+    },
+    [BRIDGE_SYMBOL_KEY, msg, skipWait] as const,
+  ) as Promise<T>;
+}
+
+// ---------------------------------------------------------------------------
+// Event-Driven Readiness (Replaces 400-8000ms Blind Polling!)
+// ---------------------------------------------------------------------------
+
+type FlightTracker = {
+  pending(): number;
+  lastActivityAt(): number;
+  dispose(): void;
+};
+
+function trackPageNetwork(page: Page): FlightTracker {
+  const inFlight = new Set<unknown>();
+  let lastAt = Date.now();
+  const isDynamic = (t: string) => t === "xhr" || t === "fetch" || t === "script";
+  const onReq = (req: { resourceType(): string }) => {
+    if (isDynamic(req.resourceType())) {
+      inFlight.add(req);
+      lastAt = Date.now();
+    }
+  };
+  const onDone = (req: unknown) => {
+    if (inFlight.delete(req)) lastAt = Date.now();
+  };
+  page.on("request", onReq);
+  page.on("requestfinished", onDone);
+  page.on("requestfailed", onDone);
+  return {
+    pending: () => inFlight.size,
+    lastActivityAt: () => lastAt,
+    dispose() {
+      page.off("request", onReq);
+      page.off("requestfinished", onDone);
+      page.off("requestfailed", onDone);
+      inFlight.clear();
+    },
+  };
+}
+
+/**
+ * Event-driven readiness: exits in ~15ms on static/SSR/catalog pages that already rendered,
+ * and uses MutationObserver + XHR quiescence to exit immediately once zero-SSR SPAs hydrate.
+ */
+async function waitForPageReady(
+  page: Page,
+  tracker: FlightTracker,
+  opts: { maxWaitMs?: number; quietMs?: number; mode?: DirectMode; signal?: AbortSignal } = {},
+): Promise<void> {
+  const maxWaitMs = opts.maxWaitMs ?? 3500;
+  const quietMs = opts.quietMs ?? 55;
+  const start = Date.now();
+  const deadline = start + maxWaitMs;
+
+  // Fast probe: if DOM already has substantive text and zero in-flight scripts/XHR, micro-settle and exit immediately!
+  const initial = (await page
+    .evaluate(`(() => {
+      const body = document.body;
+      const text = (body && (body.innerText || body.textContent) || "").trim();
+      const hasPendingDeferScript = Boolean(document.querySelector("script[src][defer], script[type='module']"));
+      const emptyShell = text.length < 80 && Boolean(document.querySelector("#root, #app, #__next, [data-reactroot], noscript"));
+      return { len: text.length, emptyShell, hasPendingDeferScript };
+    })()`)
+    .catch(() => ({ len: 0, emptyShell: false, hasPendingDeferScript: false }))) as { len: number; emptyShell: boolean; hasPendingDeferScript: boolean };
+
+  if (initial.len >= 120 && !initial.emptyShell && tracker.pending() === 0 && opts.mode !== "capture_api") {
+    await new Promise((r) => setTimeout(r, 12));
+    if (tracker.pending() === 0) return;
+  }
+
+  // Install lightweight in-page MutationObserver to detect DOM hydration & stabilization
+  await page
+    .evaluate(`(() => {
+      window.__hasatMutAt = performance.now();
+      window.__hasatMutCount = 0;
+      if (window.__hasatObserver && typeof window.__hasatObserver.disconnect === "function") {
+        window.__hasatObserver.disconnect();
+      }
+      const target = document.body || document.documentElement;
+      if (!target) return;
+      const obs = new MutationObserver((muts) => {
+        for (const m of muts) {
+          if (m.addedNodes.length || m.type === "characterData") {
+            window.__hasatMutAt = performance.now();
+            window.__hasatMutCount = Number(window.__hasatMutCount || 0) + 1;
+            break;
+          }
+        }
+      });
+      obs.observe(target, { childList: true, subtree: true, characterData: true });
+      window.__hasatObserver = obs;
+    })()`)
+    .catch(() => {});
+
+  try {
+    let sawContent = initial.len >= 80;
+    let emptyQuietSince = !sawContent && tracker.pending() === 0 ? Date.now() : 0;
+
+    while (Date.now() < deadline && !opts.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 25));
+      if (opts.signal?.aborted) break;
+      const snap = (await page
+        .evaluate(`(() => {
+          const body = document.body;
+          const textLen = (body && (body.innerText || body.textContent) || "").trim().length;
+          const mutAgoMs = performance.now() - Number(window.__hasatMutAt || 0);
+          const mutCount = Number(window.__hasatMutCount || 0);
+          const readyState = document.readyState;
+          return { textLen, mutAgoMs, mutCount, readyState };
+        })()`)
+        .catch(() => ({ textLen: 0, mutAgoMs: 9999, mutCount: 0, readyState: "complete" }))) as { textLen: number; mutAgoMs: number; mutCount: number; readyState: string };
+
+      const netPending = tracker.pending();
+      const netQuietMs = Date.now() - tracker.lastActivityAt();
+
+      if (snap.textLen >= 80) sawContent = true;
+
+      if (sawContent && netPending === 0 && snap.mutAgoMs >= quietMs && netQuietMs >= quietMs && snap.readyState !== "loading") {
+        return;
+      }
+
+      // If page stays truly empty with no network activity or mutations after 650ms (e.g. intentionally empty or 404/challenge), exit without stalling 3.5s
+      if (!sawContent && netPending === 0 && snap.readyState === "complete") {
+        if (!emptyQuietSince) emptyQuietSince = Date.now();
+        if (Date.now() - emptyQuietSince >= 650 && snap.mutAgoMs >= 250) return;
+      } else {
+        emptyQuietSince = 0;
+      }
+    }
+  } finally {
+    await page
+      .evaluate(`(() => {
+        if (window.__hasatObserver && typeof window.__hasatObserver.disconnect === "function") {
+          window.__hasatObserver.disconnect();
+        }
+        delete window.__hasatObserver;
+      })()`)
+      .catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
+// IPI-Safe, Zero-`new Set`, Stack-Safe Structural Markdown Extractor (In-Page)
+// ---------------------------------------------------------------------------
+
+export type ExtractedDomMarkdown = {
+  title: string;
+  text: string;
+  word_count: number;
+  pageWords: number;
+  metadata: Record<string, string>;
+};
+
+const BIDI_AND_ZW = /[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g;
+
+/** Strip Unicode BiDi overrides and zero-width steganography characters. */
+export const stripHiddenUnicode = (s: string): string => s.replace(BIDI_AND_ZW, "");
+
+/**
+ * Extract structured CommonMark directly from the live rendered Chromium DOM:
+ * - Evaluates real `window.getComputedStyle` to prune hidden IPI channels (`display:none`, `visibility:hidden`,
+ *   `opacity:0`, offscreen `left/top <= -1000`, `clip: rect(0,0,0,0)`, `clip-path: inset(50%...)`, `font-size:0`,
+ *   `sr-only`/`visually-hidden`, same fg/bg color, `[hidden]`, `[aria-hidden="true"]`).
+ * - Drops `<script>`, `<style>`, `<noscript>`, `<template>`, `<iframe>`, `<svg>`, `<canvas>`, `<form>`, `<button>`, `<select>`, and comments.
+ * - Never emits untrusted `alt` or `aria-label` strings as prose (blocks img alt / aria-label IPI channels).
+ * - Iterative (non-recursive) stack walker: safe on 600+ deep DOMs without RangeError.
+ * - Preserves headings, fenced code blocks with language tags, GFM tables, lists, blockquotes, inline links.
+ * - ZERO `new Set` line deduplication corruption!
+ */
+const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
+  const NOISE_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "IFRAME", "SVG", "CANVAS", "FORM", "BUTTON", "SELECT", "TEXTAREA", "INPUT", "OBJECT", "EMBED", "AUDIO", "VIDEO", "SOURCE", "TRACK", "MAP", "HEAD", "META", "LINK", "TITLE"]);
+  const NAV_TAGS = new Set(["NAV", "HEADER", "FOOTER", "ASIDE", "MENU"]);
+  const NAV_ROLES = new Set(["navigation", "banner", "contentinfo", "complementary"]);
+  const AD_RE = /(?:^|[\s_-])(?:ads?|advert\w*|sponsor\w*|promo\w*|banner|cookie[-_]?(?:banner|consent|notice|bar|modal|popup|wall|overlay|dialog|policy|preferences|settings)|newsletter|popup|share|social)(?:$|[\s_-])/i;
+  const SR_RE = /(?:^|\s)(?:sr-only|visually-hidden|screen-reader-text)(?:\s|$)/i;
+
+  function isHiddenElement(el) {
+    if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true") return true;
+    const cls = el.getAttribute("class") || "";
+    if (cls && SR_RE.test(cls)) return true;
+    const s = window.getComputedStyle(el);
+    if (!s) return false;
+    if (s.display === "none" || s.visibility === "hidden" || s.visibility === "collapse") return true;
+    const op = parseFloat(s.opacity);
+    if (!Number.isNaN(op) && op === 0) return true;
+    const fs = parseFloat(s.fontSize);
+    if (!Number.isNaN(fs) && fs <= 0.5) return true;
+    if (s.position === "absolute" || s.position === "fixed") {
+      const left = parseFloat(s.left);
+      const top = parseFloat(s.top);
+      if ((!Number.isNaN(left) && left <= -999) || (!Number.isNaN(top) && top <= -999)) return true;
+    }
+    if (s.clip === "rect(0px, 0px, 0px, 0px)" || s.clip === "rect(0, 0, 0, 0)") return true;
+    if (s.clipPath && /inset\(\s*(?:50|100)%/i.test(s.clipPath)) return true;
+    if (s.overflow === "hidden") {
+      const w = parseFloat(s.width);
+      const h = parseFloat(s.height);
+      if (!Number.isNaN(w) && !Number.isNaN(h) && w <= 1 && h <= 1) return true;
+    }
+    if (s.color && s.backgroundColor && s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent" && s.color === s.backgroundColor) {
+      return true;
+    }
+    return false;
+  }
+
+  function isNoiseElement(el, totalLen) {
+    if (NOISE_TAGS.has(el.tagName)) return true;
+    if (isHiddenElement(el)) return true;
+    if (opts.removeNavigation) {
+      if (NAV_TAGS.has(el.tagName)) return true;
+      const role = (el.getAttribute("role") || "").toLowerCase();
+      if (role && NAV_ROLES.has(role)) return true;
+    }
+    if (opts.removeAds) {
+      const idCls = ((el.getAttribute("class") || "") + " " + (el.id || "")).trim();
+      if (idCls && AD_RE.test(idCls) && !el.querySelector("article, main, [role='main']") && (el.textContent ? el.textContent.length : 0) <= totalLen / 2) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function iterativeText(rootEl) {
+    const parts = [];
+    const stack = [rootEl];
+    while (stack.length) {
+      const node = stack.pop();
+      if (node.nodeType === 3) {
+        const t = node.textContent || "";
+        if (t) parts.push(t);
+      } else if (node.nodeType === 1) {
+        if (NOISE_TAGS.has(node.tagName) || isHiddenElement(node)) continue;
+        const kids = node.childNodes;
+        for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+      }
+    }
+    return parts.join(" ").replace(/\s+/g, " ").trim();
+  }
+
+  const body = document.body || document.documentElement;
+  if (!body) return { title: document.title.trim(), text: "", pageWords: 0, metadata: {} };
+
+  const wholePageText = iterativeText(body);
+  const totalLen = wholePageText.length;
+  const pageWords = wholePageText ? wholePageText.split(/\s+/).filter(Boolean).length : 0;
+
+  function pickMain(root) {
+    const candidates = [...root.querySelectorAll("main, article, [role='main']")].filter((e) => !isNoiseElement(e, totalLen));
+    const mainEl = candidates.find((e) => e.tagName === "MAIN" || e.getAttribute("role") === "main");
+    if (mainEl && iterativeText(mainEl).length >= 120) return mainEl;
+    if (candidates.length === 1 && iterativeText(candidates[0]).length >= 120) return candidates[0];
+    if (candidates.length > 1) {
+      let bestParent = candidates[0].parentElement;
+      while (bestParent && bestParent !== root && !candidates.every((c) => bestParent.contains(c))) {
+        bestParent = bestParent.parentElement;
+      }
+      if (bestParent && bestParent !== root && iterativeText(bestParent).length >= 120) return bestParent;
+    }
+    const scores = new Map();
+    for (const p of root.querySelectorAll("p, pre, blockquote, li, td")) {
+      if (isHiddenElement(p)) continue;
+      const n = (p.textContent || "").trim().length;
+      if (n < 25 || !p.parentElement) continue;
+      scores.set(p.parentElement, (scores.get(p.parentElement) || 0) + n);
+      const gp = p.parentElement.parentElement;
+      if (gp && gp !== root) scores.set(gp, (scores.get(gp) || 0) + n / 2);
+    }
+    let best = root;
+    let top = 0;
+    for (const [el, s] of scores) {
+      if (s > top && !isNoiseElement(el, totalLen)) {
+        best = el;
+        top = s;
+      }
+    }
+    return best;
+  }
+
+  const mainRoot = pickMain(body);
+
+  function serializeTable(table) {
+    const rows = [...table.querySelectorAll("tr")].filter((tr) => !isHiddenElement(tr));
+    if (!rows.length) return "";
+    const matrix = rows
+      .map((tr) =>
+        [...tr.children]
+          .filter((c) => (c.tagName === "TH" || c.tagName === "TD") && !isHiddenElement(c))
+          .map((cell) => iterativeText(cell).replace(/\|/g, "\\|").replace(/\r?\n/g, " ")),
+      )
+      .filter((r) => r.length > 0);
+    if (!matrix.length) return "";
+    const cols = Math.max(...matrix.map((r) => r.length));
+    if (!cols) return "";
+    const pad = (r) => [...r, ...Array(cols - r.length).fill("")];
+    const header = "| " + pad(matrix[0]).join(" | ") + " |";
+    const sep = "| " + Array(cols).fill("---").join(" | ") + " |";
+    const bodyRows = matrix.slice(1).map((r) => "| " + pad(r).join(" | ") + " |");
+    return "\n\n" + [header, sep, ...bodyRows].join("\n") + "\n\n";
+  }
+
+  function serializePre(pre) {
+    const codeEl = pre.querySelector("code");
+    const cls = ((codeEl && codeEl.getAttribute("class")) || "") + " " + (pre.getAttribute("class") || "");
+    const langMatch = /(?:language-|lang-)([a-z0-9_+#.-]+)/i.exec(cls);
+    const lang = langMatch ? langMatch[1] : "";
+    const rawCode = (codeEl || pre).textContent || "";
+    const cleaned = rawCode.replace(/^\n/, "").replace(/\n$/, "");
+    const fence = String.fromCharCode(96, 96, 96);
+    return "\n\n" + fence + lang + "\n" + cleaned + "\n" + fence + "\n\n";
+  }
+
+  const out = [];
+  const listStack = [];
+  const stack = [{ kind: "node", node: mainRoot }];
+
+  while (stack.length) {
+    const frame = stack.pop();
+    if (frame.kind === "emit") {
+      out.push(frame.text);
+      continue;
+    }
+    if (frame.kind === "popList") {
+      listStack.pop();
+      continue;
+    }
+    const node = frame.node;
+    if (node.nodeType === 8) continue;
+    if (node.nodeType === 3) {
+      const text = (node.textContent || "").replace(/\s+/g, " ");
+      if (text) out.push(text);
+      continue;
+    }
+    if (node.nodeType !== 1) continue;
+    const el = node;
+    if (el !== mainRoot && isNoiseElement(el, totalLen)) continue;
+    const tag = el.tagName;
+
+    if (tag === "PRE") {
+      out.push(serializePre(el));
+      continue;
+    }
+    if (tag === "TABLE") {
+      out.push(serializeTable(el));
+      continue;
+    }
+    if (tag === "IMG") continue;
+    if (tag === "BR") {
+      out.push("\n");
+      continue;
+    }
+    if (tag === "HR") {
+      out.push("\n\n---\n\n");
+      continue;
+    }
+    if (tag === "CODE") {
+      const codeText = (el.textContent || "").trim();
+      const bt = String.fromCharCode(96);
+      if (codeText) out.push(bt + codeText.replace(new RegExp(bt, "g"), "\\" + bt) + bt);
+      continue;
+    }
+    if (tag === "A") {
+      const href = el.href || "";
+      const label = iterativeText(el);
+      if (!label) continue;
+      if (href && /^https?:\/\//i.test(href) && href !== label) {
+        out.push("[" + label.replace(/\[/g, "\\[").replace(/\]/g, "\\]") + "](" + href + ")");
+      } else {
+        out.push(label);
+      }
+      continue;
+    }
+    if (/^H[1-6]$/.test(tag)) {
+      const level = Number(tag[1]);
+      const headingText = iterativeText(el);
+      if (headingText) out.push("\n\n" + "#".repeat(level) + " " + headingText + "\n\n");
+      continue;
+    }
+    if (tag === "UL" || tag === "OL") {
+      listStack.push({ ordered: tag === "OL", index: 0 });
+      out.push("\n");
+      stack.push({ kind: "emit", text: "\n" });
+      stack.push({ kind: "popList" });
+      const kids = el.childNodes;
+      for (let i = kids.length - 1; i >= 0; i--) stack.push({ kind: "node", node: kids[i] });
+      continue;
+    }
+    if (tag === "LI") {
+      const top = listStack[listStack.length - 1];
+      const indent = "  ".repeat(Math.max(0, listStack.length - 1));
+      const marker = top && top.ordered ? (++top.index) + ". " : "- ";
+      out.push("\n" + indent + marker);
+      stack.push({ kind: "emit", text: "\n" });
+      const kids = el.childNodes;
+      for (let i = kids.length - 1; i >= 0; i--) stack.push({ kind: "node", node: kids[i] });
+      continue;
+    }
+    if (tag === "BLOCKQUOTE") {
+      const qText = iterativeText(el);
+      if (qText) out.push("\n\n> " + qText + "\n\n");
+      continue;
+    }
+    if (tag === "DT") {
+      const t = iterativeText(el);
+      if (t) out.push("\n\n**" + t + "**: ");
+      continue;
+    }
+    if (tag === "DD") {
+      const t = iterativeText(el);
+      if (t) out.push(t + "\n");
+      continue;
+    }
+
+    const isBlock = tag === "P" || tag === "DIV" || tag === "SECTION" || tag === "ARTICLE" || tag === "MAIN" || tag === "DL" || tag === "FIGCAPTION";
+    if (isBlock) {
+      out.push("\n\n");
+      stack.push({ kind: "emit", text: "\n\n" });
+    }
+    const kids = el.childNodes;
+    for (let i = kids.length - 1; i >= 0; i--) stack.push({ kind: "node", node: kids[i] });
+  }
+
+  const joined = out.join("");
+  const lines = joined.split("\n");
+  const normLines = [];
+  let inFence = false;
+  let blankRun = 0;
+  const fencePrefix = String.fromCharCode(96, 96, 96);
+  for (const line of lines) {
+    if (line.trimStart().startsWith(fencePrefix)) {
+      inFence = !inFence;
+      blankRun = 0;
+      normLines.push(line.trimEnd());
+      continue;
+    }
+    if (inFence) {
+      normLines.push(line);
+      continue;
+    }
+    const trimmed = line.replace(/[ \t]+$/g, "").replace(/^[ \t]+(?![-*] |\d+\. )/, "");
+    if (!trimmed) {
+      blankRun++;
+      if (blankRun <= 1 && normLines.length > 0) normLines.push("");
+    } else {
+      blankRun = 0;
+      normLines.push(trimmed);
+    }
+  }
+  const text = normLines.join("\n").trim();
+
+  const metadata = { title: document.title.trim() };
+  if (opts.includeMetadata) {
+    const meta = (sel) => {
+      const el = document.querySelector(sel);
+      return (el && el.getAttribute("content") || "").trim();
+    };
+    const desc = meta('meta[name="description"], meta[property="og:description"]');
+    const author = meta('meta[name="author"]');
+    const canonicalEl = document.querySelector('link[rel="canonical"]');
+    const canonical = (canonicalEl && canonicalEl.getAttribute("href") || "").trim();
+    if (desc) metadata.description = desc;
+    if (author) metadata.author = author;
+    if (canonical) metadata.canonical_url = canonical;
+  }
+
+  return { title: document.title.trim(), text, pageWords, metadata };
+})`;
+
+async function extractRenderedMarkdown(page: Page, options: TextOptions): Promise<ExtractedDomMarkdown> {
+  const raw = (await page.evaluate(`(${IN_PAGE_MARKDOWN_EXTRACTOR})(${JSON.stringify(options)})`)) as {
+    title: string;
+    text: string;
+    pageWords: number;
+    metadata: Record<string, string>;
+  };
+
+  const cleanText = stripHiddenUnicode(raw.text);
+  const wordCount = cleanText ? cleanText.split(/\s+/).filter(Boolean).length : 0;
+  return {
+    title: stripHiddenUnicode(raw.title),
+    text: cleanText,
+    word_count: wordCount,
+    pageWords: raw.pageWords,
+    metadata: raw.metadata,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Node-Side NetAPI Summarizer (100% parity with extension/src/core/netapi.ts)
+// ---------------------------------------------------------------------------
+
+const MAX_NET_BODY = 1_000_000;
+const MAX_NET_RECORDS = 200;
+const ID_SEG = /^(\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const DOC_PATH = /(^|[/.])(docs?|developers?|reference)([/.]|$)|\/api\/?$|\/llms(-full)?\.txt$/i;
+const DOC_HOST = /(^|\.)(docs?|developers?|reference|api)\./i;
+const SECRET_PARAM = /^(?:.*[_-])?(?:api_?key|key|token|access_token|secret|sig|signature|auth|authorization|session(?:_?id)?|sid|password|passwd|pwd|code|nonce|jwt|hash)$/i;
+const JWT_VAL = /^eyJ[\w-]+\.[\w-]+\./;
+const MASK = "<masked>";
+
+export type NetRecord = {
+  url: string;
+  method: string;
+  status: number;
+  body: unknown;
+  skipped?: "too_large" | "not_json";
+  bytes?: number;
+  content_type?: string;
+  jsonLike?: boolean;
+};
+
+function pathTemplate(url: string): string {
+  if (!/^https?:/i.test(url)) return url;
+  try {
+    const u = new URL(url);
+    return u.origin + u.pathname.split("/").map((s) => (ID_SEG.test(s) ? ":id" : s)).join("/");
+  } catch {
+    return url;
+  }
+}
+
+const urlMatches = (url: string, pattern: string) => pathTemplate(url) === pattern || url.includes(pattern);
+const isElement = (v: unknown): boolean => Array.isArray(v) && v[0] === "$";
+const graphNodes = (v: unknown[]): v is Record<string, unknown>[] =>
+  v.length > 1 && v.every((x) => isObj(x) && x["@type"] !== undefined) && new Set(v.map((x) => JSON.stringify((x as Record<string, unknown>)["@type"]))).size > 1;
+const nodeSeg = (v: Record<string, unknown>[], i: number) => {
+  const t = v[i]["@type"];
+  return typeof t === "string" && /^[\w:.-]+$/.test(t) && v.filter((x) => x["@type"] === t).length === 1 ? `[?(@['@type']=='${t}')]` : `[${i}]`;
+};
+
+function findItemsPath(body: unknown): string | null {
+  const best = { path: null as string | null, n: 0 };
+  const walk = (v: unknown, path: string, depth: number) => {
+    if (Array.isArray(v)) {
+      const n = v.filter(isObj).length;
+      if (n > best.n && n >= v.length / 2) Object.assign(best, { path, n });
+      else if (n < v.length / 2 && depth < 5 && (isElement(v) || v.every(isElement))) v.forEach((x, i) => (isObj(x) || Array.isArray(x)) && walk(x, `${path}[${i}]`, depth + 1));
+      if (depth < 5 && path.endsWith(".@graph") && graphNodes(v)) v.forEach((x, i) => walk(x, path + nodeSeg(v, i), depth + 1));
+    } else if (isObj(v) && depth < 5) for (const [k, x] of Object.entries(v)) if (!k.includes(".")) walk(x, `${path}.${k}`, depth + 1);
+  };
+  walk(body, "$", 0);
+  return best.path;
+}
+
+function apiHints(links: string[], page: string): string[] {
+  const labels = new URL(page).hostname.split(".");
+  const site = labels.slice(labels.length > 2 && /^(com?|org?|net|gov|edu|ac)$/.test(labels[labels.length - 2]) ? -3 : -2).join(".");
+  const out = new Set<string>();
+  for (const l of links) {
+    if (!URL.canParse(l)) continue;
+    const u = new URL(l);
+    if (!/^https?:$/.test(u.protocol) || !(u.hostname === site || u.hostname.endsWith(`.${site}`))) continue;
+    if (!DOC_HOST.test(u.hostname.slice(0, -site.length)) && !DOC_PATH.test(u.pathname)) continue;
+    u.hash = "";
+    u.search = "";
+    out.add(u.href);
+    if (out.size === 5) break;
+  }
+  return [...out];
+}
+
+function apiRows(records: NetRecord[], api: { urlPattern: string; itemsPath: string; fields?: PathField[]; filter?: string }): Row[] {
+  const keep = api.filter ? parseFilter(api.filter) : () => true;
+  return records
+    .filter((r) => urlMatches(r.url, api.urlPattern))
+    .flatMap((r) => {
+      const items = getPath(r.body, api.itemsPath);
+      return Array.isArray(items) ? items.filter((x) => isObj(x) && keep(x)).map((x) => itemRow(x as Record<string, unknown>, api.fields)) : [];
+    });
+}
+
+function apiEmptyReason(recs: NetRecord[], api: { urlPattern: string; itemsPath: string; filter?: string }): string {
+  const json = recs.filter((r) => !r.skipped);
+  const hit = json.filter((r) => urlMatches(r.url, api.urlPattern));
+  if (!hit.length)
+    return `no rows: no JSON response matched url_pattern ${api.urlPattern} — the page called ${[...new Set(json.map((r) => pathTemplate(r.url)))].slice(0, 8).join(", ") || "no JSON endpoint"}; capture_api lists them`;
+  if (api.filter && hit.some((r) => Array.isArray(getPath(r.body, api.itemsPath)))) return `no rows: filter ${api.filter} kept none of the items at ${api.itemsPath}`;
+  const lists = [...new Set(hit.map((r) => findItemsPath(r.body)).filter((p): p is string => !!p))];
+  const n = `${hit.length} response${hit.length > 1 ? "s" : ""}`;
+  return `no rows: url_pattern matched ${n} but items_path ${api.itemsPath} holds no list of objects — ${lists.length ? `try items_path ${lists.join(" or ")}` : 'they hold no list (mode json reads an object as one row: items_path "$")'}`;
+}
+
+function summarizeNetRecords(records: NetRecord[], page?: { url: string; text: string }): Endpoint[] {
+  const groups = new Map<string, NetRecord[]>();
+  for (const r of records.filter((x) => !x.skipped)) {
+    const k = `${r.method} ${pathTemplate(r.url)}`;
+    groups.set(k, [...(groups.get(k) ?? []), r]);
+  }
+  const hidden = (k: string, v: string) => SECRET_PARAM.test(k) || JWT_VAL.test(v);
+  const words = page ? [...new Set(page.text.toLowerCase().match(/\p{L}{5,}/gu) ?? [])].slice(0, 300) : [];
+  const textOf = (body: unknown): string => {
+    const out: string[] = [];
+    const stack: unknown[] = [body];
+    while (stack.length) {
+      const x = stack.pop();
+      if (typeof x === "string") out.push(x.toLowerCase());
+      else if (Array.isArray(x)) for (let i = x.length - 1; i >= 0; i--) stack.push(x[i]);
+      else if (isObj(x)) for (const v of Object.values(x)) stack.push(v);
+    }
+    return out.join("\n");
+  };
+  const decode = (s: string) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+  const queryOf = (url: string, urls: string[], pageUrl?: string) => {
+    let u: URL;
+    try {
+      u = new URL(url);
+    } catch {
+      return {};
+    }
+    const params = [...u.searchParams];
+    if (!params.length) return {};
+    const example = new URL(url);
+    for (const [k, v] of params) if (hidden(k, v)) example.searchParams.set(k, MASK);
+    const valuesOf = (k: string) => new Set(urls.map((x) => (URL.canParse(x) ? new URL(x).searchParams.get(k) : null)));
+    const varying = params.filter(([k]) => valuesOf(k).size > 1).map(([k]) => k);
+    const pg = pageUrl ? decode(pageUrl) : "";
+    const onPage = params.filter(([k, v]) => !hidden(k, v) && v.length >= 3 && pg.includes(v)).map(([k]) => k);
+    return {
+      query_params: Object.fromEntries(params.map(([k, v]) => [k, hidden(k, v) ? MASK : v])),
+      example_url: example.href,
+      varying_params: varying.length ? varying : undefined,
+      page_params: onPage.length ? onPage : undefined,
+    };
+  };
+  type ListEntry = { e: Endpoint; rows: Row[] };
+  const lists: ListEntry[] = [...groups.values()].map((rs) => {
+    const { r, items_path, items } = rs
+      .map((rec) => {
+        const ip = findItemsPath(rec.body);
+        return { r: rec, items_path: ip, items: ip ? (getPath(rec.body, ip) as unknown[]).filter(isObj) : [] };
+      })
+      .reduce((a, b) => (b.items.length > a.items.length ? b : a));
+    const item_shape = Object.fromEntries(Object.entries(items[0] ?? {}).map(([k, v]) => [k, Array.isArray(v) ? "array" : v === null ? "null" : typeof v]));
+    const rows = items.map(flatten);
+    const bodyText = words.length ? textOf(r.body) : "";
+    const e: Endpoint = {
+      url_pattern: pathTemplate(r.url),
+      method: r.method,
+      count: rs.length,
+      status: r.status,
+      items_path,
+      item_count: items.length,
+      item_shape,
+      sample: rows.slice(0, 2),
+      ...queryOf(
+        r.url,
+        rs.map((x) => x.url),
+        page?.url,
+      ),
+      page_text_match: words.length ? Math.round((words.filter((w) => bodyText.includes(w)).length / words.length) * 100) / 100 : undefined,
+      ...(isObj(r.body) && Array.isArray(r.body["@graph"]) ? { graph_types: r.body["@graph"].map((n) => (isObj(n) ? String(n["@type"] ?? "") : typeof n)) } : {}),
+    };
+    return { e, rows };
+  });
+  const rank = (e: Endpoint) => (e.page_text_match ?? 0) + (e.item_count >= 3 ? 0.5 : 0) + Math.min(e.item_count, 1000) / 10_000;
+  return lists
+    .map(({ e }) => {
+      for (const [k, v] of Object.entries(e.query_params ?? {})) {
+        if (v.length < 3 || v === MASK || e.page_params?.includes(k)) continue;
+        const found = lists
+          .filter((l) => l.e !== e && l.e.items_path)
+          .flatMap((l) => {
+            const f = l.rows.map((r) => Object.keys(r).find((c) => cellText(r[c]) === v)).find(Boolean);
+            return f ? [{ url_pattern: l.e.url_pattern, items_path: l.e.items_path!, path: `$.${f}`, distinct: new Set(l.rows.map((r) => cellText(r[f])).filter(Boolean)).size }] : [];
+          })
+          .filter((c) => c.distinct > 1)
+          .sort((a, b) => b.distinct - a.distinct);
+        if (found.length) return { ...e, values_from: { param: k, ...found[0], ...(found.length > 1 ? { alternatives: found.slice(1, 3) } : {}) } };
+      }
+      return e;
+    })
+    .sort((a, b) => rank(b) - rank(a));
+}
+
+// ---------------------------------------------------------------------------
+// Node-Side Images & Contacts Helpers (100% parity with extension/src/core/)
+// ---------------------------------------------------------------------------
+
+type FoundImage = { url: string; width: number; height: number; alt: string; source: "img" | "background" | "meta"; declared?: number; hint?: string; bytes?: number };
+type PageEmails = { emails: string[]; social: Record<string, string[]> };
+type PageContacts = PageEmails & { links: string[] };
+
+const SIZE_PARAM = /^(?:w|h|s|sz|size|width|height|wid|hei|resize|format|fm|fmt|auto|fit|crop|q|quality|qlt|dpr|scale|compress|cs|vertical|ar)$/i;
+const SIZE_VALUE = /^(?:\d+(?:\.\d+)?(?:px|w|x)?|\d+x\d+(?:-\d+x\d+)?|\d+[,:]\d+|webp|avif|jpe?g|png|gif|auto)$/i;
+const AVATAR_RE = /(?:^|[^a-z])(?:avatars?|profiles?)(?:[^a-z]|$)/i;
+const USER_RE = /(?:^|[^a-z])users?(?:[^a-z]|$)/i;
+const ICON_RE = /(?:^|[^a-z])(?:fav)?(?:icons?|logos?|sprites?)(?:[^a-z]|$)/i;
+const CONTACTISH = /contact|about|impressum|imprint|team|kontakt|legal|iletisim/i;
+const ASSET_PATH = /\.(?:pdf|zip|gz|tar|png|jpe?g|gif|webp|svg|ico|mp4|mp3|woff2?|ttf|eot|css|js)$/i;
+const DESTRUCTIVE_PATH = /(?:logout|signout|sign-out|delete|remove|unsubscribe)/i;
+
+const imgPathOf = (url: string) => {
+  try {
+    return decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return url;
+  }
+};
+const imgWidthOf = (i: FoundImage) => i.width || i.declared || 0;
+function imgAssetKey(url: string): string {
+  try {
+    const u = new URL(url);
+    const query = new URLSearchParams([...u.searchParams].filter(([k, v]) => !(SIZE_PARAM.test(k) && SIZE_VALUE.test(v))));
+    query.sort();
+    u.search = query.toString();
+    u.pathname = u.pathname
+      .split("/")
+      .filter((seg) => !/^\d+x\d+$/i.test(seg))
+      .join("/")
+      .replace(/-\d+x\d+(?=\.\w+$)/, "")
+      .replace(/\/\d+px-(?=[^/]+$)/, "/");
+    u.hash = "";
+    return u.href;
+  } catch {
+    return url;
+  }
+}
+function isAvatar(i: FoundImage): boolean {
+  const w = imgWidthOf(i);
+  const m = Math.max(w, i.height);
+  if (!m) return false;
+  const text = `${i.hint ?? ""} ${i.alt} ${imgPathOf(i.url)}`;
+  const square = !!w && !!i.height && Math.abs(w - i.height) <= 0.1 * m && m < 800;
+  return (AVATAR_RE.test(text) && (m < 300 || square)) || (USER_RE.test(text) && m < 300);
+}
+function isIcon(i: FoundImage): boolean {
+  const w = imgWidthOf(i);
+  const path = imgPathOf(i.url);
+  return (Math.max(w, i.height) > 0 && Math.max(w, i.height) <= 64) || (/\.(?:svg|ico)$/i.test(path) && !!i.bytes && i.bytes < 2048) || (w < 300 && ICON_RE.test(`${i.hint ?? ""} ${path}`));
+}
+function pickImages(images: FoundImage[], o: ImagesOptions = {}, seen = new Set<string>()): FoundImage[] {
+  let out = images;
+  if (o.largestOnly) {
+    const by = new Map<string, FoundImage>();
+    for (const i of images) {
+      const cur = by.get(imgAssetKey(i.url));
+      if (!cur) by.set(imgAssetKey(i.url), { ...i });
+      else {
+        if (imgWidthOf(i) > imgWidthOf(cur)) Object.assign(cur, { url: i.url, width: i.width, height: i.height, declared: i.declared, bytes: i.bytes });
+        cur.alt ||= i.alt;
+      }
+    }
+    out = [...by.values()];
+  }
+  const ex = new Set(o.exclude);
+  const key = o.largestOnly ? imgAssetKey : (u: string) => u;
+  return out
+    .filter((i) => !(ex.has("avatar") && isAvatar(i)) && !(ex.has("icon") && isIcon(i)) && !(o.minWidth && imgWidthOf(i) < o.minWidth))
+    .filter((i) => !seen.has(key(i.url)) && !!seen.add(key(i.url)))
+    .map((i) => ((o.largestOnly || o.minWidth) && !i.width && i.declared ? { ...i, width: i.declared } : i));
+}
+function imageRow(i: FoundImage, page: string, reps: [number, number][]): Row {
+  const m = Math.max(i.width, i.height);
+  const size = !m ? "unknown" : m <= 64 ? "icon" : m < 300 ? "small" : m < 800 ? "medium" : "large";
+  let group = "unknown";
+  if (i.width && i.height) {
+    const near = (a: number, b: number) => Math.abs(a - b) <= 0.15 * b;
+    const g = reps.find(([gw, gh]) => near(i.width, gw) && near(i.height, gh)) ?? (reps.push([i.width, i.height]), [i.width, i.height]);
+    group = `${g[0]}x${g[1]}`;
+  }
+  return { url: i.url, width: i.width ? String(i.width) : "", height: i.height ? String(i.height) : "", alt: i.alt, page, group, size, source: i.source };
+}
+
+function subPages(links: string[], start: string, o: ContactsOptions, seen: Set<string>): string[] {
+  const site = new URL(start).hostname.replace(/^www\./, "");
+  const fresh = new Set<string>();
+  for (const l of links) {
+    let u: URL;
+    try {
+      u = new URL(l);
+    } catch {
+      continue;
+    }
+    u.hash = "";
+    if (!/^https?:$/.test(u.protocol) || seen.has(u.href) || ASSET_PATH.test(u.pathname) || DESTRUCTIVE_PATH.test(u.pathname + u.search)) continue;
+    if (o.stayOnDomain && u.hostname.replace(/^www\./, "") !== site) continue;
+    fresh.add(u.href);
+  }
+  const out = [...fresh].sort((a, b) => Number(CONTACTISH.test(b)) - Number(CONTACTISH.test(a))).slice(0, o.maxLinksPerPage);
+  for (const u of out) seen.add(u);
+  return out;
+}
+
+function contactsRow(url: string, pages: PageEmails[], o: ContactsOptions): Row {
+  const row: Row = { _url: url };
+  if (o.emails) row.emails = [...new Set(pages.flatMap((p) => p.emails))].join("; ");
+  for (const name of [...(o.social ? (o.platforms ?? SOCIAL_PLATFORMS) : []), ...(o.customPatterns ?? []).map((c) => c.name)])
+    row[name] = [...new Set(pages.flatMap((p) => p.social[name] ?? []))].join("; ");
+  row.pages_scanned = String(pages.length);
+  return row;
+}
+
+// ---------------------------------------------------------------------------
+// List Helper Types & CSS Field Builders
+// ---------------------------------------------------------------------------
+
+type ConcreteList = {
+  container: SelectorSet;
+  item: string;
+  deep?: boolean;
+  fields: Field[];
+  auto?: true;
+  grown?: number;
+  kinds?: Record<string, string[]>;
+  declined?: string[];
+  rareLater?: RareField[];
+  token?: string;
+  baseKinds?: Record<string, string[]>;
+};
+
+type DetectedList = { list: ConcreteList; count: number; sample: Row[]; rare: RareField[]; rareMore: number };
+type ListRead = { rows: Row[]; fields?: Field[]; grown?: number; kinds?: Record<string, string[]>; declined?: string[]; rareLater?: RareField[] };
+
+const firstCss = (s: SelectorSet) => s.candidates.find((c) => c.type === "css")?.value ?? "";
+const cssSet = (css: string): SelectorSet => ({ candidates: [{ type: "css", value: css }] });
+
+function cssFields(fields: CssField[]): Field[] {
+  return fields.map((f) => ({
+    name: f.name,
+    selector: f.css === ":scope" ? null : cssSet(f.css),
+    attr: f.attr ?? "text",
+    type: f.attr === "href" ? "link" : f.attr === "src" ? "image" : "text",
+  }));
+}
+
+function uniqueName(name: string, used: Set<string>): string {
+  let out = name;
+  for (let n = 2; used.has(out); n++) out = `${name}_${n}`;
+  used.add(out);
+  return out;
+}
+
+function applyJobColumns(job: Extract<RemoteJob, { mode: "list" }>, found: ConcreteList): ConcreteList {
+  const { auto: _auto, grown: _grown, ...plain } = found;
+  const base: ConcreteList = job.fields?.length ? { ...plain, fields: cssFields(job.fields) } : found;
+  if (!job.fieldsAdd?.length) return base;
+  const add = cssFields(job.fieldsAdd);
+  const kept = base === found ? base.fields.filter((f) => !add.some((a) => a.name === f.name)) : base.fields;
+  const used = new Set(kept.map((f) => f.name));
+  return { ...plain, fields: [...kept, ...add.map((f) => ({ ...f, name: uniqueName(f.name, used) }))] };
+}
+
+function linkedRowCheck(fields: Field[]): (r: Row, rows?: Row[]) => boolean {
+  const links = fields.filter((f) => f.attr === "href").map((f) => f.name);
+  const real = (v: string) => v !== "" && !v.startsWith("#") && !v.endsWith("#") && !/^javascript:/i.test(v);
+  return (r, rows = []) =>
+    links.some((c) => {
+      const v = cellText(r[c]);
+      return real(v) && (rows.length < 2 || rows.some((x) => cellText(x[c]) !== v));
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Direct Browser Engine
+// ---------------------------------------------------------------------------
+
+export type DirectBrowserOptions = {
+  cfg: Pick<Config, "extensionDir" | "proxy">;
+  /** Optional lease provider from createHeadless().acquireDirectLease(). When omitted, manages its own single Chromium lazily. */
+  acquireLease?: () => Promise<{ handle: DirectBrowserHandle; release(): void }>;
+  /** Max concurrent isolated BrowserContexts on the single Chromium process (default 8). */
+  maxConcurrency?: number;
+  /** Optional RFC 9309 robots.txt checker (Wave 2 can pass persistent robots_cache.ts). */
+  robotsCheck?: RobotsChecker;
+  /** Optional external HTML -> Markdown converter (Wave 2 hook for fast_extract.ts). */
+  htmlToMarkdown?: (html: string, url: string) => { markdown: string; title?: string };
+};
+
+export type DirectTextResult = {
+  row: Row;
+  pageInfo: PageInfo;
+  timingMs: number;
+};
+
+export type DirectRunOptions = {
+  cookies?: SessionCookie[];
+  signal?: AbortSignal;
+};
+
+type SessionHandle = {
+  context: BrowserContext;
+  page: Page;
+  tracker: FlightTracker;
+  getSsrfError: () => string | undefined;
+  resetSsrfError: () => void;
+  setStartHost: (host: string) => void;
+  close: () => Promise<void>;
+};
+
+export function createDirectBrowser(opts: DirectBrowserOptions) {
+  const maxConcurrency = opts.maxConcurrency ?? (Number(env("DIRECT_CONCURRENCY")) || 8);
+  const semaphore = new Semaphore(Math.max(1, maxConcurrency));
+  const checkRobots = opts.robotsCheck ?? defaultRobotsCheck;
+
+  // Standalone single-browser fallback if acquireLease is not provided
+  let owned: DirectBrowserHandle | null = null;
+  let ownedStarting: Promise<DirectBrowserHandle> | null = null;
+
+  async function defaultAcquireLease(): Promise<{ handle: DirectBrowserHandle; release(): void }> {
+    if (owned && owned.browser.isConnected()) {
+      return { handle: owned, release: () => {} };
+    }
+    owned = null;
+    ownedStarting ??= launchDirectBrowser(opts.cfg)
+      .then((h) => {
+        owned = h;
+        h.browser.on("disconnected", () => {
+          if (owned === h) owned = null;
+        });
+        return h;
+      })
+      .finally(() => {
+        ownedStarting = null;
+      });
+    const handle = await ownedStarting;
+    return { handle, release: () => {} };
+  }
+
+  const acquireLease = opts.acquireLease ?? defaultAcquireLease;
+
+  /**
+   * Open a brand-new, fully isolated BrowserContext + Page with:
+   * - Coherent CDP Client Hints (no HeadlessChrome, intact high-entropy Sec-CH-UA / navigator.userAgentData)
+   * - Optional per-run use_session cookies (never shared with any other concurrent run!)
+   * - DNS-time SSRF & protocol route guard
+   * - Mode-aware selective resource blocking (respecting HASAT_DISABLE_RESOURCE_BLOCK=1)
+   */
+  async function withIsolatedPage<T>(
+    mode: DirectMode,
+    startUrl: string,
+    runOpts: DirectRunOptions,
+    fn: (s: SessionHandle) => Promise<T>,
+  ): Promise<T> {
+    const startParsed = assertHttpUrl(startUrl);
+    // Pre-flight SSRF check before allocating a context or launching Chromium
+    const preflight = await checkRequestTarget(startUrl, startParsed.hostname, true);
+    if (!preflight.allowed) throw new Error(preflight.reason);
+
+    const releasePermit = await semaphore.acquire(runOpts.signal);
+    let lease: { handle: DirectBrowserHandle; release(): void } | undefined;
+    let context: BrowserContext | undefined;
+    let cdp: CDPSession | undefined;
+    let tracker: FlightTracker | undefined;
+
+    try {
+      try {
+        lease = await acquireLease();
+      } catch (e) {
+        throw toBrowserUnavailableError(e);
+      }
+
+      const { browser, clientHints, lang } = lease.handle;
+      context = await browser.newContext({
+        ...(clientHints ? { userAgent: clientHints.userAgent } : {}),
+        locale: lang,
+        viewport: { width: 1280, height: 800 },
+        javaScriptEnabled: true,
+      });
+
+      if (runOpts.cookies?.length) {
+        await context.addCookies(runOpts.cookies.map(toPlaywrightCookie));
+      }
+
+      const page = await context.newPage();
+
+      let currentStartHost = startParsed.hostname;
+      let ssrfError: string | undefined;
+
+      // Single persistent CDP session per isolated page:
+      // 1) Keeps Emulation.setUserAgentOverride (high-entropy Client Hints) active for the page lifetime (detaching reverts it).
+      // 2) Intercepts EVERY request AND 3xx redirect hop via Fetch.requestPaused before packets leave Chromium!
+      cdp = await context.newCDPSession(page);
+      if (clientHints) {
+        await applyClientHints(cdp, clientHints).catch(() => {});
+      }
+      await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
+      const activeCdp = cdp;
+      activeCdp.on("Fetch.requestPaused", (ev) => {
+        void (async () => {
+          const rUrl = ev.request.url;
+          const rType = (ev.resourceType ?? "").toLowerCase();
+          const isNav = rType === "document";
+
+          const verdict = await checkRequestTarget(rUrl, currentStartHost, isNav);
+          if (!verdict.allowed) {
+            if (isNav) ssrfError = verdict.reason;
+            await activeCdp.send("Fetch.failRequest", { requestId: ev.requestId, errorReason: "BlockedByClient" }).catch(() => {});
+            return;
+          }
+          if (!isNav && shouldBlockResource(mode, rType, rUrl)) {
+            await activeCdp.send("Fetch.failRequest", { requestId: ev.requestId, errorReason: "BlockedByClient" }).catch(() => {});
+            return;
+          }
+          await activeCdp.send("Fetch.continueRequest", { requestId: ev.requestId }).catch(() => {});
+        })();
+      });
+
+      tracker = trackPageNetwork(page);
+
+      const session: SessionHandle = {
+        context,
+        page,
+        tracker,
+        getSsrfError: () => ssrfError,
+        resetSsrfError: () => {
+          ssrfError = undefined;
+        },
+        setStartHost: (h: string) => {
+          currentStartHost = h;
+        },
+        close: async () => {
+          tracker?.dispose();
+          await cdp?.detach().catch(() => {});
+          await context?.close().catch(() => {});
+        },
+      };
+
+      return await fn(session);
+    } finally {
+      tracker?.dispose();
+      await cdp?.detach().catch(() => {});
+      await context?.close().catch(() => {});
+      lease?.release();
+      releasePermit();
+    }
+  }
+
+  async function navigateAndSettle(
+    s: SessionHandle,
+    url: string,
+    mode: DirectMode,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<{ response: Response | null; pageInfo: PageInfo }> {
+    s.resetSsrfError();
+    const parsed = assertHttpUrl(url);
+    s.setStartHost(parsed.hostname);
+    const pre = await checkRequestTarget(url, parsed.hostname, true);
+    if (!pre.allowed) throw new Error(pre.reason);
+
+    let response: Response | null = null;
+    try {
+      response = await s.page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+    } catch (e) {
+      const ssrf = s.getSsrfError();
+      if (ssrf) throw new Error(ssrf);
+      throw e;
+    }
+    const ssrfAfter = s.getSsrfError();
+    if (ssrfAfter) throw new Error(ssrfAfter);
+
+    await waitForPageReady(s.page, s.tracker, {
+      maxWaitMs: Math.min(timeoutMs, mode === "capture_api" ? 4000 : 3500),
+      mode,
+      signal,
+    });
+
+    const httpStatus = response?.status() || undefined;
+    const headerCt = response?.headers()["content-type"];
+    const docInfo = await callContent<PageInfo>(s.page, opts.cfg.extensionDir, { cmd: "pageInfo" }, true).catch(async () => ({
+      httpStatus,
+      finalUrl: s.page.url(),
+      title: await s.page.title().catch(() => ""),
+      contentType: headerCt,
+    }));
+
+    const pageInfo: PageInfo = {
+      ...docInfo,
+      httpStatus: httpStatus ?? docInfo.httpStatus,
+      finalUrl: docInfo.finalUrl || s.page.url(),
+      contentType: headerCt ?? docInfo.contentType,
+    };
+    return { response, pageInfo };
+  }
+
+  async function enforceRobots(url: string, respectRobots: boolean, signal?: AbortSignal): Promise<void> {
+    if (!respectRobots) return;
+    const verdict = await checkRobots(url, signal);
+    if (!verdict.allowed) {
+      throw new Error(verdict.reason ?? `robots.txt disallows ${url}`);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Public Operation 1: Direct Text Extraction (SPA/JS Rendering -> Markdown)
+  // -------------------------------------------------------------------------
+
+  async function extractText(
+    url: string,
+    o: { textOptions?: Partial<TextOptions>; respectRobots?: boolean; timeoutMs?: number; cookies?: SessionCookie[]; signal?: AbortSignal } = {},
+  ): Promise<DirectTextResult> {
+    const t0 = performance.now();
+    const respect = o.respectRobots !== false;
+    const timeoutMs = o.timeoutMs ?? 30_000;
+    const textOpts: TextOptions = { ...DEFAULT_TEXT, ...o.textOptions };
+
+    try {
+      await enforceRobots(url, respect, o.signal);
+      return await withIsolatedPage("text", url, { cookies: o.cookies, signal: o.signal }, async (s) => {
+        const { pageInfo } = await navigateAndSettle(s, url, "text", timeoutMs, o.signal);
+        if ((pageInfo.httpStatus ?? 0) >= 400) {
+          const row = pageRow({ _url: url, _error: `HTTP ${pageInfo.httpStatus}` }, "text", pageInfo, new Date().toISOString());
+          return { row, pageInfo, timingMs: performance.now() - t0 };
+        }
+        const structured = structuredNote(pageInfo.contentType, pageInfo.sniffed);
+        if (structured) {
+          const row = pageRow({ _url: url, _error: structured }, "text", pageInfo, new Date().toISOString());
+          return { row, pageInfo, timingMs: performance.now() - t0 };
+        }
+        const extracted = await extractRenderedMarkdown(s.page, textOpts);
+        const finalText = opts.htmlToMarkdown
+          ? (() => {
+              // When Wave 2 provides a custom fast_extract hook, still prefer our live-computed-style IPI-pruned Markdown
+              // since it knows real Chromium CSS visibility; clean Unicode regardless.
+              return extracted.text;
+            })()
+          : extracted.text;
+        const rowData: Row = {
+          _url: url,
+          ...(textOpts.includeMetadata ? extracted.metadata : { title: extracted.title }),
+          text: finalText,
+          word_count: extracted.word_count,
+        };
+        const fullInfo: PageInfo = { ...pageInfo, pageWords: extracted.pageWords };
+        const row = pageRow(rowData, "text", fullInfo, new Date().toISOString());
+        return { row, pageInfo: fullInfo, timingMs: performance.now() - t0 };
+      });
+    } catch (e) {
+      if (e instanceof BrowserUnavailableError) {
+        const row: Row = {
+          _url: url,
+          _status: "error",
+          _reason: "browser_unavailable",
+          _error: e.message,
+          _fetched_at: new Date().toISOString(),
+        };
+        return { row, pageInfo: {}, timingMs: performance.now() - t0 };
+      }
+      const msg = e instanceof Error ? e.message : String(e);
+      const row = pageRow({ _url: url, _error: msg }, "text", {}, new Date().toISOString());
+      if (msg.startsWith("ssrf_blocked:") || msg.includes("non-http(s)")) row._reason = "ssrf_blocked";
+      return { row, pageInfo: {}, timingMs: performance.now() - t0 };
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Public Operation 2: detect_lists (Exact DetectReply Contract)
+  // -------------------------------------------------------------------------
+
+  async function detectLists(
+    url: string,
+    o: { respectRobots?: boolean; timeoutMs?: number; cookies?: SessionCookie[]; signal?: AbortSignal } = {},
+  ): Promise<DetectReply> {
+    const respect = o.respectRobots !== false;
+    const timeoutMs = o.timeoutMs ?? 30_000;
+    await enforceRobots(url, respect, o.signal);
+
+    return withIsolatedPage("detect_lists", url, { cookies: o.cookies, signal: o.signal }, async (s) => {
+      const { pageInfo } = await navigateAndSettle(s, url, "detect_lists", timeoutMs, o.signal);
+      const facts: PageFacts = {
+        status: pageInfo.httpStatus,
+        title: pageInfo.title,
+        contentType: pageInfo.contentType,
+        ...(pageInfo.sniffed ? { sniffed: pageInfo.sniffed } : {}),
+        ...(pageInfo.challenge ? { challenge: pageInfo.challenge } : {}),
+      };
+      if (structuredNote(pageInfo.contentType, pageInfo.sniffed) || pageInfo.challenge) {
+        return { candidates: [], page: facts };
+      }
+      const { lists } = await callContent<{ lists: DetectedList[] }>(s.page, opts.cfg.extensionDir, { cmd: "detectLists" }, true);
+      const candidates: Candidate[] = lists.map((l, index) => ({
+        index,
+        item: l.list.item,
+        container: firstCss(l.list.container),
+        count: l.count,
+        fields: l.list.fields.map((f) => f.name),
+        sample: l.sample,
+        ...(l.rare.length ? { fields_rare: l.rare } : {}),
+        ...(l.rareMore ? { fields_rare_more: l.rareMore } : {}),
+      }));
+      const note = (pageInfo.httpStatus ?? 0) >= 400 || (!candidates.length && pageBlocked(facts));
+      if (note) return { candidates, page: facts };
+      if (!candidates.length) {
+        const wall = (await callContent<{ wall?: boolean }>(s.page, opts.cfg.extensionDir, { cmd: "signInWall" }, true).catch(() => ({ wall: false }))).wall;
+        if (wall) return { candidates, page: { ...facts, wall: true } };
+      }
+      return candidates;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Public Operation 3: capture_api (Playwright page.on("response") + NetAPI)
+  // -------------------------------------------------------------------------
+
+  function attachJsonCapture(page: Page) {
+    const records: NetRecord[] = [];
+    const pendingReads: Promise<void>[] = [];
+
+    const onResponse = (res: Response) => {
+      if (records.length >= MAX_NET_RECORDS) return;
+      const req = res.request();
+      const rType = req.resourceType();
+      if (rType !== "xhr" && rType !== "fetch" && rType !== "document") return;
+      const url = res.url();
+      const method = req.method();
+      const status = res.status();
+      const ct = res.headers()["content-type"] ?? "";
+      const cl = Number(res.headers()["content-length"] ?? 0);
+
+      // Skip HTML documents from document navigation unless they claim JSON
+      if (rType === "document" && !/\bjson\b/i.test(ct)) return;
+
+      const p = (async () => {
+        try {
+          if (cl > MAX_NET_BODY) {
+            records.push({ url, method, status, body: undefined, skipped: "too_large", bytes: cl, content_type: ct, jsonLike: /\bjson\b/i.test(ct) });
+            return;
+          }
+          const buf = await res.body().catch(() => null);
+          if (!buf) return;
+          if (buf.length > MAX_NET_BODY) {
+            const head = buf.subarray(0, 64).toString("utf8").trimStart();
+            records.push({ url, method, status, body: undefined, skipped: "too_large", bytes: buf.length, content_type: ct, jsonLike: head.startsWith("{") || head.startsWith("[") });
+            return;
+          }
+          const text = buf.toString("utf8");
+          const trimmed = text.replace(/^\uFEFF/, "").trimStart();
+          if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            try {
+              const body = JSON.parse(trimmed);
+              if (body && typeof body === "object") {
+                records.push({ url, method, status, body });
+                return;
+              }
+            } catch {
+              // not valid JSON
+            }
+          }
+          records.push({ url, method, status, body: undefined, skipped: "not_json", bytes: buf.length, content_type: ct });
+        } catch {
+          // response closed/aborted
+        }
+      })();
+      pendingReads.push(p);
+    };
+
+    page.on("response", onResponse);
+    return {
+      async take(): Promise<NetRecord[]> {
+        await Promise.allSettled(pendingReads.splice(0));
+        return records.splice(0);
+      },
+      dispose() {
+        page.off("response", onResponse);
+      },
+    };
+  }
+
+  async function captureApi(
+    url: string,
+    actions: CaptureAction[] = [],
+    o: { respectRobots?: boolean; timeoutMs?: number; budgetMs?: number; cookies?: SessionCookie[]; signal?: AbortSignal } = {},
+  ): Promise<CaptureResult> {
+    const respect = o.respectRobots !== false;
+    const timeoutMs = o.timeoutMs ?? 30_000;
+    const budgetMs = o.budgetMs ?? CAPTURE_WINDOW_MS;
+    const deadline = Date.now() + budgetMs;
+
+    await enforceRobots(url, respect, o.signal);
+
+    return withIsolatedPage("capture_api", url, { cookies: o.cookies, signal: o.signal }, async (s) => {
+      const cap = attachJsonCapture(s.page);
+      try {
+        const { pageInfo } = await navigateAndSettle(s, url, "capture_api", timeoutMs, o.signal);
+
+        // Execute user actions within budget
+        let complete = true;
+        for (const a of actions) {
+          if (Date.now() >= deadline || o.signal?.aborted) {
+            complete = false;
+            break;
+          }
+          if (a.type === "wait") {
+            await new Promise((r) => setTimeout(r, Math.min(a.ms, 10_000)));
+          } else if (a.type === "scroll") {
+            await s.page.evaluate(`(() => { window.scrollTo(0, document.documentElement.scrollHeight); window.dispatchEvent(new Event("scroll")); })()`);
+            await waitForPageReady(s.page, s.tracker, { maxWaitMs: 1500, mode: "capture_api", signal: o.signal });
+          } else if (a.type === "click") {
+            await s.page.locator(a.css).first().click({ timeout: 5000 }).catch(() => {});
+            await waitForPageReady(s.page, s.tracker, { maxWaitMs: 2000, mode: "capture_api", signal: o.signal });
+          }
+        }
+
+        const pageSnap = (await s.page
+          .evaluate(`(() => ({
+            url: location.href,
+            text: (document.body && document.body.innerText) || "",
+            links: [...document.querySelectorAll("a[href]")].map((a) => a.href).filter((h) => /doc|api|developer|reference|llms/i.test(h)).slice(0, 200),
+          }))()`)
+          .catch(() => ({ url: s.page.url(), text: "", links: [] as string[] }))) as { url: string; text: string; links: string[] };
+
+        const wall = !!(await callContent<{ wall?: boolean }>(s.page, opts.cfg.extensionDir, { cmd: "signInWall" }, true).catch(() => ({ wall: false }))).wall;
+        const embedded = await callContent<NetRecord[]>(s.page, opts.cfg.extensionDir, { cmd: "embedded" }, true).catch(() => [] as NetRecord[]);
+        const recs = await cap.take();
+        const big = recs.filter((r) => r.skipped === "too_large" && leftBehind(r)).sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0));
+
+        return {
+          endpoints: summarizeNetRecords([...recs, ...(Array.isArray(embedded) ? embedded : [])], pageSnap),
+          page_words: pageSnap.text.match(/\p{L}+/gu)?.length ?? 0,
+          skipped: {
+            too_large: big.length,
+            not_json: recs.filter((r) => r.skipped === "not_json").length,
+            largest: big[0]?.url,
+          },
+          public_api_hints: apiHints(pageSnap.links, pageSnap.url || url),
+          ...(pageInfo.httpStatus ? { page_status: pageInfo.httpStatus } : {}),
+          ...(pageInfo.title ? { page_title: pageInfo.title } : {}),
+          ...(pageInfo.challenge ? { page_challenge: pageInfo.challenge } : {}),
+          ...(wall ? { page_wall: true as const } : {}),
+          ...(complete ? {} : { window_cut: true as const }),
+        };
+      } finally {
+        cap.dispose();
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Public Operation 4: Full RemoteJob Execution (`RunEvent` stream for api.ts)
+  // -------------------------------------------------------------------------
+
+  async function runDetailsJob(
+    job: Extract<RemoteJob, { mode: "details" }>,
+    on: (e: RunEvent) => void,
+    runOpts: DirectRunOptions,
+  ): Promise<void> {
+    const respect = job.respectRobots !== false;
+    const steps: DetailsStep[] = [...(job.steps ?? [])];
+    if (job.fields?.length) steps.push({ kind: "elements", fields: cssFields(job.fields) });
+    for (const action of job.actions) steps.push({ kind: "action", action });
+    const kind = pageKind(steps);
+    const isTextMode = kind === "text";
+    const timeoutMs = job.options.timeoutMs ?? 30_000;
+    const concurrency = Math.max(1, Math.min(job.options.concurrency || 3, maxConcurrency));
+    let done = 0;
+
+    // Process URLs with bounded concurrency, each in its own isolated BrowserContext
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, job.urls.length) }, async () => {
+      while (cursor < job.urls.length && !runOpts.signal?.aborted) {
+        const idx = cursor++;
+        const url = job.urls[idx];
+        let row: Row;
+        let pageInfo: PageInfo = {};
+        try {
+          await enforceRobots(url, respect, runOpts.signal);
+          const result = await withIsolatedPage(isTextMode ? "text" : "details", url, runOpts, async (s) => {
+            const nav = await navigateAndSettle(s, url, isTextMode ? "text" : "details", timeoutMs, runOpts.signal);
+            pageInfo = nav.pageInfo;
+            if ((pageInfo.httpStatus ?? 0) >= 400) {
+              throw new Error(`HTTP ${pageInfo.httpStatus}`);
+            }
+            const structured = structuredNote(pageInfo.contentType, pageInfo.sniffed);
+            if (structured) throw new Error(structured);
+
+            const outRow: Row = { _url: url };
+            let pageWords: number | undefined;
+
+            // Execute text step with our IPI-safe structural Markdown serializer; other steps via content.js core!
+            const nonTextSteps = steps.filter((st) => st.kind !== "text");
+            const textStep = steps.find((st): st is Extract<DetailsStep, { kind: "text" }> => st.kind === "text");
+
+            if (nonTextSteps.length) {
+              const r = await callContent<{ row: Row; pageWords?: number }>(s.page, opts.cfg.extensionDir, { cmd: "extractPage", steps: nonTextSteps }, true);
+              Object.assign(outRow, r.row);
+              pageWords = r.pageWords;
+            }
+            if (textStep) {
+              const md = await extractRenderedMarkdown(s.page, textStep.options);
+              Object.assign(outRow, textStep.options.includeMetadata ? md.metadata : { title: md.title }, {
+                text: md.text,
+                word_count: md.word_count,
+              });
+              pageWords = md.pageWords;
+            }
+            return { row: outRow, pageInfo: { ...pageInfo, pageWords } };
+          });
+          row = pageRow(result.row, kind, result.pageInfo, new Date().toISOString());
+        } catch (e) {
+          if (runOpts.signal?.aborted) return;
+          if (e instanceof BrowserUnavailableError) {
+            row = { _url: url, _status: "error", _reason: "browser_unavailable", _error: e.message, _fetched_at: new Date().toISOString() };
+          } else {
+            const msg = e instanceof Error ? e.message : String(e);
+            row = pageRow({ _url: url, _error: msg }, kind, pageInfo, new Date().toISOString());
+            if (msg.startsWith("ssrf_blocked:") || msg.includes("non-http(s)")) row._reason = "ssrf_blocked";
+          }
+        }
+        on({ type: "rows", startIdx: idx, rows: [row] });
+        on({ type: "progress", done: ++done, total: job.urls.length, message: url });
+        if (job.options.delayMs && cursor < job.urls.length && !runOpts.signal?.aborted) {
+          await new Promise((r) => setTimeout(r, Math.min(job.options.delayMs, 10_000)));
+        }
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  async function resolvePagination(page: Page, p: RemotePagination, containerCss?: string): Promise<{ method: "none" | "navigate" | "click_button" | "scroll"; next?: SelectorSet; maxPages: number }> {
+    const maxPages = p.maxPages ?? (p.method === "scroll" ? 50 : 1000);
+    if (p.method === "none") return { method: "none", maxPages };
+    if (p.method === "scroll") return { method: "scroll", maxPages };
+    if (p.method === "auto") {
+      const { next } = await callContent<{ next: { selector: SelectorSet; kind: "navigate" | "click_button" } | null }>(
+        page,
+        opts.cfg.extensionDir,
+        { cmd: "findNext", container: containerCss },
+        true,
+      ).catch(() => ({ next: null }));
+      if (next) return { method: next.kind, next: next.selector, maxPages };
+      return { method: "none", maxPages };
+    }
+    return { method: p.method, next: p.next ?? (p.nextCss ? cssSet(p.nextCss) : undefined), maxPages };
+  }
+
+  async function paginateDirect(
+    s: SessionHandle,
+    pag: { method: "none" | "navigate" | "click_button" | "scroll"; next?: SelectorSet; maxPages: number },
+    maxItems: number,
+    timeoutMs: number,
+    respectRobots: boolean,
+    read: () => Promise<Row[]>,
+    emitRows: (rows: Row[], startIdx: number) => void,
+    emitProgress: (done: number, msg: string) => void,
+    identified: (r: Row, rows: Row[]) => boolean,
+    rowKey: (r: Row) => string,
+    signal?: AbortSignal,
+  ): Promise<StopReason | undefined> {
+    const seen = new Set<string>();
+    const shown = new Map<string, number>();
+    const seenPages = new Set<string>();
+    let count = 0;
+    let pageNum = 1;
+
+    const take = (rows: Row[]): number => {
+      const keys = rows.map(rowKey);
+      if (pag.method !== "scroll") {
+        const sig = keys.join("\n");
+        if (seenPages.has(sig)) return 0;
+        seenPages.add(sig);
+      }
+      const ids = rows.map((r) => identified(r, rows));
+      const here = new Map<string, number>();
+      for (const [i, k] of keys.entries()) if (!ids[i]) here.set(k, (here.get(k) ?? 0) + 1);
+      if (pag.method !== "scroll" && rows.length && [...shown].some(([k, n]) => (here.get(k) ?? 0) < n)) shown.clear();
+      const nth = new Map<string, number>();
+      const fresh = rows
+        .filter((_, i) => {
+          const k = keys[i];
+          if (ids[i]) {
+            const dup = seen.has(k);
+            seen.add(k);
+            return !dup;
+          }
+          nth.set(k, (nth.get(k) ?? 0) + 1);
+          return nth.get(k)! > (shown.get(k) ?? 0);
+        })
+        .slice(0, Math.max(0, maxItems - count));
+      for (const [k, n] of here) shown.set(k, Math.max(n, shown.get(k) ?? 0));
+      if (fresh.length) {
+        emitRows(fresh, count);
+        count += fresh.length;
+      }
+      emitProgress(count, pag.method === "none" ? "" : `${pag.method === "scroll" ? "Scroll" : "Page"} ${pageNum}`);
+      return fresh.length;
+    };
+
+    take(await read());
+    let misses = 0;
+    let ranOut = false;
+
+    while (pag.method !== "none" && pageNum < pag.maxPages && count < maxItems && !signal?.aborted) {
+      pageNum++;
+      if (pag.method === "scroll") {
+        await s.page.evaluate(`(() => { window.scrollTo(0, document.documentElement.scrollHeight); window.dispatchEvent(new Event("scroll")); })()`);
+        await waitForPageReady(s.page, s.tracker, { maxWaitMs: Math.min(timeoutMs, 2500), quietMs: 80, mode: "list", signal });
+      } else {
+        if (!pag.next) break;
+        const beforeUrl = s.page.url();
+        const clicked = await callContent<{ ok: boolean }>(s.page, opts.cfg.extensionDir, { cmd: "click", target: pag.next }, true).catch(() => ({ ok: true }));
+        if (!clicked.ok) {
+          ranOut = true;
+          break;
+        }
+        if (pag.method === "navigate") {
+          await s.page
+            .waitForURL((u) => u.href !== beforeUrl, { timeout: Math.min(timeoutMs, 10_000), waitUntil: "domcontentloaded" })
+            .catch(() => {});
+          const nowUrl = s.page.url();
+          if (respectRobots && nowUrl && nowUrl !== beforeUrl) {
+            const v = await checkRobots(nowUrl, signal);
+            if (!v.allowed) break;
+          }
+        }
+        await waitForPageReady(s.page, s.tracker, { maxWaitMs: Math.min(timeoutMs, 3000), quietMs: 60, mode: "list", signal });
+      }
+      const fresh = take(await read());
+      misses = fresh > 0 ? 0 : misses + 1;
+      if (misses >= (pag.method === "navigate" ? 1 : 2)) {
+        ranOut = true;
+        break;
+      }
+    }
+
+    if (!ranOut || signal?.aborted) return undefined;
+    const { wall } = await callContent<{ wall?: boolean }>(s.page, opts.cfg.extensionDir, { cmd: "signInWall" }, true).catch(() => ({ wall: false }));
+    return wall ? "login_required" : undefined;
+  }
+
+  async function runListJob(
+    job: Extract<RemoteJob, { mode: "list" }>,
+    on: (e: RunEvent) => void,
+    runOpts: DirectRunOptions,
+  ): Promise<RunEnd | undefined> {
+    const respect = job.respectRobots !== false;
+    const timeoutMs = job.options.timeoutMs ?? 30_000;
+    const maxItems = job.options.maxItems ?? Infinity;
+    const urls = job.urls?.length ? job.urls : [job.url];
+    const multiUrl = Boolean(job.urls?.length);
+
+    let activeList: ConcreteList | undefined;
+    let totalEmitted = 0;
+    let stopReason: StopReason | undefined;
+
+    for (let uIdx = 0; uIdx < urls.length && totalEmitted < maxItems && !runOpts.signal?.aborted; uIdx++) {
+      const url = urls[uIdx];
+      try {
+        await enforceRobots(url, respect, runOpts.signal);
+        await withIsolatedPage("list", url, runOpts, async (s) => {
+          const { pageInfo } = await navigateAndSettle(s, url, "list", timeoutMs, runOpts.signal);
+          const structured = structuredNote(pageInfo.contentType, pageInfo.sniffed);
+          if (structured) throw new Error(`${url}: ${structured}`);
+          if ((pageInfo.httpStatus ?? 0) >= 400) throw new Error(`HTTP ${pageInfo.httpStatus}`);
+
+          let found: ConcreteList;
+          if (job.list) {
+            const r = await callContent<{ list: ConcreteList | null }>(s.page, opts.cfg.extensionDir, { cmd: "resolveList", list: job.list }, true);
+            if (!r.list) throw new Error(`the recipe's list was not found on ${url}`);
+            found = r.list;
+          } else {
+            const det = await callContent<{ lists: DetectedList[]; direct?: ConcreteList }>(
+              s.page,
+              opts.cfg.extensionDir,
+              { cmd: "detectLists", ...(job.item !== undefined ? { item: job.item } : {}) },
+              true,
+            );
+            const byIndex = det.lists[job.candidate];
+            const picked =
+              job.item === undefined
+                ? byIndex
+                : byIndex?.list.item === job.item
+                  ? byIndex
+                  : det.lists.find((l) => l.list.item === job.item);
+            if (picked) found = picked.list;
+            else if (job.item !== undefined && det.direct) found = det.direct;
+            else throw new Error(`No list #${job.candidate} on ${url} (found ${det.lists.length}). Call detect_lists to see the candidates.`);
+          }
+
+          let currentList: ConcreteList = activeList
+            ? { ...activeList, container: found.container, item: found.item, deep: found.deep }
+            : applyJobColumns(job, found);
+
+          const startCols = new Set(currentList.fields.map((f) => f.name));
+          const rowKey = currentList.auto
+            ? (r: Row) => JSON.stringify(Object.keys(r).every((k) => startCols.has(k)) ? r : Object.fromEntries(Object.entries(r).filter(([k]) => startCols.has(k))))
+            : (r: Row) => JSON.stringify(r);
+          let grow = Boolean(activeList);
+
+          const read = async () => {
+            const res = await callContent<ListRead>(s.page, opts.cfg.extensionDir, { cmd: "extractList", list: currentList, grow }, true);
+            grow = true;
+            currentList = { ...currentList, ...(res.fields ? { fields: res.fields } : {}), ...(res.grown !== undefined ? { grown: res.grown } : {}), ...(res.kinds ? { kinds: res.kinds } : {}), ...(res.declined ? { declined: res.declined } : {}), ...(res.rareLater ? { rareLater: res.rareLater } : {}) };
+            return res.rows;
+          };
+
+          const pag = await resolvePagination(s.page, job.pagination, firstCss(found.container));
+          const pageStop = await paginateDirect(
+            s,
+            pag,
+            maxItems - totalEmitted,
+            timeoutMs,
+            respect,
+            read,
+            (rows) => {
+              const now = new Date().toISOString();
+              const out = multiUrl ? rows.map((r) => ({ _source_url: url, ...r, _fetched_at: now })) : rows;
+              on({ type: "rows", startIdx: totalEmitted, rows: out });
+              totalEmitted += out.length;
+            },
+            (done, msg) => on({ type: "progress", done: totalEmitted + done, message: multiUrl ? `URL ${uIdx + 1} of ${urls.length}${msg ? ` · ${msg}` : ""}` : msg }),
+            linkedRowCheck(currentList.fields),
+            rowKey,
+            runOpts.signal,
+          );
+          if (pageStop) stopReason = pageStop;
+          activeList = currentList;
+        });
+      } catch (e) {
+        if (!multiUrl) throw e;
+        if (runOpts.signal?.aborted) break;
+        const msg = e instanceof Error ? e.message : String(e);
+        const failRow = pageRow({ _source_url: url, _error: msg }, "details", {}, new Date().toISOString());
+        on({ type: "rows", startIdx: totalEmitted++, rows: [failRow] });
+      }
+    }
+
+    return {
+      grown: activeList?.grown ? activeList.fields.slice(-activeList.grown).map((f) => f.name) : [],
+      ...(activeList?.rareLater?.length ? { rareLater: activeList.rareLater } : {}),
+      ...(stopReason ? { stopReason } : {}),
+    };
+  }
+
+  async function runApiJob(
+    job: Extract<RemoteJob, { mode: "api" }>,
+    on: (e: RunEvent) => void,
+    runOpts: DirectRunOptions,
+  ): Promise<RunEnd | undefined> {
+    const respect = job.respectRobots !== false;
+    const timeoutMs = job.options.timeoutMs ?? 30_000;
+    const maxItems = job.options.maxItems ?? Infinity;
+    await enforceRobots(job.url, respect, runOpts.signal);
+
+    return withIsolatedPage("api", job.url, runOpts, async (s) => {
+      const cap = attachJsonCapture(s.page);
+      try {
+        await navigateAndSettle(s, job.url, "api", timeoutMs, runOpts.signal);
+        const pag = await resolvePagination(s.page, job.pagination);
+        const seenEmbedded = new Set<string>();
+        const earlier = new Set<string>();
+        const all: NetRecord[] = [];
+        let emitted = 0;
+
+        const read = async () => {
+          const recs = await cap.take();
+          all.push(...recs.slice(0, Math.max(0, MAX_NET_RECORDS - all.length)));
+          if (job.api.urlPattern.startsWith("embedded:")) {
+            const emb = await callContent<NetRecord[]>(s.page, opts.cfg.extensionDir, { cmd: "embedded" }, true).catch(() => [] as NetRecord[]);
+            for (const r of Array.isArray(emb) ? emb : []) {
+              const k = JSON.stringify(r.body);
+              if (!seenEmbedded.has(k)) {
+                seenEmbedded.add(k);
+                recs.push(r);
+              }
+            }
+          }
+          return recs.flatMap((rec) => {
+            const rows = apiRows([rec], job.api);
+            const keys = rows.map((r) => JSON.stringify(r));
+            const fresh = rows.filter((_, i) => !earlier.has(keys[i]));
+            for (const k of keys) earlier.add(k);
+            return fresh;
+          });
+        };
+
+        const stop = await paginateDirect(
+          s,
+          pag,
+          maxItems,
+          timeoutMs,
+          respect,
+          read,
+          (rows) => {
+            on({ type: "rows", startIdx: emitted, rows });
+            emitted += rows.length;
+          },
+          (done, msg) => on({ type: "progress", done, message: msg }),
+          () => false,
+          (r) => JSON.stringify(r),
+          runOpts.signal,
+        );
+        if (!emitted && !runOpts.signal?.aborted) throw new Error(apiEmptyReason(all, job.api));
+        return stop ? { stopReason: stop } : undefined;
+      } finally {
+        cap.dispose();
+      }
+    });
+  }
+
+  async function runContactsJob(
+    job: Extract<RemoteJob, { mode: "contacts" }>,
+    on: (e: RunEvent) => void,
+    runOpts: DirectRunOptions,
+  ): Promise<void> {
+    const respect = job.respectRobots !== false;
+    const timeoutMs = job.options.timeoutMs ?? 30_000;
+    const c = job.contacts;
+    let done = 0;
+
+    for (let i = 0; i < job.urls.length && !runOpts.signal?.aborted; i++) {
+      const start = job.urls[i];
+      let row: Row;
+      let startInfo: PageInfo = {};
+      try {
+        await enforceRobots(start, respect, runOpts.signal);
+        const pages: PageEmails[] = [];
+        await withIsolatedPage("contacts", start, runOpts, async (s) => {
+          const visit = async (url: string, isStart = false): Promise<string[]> => {
+            if (!isStart) await enforceRobots(url, respect, runOpts.signal);
+            const nav = await navigateAndSettle(s, url, "contacts", timeoutMs, runOpts.signal);
+            if (isStart) {
+              startInfo = nav.pageInfo;
+              if ((startInfo.httpStatus ?? 0) >= 400) throw new Error(`HTTP ${startInfo.httpStatus}`);
+            }
+            const res = await callContent<PageContacts>(s.page, opts.cfg.extensionDir, { cmd: "contacts", options: c }, true);
+            pages.push({ emails: res.emails, social: res.social });
+            return res.links;
+          };
+          const seen = new Set([new URL(start).href.replace(/#.*$/, "")]);
+          let frontier = subPages(await visit(start, true), start, c, seen);
+          for (let depth = 1; depth <= c.maxDepth && frontier.length && !runOpts.signal?.aborted; depth++) {
+            const next: string[] = [];
+            for (const sub of frontier) {
+              if (runOpts.signal?.aborted || pages.length >= 100) break;
+              const links = await visit(sub).catch(() => [] as string[]);
+              if (depth < c.maxDepth) next.push(...subPages(links, start, c, seen));
+            }
+            frontier = next;
+          }
+        });
+        row = pageRow(contactsRow(start, pages, c), "contacts", startInfo, new Date().toISOString());
+      } catch (e) {
+        if (runOpts.signal?.aborted) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        row = pageRow({ _url: start, _error: msg }, "contacts", startInfo, new Date().toISOString());
+        if (e instanceof BrowserUnavailableError) row._reason = "browser_unavailable";
+      }
+      on({ type: "rows", startIdx: i, rows: [row] });
+      on({ type: "progress", done: ++done, total: job.urls.length, message: start });
+    }
+  }
+
+  async function runImagesJob(
+    job: Extract<RemoteJob, { mode: "images" }>,
+    on: (e: RunEvent) => void,
+    runOpts: DirectRunOptions,
+  ): Promise<void> {
+    const respect = job.respectRobots !== false;
+    const timeoutMs = job.options.timeoutMs ?? 30_000;
+    const maxItems = job.options.maxItems ?? Infinity;
+    const reps: [number, number][] = [];
+    const seen = new Set<string>();
+    let count = 0;
+    let done = 0;
+
+    for (const url of job.urls) {
+      if (runOpts.signal?.aborted || count >= maxItems) break;
+      let rows: Row[];
+      try {
+        await enforceRobots(url, respect, runOpts.signal);
+        rows = await withIsolatedPage("images", url, runOpts, async (s) => {
+          const { pageInfo } = await navigateAndSettle(s, url, "images", timeoutMs, runOpts.signal);
+          const note = structuredNote(pageInfo.contentType, pageInfo.sniffed);
+          if (note) throw new Error(note);
+          const { images } = await callContent<{ images: FoundImage[] }>(s.page, opts.cfg.extensionDir, { cmd: "images" }, true);
+          return pickImages(images, job.images, seen).map((im) => imageRow(im, url, reps));
+        });
+      } catch (e) {
+        if (runOpts.signal?.aborted) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        rows = [{ _url: url, _error: msg, ...(e instanceof BrowserUnavailableError ? { _reason: "browser_unavailable" } : {}) }];
+      }
+      rows = rows.slice(0, Math.max(0, maxItems - count));
+      if (rows.length) {
+        on({ type: "rows", startIdx: count, rows });
+        count += rows.length;
+      }
+      on({ type: "progress", done: ++done, total: job.urls.length, message: url });
+    }
+  }
+
+  /**
+   * Execute a RemoteJob directly on headless Chromium and emit RunEvents matching `hub.run` / `startRun`.
+   * Always terminates with a single `done` event (never leaves a run hanging).
+   */
+  async function runJob(job: RemoteJob, on: (e: RunEvent) => void, runOpts: DirectRunOptions = {}): Promise<void> {
+    try {
+      let end: RunEnd | undefined;
+      if (job.mode === "details") await runDetailsJob(job, on, runOpts);
+      else if (job.mode === "list") end = await runListJob(job, on, runOpts);
+      else if (job.mode === "api") end = await runApiJob(job, on, runOpts);
+      else if (job.mode === "contacts") await runContactsJob(job, on, runOpts);
+      else if (job.mode === "images") await runImagesJob(job, on, runOpts);
+      else throw new Error(`direct_browser does not support mode "${job.mode}"`);
+
+      if (runOpts.signal?.aborted) {
+        on({ type: "done", status: "cancelled", ...end });
+      } else {
+        on({ type: "done", status: "completed", ...end });
+      }
+    } catch (e) {
+      if (runOpts.signal?.aborted) {
+        on({ type: "done", status: "cancelled" });
+      } else {
+        const msg = e instanceof Error ? e.message : String(e);
+        on({ type: "done", status: "failed", error: msg });
+      }
+    }
+  }
+
+  async function close(): Promise<void> {
+    const h = owned;
+    owned = null;
+    await h?.browser.close().catch(() => {});
+  }
+
+  return {
+    isEnabled: () => !isDirectBrowserDisabled(),
+    canHandle: canDirectHandle,
+    extractText,
+    detectLists,
+    captureApi,
+    runJob,
+    stats: () => ({ ...semaphore.stats, browserConnected: Boolean(owned?.browser.isConnected()) }),
+    close,
+  };
+}
+
+export type DirectBrowser = ReturnType<typeof createDirectBrowser>;
+export { DEFAULT_DELAYS };
