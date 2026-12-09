@@ -7,7 +7,36 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { DAEMON_CALL_TIMEOUT_MS } from "@hasat/shared";
 import { mcpKey, signRoots, type Config, type SignedArgs } from "./config";
 import { recipePatchShape } from "./recipe";
-import { captureShape, detectShape, diffShape, discoverShape, exportShape, getRunShape, importShape, listRunsShape, recipeIdShape, runIdShape, runRecipeShape, scrapeShape } from "./schemas";
+import {
+  captureShape,
+  detectShape,
+  diffShape,
+  discoverShape,
+  exportShape,
+  getRunShape,
+  importShape,
+  listRunsShape,
+  mcpCaptureShape,
+  mcpDetectShape,
+  mcpDiffShape,
+  mcpDiscoverShape,
+  mcpExportShape,
+  mcpGetRunShape,
+  mcpHelpShape,
+  mcpImportShape,
+  mcpListRunsShape,
+  mcpReadShape,
+  mcpRecipeIdShape,
+  mcpRunIdShape,
+  mcpRunRecipeShape,
+  mcpSaveRecipeShape,
+  mcpScrapeShape,
+  recipeIdShape,
+  runIdShape,
+  runRecipeShape,
+  scrapeShape,
+  type HelpTopic,
+} from "./schemas";
 
 /** The daemon on the port: the name it gives in /health ("" from a scraper61 daemon) and its boot id; "other" when another program answers; null when nothing answers in time. */
 const health = (cfg: Config) =>
@@ -136,23 +165,117 @@ function post(cfg: Config, tool: string, body: string, timeoutMs: number): Promi
   });
 }
 
+/** On-demand topic reference returned by hasat_help (zero idle token tax). */
+const HELP_DOCS: Record<Exclude<HelpTopic, "all">, string> = {
+  modes: [
+    "scrape modes:",
+    "- list: url or urls/urls_from; pass detect_lists use {item, candidate}; pagination {method: auto|scroll|navigate|click_button|none, next_css?, max_pages?}; fields replaces auto columns, fields_add appends.",
+    "- details: urls or urls_from; default actions ['json_ld'] (+ 'page_metadata', 'phone') or page CSS fields.",
+    "- api: url + api {url_pattern, items_path, fields?, filter?} from capture_api.",
+    "- json: direct JSON/CSV/XML GET; url/urls or urls_from + json {items_path?, url_template?, fields?, filter?, retries?}.",
+    "- contacts: urls; contacts {emails, social, platforms?, customPatterns?: [{name, pattern}], maxDepth, maxLinksPerPage, stayOnDomain, domainFilters?}.",
+    "- images: urls; images {min_width?, largest_only?, exclude?: ['avatar','icon']}; export_run format 'images_dir'.",
+    "- text: urls; text {cleanText, removeAds, removeNavigation, includeMetadata}.",
+    "- shopify: store url; shopify {detailPass?, inStockOnly?, collections?}.",
+    "- maps: https://www.google.com/maps/search/<word>/@lat,lng,zoomz.",
+    "- join: base {run_id|recipe_id} + join [{run_id|recipe_id, on, columns?, prefix?, pick?}], no page opened.",
+  ].join("\n"),
+  recipes: [
+    "save_recipe uses camelCase fields (patch by id; omit to keep, null to remove):",
+    "  url/urls -> start: {urls}; max_items/concurrency/delay_ms/timeout_seconds -> options: {maxItems, concurrency, delayMs, timeoutMs};",
+    "  pagination.next_css/max_pages -> pagination: {method, nextCss, maxPages};",
+    "  api.url_pattern/items_path -> api: {urlPattern, itemsPath, fields?, filter?};",
+    "  json.items_path/url_template -> json: {itemsPath, urlTemplate, fields?, filter?, retries?};",
+    "  urls_from -> urlsFrom: {recipeId, column?}; join -> join: [{recipeId, on, columns?, prefix?, pick?}];",
+    "  base -> base: {recipeId}; images -> images: {minWidth, largestOnly, exclude};",
+    "  actions -> details: {steps: [{kind:'action', action}]}; use_session -> requiresSession; clean -> cleaning: false | {...};",
+    "  respect_robots/robots_reason -> respectRobots/robotsReason; schedule: {cron, enabled}; key: '<id_col>'.",
+  ].join("\n"),
+  sinks: [
+    "sinks (save_recipe.sinks / export_run.sink):",
+    "- Named sinks live in ~/.hasat/config.json (webhook, postgres, sheets); never put secrets in a recipe.",
+    "- Inline file sinks: {type: 'csv'|'json'|'jsonl'|'xlsx'|'sqlite'} or {type: 'images_dir', template?}.",
+    "- export_run writes to ~/.hasat/exports/ or an allowed dir (config.json export_dirs or client roots).",
+  ].join("\n"),
+  filters: [
+    "View & JSONPath syntax:",
+    "- where: 'rating > 6.5 && year >= 2000' (ops: == != > >= < <= joined by &&; ['col name'] for spaces; == '' or == null for blank).",
+    "- sort: [{by: 'col', desc?: true}] (numerals as numbers, text natural order, blanks last).",
+    "- columns: ['col1', 'col2'] (includes _ columns by name).",
+    "- JSONPath (api/json fields & filter): $.a.b, $['a b'], $.a[0], $.a[?(@.k=='v')].",
+  ].join("\n"),
+  join: [
+    "aggregate & join:",
+    "- aggregate: {by: 'col', last?: 'date_or_num', columns: [{name, of, fn: 'min'|'max'|'median'|'count'}]}.",
+    "- join: [{run_id|recipe_id, on: {leftCol: 'rightCol'}, columns?, prefix?, pick?: {max:'col'}|{min:'col'}}].",
+    "- Only mode 'join' waits for still-running sources (up to 30 min); other modes read recipe_id's last completed run.",
+  ].join("\n"),
+  blockers: [
+    "unblocker & _reason codes:",
+    "- unblocker: {<category>: 'handle'|'warn'|'error', maxBlockersToProcess?, minDelayBetweenAttempts?}.",
+    "- Categories: consent_banner, age_verification, newsletter_popup, other_popup, country_chooser, cloudflare_turnstile, waf_challenge, recaptcha_v2, hcaptcha, recaptcha_v3, datadome, custom_captcha.",
+    "- _reason codes: robots_disallowed, robots_unreachable, site_unreachable, waf_challenge, captcha, login_required, rate_limited, timeout, http_error, not_found, empty, unsupported_format, error.",
+  ].join("\n"),
+  pagination: [
+    "pagination:",
+    "- method: 'auto' (rel=next / aria-label next / Next / Load more, else scroll), 'scroll', 'navigate', 'click_button', 'none'.",
+    "- navigate & click_button require next_css (recipe: nextCss). Stops at max_pages or repeated page.",
+  ].join("\n"),
+  cli: [
+    "CLI commands (direct stdout, zero disk round-trip unless --out is passed):",
+    "  hasat read <url> [--format md|json|text] [--section <q>] [--cursor <n>] [--max-chars <n>] [--persist] [--no-browser]",
+    "  hasat fetch <url> [--items-path <p>] [--filter <f>]",
+    "  hasat list <url> [--max-pages <n>] [--max-items <n>] [--where <expr>] [--columns <c1,c2>]",
+    "  hasat api <url> [--detail] [--endpoint <pat>]",
+    "  hasat sitemap <url> [--pattern <re>] [--max <n>]",
+    "  hasat doctor [--json]",
+  ].join("\n"),
+};
+
+export function getHelpText(topic?: HelpTopic): string {
+  if (!topic || topic === "all") {
+    return Object.entries(HELP_DOCS)
+      .map(([k, v]) => `[${k}]\n${v}`)
+      .join("\n\n");
+  }
+  return HELP_DOCS[topic];
+}
+
+function hintTopicForTool(tool: string): HelpTopic {
+  if (tool === "save_recipe" || tool === "import_recipe" || tool === "run_recipe") return "recipes";
+  if (tool === "export_run") return "sinks";
+  if (tool === "get_run" || tool === "diff_runs") return "filters";
+  return "modes";
+}
+
 /** Told to every client when it connects (MCP instructions, not part of tools/list): the rules no one tool description carries. */
-const INSTRUCTIONS = `Hasat reads web pages in a browser and keeps every run's rows.
-- Before a run over pagination or many pages, try it small and show the user the columns: max_items 20 (in details, text and contacts the first 20 URLs), max_urls 3 (json and a list over urls only) or pagination.max_pages 2.
-- Read each answer's quality, hint and warnings. A row that is not ok has _reason and _next: follow _next, asking the user first where it says so; never report a blocked, captcha or sign-in page as empty.
-- browser "chrome", use_session and respect_robots false (with robots_reason) only with the user's permission.
-- Get web data through these tools only, not with a fetch of your own; give big results as an export_run file.
-- If you have the hasat skill, read it before the first call: it holds the full rules.`;
+const INSTRUCTIONS = `Hasat reads web pages and keeps persisted runs.
+- Use \`read\` for single-page docs/articles/JSON or quick bounded list previews (ephemeral by default; pass persist: true for run_id).
+- Before multi-page scrapes, try small and show columns: max_items 20, max_urls 3 (json and a list over urls only), or pagination.max_pages 2.
+- Check quality, warnings, _reason and _next: follow _next; never report blocked, captcha or sign-in pages as empty.
+- browser "chrome", use_session and respect_robots false (with robots_reason) require user permission.
+- Call hasat_help {topic} for detailed mode, recipe, sink or filter schemas.`;
 
 /** The MCP server with its tools; progressMs = how often a long tool tells the client it is working, callTimeoutMs = how long a call to the daemon may take (shared DAEMON_CALL_TIMEOUT_MS: above every hub wait). */
-export function buildServer(cfg: Config, { progressMs = 10_000, callTimeoutMs = DAEMON_CALL_TIMEOUT_MS }: { progressMs?: number; callTimeoutMs?: number } = {}) {
+export function buildServer(
+  cfg: Config,
+  {
+    progressMs = 10_000,
+    callTimeoutMs = DAEMON_CALL_TIMEOUT_MS,
+    verboseSchemas = process.env.HASAT_LEGACY_VERBOSE_SCHEMAS === "1",
+  }: { progressMs?: number; callTimeoutMs?: number; verboseSchemas?: boolean } = {},
+) {
   const server = new McpServer({ name: "hasat", version: "1.1.0" }, { instructions: INSTRUCTIONS });
   const call = async (tool: string, args: unknown) => {
     try {
       await ensureDaemon(cfg);
       const r = await post(cfg, tool, JSON.stringify(args), callTimeoutMs);
       const body = JSON.parse(r.text) as { error?: string };
-      if (r.status < 200 || r.status >= 300) return { isError: true, content: [{ type: "text" as const, text: body.error ?? `HTTP ${r.status}` }] };
+      if (r.status < 200 || r.status >= 300) {
+        const msg = body.error ?? `HTTP ${r.status}`;
+        const hint = r.status === 400 ? ` (call hasat_help {topic: "${hintTopicForTool(tool)}"} for valid fields)` : "";
+        return { isError: true, content: [{ type: "text" as const, text: `${msg}${hint}` }] };
+      }
       return { content: [{ type: "text" as const, text: JSON.stringify(body) }] };
     } catch (e) {
       return { isError: true, content: [{ type: "text" as const, text: e instanceof Error ? e.message : String(e) }] };
@@ -160,30 +283,54 @@ export function buildServer(cfg: Config, { progressMs = 10_000, callTimeoutMs = 
   };
 
   server.tool(
-    "detect_lists",
-    "Open a page and find the repeating lists on it (products, results, table rows). Returns up to 5 candidates, best first, each with use {item, candidate} — pass that object to scrape or save_recipe as it is. container is only where the list lives; never pass it as item. A css that selects exactly one candidate's items is that candidate; anything else fails and names the closest, or says it is a container or not valid css. fields_rare lists leaves under 20% of the items ({name, css, attr?, items}); pass one unchanged as fields_add. An empty answer is not an empty page: reason and next use a row's _reason codes. JSON, CSV and XML (including RSS shown as text) are not list pages — use scrape mode json. timeout_seconds is 5–120 (default 30).",
-    detectShape,
-    (a, extra) => withProgress(extra, "detect_lists: waiting for the browser", () => call("detect_lists", a), progressMs),
+    "read",
+    "Single-intent extraction: auto-routes docs/PDF/JSON/API or bounded list preview (default max_items 20, max_pages 2, returning other_candidates). Supports section/cursor chunking and ephemeral reads (persist: true saves run_id).",
+    mcpReadShape,
+    (a) => call("read", a),
   );
+
+  server.tool(
+    "hasat_help",
+    "On-demand schema and usage guide by topic (modes, recipes, sinks, filters, join, blockers, pagination, cli, all).",
+    mcpHelpShape,
+    async (a) => ({ content: [{ type: "text" as const, text: getHelpText(a.topic) }] }),
+  );
+
+  server.tool(
+    "detect_lists",
+    "Find repeating lists on a page (up to 5 candidates with use {item, candidate} and fields_rare). Never pass container as item; use scrape mode json for JSON/CSV/XML.",
+    verboseSchemas ? detectShape : mcpDetectShape,
+    (a: Record<string, unknown>, extra: Notifier) => withProgress(extra, "detect_lists: waiting for the browser", () => call("detect_lists", a), progressMs),
+  );
+
   server.tool(
     "scrape",
-    "Extract data into one run — never one run per page. Modes — list: url, or urls / urls_from of one template (not beside url); pass a detect_lists use {item, candidate} as it is; pagination {method: \"auto\"}; fields replace auto columns, fields_add adds a fields_rare entry as it is; max_items counts rows. details: urls or urls_from, JSON-LD by default; max_items is the first N URLs. api: url plus api {url_pattern, items_path} from capture_api next_call. json: GET JSON, CSV or XML; json.items_path; json.url_template {column} from urls_from; a scalar array is {value} rows. contacts, text, images: urls. shopify: the store url; max_items counts products. maps: https://www.google.com/maps/search/<word>/@lat,lng,zoomz. join: base and join, no page, wait_seconds 240. where, sort and columns shape the preview only. respect_robots false needs robots_reason. wait_seconds (default 25); if still running, get_run {run_id, wait_seconds: 240, limit: 0}. retry_failed_from re-runs rows that are not ok, merged in the original order. Follow _next.",
-    scrapeShape,
-    (a) => call("scrape", a),
+    "Extract data into a run (modes: list, details, api, json, contacts, images, text, shopify, maps, join). Pass detect_lists use {item, candidate} or capture_api next_call; call hasat_help {topic: \"modes\"} for mode options.",
+    verboseSchemas ? scrapeShape : mcpScrapeShape,
+    (a: Record<string, unknown>) => call("scrape", a),
   );
+
   server.tool(
     "get_run",
-    "Status, progress and a page of rows (offset/limit, limit ≤ 500). wait_seconds (≤ 240) waits until a running run ends; call again if it is still running. limit 0 is status only. where, sort and columns view the run without changing it. where uses == != > >= < <= joined by &&; == '' and == null are an empty cell; != '' excludes blanks. next_offset is null on the last page. Ok rows omit empty _error, _reason and _next. A _source_url shared by every row is source_url on the answer. max_cell_chars 0 returns cells whole; unless it is given, a text run keeps the text column whole and a contacts run keeps its data columns.",
-    getRunShape,
-    (a) => call("get_run", a),
+    "Status, progress and rows (offset/limit <= 500, limit 0 = status, wait_seconds <= 240). Supports where/sort/columns views. max_cell_chars 0 returns whole cells; unless it is given, a text run keeps the text column whole.",
+    verboseSchemas ? getRunShape : mcpGetRunShape,
+    (a: Record<string, unknown>) => call("get_run", a),
   );
+
   server.tool(
     "list_runs",
-    "Runs newest first: run_id, status, source (mcp, recipe, schedule), row_count, progress, started_at, finished_at, mode, url, recipe and robots_override. columns_changed: true marks an automatic list recipe whose columns differ from its previous completed run. offset/limit (limit ≤ 200); total is the count; recipe_id lists one recipe. Use it to find a run_id again.",
-    listRunsShape,
-    (a) => call("list_runs", a),
+    "List runs newest first (run_id, status, source, row_count, mode, url, recipe, columns_changed).",
+    verboseSchemas ? listRunsShape : mcpListRunsShape,
+    (a: Record<string, unknown>) => call("list_runs", a),
   );
-  server.tool("cancel_run", "Stop a run. A queued run becomes cancelled at once. A started run answers running until the browser confirms, then cancelled, and keeps the rows collected so far. get_run with wait_seconds gives the final status. A join run stops waiting for its sources.", runIdShape, (a) => call("cancel_run", a));
+
+  server.tool(
+    "cancel_run",
+    "Cancel a queued or running run, keeping rows collected so far.",
+    verboseSchemas ? runIdShape : mcpRunIdShape,
+    (a: Record<string, unknown>) => call("cancel_run", a),
+  );
+
   /** The folders the MCP client declared (roots/list) as paths; none, with a note, when it declares no roots or did not answer. */
   const clientRoots = async (): Promise<{ roots: string[]; note?: string }> => {
     if (!server.server.getClientCapabilities()?.roots) return { roots: [], note: "the MCP client declares no roots" };
@@ -202,6 +349,7 @@ export function buildServer(cfg: Config, { progressMs = 10_000, callTimeoutMs = 
       return { roots: [], note: `the MCP client's roots were unavailable (${e instanceof Error ? e.message : String(e)})` };
     }
   };
+
   /** export_run with dir: the client's roots, signed with mcp.key for exactly this call — the daemon trusts roots only so signed. */
   const withRoots = async (a: SignedArgs) => {
     if (!a.dir) return a;
@@ -212,53 +360,55 @@ export function buildServer(cfg: Config, { progressMs = 10_000, callTimeoutMs = 
 
   server.tool(
     "export_run",
-    "Write every row of a run to csv (UTF-8 BOM, formula-safe), json, jsonl or xlsx, or deliver again to a sink named in ~/.hasat/config.json. where, sort and columns write the view (a sink refuses them, except images_dir which takes where and sort). Files go to ~/.hasat/exports/, or to dir: an absolute folder inside export_dirs or a root this client declared. path is a file name only, ending with .<format>. format images_dir downloads a run's images. The stored rows are written whole, including cells the answer omits.",
-    exportShape,
-    // the agent names dir, the client says which folders are its roots: the daemon allows dir inside one of them (or export_dirs)
-    async (a) => call("export_run", await withRoots(a)),
+    "Export a run to csv, json, jsonl, xlsx, images_dir, or a configured sink. Supports where/sort/columns views on file exports.",
+    verboseSchemas ? exportShape : mcpExportShape,
+    async (a: SignedArgs) => call("export_run", await withRoots(a)),
   );
 
   server.tool(
     "save_recipe",
-    "Save a recipe the daemon can run now (run_recipe) and on a schedule. Passing id updates that recipe: omitted fields stay, null removes a field, and changed lists what changed. A new id is a create and needs name and mode. mode list, details, api, json, contacts, images, text, shopify, maps or join — the same arguments as scrape, in camelCase where the recipe uses it (start.urls, maxItems). schedule {cron, enabled}. A scheduled recipe needs start.urls unless it is join. key is the column that identifies an item (diff_runs). Sinks are names from config.json or inline file sinks; never put credentials in a recipe.",
-    recipePatchShape,
-    (a) => call("save_recipe", a),
+    "Create or patch a recipe (camelCase fields; omit to keep, null to remove). Call hasat_help {topic: \"recipes\"} for field mapping.",
+    verboseSchemas ? recipePatchShape : mcpSaveRecipeShape,
+    (a: Record<string, unknown>) => call("save_recipe", a),
   );
-  server.tool("list_recipes", "All saved recipes: id, name, mode, start url, key, schedule, sinks and the last run.", {}, (a) => call("list_recipes", a));
-  server.tool("get_recipe", "The full recipe JSON by id.", recipeIdShape, (a) => call("get_recipe", a));
-  server.tool("delete_recipe", "Delete a recipe and its schedule; its runs are kept.", recipeIdShape, (a) => call("delete_recipe", a));
+
+  server.tool("list_recipes", "List saved recipes with schedules, sinks and last run.", {}, (a: Record<string, unknown>) => call("list_recipes", a));
+  server.tool("get_recipe", "Get full recipe JSON by id.", verboseSchemas ? recipeIdShape : mcpRecipeIdShape, (a: Record<string, unknown>) => call("get_recipe", a));
+  server.tool("delete_recipe", "Delete a recipe and its schedule (runs kept).", verboseSchemas ? recipeIdShape : mcpRecipeIdShape, (a: Record<string, unknown>) => call("delete_recipe", a));
+
   server.tool(
     "import_recipe",
-    "Import a recipe file's text and save it. Hasat (kind \"hasat/recipe\", or \"scraper61/recipe\" from an older file) is saved as it is, with an enabled schedule turned off. An Ultimate Web Scraper export is converted where it can be; what cannot be converted is listed in the error.",
-    importShape,
-    (a) => call("import_recipe", a),
+    "Import and save a Hasat or Ultimate Web Scraper recipe JSON.",
+    verboseSchemas ? importShape : mcpImportShape,
+    (a: Record<string, unknown>) => call("import_recipe", a),
   );
+
   server.tool(
     "run_recipe",
-    "Run a saved recipe now, in its browser or the one given. urls replaces start.urls for this run (a list recipe then reads each of them in one run). Waits like scrape (wait_seconds, preview_rows; where, sort and columns view the answer). respect_robots false overrides the recipe and needs robots_reason. retry_failed_from re-runs the rows of a previous run of this recipe that are not ok. When the run ends, rows go to the recipe's sinks; failures are sink_errors. Then get_run to wait for the end.",
-    runRecipeShape,
-    (a) => call("run_recipe", a),
+    "Run a saved recipe now (optional urls override, wait_seconds, preview view, sink delivery).",
+    verboseSchemas ? runRecipeShape : mcpRunRecipeShape,
+    (a: Record<string, unknown>) => call("run_recipe", a),
   );
 
   server.tool(
     "diff_runs",
-    "Compare two runs by a key column: added, removed, and changed rows with from → to. Pass recipe_id for its last two completed runs, or run_a (older) and run_b. key defaults to the recipe's key. A column only one run has is listed once in columns_added / columns_removed. _fetched_at, _warning and _duplicate_of are ignored. Lists cut at limit (default 100) and to ~24,000 characters. Between two contacts runs the data columns stay whole, and between two text runs the text column stays whole, unless max_cell_chars is set. counts are complete.",
-    diffShape,
-    (a) => call("diff_runs", a),
+    "Compare two runs (or recipe_id's last two completed runs) by key: added, removed, changed rows and column diffs.",
+    verboseSchemas ? diffShape : mcpDiffShape,
+    (a: Record<string, unknown>) => call("diff_runs", a),
   );
 
   server.tool(
     "capture_api",
-    "Open a page and record the JSON it fetches and the data it embeds (__NEXT_DATA__, RSC, JSON-LD). Returns a verdict (api_has_content, embedded_has_content, page_blocked, response_skipped, endpoint_error, content_in_dom, no_content_seen) and, when there is something to call, each endpoint's next_call to run as scrape. page_blocked and no_content_seen also return reason and next. fan_out is a json.url_template for every value of a column; values_from names the list that holds those values. respect_robots false needs robots_reason. timeout_seconds is 5–120. Follow next_call as given.",
-    captureShape,
-    (a, extra) => withProgress(extra, "capture_api: waiting for the browser", () => call("capture_api", a), progressMs),
+    "Inspect page XHR/fetch JSON and embedded data (__NEXT_DATA__, RSC, JSON-LD). Returns verdict and scrape next_call.",
+    verboseSchemas ? captureShape : mcpCaptureShape,
+    (a: Record<string, unknown>, extra: Notifier) => withProgress(extra, "capture_api: waiting for the browser", () => call("capture_api", a), progressMs),
   );
 
   server.tool(
     "discover_urls",
-    "Find a site's URLs. source \"sitemap\" reads robots.txt Sitemap lines and /sitemap.xml (not .gz); max default 1000. source \"crawl\" follows same-origin links in the browser up to depth (1–2), max default 200. pattern is a regex filter. Both are runs: feed urls to the next scrape with urls_from {run_id}. respect_robots false needs robots_reason. timeout_seconds (crawl) is 5–120.",
-    discoverShape,
-    (a) => call("discover_urls", a),
+    "Find site URLs via sitemap (including .xml.gz) or same-origin browser crawl; feed run_id via urls_from.",
+    verboseSchemas ? discoverShape : mcpDiscoverShape,
+    (a: Record<string, unknown>) => call("discover_urls", a),
   );
 
   return server;

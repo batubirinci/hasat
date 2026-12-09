@@ -445,3 +445,286 @@ export const exportArgs = z.object(exportShape);
 export const runIdArgs = z.object(runIdShape);
 export const listRunsArgs = z.object(listRunsShape);
 export type ScrapeArgs = z.infer<typeof scrapeArgs>;
+
+// ---------------------------------------------------------------------------
+// Single-intent compound extraction (H_10) & on-demand progressive help (H_4)
+// ---------------------------------------------------------------------------
+
+export const HELP_TOPICS = ["modes", "recipes", "sinks", "filters", "join", "blockers", "pagination", "cli", "all"] as const;
+export type HelpTopic = (typeof HELP_TOPICS)[number];
+
+export const readShape = {
+  url: httpUrl,
+  intent: z.enum(["auto", "doc", "list", "api", "data"]).optional().describe("auto|doc|list|api|data"),
+  format: z.enum(["md", "json", "text"]).optional().describe("md|json|text"),
+  section: z.string().min(1).max(300).optional().describe("heading query"),
+  cursor: z.number().int().min(0).optional().describe("next_cursor char offset"),
+  max_chars: z.number().int().min(0).optional().describe("chunk char cap"),
+  max_items: z.number().int().min(1).max(50).optional().describe("list preview cap (default 20, max 50)"),
+  max_pages: z.number().int().min(1).max(5).optional().describe("preview page cap (default 2)"),
+  use: listUse.optional().describe("override auto list {item, candidate}"),
+  where: z.string().min(1).max(1000).superRefine(parses(parseWhere)).optional(),
+  columns: z.array(column).min(1).max(200).optional(),
+  persist: z.boolean().optional().describe("persist run_id to SQLite (default false)"),
+  browser: z.enum(["auto", "chrome", "headless"]).optional(),
+  use_session: z.boolean().optional(),
+  respect_robots: z.boolean().optional(),
+  robots_reason: z.string().trim().min(3).max(300).optional(),
+  timeout_seconds: z.number().int().min(5).max(120).optional(),
+};
+export const readArgs = z.object(readShape);
+export type ReadArgs = z.infer<typeof readArgs>;
+
+export const helpShape = {
+  topic: z.enum(HELP_TOPICS).optional().describe("help topic"),
+};
+export const helpArgs = z.object(helpShape);
+
+// ---------------------------------------------------------------------------
+// Compact Codex-compliant MCP wire shapes (H_4: <= 3,500 o200k tokens idle)
+// Full strict validation stays enforced by the daemon (*Args & recipeSchema).
+// ---------------------------------------------------------------------------
+
+const cStr = () => z.string().optional();
+const cNum = () => z.number().optional();
+const cBool = () => z.boolean().optional();
+const cArrStr = () => z.array(z.string()).optional();
+const cAny = () => z.unknown().optional();
+
+const cBrowser = z.enum(["auto", "chrome", "headless"]).optional();
+const cMaxCellChars = z.number().optional().describe("0 = whole; default 200, which spares a contacts run's data and a text run's text");
+const cMaxResponseChars = z.number().optional().describe("0 (no cap) or at least 2000 (default 24000)");
+const cView = {
+  where: cStr(),
+  columns: cArrStr(),
+  sort: cAny(),
+};
+
+export const mcpDetectShape = {
+  url: z.string(),
+  browser: cStr(),
+  respect_robots: cBool(),
+  robots_reason: cStr(),
+  timeout_seconds: cNum(),
+};
+
+export const mcpScrapeShape = {
+  mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]).optional(),
+  url: cStr(),
+  urls: cArrStr(),
+  item: cStr(),
+  candidate: cNum(),
+  use: listUse.optional(),
+  fields: cAny(),
+  fields_add: cAny().describe("add columns relative to each list item"),
+  pagination: z
+    .object({
+      method: z.string(),
+      next_css: cStr(),
+      max_pages: z.number().optional().describe("max pages; stops at a page already read"),
+    })
+    .passthrough()
+    .optional(),
+  actions: cArrStr(),
+  api: cAny(),
+  json: cAny(),
+  urls_from: cAny(),
+  base: cAny().describe("join base {run_id|recipe_id}; waits for running source"),
+  aggregate: z
+    .object({
+      by: z.string(),
+      last: z.string().optional().describe("a number or an ISO date"),
+      columns: cAny(),
+    })
+    .passthrough()
+    .optional()
+    .describe("group by column; each fn over its of column"),
+  join: cAny().describe("left join using recipe_id's last completed run; only mode join waits"),
+  contacts: z
+    .object({
+      customPatterns: cAny().describe("regex rules capturing whole links"),
+    })
+    .passthrough()
+    .optional(),
+  shopify: z
+    .object({
+      detailPass: z.boolean().optional().describe("fetch product details (one more request each)"),
+    })
+    .passthrough()
+    .optional(),
+  text: cAny(),
+  images: z
+    .object({
+      exclude: cArrStr().describe("avatar (square under 800 px or <300 px) or icon (under 300 px wide or of unknown width)"),
+    })
+    .passthrough()
+    .optional(),
+  unblocker: cAny(),
+  max_items: z.number().optional().describe("row cap (details/text/contacts: URLs; shopify: products; maps: places)"),
+  max_urls: z.number().optional().describe("json/list URL cap; other modes ignore it"),
+  retry_failed_from: z.string().optional().describe("re-run failed rows merged in order"),
+  concurrency: cNum(),
+  delay_ms: cNum(),
+  timeout_seconds: cNum(),
+  browser: cBrowser,
+  clean: cBool(),
+  destinations: cBool(),
+  use_session: cBool(),
+  wait_seconds: z.number().optional().describe("wait up to 240s; run continues"),
+  respect_robots: cBool(),
+  robots_reason: cStr(),
+  preview_rows: cNum(),
+  max_cell_chars: cMaxCellChars,
+  max_response_chars: cMaxResponseChars,
+  where: cStr(),
+  columns: cArrStr(),
+  sort: cAny().describe("plain numerals as numbers, then text, empty cells last"),
+};
+
+export const mcpGetRunShape = {
+  run_id: z.string(),
+  offset: cNum(),
+  limit: cNum(),
+  max_cell_chars: cMaxCellChars,
+  max_response_chars: cMaxResponseChars,
+  wait_seconds: cNum(),
+  ...cView,
+};
+
+export const mcpExportShape = {
+  run_id: z.string(),
+  format: z.enum(["csv", "json", "jsonl", "xlsx", "images_dir"]).optional().describe("images_dir downloads into a new folder"),
+  path: cStr(),
+  dir: cStr(),
+  sink: cStr(),
+  template: cStr(),
+  ...cView,
+};
+
+export const mcpRunIdShape = { run_id: z.string() };
+
+export const mcpListRunsShape = {
+  offset: cNum(),
+  limit: cNum(),
+  recipe_id: cStr(),
+};
+
+export const mcpRecipeIdShape = { id: z.string() };
+
+export const mcpRunRecipeShape = {
+  id: z.string(),
+  urls: cArrStr(),
+  retry_failed_from: z.string().optional().describe("re-run failed rows merged in order"),
+  browser: cStr(),
+  use_session: cBool(),
+  wait_seconds: cNum(),
+  respect_robots: cBool(),
+  robots_reason: cStr(),
+  preview_rows: cNum(),
+  max_cell_chars: cMaxCellChars,
+  max_response_chars: cMaxResponseChars,
+  ...cView,
+};
+
+export const mcpImportShape = {
+  json: cAny(),
+};
+
+export const mcpDiffShape = {
+  run_a: cStr(),
+  run_b: cStr(),
+  recipe_id: cStr(),
+  key: cStr(),
+  limit: cNum(),
+  max_cell_chars: cMaxCellChars,
+  max_response_chars: cMaxResponseChars,
+};
+
+export const mcpCaptureShape = {
+  url: z.string(),
+  actions: cAny(),
+  detail: cBool(),
+  endpoint: cStr(),
+  respect_robots: cBool(),
+  robots_reason: cStr(),
+  timeout_seconds: cNum(),
+  include_noise: cBool(),
+  browser: cStr(),
+};
+
+export const mcpDiscoverShape = {
+  url: z.string(),
+  source: z.enum(["sitemap", "crawl"]),
+  pattern: cStr(),
+  max: cNum(),
+  depth: cNum(),
+  respect_robots: z.boolean().optional().describe("default true; crawl neither opens nor lists disallowed URLs"),
+  robots_reason: cStr(),
+  timeout_seconds: cNum(),
+  browser: cStr(),
+  wait_seconds: cNum(),
+};
+
+export const mcpSaveRecipeShape = {
+  id: cAny(),
+  name: cAny(),
+  mode: cAny(),
+  start: cAny(),
+  list: cAny(),
+  item: cAny(),
+  candidate: cAny(),
+  use: cAny(),
+  fields: cAny(),
+  pagination: z
+    .object({
+      method: z.string(),
+      maxPages: z.number().optional().describe("max pages; stops at a page already read"),
+    })
+    .passthrough()
+    .nullable()
+    .optional(),
+  details: cAny(),
+  api: cAny(),
+  json: cAny(),
+  urlsFrom: cAny(),
+  base: cAny().describe("join base {recipeId}; waits for running source"),
+  aggregate: cAny(),
+  join: cAny().describe("left join; only a join mode recipe waits for one still running"),
+  contacts: cAny(),
+  shopify: cAny(),
+  text: cAny(),
+  images: cAny(),
+  options: cAny(),
+  cleaning: cAny().describe("false keeps raw; an object cleans as clean: true"),
+  unblocker: cAny(),
+  key: cAny(),
+  requiresSession: cAny(),
+  respectRobots: cAny(),
+  robotsReason: cAny(),
+  browser: cAny(),
+  sinks: cAny(),
+  schedule: cAny(),
+};
+
+export const mcpReadShape = {
+  url: z.string(),
+  intent: z.enum(["auto", "doc", "list", "api", "data"]).optional(),
+  format: z.enum(["md", "json", "text"]).optional(),
+  section: cStr(),
+  cursor: cNum(),
+  max_chars: cNum(),
+  max_items: cNum(),
+  max_pages: cNum(),
+  use: cAny(),
+  where: cStr(),
+  columns: cArrStr(),
+  persist: cBool(),
+  browser: cBrowser,
+  use_session: cBool(),
+  respect_robots: cBool(),
+  robots_reason: cStr(),
+};
+
+export const mcpHelpShape = {
+  topic: z.enum(HELP_TOPICS).optional(),
+};

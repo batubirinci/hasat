@@ -2,6 +2,11 @@ import type { Row } from "@hasat/shared";
 
 /** An answer to an agent: ~8k tokens, string cells cut at 200 characters. 0 turns either off (the masa reads whole runs). */
 export const BUDGET = { responseChars: 24_000, cellChars: 200 };
+/** Default max characters for a single lossless document chunk (~5k tokens, leaves room for outline/meta inside 24k). */
+export const DOC_DEFAULT_MAX_CHARS = 20_000;
+/** Cap on inline section outline entries so metadata stays compact and useful content density stays >= 0.85. */
+const MAX_OUTLINE_SECTIONS = 25;
+
 /** What an agent asked for. cellChars undefined = not asked: the default (200), which a contacts run's data columns are spared. */
 export type Budget = { responseChars: number; cellChars?: number };
 
@@ -43,4 +48,295 @@ export function fit<T extends object>(obj: T, keys: (keyof T & string)[], max: n
     dropped[keys[i]]++;
   }
   return dropped;
+}
+
+/** One Markdown heading section with exact character offsets into the full document. */
+export type DocSection = {
+  heading: string;
+  level: number;
+  start: number;
+  end: number;
+  length: number;
+};
+
+export type DocumentChunkOptions = {
+  /** Maximum characters to return in `content` (default 20,000; 0 = unbounded). */
+  maxChars?: number;
+  /** Starting character offset in the document (default 0). */
+  cursor?: number;
+  /** Optional heading query (case-insensitive exact -> prefix -> substring match). */
+  section?: string;
+  /** Maximum outline entries included in `sections` (default 40). */
+  maxOutline?: number;
+};
+
+export type DocumentChunk = {
+  content: string;
+  status: "ok" | "partial";
+  truncated: boolean;
+  total_chars: number;
+  returned_range: [number, number];
+  next_cursor: number | null;
+  sections: DocSection[];
+  sections_total?: number;
+  matched_section?: DocSection;
+  section_not_found?: true;
+  useful_ratio: number;
+};
+
+type Range = [number, number];
+
+/** Scans lines once to locate fenced code blocks (``` or ~~~) and ATX headings outside fences. */
+function scanDocument(content: string): { fences: Range[]; headings: { heading: string; level: number; start: number }[] } {
+  const fences: Range[] = [];
+  const headings: { heading: string; level: number; start: number }[] = [];
+  let pos = 0;
+  let inFence: { char: string; len: number; start: number } | null = null;
+  const n = content.length;
+
+  while (pos < n) {
+    const nl = content.indexOf("\n", pos);
+    const lineEnd = nl === -1 ? n : nl + 1;
+    const rawLine = content.slice(pos, nl === -1 ? n : nl);
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+
+    const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      const ch = marker[0];
+      const len = marker.length;
+      if (!inFence) {
+        inFence = { char: ch, len, start: pos };
+      } else if (inFence.char === ch && len >= inFence.len && line.trim().slice(len).trim() === "") {
+        fences.push([inFence.start, lineEnd]);
+        inFence = null;
+      }
+    } else if (!inFence) {
+      const h = line.match(/^\s{0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/);
+      if (h) headings.push({ heading: h[2].trim(), level: h[1].length, start: pos });
+    }
+    pos = lineEnd;
+  }
+
+  if (inFence) fences.push([inFence.start, n]);
+  return { fences, headings };
+}
+
+/** Extracts Markdown heading sections (ignoring headings inside fenced code blocks) with subtree char ranges. */
+export function extractSections(content: string): DocSection[] {
+  const { headings } = scanDocument(content);
+  return headings.map((h, i) => {
+    let end = content.length;
+    for (let j = i + 1; j < headings.length; j++) {
+      if (headings[j].level <= h.level) {
+        end = headings[j].start;
+        break;
+      }
+    }
+    return { heading: h.heading, level: h.level, start: h.start, end, length: end - h.start };
+  });
+}
+
+function enclosingFence(pos: number, fences: Range[]): Range | undefined {
+  for (const f of fences) {
+    if (pos > f[0] && pos < f[1]) return f;
+    if (f[0] >= pos) break;
+  }
+  return undefined;
+}
+
+function isInsideFence(pos: number, fences: Range[]): boolean {
+  return enclosingFence(pos, fences) !== undefined;
+}
+
+/** Finds a section matching a query: exact -> prefix -> substring (case-insensitive). */
+export function findSection(sections: DocSection[], query: string): DocSection | undefined {
+  const q = query.trim().toLowerCase();
+  if (!q) return undefined;
+  return (
+    sections.find((s) => s.heading.toLowerCase() === q) ??
+    sections.find((s) => s.heading.toLowerCase().startsWith(q)) ??
+    sections.find((s) => s.heading.toLowerCase().includes(q))
+  );
+}
+
+/**
+ * Picks a deterministic split offset in (start, hardEnd] that avoids splitting fenced code blocks
+ * and prefers heading -> paragraph -> line -> whitespace boundaries while keeping chunk utilization high.
+ */
+function pickSplitPoint(content: string, start: number, hardEnd: number, sections: DocSection[], fences: Range[]): number {
+  const span = hardEnd - start;
+  const minPrefer = start + Math.floor(span * 0.5);
+  const minFencePre = start + Math.floor(span * 0.25);
+
+  // 1. If hardEnd falls inside a fenced code block, prefer splitting right before the fence opens.
+  const fence = enclosingFence(hardEnd, fences);
+  if (fence && fence[0] >= minFencePre && fence[0] > start) {
+    return fence[0];
+  }
+
+  // 2. Heading boundary outside fences (prefer last heading in [minPrefer, hardEnd]).
+  for (let i = sections.length - 1; i >= 0; i--) {
+    const pos = sections[i].start;
+    if (pos <= hardEnd && pos >= minPrefer && !isInsideFence(pos, fences)) return pos;
+  }
+
+  // 3. Paragraph boundary (\n\n) outside fences.
+  let idx = content.lastIndexOf("\n\n", hardEnd - 2);
+  while (idx >= minPrefer) {
+    const candidate = idx + 2;
+    if (candidate <= hardEnd && !isInsideFence(candidate, fences)) return candidate;
+    idx = idx > start ? content.lastIndexOf("\n\n", idx - 1) : -1;
+  }
+
+  // 4. Line boundary (\n) — if we are inside an oversized single code block, line-level split is safe & lossless.
+  let nl = content.lastIndexOf("\n", hardEnd - 1);
+  while (nl >= minPrefer) {
+    const candidate = nl + 1;
+    if (candidate <= hardEnd && (fence !== undefined || !isInsideFence(candidate, fences))) return candidate;
+    nl = nl > start ? content.lastIndexOf("\n", nl - 1) : -1;
+  }
+
+  // Fallback: any earlier newline before hardEnd (even below 50%) if inside a fence or long line
+  if (nl > start) return nl + 1;
+
+  // 5. Whitespace boundary
+  for (let p = hardEnd; p >= minPrefer; p--) {
+    const ch = content.charCodeAt(p - 1);
+    if (ch === 32 || ch === 9) return p;
+  }
+
+  // 6. Hard offset (single uninterrupted token > maxChars): guarantees forward progress & exact reassembly
+  return hardEnd;
+}
+
+/**
+ * Lossless, deterministic, section-indexed & code-block-aware document chunker.
+ * Never collapses a large document into a stub while claiming `ok`: returns `status: "partial"`,
+ * `truncated: true`, `returned_range: [start, end]`, `total_chars`, `next_cursor`, and `sections[]`.
+ * Iterating `cursor = chunk.next_cursor` until `null` reconstructs the exact original document.
+ */
+export function chunkDocument(content: string, opts: DocumentChunkOptions = {}): DocumentChunk {
+  const total_chars = content.length;
+  const maxChars = opts.maxChars === undefined ? DOC_DEFAULT_MAX_CHARS : opts.maxChars;
+  const maxOutline = opts.maxOutline ?? MAX_OUTLINE_SECTIONS;
+  const { fences, headings } = scanDocument(content);
+  const allSections: DocSection[] = headings.map((h, i) => {
+    let end = total_chars;
+    for (let j = i + 1; j < headings.length; j++) {
+      if (headings[j].level <= h.level) {
+        end = headings[j].start;
+        break;
+      }
+    }
+    return { heading: h.heading, level: h.level, start: h.start, end, length: end - h.start };
+  });
+
+  // Prefer major headings (level <= 2) when a large doc has many subsections so the outline stays dense & useful
+  const preferredOutline = allSections.length > maxOutline ? allSections.filter((s) => s.level <= 2) : allSections;
+  const baseOutline = preferredOutline.length >= 4 ? preferredOutline : allSections;
+  const sections = baseOutline.slice(0, maxOutline);
+  const sections_total = allSections.length > sections.length ? allSections.length : undefined;
+
+  let windowStart = 0;
+  let windowEnd = total_chars;
+  let matched_section: DocSection | undefined;
+
+  if (opts.section !== undefined && opts.section.trim() !== "") {
+    matched_section = findSection(allSections, opts.section);
+    if (!matched_section) {
+      return {
+        content: "",
+        status: "partial",
+        truncated: true,
+        total_chars,
+        returned_range: [0, 0],
+        next_cursor: null,
+        sections,
+        ...(sections_total ? { sections_total } : {}),
+        section_not_found: true,
+        useful_ratio: 0,
+      };
+    }
+    windowStart = matched_section.start;
+    windowEnd = matched_section.end;
+  }
+
+  const requestedCursor = opts.cursor ?? windowStart;
+  const start = Math.max(windowStart, Math.min(requestedCursor, windowEnd));
+  const remaining = windowEnd - start;
+
+  let end: number;
+  if (!maxChars || remaining <= maxChars) {
+    end = windowEnd;
+  } else {
+    end = pickSplitPoint(content, start, start + maxChars, allSections, fences);
+    if (end <= start) end = Math.min(windowEnd, start + maxChars);
+  }
+
+  const slice = content.slice(start, end);
+  const hasMore = end < windowEnd;
+  const isPartialWindow = start > windowStart || hasMore;
+  const next_cursor = hasMore ? end : null;
+
+  // Compact metadata overhead estimation for useful content ratio
+  const metaStub = {
+    status: hasMore ? "partial" : "ok",
+    truncated: hasMore,
+    total_chars,
+    returned_range: [start, end],
+    next_cursor,
+    sections: hasMore || matched_section ? sections : sections.slice(0, 10),
+  };
+  const metaChars = JSON.stringify(metaStub).length;
+  const useful_ratio = slice.length + metaChars > 0 ? Number((slice.length / (slice.length + metaChars)).toFixed(4)) : 1;
+
+  // Keep outline ultra-lean when document fits completely in one chunk so useful_ratio stays high on short docs too
+  const returnedSections = isPartialWindow || matched_section ? sections : sections.slice(0, 12);
+
+  return {
+    content: slice,
+    status: hasMore ? "partial" : "ok",
+    truncated: hasMore,
+    total_chars,
+    returned_range: [start, end],
+    next_cursor,
+    sections: returnedSections,
+    ...(sections_total ? { sections_total } : {}),
+    ...(matched_section ? { matched_section } : {}),
+    useful_ratio,
+  };
+}
+
+/**
+ * Fits a single document-bearing row (e.g. mode "text" or "read") into `maxResponseChars`
+ * using lossless section-indexed chunking instead of collapsing the cell to a 209-char stub.
+ */
+export function fitDocumentRow(
+  row: Row,
+  opts: { textColumn?: string; maxResponseChars?: number; cursor?: number; section?: string; reserveOverhead?: number } = {},
+): { row: Row; column: string; chunk: DocumentChunk } | null {
+  const preferred = opts.textColumn ? [opts.textColumn] : ["markdown", "text", "content"];
+  let col = preferred.find((k) => typeof row[k] === "string");
+  if (!col) {
+    let bestLen = BUDGET.cellChars;
+    for (const [k, v] of Object.entries(row)) {
+      if (!k.startsWith("_") && typeof v === "string" && v.length > bestLen) {
+        bestLen = v.length;
+        col = k;
+      }
+    }
+  }
+  if (!col) return null;
+  const fullText = row[col] as string;
+  const maxResp = opts.maxResponseChars ?? BUDGET.responseChars;
+  const otherBytes = JSON.stringify({ ...row, [col]: "" }).length;
+  const overhead = (opts.reserveOverhead ?? 1500) + otherBytes;
+  const maxChars = maxResp === 0 ? 0 : Math.max(1000, maxResp - overhead);
+  const chunk = chunkDocument(fullText, { maxChars, cursor: opts.cursor, section: opts.section });
+  return {
+    row: { ...row, [col]: chunk.content },
+    column: col,
+    chunk,
+  };
 }

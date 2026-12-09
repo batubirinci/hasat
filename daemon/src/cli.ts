@@ -1,86 +1,530 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DAEMON_CALL_TIMEOUT_MS } from "@hasat/shared";
+import { chunkDocument, DOC_DEFAULT_MAX_CHARS } from "./budget";
 import { env, loadConfig, type Config } from "./config";
 import { startDaemon } from "./daemon";
-import { runMcp } from "./mcp";
+import { ensureDaemon, runMcp } from "./mcp";
 import { installNative, removeLegacyNative, runNativeHost, stableNodePath, uninstallNative } from "./native";
-import { registrationEnv, setup } from "./setup";
+import { parseSetupTarget, registrationEnv, setup } from "./setup";
 
-const cmd = process.argv[2];
-let cfg: Config;
-try {
-  cfg = loadConfig();
-} catch (e) {
-  console.error(`hasat: ${e instanceof Error ? e.message : String(e)}`); // e.g. a failed move of ~/.scraper61: every command says so in one line
-  process.exit(1);
+/** Crisp help text kept strictly < 350 o200k tokens for minimal CLI discovery cost (H_4). */
+export const HELP_TEXT = `hasat — fast local web reader & scraper
+
+Usage: hasat <command> [args] [flags]
+
+Commands:
+  read <url>       Read doc/PDF/JSON/page to stdout (ephemeral; chunked)
+  fetch <url>      Fetch structured JSON/CSV/XML/MD/PDF directly
+  list <url>       Extract repeating list items (bounded preview)
+  api <url>        Inspect SPA XHR/fetch JSON & embedded data
+  sitemap <url>    Discover site URLs (.xml and .xml.gz)
+  doctor           Check Node, Chromium, env and harness readiness
+  setup            Register MCP, skill & native host (--target claude|codex|agy|all)
+  daemon | mcp | stop | token | install-native | uninstall-native
+
+Flags:
+  --format md|json|text   --section <q>    --cursor <n>     --max-chars <n>
+  --max-items <n>         --max-pages <n>  --where <expr>   --columns <a,b>
+  --items-path <p>        --filter <expr>  --detail         --endpoint <pat>
+  --pattern <re>          --max <n>        --persist        --no-browser
+  --out <file>            --target <name>  --dry-run        --json`;
+
+export function formatHelp(): string {
+  return HELP_TEXT;
 }
 
-if (cmd === "daemon") {
-  const d = await startDaemon(cfg).catch((e: unknown) => {
-    console.error(`hasat: ${e instanceof Error ? e.message : String(e)}`);
-    process.exit(1);
-  });
-  console.error(`Hasat daemon listening on http://127.0.0.1:${cfg.port}`);
-  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => void d.close().finally(() => process.exit(0)));
-} else if (cmd === "mcp") {
-  await runMcp(cfg);
-} else if (cmd === "native") {
-  // started by Chrome (native messaging): stdout carries only the framed reply
-  process.exit((await runNativeHost(cfg, process.argv[3], process.stdin, process.stdout).catch(() => false)) ? 0 : 1);
-} else if (cmd === "install-native" || cmd === "uninstall-native") {
-  const o = { platform: process.platform, homeDir: homedir(), scraperHome: cfg.home, port: cfg.port, nodePath: stableNodePath(process.execPath), cliPath: fileURLToPath(import.meta.url) };
-  try {
-    if (cmd === "install-native") {
-      for (const f of installNative(o)) console.log(f);
-      // only once the new host is in place: a failed install keeps the old one working
-      for (const f of removeLegacyNative(o)) console.log(`removed ${f} (the old scraper61 host)`);
-      console.log(`Pinned HASAT_HOME=${cfg.home} HASAT_PORT=${cfg.port} — run install-native with the same HASAT_HOME/HASAT_PORT your daemon / MCP config uses.`);
-      console.log("Done — reload the Hasat extension (chrome://extensions) and it pairs by itself.");
-    } else {
-      const { kept, ...r } = uninstallNative(o);
-      const removed = [...r.removed, ...removeLegacyNative(o)];
-      for (const f of removed) console.log(f);
-      for (const f of kept) console.log(`left ${f}: it points at another install's host`);
-      console.log(removed.length ? "Removed." : "Nothing to remove.");
+export type ParsedArgs = {
+  cmd: string;
+  positionals: string[];
+  flags: Record<string, string | boolean>;
+};
+
+const BOOL_FLAGS = new Set(["persist", "no-browser", "detail", "dry-run", "json", "help", "h"]);
+
+export function parseCliArgs(argv: string[]): ParsedArgs {
+  const cmd = argv[0] ?? "";
+  const positionals: string[] = [];
+  const flags: Record<string, string | boolean> = {};
+  for (let i = 1; i < argv.length; i++) {
+    const tok = argv[i];
+    if (tok === "--help" || tok === "-h") {
+      flags.help = true;
+      continue;
     }
-  } catch (e) {
-    console.error(`hasat: ${e instanceof Error ? e.message : String(e)}`);
-    process.exit(1);
+    if (tok.startsWith("--")) {
+      const eq = tok.indexOf("=");
+      if (eq !== -1) {
+        flags[tok.slice(2, eq)] = tok.slice(eq + 1);
+      } else {
+        const key = tok.slice(2);
+        if (BOOL_FLAGS.has(key)) {
+          flags[key] = true;
+        } else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
+          flags[key] = argv[++i];
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else {
+      positionals.push(tok);
+    }
   }
-} else if (cmd === "setup") {
-  // the built cli (<repo>/daemon/dist/cli.mjs): the repo is two folders up
-  const cliPath = fileURLToPath(import.meta.url);
-  try {
-    const o = { platform: process.platform, homeDir: homedir(), scraperHome: cfg.home, port: cfg.port, nodePath: stableNodePath(process.execPath), cliPath };
-    const { lines, ok } = await setup({
-      repo: resolve(dirname(cliPath), "../.."),
-      homeDir: o.homeDir,
-      hasatHome: cfg.home,
-      nodePath: o.nodePath,
-      cliPath,
-      env: registrationEnv(cfg, env),
-      run: (c, args) => {
-        const r = spawnSync(c, args, { encoding: "utf8" });
-        return { missing: (r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT", status: r.status, stderr: r.stderr };
+  return { cmd, positionals, flags };
+}
+
+const numFlag = (flags: Record<string, string | boolean>, k: string): number | undefined => {
+  const v = flags[k];
+  if (v === undefined || typeof v === "boolean") return undefined;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`invalid --${k}: ${v}`);
+  return Math.floor(n);
+};
+
+const strFlag = (flags: Record<string, string | boolean>, k: string): string | undefined => {
+  const v = flags[k];
+  return typeof v === "string" ? v : undefined;
+};
+
+export type FastReadResult = {
+  status: "ok" | "partial" | "empty" | "blocked" | "error";
+  url: string;
+  final_url?: string;
+  content_type?: string;
+  title?: string;
+  markdown?: string;
+  text?: string;
+  data?: unknown;
+  _reason?: string;
+  _next?: string;
+  run_id?: string;
+};
+
+export type ProbeResult = { missing: boolean; status: number | null; stdout?: string; stderr?: string };
+
+export type CliDeps = {
+  cfg?: Config;
+  stdout?: (s: string) => void;
+  stderr?: (s: string) => void;
+  /** Optional direct fast-engine hook (Wave 2 connects eng-core's fast_engine.ts for sub-50ms reads). */
+  fastRead?: (url: string, opts: { format?: "md" | "json" | "text"; noBrowser?: boolean; itemsPath?: string; filter?: string }) => Promise<FastReadResult>;
+  /** Optional daemon API caller (defaults to ensureDaemon + HTTP POST /api/<tool>). */
+  callDaemon?: (tool: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  /** Command runner for doctor/setup checks. */
+  probeCmd?: (cmd: string, args: string[]) => ProbeResult;
+  /** File writer for --out. */
+  writeOut?: (path: string, content: string) => void;
+  /** Current environment for doctor checks. */
+  envMap?: NodeJS.ProcessEnv;
+};
+
+function defaultProbe(cmd: string, args: string[]): ProbeResult {
+  const r = spawnSync(cmd, args, { encoding: "utf8" });
+  return {
+    missing: (r.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT",
+    status: r.status,
+    stdout: r.stdout,
+    stderr: r.stderr,
+  };
+}
+
+function postDaemon(cfg: Config, tool: string, body: string, timeoutMs = DAEMON_CALL_TIMEOUT_MS): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        host: "127.0.0.1",
+        port: cfg.port,
+        path: `/api/${tool}`,
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${cfg.token}`,
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(body),
+        },
       },
-      installNative: () => [...installNative(o), ...removeLegacyNative(o).map((f) => `removed ${f} (the old scraper61 host)`)],
-      now: () => new Date(),
-    });
-    for (const l of lines) console.log(l); // setup() never throws: every step's outcome is here, even a failed one
-    if (!ok) process.exitCode = 1;
-  } catch (e) {
-    console.error(`hasat: ${e instanceof Error ? e.message : String(e)}`);
-    process.exit(1);
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
+        res.on("error", reject);
+      },
+    );
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`daemon timed out after ${Math.round(timeoutMs / 1000)} s`)));
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+async function defaultCallDaemon(cfg: Config, tool: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  await ensureDaemon(cfg);
+  const r = await postDaemon(cfg, tool, JSON.stringify(args));
+  const parsed = JSON.parse(r.text || "{}") as Record<string, unknown>;
+  if (r.status < 200 || r.status >= 300) {
+    throw new Error(typeof parsed.error === "string" ? parsed.error : `HTTP ${r.status}`);
   }
-} else if (cmd === "token") {
-  console.log(cfg.token);
-} else if (cmd === "stop") {
-  const r = await fetch(`http://127.0.0.1:${cfg.port}/api/shutdown`, { method: "POST", headers: { authorization: `Bearer ${cfg.token}` } }).catch(() => null);
-  console.error(r?.ok ? "Hasat daemon stopped" : "Hasat daemon is not running");
-} else {
-  console.error("usage: hasat <setup|daemon|mcp|token|stop|install-native|uninstall-native>");
-  process.exit(cmd ? 1 : 0);
+  return parsed;
+}
+
+/** Lightweight standalone direct HTTP read used when --no-browser is set and Wave 2 fast_engine is not yet wired. */
+async function directHttpRead(url: string, format: "md" | "json" | "text"): Promise<FastReadResult> {
+  const parsedUrl = new URL(url);
+  if (!/^https?:$/.test(parsedUrl.protocol)) throw new Error("must be an http(s) URL");
+  const accept =
+    format === "json"
+      ? "application/json, text/csv, application/xml, text/xml;q=0.9"
+      : "text/markdown, text/plain;q=0.9, application/json;q=0.8, text/html;q=0.7";
+  const res = await fetch(url, { headers: { accept }, redirect: "follow", signal: AbortSignal.timeout(30_000) });
+  const contentType = res.headers.get("content-type") ?? "";
+  const raw = await res.text();
+  if (!res.ok) {
+    return {
+      status: res.status === 401 || res.status === 403 ? "blocked" : "error",
+      url,
+      final_url: res.url,
+      content_type: contentType,
+      _reason: res.status === 401 ? "login_required" : res.status === 404 || res.status === 410 ? "not_found" : res.status === 429 ? "rate_limited" : "http_error",
+      _next: `HTTP ${res.status}`,
+    };
+  }
+  if (/json/i.test(contentType)) {
+    try {
+      const data = JSON.parse(raw);
+      return { status: "ok", url, final_url: res.url, content_type: contentType, data, text: JSON.stringify(data, null, 2) };
+    } catch {
+      // fall through as text
+    }
+  }
+  const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? titleMatch[1].replace(/\s+/g, " ").trim() : undefined;
+  const cleaned = /html/i.test(contentType)
+    ? raw
+        .replace(/<script[\s\S]*?<\/script>/gi, "")
+        .replace(/<style[\s\S]*?<\/style>/gi, "")
+        .replace(/<!--[\s\S]*?-->/g, "")
+        .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, lvl: string, inner: string) => `\n${"#".repeat(Number(lvl))} ${inner.replace(/<[^>]+>/g, "").trim()}\n\n`)
+        .replace(/<\/?(p|div|li|tr|br|section|article)[^>]*>/gi, "\n")
+        .replace(/<[^>]+>/g, "")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim()
+    : raw;
+  return {
+    status: cleaned.length > 0 ? "ok" : "empty",
+    url,
+    final_url: res.url,
+    content_type: contentType,
+    title,
+    markdown: cleaned,
+    text: cleaned,
+  };
+}
+
+export type DoctorReport = {
+  ok: boolean;
+  node: { version: string; ok: boolean; required: string };
+  env: { hasat_home: string; hasat_port: number; isolated: boolean };
+  chromium: { available: boolean; hint?: string };
+  harnesses: { claude: boolean; codex: boolean; agy_skills_dir: boolean };
+  sandbox_ready: boolean;
+};
+
+/** Zero-side-effect environment & harness readiness check (does not launch Chromium or touch ~/.hasat / :7878). */
+export function runDoctor(cfg: Config, opts: { probeCmd?: (cmd: string, args: string[]) => ProbeResult; envMap?: NodeJS.ProcessEnv; homeDir?: string } = {}): DoctorReport {
+  const probe = opts.probeCmd ?? defaultProbe;
+  const envMap = opts.envMap ?? process.env;
+  const home = opts.homeDir ?? homedir();
+  const [maj, min] = process.versions.node.split(".").map(Number);
+  const nodeOk = maj > 22 || (maj === 22 && min >= 13);
+
+  // Check Playwright Chromium cache paths without launching a browser
+  const pwCache =
+    envMap.PLAYWRIGHT_BROWSERS_PATH ??
+    (process.platform === "darwin" ? resolve(home, "Library", "Caches", "ms-playwright") : resolve(home, ".cache", "ms-playwright"));
+  const chromiumAvailable = Boolean(envMap.HASAT_CHROMIUM_PATH && existsSync(envMap.HASAT_CHROMIUM_PATH)) || existsSync(pwCache);
+
+  const hasClaude = !probe("claude", ["--version"]).missing;
+  const hasCodex = !probe("codex", ["--version"]).missing;
+  const hasAgy = existsSync(resolve(home, ".agents", "skills"));
+  const isolated = Boolean(envMap.HASAT_HOME || envMap.HASAT_PORT);
+
+  return {
+    ok: nodeOk,
+    node: { version: process.version, ok: nodeOk, required: ">=22.13.0" },
+    env: { hasat_home: cfg.home, hasat_port: cfg.port, isolated },
+    chromium: {
+      available: chromiumAvailable,
+      ...(chromiumAvailable ? {} : { hint: "run `npx playwright install chromium` for JS/SPA fallback" }),
+    },
+    harnesses: { claude: hasClaude, codex: hasCodex, agy_skills_dir: hasAgy },
+    sandbox_ready: nodeOk,
+  };
+}
+
+function emitOutput(text: string, outPath: string | undefined, stdout: (s: string) => void, writeOut: (p: string, c: string) => void) {
+  if (outPath) {
+    writeOut(outPath, text);
+    stdout(JSON.stringify({ ok: true, written: outPath, bytes: Buffer.byteLength(text) }));
+  } else {
+    stdout(text);
+  }
+}
+
+/** Runs a parsed Hasat CLI command. Returns exit code (0 on success, 1 on error). */
+export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number> {
+  const stdout = deps.stdout ?? ((s: string) => console.log(s));
+  const stderr = deps.stderr ?? ((s: string) => console.error(s));
+  const writeOut = deps.writeOut ?? ((p: string, c: string) => writeFileSync(p, c, "utf8"));
+  const probe = deps.probeCmd ?? defaultProbe;
+  const parsed = parseCliArgs(argv);
+  const { cmd, positionals, flags } = parsed;
+
+  if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h" || flags.help) {
+    stdout(HELP_TEXT);
+    return 0;
+  }
+
+  let cfg: Config;
+  try {
+    cfg = deps.cfg ?? loadConfig();
+  } catch (e) {
+    stderr(`hasat: ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+
+  const callDaemon = deps.callDaemon ?? ((tool, args) => defaultCallDaemon(cfg, tool, args));
+  const outPath = strFlag(flags, "out");
+
+  try {
+    if (cmd === "doctor") {
+      const report = runDoctor(cfg, { probeCmd: probe, envMap: deps.envMap });
+      if (flags.json) {
+        stdout(JSON.stringify(report, null, 2));
+      } else {
+        stdout(
+          [
+            `node: ${report.node.version} (${report.node.ok ? "ok" : `need ${report.node.required}`})`,
+            `env: home=${report.env.hasat_home} port=${report.env.hasat_port} isolated=${report.env.isolated}`,
+            `chromium: ${report.chromium.available ? "available" : `missing (${report.chromium.hint})`}`,
+            `harnesses: claude=${report.harnesses.claude} codex=${report.harnesses.codex} agy=${report.harnesses.agy_skills_dir}`,
+            `status: ${report.ok ? "ok" : "issues found"}`,
+          ].join("\n"),
+        );
+      }
+      return report.ok ? 0 : 1;
+    }
+
+    if (cmd === "read" || cmd === "fetch") {
+      const url = positionals[0];
+      if (!url) {
+        stderr(`usage: hasat ${cmd} <url> [--format md|json|text] [--section <q>] [--cursor <n>] [--max-chars <n>] [--persist] [--no-browser] [--out <file>]`);
+        return 1;
+      }
+      const fmtRaw = strFlag(flags, "format") ?? (cmd === "fetch" || flags.json ? "json" : "md");
+      if (fmtRaw !== "md" && fmtRaw !== "json" && fmtRaw !== "text") throw new Error(`invalid --format "${fmtRaw}" (expected md, json, or text)`);
+      const format = fmtRaw as "md" | "json" | "text";
+      const cursor = numFlag(flags, "cursor");
+      const maxChars = numFlag(flags, "max-chars") ?? DOC_DEFAULT_MAX_CHARS;
+      const section = strFlag(flags, "section");
+      const persist = Boolean(flags.persist);
+      const explicitNoBrowser = Boolean(flags["no-browser"]);
+      const noBrowser = explicitNoBrowser || cmd === "fetch";
+      const itemsPath = strFlag(flags, "items-path");
+      const filter = strFlag(flags, "filter");
+
+      if (persist && !explicitNoBrowser) {
+        const res = await callDaemon("read", {
+          url,
+          intent: cmd === "fetch" ? "data" : "auto",
+          format,
+          ...(section ? { section } : {}),
+          ...(cursor !== undefined ? { cursor } : {}),
+          max_chars: maxChars,
+          persist: true,
+        });
+        emitOutput(JSON.stringify(res), outPath, stdout, writeOut);
+        return 0;
+      }
+
+      const fast = deps.fastRead
+        ? await deps.fastRead(url, { format, noBrowser, itemsPath, filter })
+        : await directHttpRead(url, format);
+
+      if (fast.status === "blocked" || fast.status === "error") {
+        const payload = JSON.stringify({ status: fast.status, url: fast.url, _reason: fast._reason, _next: fast._next });
+        emitOutput(payload, outPath, stdout, writeOut);
+        return 1;
+      }
+
+      const rawText = fast.markdown ?? fast.text ?? (fast.data !== undefined ? JSON.stringify(fast.data, null, 2) : "");
+      const chunk = chunkDocument(rawText, { maxChars, cursor, section });
+
+      if (format === "json") {
+        const payload = JSON.stringify({
+          status: chunk.status,
+          url: fast.final_url ?? fast.url,
+          ...(fast.title ? { title: fast.title } : {}),
+          ...(fast.content_type ? { content_type: fast.content_type } : {}),
+          ...(fast.data !== undefined && !chunk.truncated ? { data: fast.data } : { content: chunk.content }),
+          truncated: chunk.truncated,
+          total_chars: chunk.total_chars,
+          returned_range: chunk.returned_range,
+          next_cursor: chunk.next_cursor,
+          sections: chunk.sections,
+          ...(chunk.matched_section ? { matched_section: chunk.matched_section } : {}),
+          ...(chunk.section_not_found ? { section_not_found: true } : {}),
+          ephemeral: !persist,
+        });
+        emitOutput(payload, outPath, stdout, writeOut);
+        return 0;
+      }
+
+      const footer = chunk.truncated
+        ? `\n\n<!-- partial: ${chunk.returned_range[0]}..${chunk.returned_range[1]}/${chunk.total_chars} next_cursor=${chunk.next_cursor} -->`
+        : "";
+      emitOutput(`${chunk.content}${footer}`, outPath, stdout, writeOut);
+      return 0;
+    }
+
+    if (cmd === "list") {
+      const url = positionals[0];
+      if (!url) {
+        stderr("usage: hasat list <url> [--max-pages <n>] [--max-items <n>] [--where <expr>] [--columns <a,b>] [--out <file>]");
+        return 1;
+      }
+      const maxPages = numFlag(flags, "max-pages") ?? 2;
+      const maxItems = numFlag(flags, "max-items") ?? 20;
+      const where = strFlag(flags, "where");
+      const cols = strFlag(flags, "columns")?.split(",").map((s) => s.trim()).filter(Boolean);
+      const res = await callDaemon("scrape", {
+        mode: "list",
+        url,
+        pagination: { method: "auto", max_pages: maxPages },
+        max_items: maxItems,
+        ...(where ? { where } : {}),
+        ...(cols?.length ? { columns: cols } : {}),
+      });
+      emitOutput(JSON.stringify(res), outPath, stdout, writeOut);
+      return 0;
+    }
+
+    if (cmd === "api") {
+      const url = positionals[0];
+      if (!url) {
+        stderr("usage: hasat api <url> [--detail] [--endpoint <pat>] [--out <file>]");
+        return 1;
+      }
+      const endpoint = strFlag(flags, "endpoint");
+      const res = await callDaemon("capture_api", {
+        url,
+        detail: Boolean(flags.detail),
+        ...(endpoint ? { endpoint } : {}),
+      });
+      emitOutput(JSON.stringify(res), outPath, stdout, writeOut);
+      return 0;
+    }
+
+    if (cmd === "sitemap") {
+      const url = positionals[0];
+      if (!url) {
+        stderr("usage: hasat sitemap <url> [--pattern <re>] [--max <n>] [--out <file>]");
+        return 1;
+      }
+      const pattern = strFlag(flags, "pattern");
+      const max = numFlag(flags, "max");
+      const res = await callDaemon("discover_urls", {
+        url,
+        source: "sitemap",
+        ...(pattern ? { pattern } : {}),
+        ...(max !== undefined ? { max } : {}),
+      });
+      emitOutput(JSON.stringify(res), outPath, stdout, writeOut);
+      return 0;
+    }
+
+    if (cmd === "daemon") {
+      const d = await startDaemon(cfg);
+      stderr(`Hasat daemon listening on http://127.0.0.1:${cfg.port}`);
+      for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => void d.close().finally(() => process.exit(0)));
+      return 0;
+    }
+
+    if (cmd === "mcp") {
+      await runMcp(cfg);
+      return 0;
+    }
+
+    if (cmd === "native") {
+      return (await runNativeHost(cfg, argv[1], process.stdin, process.stdout).catch(() => false)) ? 0 : 1;
+    }
+
+    if (cmd === "install-native" || cmd === "uninstall-native") {
+      const o = { platform: process.platform, homeDir: homedir(), scraperHome: cfg.home, port: cfg.port, nodePath: stableNodePath(process.execPath), cliPath: fileURLToPath(import.meta.url) };
+      if (cmd === "install-native") {
+        for (const f of installNative(o)) stdout(f);
+        for (const f of removeLegacyNative(o)) stdout(`removed ${f} (the old scraper61 host)`);
+        stdout(`Pinned HASAT_HOME=${cfg.home} HASAT_PORT=${cfg.port} — run install-native with the same HASAT_HOME/HASAT_PORT your daemon / MCP config uses.`);
+        stdout("Done — reload the Hasat extension (chrome://extensions) and it pairs by itself.");
+      } else {
+        const { kept, ...r } = uninstallNative(o);
+        const removed = [...r.removed, ...removeLegacyNative(o)];
+        for (const f of removed) stdout(f);
+        for (const f of kept) stdout(`left ${f}: it points at another install's host`);
+        stdout(removed.length ? "Removed." : "Nothing to remove.");
+      }
+      return 0;
+    }
+
+    if (cmd === "setup") {
+      const cliPath = fileURLToPath(import.meta.url);
+      const target = parseSetupTarget(strFlag(flags, "target"));
+      const dryRun = Boolean(flags["dry-run"]);
+      const o = { platform: process.platform, homeDir: homedir(), scraperHome: cfg.home, port: cfg.port, nodePath: stableNodePath(process.execPath), cliPath };
+      const { lines, ok } = await setup({
+        repo: resolve(dirname(cliPath), "../.."),
+        homeDir: o.homeDir,
+        hasatHome: cfg.home,
+        nodePath: o.nodePath,
+        cliPath,
+        env: registrationEnv(cfg, env),
+        target,
+        dryRun,
+        run: (c, args) => {
+          const r = probe(c, args);
+          return { missing: r.missing, status: r.status, stderr: r.stderr };
+        },
+        installNative: () => [...installNative(o), ...removeLegacyNative(o).map((f) => `removed ${f} (the old scraper61 host)`)],
+        now: () => new Date(),
+      });
+      for (const l of lines) stdout(l);
+      return ok ? 0 : 1;
+    }
+
+    if (cmd === "token") {
+      stdout(cfg.token);
+      return 0;
+    }
+
+    if (cmd === "stop") {
+      const r = await fetch(`http://127.0.0.1:${cfg.port}/api/shutdown`, { method: "POST", headers: { authorization: `Bearer ${cfg.token}` } }).catch(() => null);
+      stderr(r?.ok ? "Hasat daemon stopped" : "Hasat daemon is not running");
+      return 0;
+    }
+
+    stderr(`unknown command: ${cmd}\nRun \`hasat --help\` for usage.`);
+    return 1;
+  } catch (e) {
+    stderr(`hasat: ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+if (isMain) {
+  runCli(process.argv.slice(2)).then((code) => {
+    if (code !== 0) process.exit(code);
+  });
 }
