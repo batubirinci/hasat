@@ -267,6 +267,152 @@ function startTestServer(): Promise<{ server: Server; base: string; seenRequests
       );
     }
 
+    if (url.pathname === "/generic-docs-spa") {
+      return send(
+        200,
+        "text/html",
+        `<!doctype html><html><head><title>Portal</title></head><body>
+          <div id="docs-app"><div class="loading">Loading documentation...</div></div>
+          <script>
+            fetch("/api/docs.json").then((r) => r.json()).then(() => {
+              // Simulate a heavy JS UI framework that takes 4+ seconds to mount DOM after JSON arrives
+              setTimeout(() => { document.getElementById("docs-app").textContent = "Late DOM"; }, 4000);
+            });
+          </script>
+        </body></html>`,
+      );
+    }
+
+    if (url.pathname === "/api/docs.json") {
+      return send(
+        200,
+        "application/json",
+        JSON.stringify({
+          title: "Generic Docs Portal",
+          summary: "Network-first structured documentation delivered over XHR before heavy client rendering completes.",
+          sections: [
+            {
+              heading: "Architecture Overview",
+              body: "This portal fetches structured JSON payloads and renders them client-side. Anchor DOCS_JSON_SYNTH_441 verifies lossless extraction without waiting for multi-second UI hydration.",
+              code: 'def ingest(url: str) -> dict:\n    return {"url": url, "anchor": "DOCS_CODE_442"}',
+              language: "python",
+            },
+            {
+              heading: "Security Invariants",
+              body: "All synthesized prose passes through text-plane sanitization and preserves headings, code languages, and structured lists deterministically.",
+            },
+          ],
+        }),
+      );
+    }
+
+    if (url.pathname === "/openapi-csr-spa") {
+      return send(
+        200,
+        "text/html",
+        `<!doctype html><html><head><title>API Explorer</title></head><body>
+          <header><nav>API Explorer — Select definition</nav></header>
+          <div id="explorer-ui"><div class="spinner">Loading OpenAPI specification...</div></div>
+          <script>
+            fetch("/api/v3/spec.json").then((r) => r.json()).then(() => {
+              setTimeout(() => { document.getElementById("explorer-ui").textContent = "Slow render"; }, 4000);
+            });
+          </script>
+        </body></html>`,
+      );
+    }
+
+    if (url.pathname === "/api/v3/spec.json") {
+      return send(
+        200,
+        "application/json",
+        JSON.stringify({
+          openapi: "3.0.3",
+          info: {
+            title: "Cloud Storage API",
+            version: "3.1.0",
+            description: "Deterministic object storage REST interface with anchor OPENAPI_SYNTH_551 for network-first CSR synthesis.",
+          },
+          servers: [{ url: "https://storage.example.test/v3" }],
+          tags: [
+            { name: "buckets", description: "Bucket lifecycle operations" },
+            { name: "objects", description: "Object upload, download, and metadata" },
+          ],
+          paths: {
+            "/buckets": {
+              get: {
+                tags: ["buckets"],
+                summary: "List all storage buckets",
+                operationId: "listBuckets",
+                responses: { "200": { description: "Array of bucket records" } },
+              },
+              post: {
+                tags: ["buckets"],
+                summary: "Create a new storage bucket",
+                operationId: "createBucket",
+                responses: { "201": { description: "Bucket created" } },
+              },
+            },
+            "/buckets/{bucketId}/objects/{key}": {
+              get: {
+                tags: ["objects"],
+                summary: "Download an object stream by key",
+                operationId: "getObject",
+                parameters: [
+                  { name: "bucketId", in: "path", required: true, description: "Unique bucket identifier" },
+                  { name: "key", in: "path", required: true, description: "Object key path" },
+                ],
+                responses: { "200": { description: "Binary object stream" }, "404": { description: "Object not found" } },
+              },
+              delete: {
+                tags: ["objects"],
+                summary: "Delete an object permanently",
+                operationId: "deleteObject",
+                responses: { "204": { description: "Deleted" } },
+              },
+            },
+          },
+          components: {
+            schemas: {
+              Bucket: { type: "object", properties: { id: { type: "string" }, region: { type: "string" }, createdAt: { type: "string" } } },
+              StorageObject: { type: "object", properties: { key: { type: "string" }, size: { type: "integer" }, etag: { type: "string" } } },
+            },
+          },
+        }),
+      );
+    }
+
+    if (url.pathname === "/pool-state-write") {
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "set-cookie": "pool_secret=LEAK_ME_NOT; Path=/; HttpOnly",
+      });
+      res.end(`<!doctype html><html><body><main><article><h1>Write State</h1><p>${"word ".repeat(110)}</p></article></main>
+        <script>
+          document.cookie = "client_secret=LEAK_CLIENT; path=/";
+          localStorage.setItem("ls_secret", "LEAK_LS");
+          sessionStorage.setItem("ss_secret", "LEAK_SS");
+        </script></body></html>`);
+      return;
+    }
+
+    if (url.pathname === "/pool-state-read") {
+      const serverCookie = String(req.headers.cookie ?? "");
+      return send(
+        200,
+        "text/html",
+        `<!doctype html><html><body><main><article><h1>Read State</h1><pre id="out"></pre><p>${"padding ".repeat(105)}</p></article></main>
+          <script>
+            document.getElementById("out").textContent = JSON.stringify({
+              serverCookie: ${JSON.stringify(serverCookie)},
+              docCookie: document.cookie,
+              ls: localStorage.getItem("ls_secret"),
+              ss: sessionStorage.getItem("ss_secret"),
+            });
+          </script></body></html>`,
+      );
+    }
+
     send(404, "text/plain", "not found");
   });
 
@@ -602,6 +748,77 @@ describe("direct_browser live Playwright integration (isolated contexts, Client 
     expect(text).toContain("GET /v2/pet/1");
     expect(text).toContain("POST /v2/pet/8");
   }, 20_000);
+
+  it("H_11: synthesizes lossless CommonMark immediately from generic non-Swagger /api/docs.json CSR SPA", async () => {
+    const t0 = performance.now();
+    const res = await db.extractText(`${base}/generic-docs-spa`, { respectRobots: false });
+    const elapsedMs = performance.now() - t0;
+    expect(res.row._status).toBe("ok");
+    const text = String(res.row.text ?? "");
+    expect(text).toContain("# Generic Docs Portal");
+    expect(text).toContain("## Architecture Overview");
+    expect(text).toContain("DOCS_JSON_SYNTH_441");
+    expect(text).toContain("```python");
+    expect(text).toContain("DOCS_CODE_442");
+    expect(text).toContain("## Security Invariants");
+    // Must exit early once payload arrives rather than waiting 4s for slow DOM mount!
+    expect(elapsedMs).toBeLessThan(2000);
+  }, 15_000);
+
+  it("H_11: synthesizes structured OpenAPI Markdown from XHR JSON spec on heavy CSR API explorer", async () => {
+    const t0 = performance.now();
+    const res = await db.extractText(`${base}/openapi-csr-spa`, { respectRobots: false });
+    const elapsedMs = performance.now() - t0;
+    expect(res.row._status).toBe("ok");
+    const text = String(res.row.text ?? "");
+    expect(text).toContain("# Cloud Storage API (v3.1.0)");
+    expect(text).toContain("OPENAPI_SYNTH_551");
+    expect(text).toContain("## Endpoints");
+    expect(text).toContain("| GET | `/buckets` | List all storage buckets | buckets |");
+    expect(text).toContain("### GET `/buckets/{bucketId}/objects/{key}`");
+    expect(text).toContain("## Schemas");
+    expect(text).toContain("**Bucket**");
+    expect(elapsedMs).toBeLessThan(2000);
+  }, 15_000);
+
+  it("H_12: sequential anonymous runs reuse warm single-tenant context slot with ZERO cookie/localStorage/sessionStorage leakage and respect HASAT_DISABLE_CONTEXT_POOL=1", async () => {
+    const isolatedDb = createDirectBrowser({ cfg: { extensionDir: EXTENSION_DIR }, maxConcurrency: 1 });
+    try {
+      const r1 = await isolatedDb.extractText(`${base}/pool-state-write`, { respectRobots: false });
+      expect(r1.row._status).toBe("ok");
+      expect(isolatedDb.stats().poolSize).toBe(1);
+      expect(isolatedDb.stats().poolIdle).toBe(1);
+
+      const r2 = await isolatedDb.extractText(`${base}/pool-state-read`, { respectRobots: false });
+      expect(r2.row._status).toBe("ok");
+      expect(isolatedDb.stats().poolSize).toBe(1); // Reused the exact same single warm slot!
+      const txt = String(r2.row.text ?? "");
+      expect(txt).not.toContain("LEAK_ME_NOT");
+      expect(txt).not.toContain("LEAK_CLIENT");
+      expect(txt).not.toContain("LEAK_LS");
+      expect(txt).not.toContain("LEAK_SS");
+      expect(txt).toContain('"serverCookie":""');
+      expect(txt).toContain('"docCookie":""');
+      expect(txt).toContain('"ls":null');
+      expect(txt).toContain('"ss":null');
+    } finally {
+      await isolatedDb.close();
+    }
+
+    // Verify HASAT_DISABLE_CONTEXT_POOL=1 ablation disables pooling cleanly
+    const prev = process.env.HASAT_DISABLE_CONTEXT_POOL;
+    process.env.HASAT_DISABLE_CONTEXT_POOL = "1";
+    const noPoolDb = createDirectBrowser({ cfg: { extensionDir: EXTENSION_DIR }, maxConcurrency: 2 });
+    try {
+      const r = await noPoolDb.extractText(`${base}/pool-state-write`, { respectRobots: false });
+      expect(r.row._status).toBe("ok");
+      expect(noPoolDb.stats().poolSize).toBe(0);
+    } finally {
+      if (prev === undefined) delete process.env.HASAT_DISABLE_CONTEXT_POOL;
+      else process.env.HASAT_DISABLE_CONTEXT_POOL = prev;
+      await noPoolDb.close();
+    }
+  }, 25_000);
 
   it("handles C=8 concurrent SPA extractions with 0% error rate", async () => {
     const t0 = performance.now();

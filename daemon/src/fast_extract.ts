@@ -56,7 +56,8 @@ const NAV_TAGS = new Set(["nav", "header", "footer", "aside", "menu"]);
 const NAV_ROLES = new Set(["navigation", "banner", "contentinfo", "complementary"]);
 const AD_RE = /(?:^|[\s_-])(?:ads?|advert\w*|sponsor\w*|promo\w*|banner|cookie\w*|newsletter|popup|share|social)(?:$|[\s_-])/i;
 const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
-const SPA_MOUNT_IDS = new Set(["root", "app", "__next", "__nuxt", "svelte", "app-root", "react-root", "vue-app", "swagger-ui", "redoc", "redoc-container"]);
+const SPA_MOUNT_IDS = new Set(["root", "app", "__next", "__nuxt", "svelte", "app-root", "react-root", "vue-app"]);
+const SPA_MOUNT_ID_RE = /(?:^|[-_])(?:root|app|ui|viewer|explorer)$/i;
 const NOSCRIPT_JS_RE = /enable\s+javascript|javascript\s+(?:is\s+)?required|requires?\s+javascript|need(?:s)?\s+(?:to\s+enable\s+)?javascript|without\s+javascript/i;
 const HEADING_RE = /^h([1-6])$/;
 
@@ -571,7 +572,7 @@ export function extractFromHtml(html: string, opts: FastExtractOptions = {}): Fa
         if (tag === "body" && !bodyNode) bodyNode = el;
 
         const id = (attribs.id ?? "").toLowerCase();
-        if (SPA_MOUNT_IDS.has(id) || "data-reactroot" in attribs || tag === "app-root") {
+        if (SPA_MOUNT_IDS.has(id) || SPA_MOUNT_ID_RE.test(id) || "data-reactroot" in attribs || tag === "app-root") {
           spaMountNodes.push(el);
         }
 

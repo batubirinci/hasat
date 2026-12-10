@@ -2,7 +2,7 @@ import { lookup } from "node:dns/promises";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { join } from "node:path";
-import type { BrowserContext, CDPSession, Page, Response } from "playwright";
+import type { Browser, BrowserContext, CDPSession, Page, Response } from "playwright";
 import {
   CAPTURE_WINDOW_MS,
   DEFAULT_DELAYS,
@@ -55,6 +55,12 @@ import {
   type DirectBrowserHandle,
 } from "./headless";
 import type { RunEvent } from "./hub";
+import {
+  classifyAndScorePayload,
+  parseStructuredPayloadBody,
+  synthesizePayloadMarkdown,
+  type ScoredPayload,
+} from "./payload_markdown";
 import { privateAddress, startAllowsPrivate } from "./sitemap";
 
 // ---------------------------------------------------------------------------
@@ -66,6 +72,9 @@ export const isDirectBrowserDisabled = (): boolean => useMv3Headless();
 
 /** True when selective resource blocking is disabled (ablation flag HASAT_DISABLE_RESOURCE_BLOCK=1). */
 export const isResourceBlockingDisabled = (): boolean => env("DISABLE_RESOURCE_BLOCK") === "1";
+
+/** True when warm single-tenant anonymous BrowserContext pooling is disabled (ablation flag HASAT_DISABLE_CONTEXT_POOL=1). */
+export const isContextPoolDisabled = (): boolean => env("DISABLE_CONTEXT_POOL") === "1";
 
 /** Modes that direct_browser.ts executes natively on headless Chromium. */
 const DIRECT_MODES = new Set<RemoteJob["mode"]>(["details", "list", "api", "contacts", "images"]);
@@ -490,7 +499,7 @@ function trackPageNetwork(page: Page): FlightTracker {
 async function waitForPageReady(
   page: Page,
   tracker: FlightTracker,
-  opts: { maxWaitMs?: number; quietMs?: number; mode?: DirectMode; signal?: AbortSignal } = {},
+  opts: { maxWaitMs?: number; quietMs?: number; mode?: DirectMode; signal?: AbortSignal; hasAuthoritativePayload?: () => boolean } = {},
 ): Promise<void> {
   const maxWaitMs = opts.maxWaitMs ?? 3500;
   const quietMs = opts.quietMs ?? 55;
@@ -501,11 +510,10 @@ async function waitForPageReady(
     const body = document.body;
     const raw = (body && (body.innerText || body.textContent) || "").trim();
     const words = raw ? raw.split(/\\s+/).filter(Boolean).length : 0;
-    const hasSpaMount = Boolean(document.querySelector("#root, #app, #__next, #swagger-ui, [data-reactroot], [ng-app], [data-v-app]"));
-    const swaggerLoading = Boolean(document.querySelector("#swagger-ui")) && !document.querySelector(".opblock, .information-container .info");
+    const hasSpaMount = Boolean(document.querySelector("#root, #app, #__next, #__nuxt, [data-reactroot], [ng-app], [data-v-app], [id$='-ui'], [id$='-app'], [id$='-root']"));
     const hasSpinner = Boolean(document.querySelector("[aria-busy='true'], .loading-container, .loading, .spinner, [class*='skeleton'], [data-testid='loading']"));
     const loadingText = words < 30 && /\\b(?:loading|please wait|initializing|fetching)\\b/i.test(raw);
-    const hasLoading = swaggerLoading || (words < 30 && hasSpinner) || loadingText;
+    const hasLoading = (words < 30 && hasSpinner) || loadingText;
     const emptyShell = words < 30 && (hasSpaMount || Boolean(document.querySelector("noscript")) || raw.length < 80);
     const mutAgoMs = typeof window.__hasatMutAt === "number" ? performance.now() - window.__hasatMutAt : 9999;
     const readyState = document.readyState;
@@ -557,6 +565,7 @@ async function waitForPageReady(
   try {
     let sawContent = initial.words >= 30 && !initial.hasLoading;
     let emptyQuietSince = !sawContent && tracker.pending() === 0 ? Date.now() : 0;
+    let payloadReadySince = 0;
 
     while (Date.now() < deadline && !opts.signal?.aborted) {
       await new Promise((r) => setTimeout(r, 25));
@@ -567,6 +576,15 @@ async function waitForPageReady(
       const netQuietMs = Date.now() - tracker.lastActivityAt();
 
       if (snap.words >= 30 && !snap.hasLoading) sawContent = true;
+
+      // H_11 structural early-exit: authoritative structured XHR/fetch payload already captured while DOM stays thin/loading.
+      // Give fast DOM renderers a 120ms grace window; if DOM is still thin/loading (< 80 words), exit immediately and synthesize Markdown from payload!
+      if ((snap.words < 80 || snap.hasLoading) && opts.hasAuthoritativePayload?.()) {
+        if (!payloadReadySince) payloadReadySince = Date.now();
+        if (Date.now() - payloadReadySince >= 120) return;
+      } else {
+        payloadReadySince = 0;
+      }
 
       // Populated content settled and no active XHR/fetch/script
       if (sawContent && !snap.hasLoading && netPending === 0 && snap.mutAgoMs >= quietMs && netQuietMs >= quietMs && snap.readyState !== "loading") {
@@ -1360,6 +1378,33 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
   let owned: DirectBrowserHandle | null = null;
   let ownedStarting: Promise<DirectBrowserHandle> | null = null;
 
+  // H_12: Warm single-tenant scrubbed anonymous BrowserContext pool.
+  // - Authenticated/cookie runs ALWAYS use a strictly ephemeral BrowserContext (closed in finally).
+  // - Anonymous runs acquire an EXCLUSIVE warm slot (never shared between concurrent runs),
+  //   scrub ALL cookies + origin storage (cookies, local_storage, indexeddb, service_workers, cache_storage)
+  //   before release, while retaining Chromium's HTTP/TLS/V8 cache.
+  // - Disabled cleanly when HASAT_DISABLE_CONTEXT_POOL=1 (ablation).
+  type PooledContextSlot = {
+    browser: Browser;
+    context: BrowserContext;
+    lang: string;
+    userAgent: string;
+    inUse: boolean;
+    lastUsedAt: number;
+  };
+  const maxPoolSize = Math.min(Math.max(1, maxConcurrency), 8);
+  const contextPool: PooledContextSlot[] = [];
+
+  async function drainDeadPoolSlots(activeBrowser: Browser, lang: string, userAgent: string): Promise<void> {
+    for (let i = contextPool.length - 1; i >= 0; i--) {
+      const slot = contextPool[i];
+      if (!slot.inUse && (slot.browser !== activeBrowser || !slot.browser.isConnected() || slot.lang !== lang || slot.userAgent !== userAgent)) {
+        contextPool.splice(i, 1);
+        await slot.context.close().catch(() => {});
+      }
+    }
+  }
+
   async function defaultAcquireLease(): Promise<{ handle: DirectBrowserHandle; release(): void }> {
     if (owned && owned.browser.isConnected()) {
       return { handle: owned, release: () => {} };
@@ -1370,6 +1415,7 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
         owned = h;
         h.browser.on("disconnected", () => {
           if (owned === h) owned = null;
+          contextPool.length = 0;
         });
         return h;
       })
@@ -1383,10 +1429,10 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
   const acquireLease = opts.acquireLease ?? defaultAcquireLease;
 
   /**
-   * Open a brand-new, fully isolated BrowserContext + Page with:
+   * Open an exclusively-owned isolated BrowserContext + Page with:
    * - Coherent CDP Client Hints (no HeadlessChrome, intact high-entropy Sec-CH-UA / navigator.userAgentData)
-   * - Optional per-run use_session cookies (never shared with any other concurrent run!)
-   * - DNS-time SSRF & protocol route guard
+   * - Strictly ephemeral context for use_session/cookie runs; single-tenant scrubbed warm pool for anonymous runs (H_12)
+   * - DNS-time SSRF & protocol route guard (Document requests + 3xx redirects)
    * - Mode-aware selective resource blocking (respecting HASAT_DISABLE_RESOURCE_BLOCK=1)
    */
   async function withIsolatedPage<T>(
@@ -1403,8 +1449,28 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
     const releasePermit = await semaphore.acquire(runOpts.signal);
     let lease: { handle: DirectBrowserHandle; release(): void } | undefined;
     let context: BrowserContext | undefined;
+    let page: Page | undefined;
     let cdp: CDPSession | undefined;
     let tracker: FlightTracker | undefined;
+    let pooledSlot: PooledContextSlot | undefined;
+    let manualClosed = false;
+    const visitedOrigins = new Set<string>([startParsed.origin]);
+    const recordOrigin = (raw: string) => {
+      try {
+        const u = new URL(raw);
+        if (u.protocol === "http:" || u.protocol === "https:") visitedOrigins.add(u.origin);
+      } catch {
+        // ignore non-URL strings (about:blank, data:, etc.)
+      }
+    };
+    const onFrameNav = (frame: { url(): string }) => recordOrigin(frame.url());
+    const onNavResponse = (res: Response) => {
+      try {
+        if (res.request().isNavigationRequest()) recordOrigin(res.url());
+      } catch {
+        // ignore
+      }
+    };
 
     try {
       try {
@@ -1414,18 +1480,44 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
       }
 
       const { browser, clientHints, lang } = lease.handle;
-      context = await browser.newContext({
-        ...(clientHints ? { userAgent: clientHints.userAgent } : {}),
-        locale: lang,
-        viewport: { width: 1280, height: 800 },
-        javaScriptEnabled: true,
-      });
+      const ua = clientHints?.userAgent ?? "";
+      const wantPool = !runOpts.cookies?.length && !isContextPoolDisabled();
+
+      if (wantPool) {
+        await drainDeadPoolSlots(browser, lang, ua);
+        const idle = contextPool.find((s) => !s.inUse && s.browser === browser && s.browser.isConnected() && s.lang === lang && s.userAgent === ua);
+        if (idle) {
+          idle.inUse = true;
+          pooledSlot = idle;
+          context = idle.context;
+        } else {
+          context = await browser.newContext({
+            ...(clientHints ? { userAgent: clientHints.userAgent } : {}),
+            locale: lang,
+            viewport: { width: 1280, height: 800 },
+            javaScriptEnabled: true,
+          });
+          if (contextPool.length < maxPoolSize) {
+            pooledSlot = { browser, context, lang, userAgent: ua, inUse: true, lastUsedAt: Date.now() };
+            contextPool.push(pooledSlot);
+          }
+        }
+      } else {
+        context = await browser.newContext({
+          ...(clientHints ? { userAgent: clientHints.userAgent } : {}),
+          locale: lang,
+          viewport: { width: 1280, height: 800 },
+          javaScriptEnabled: true,
+        });
+      }
 
       if (runOpts.cookies?.length) {
         await context.addCookies(runOpts.cookies.map(toPlaywrightCookie));
       }
 
-      const page = await context.newPage();
+      page = await context.newPage();
+      page.on("framenavigated", onFrameNav);
+      page.on("response", onNavResponse);
 
       let currentStartHost = startParsed.hostname;
       let ssrfError: string | undefined;
@@ -1473,17 +1565,58 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
           currentStartHost = h;
         },
         close: async () => {
+          manualClosed = true;
           tracker?.dispose();
           await cdp?.detach().catch(() => {});
-          await context?.close().catch(() => {});
+          await page?.close().catch(() => {});
+          if (!pooledSlot) await context?.close().catch(() => {});
         },
       };
 
       return await fn(session);
     } finally {
       tracker?.dispose();
-      await cdp?.detach().catch(() => {});
-      await context?.close().catch(() => {});
+      if (page) {
+        page.off("framenavigated", onFrameNav);
+        page.off("response", onNavResponse);
+      }
+      if (pooledSlot) {
+        // Scrub ALL cookies & per-origin storage (retaining HTTP/TLS/V8 cache) before returning slot to idle.
+        // Navigate to about:blank first so no page unload/pagehide handler can write storage after scrubbing!
+        let scrubOk = !manualClosed && pooledSlot.browser.isConnected();
+        if (scrubOk && page && cdp) {
+          try {
+            await page.goto("about:blank", { waitUntil: "domcontentloaded", timeout: 2000 }).catch(() => {});
+            for (const origin of visitedOrigins) {
+              await cdp.send("Storage.clearDataForOrigin", {
+                origin,
+                storageTypes: "cookies,local_storage,indexeddb,service_workers,cache_storage",
+              });
+            }
+            await cdp.detach().catch(() => {});
+            await page.close().catch(() => {});
+            await pooledSlot.context.clearCookies();
+            await pooledSlot.context.clearPermissions().catch(() => {});
+          } catch {
+            scrubOk = false;
+          }
+        } else {
+          scrubOk = false;
+          await cdp?.detach().catch(() => {});
+          await page?.close().catch(() => {});
+        }
+        if (scrubOk && pooledSlot.browser.isConnected()) {
+          pooledSlot.inUse = false;
+          pooledSlot.lastUsedAt = Date.now();
+        } else {
+          const idx = contextPool.indexOf(pooledSlot);
+          if (idx >= 0) contextPool.splice(idx, 1);
+          await pooledSlot.context.close().catch(() => {});
+        }
+      } else {
+        await cdp?.detach().catch(() => {});
+        await context?.close().catch(() => {});
+      }
       lease?.release();
       releasePermit();
     }
@@ -1495,6 +1628,7 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
     mode: DirectMode,
     timeoutMs: number,
     signal?: AbortSignal,
+    hasAuthoritativePayload?: () => boolean,
   ): Promise<{ response: Response | null; pageInfo: PageInfo }> {
     s.resetSsrfError();
     const parsed = assertHttpUrl(url);
@@ -1542,6 +1676,7 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
         maxWaitMs: Math.min(timeoutMs, mode === "capture_api" ? 4000 : 3500),
         mode,
         signal,
+        hasAuthoritativePayload,
       });
       if (latestNavResp) response = latestNavResp;
     } finally {
@@ -1577,8 +1712,63 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
     }
   }
 
+  /**
+   * H_11: Passive structured payload listener attached during DirectBrowser.extractText.
+   * Captures authoritative JSON/YAML/OpenAPI XHR/fetch payloads (filtering trackers/plumbing via netapi noise heuristics)
+   * so heavy CSR SPAs can synthesize clean structural Markdown immediately instead of returning empty or stalling on JS rendering.
+   */
+  function attachStructuredPayloadCapture(page: Page, pageUrl: string) {
+    const scored: ScoredPayload[] = [];
+    const pending: Promise<void>[] = [];
+    const onResponse = (res: Response) => {
+      if (scored.length >= 24) return;
+      const req = res.request();
+      const rType = req.resourceType();
+      if (rType !== "xhr" && rType !== "fetch") return;
+      const status = res.status();
+      if (status < 200 || status >= 300) return;
+      const ct = res.headers()["content-type"] ?? "";
+      const url = res.url();
+      const cl = Number(res.headers()["content-length"] ?? 0);
+      if (cl > MAX_NET_BODY) return;
+      const looksStructured =
+        /\b(?:json|yaml|yml)\b/i.test(ct) ||
+        /\.(?:json|ya?ml)(?:$|\?)/i.test(url) ||
+        ct === "" ||
+        /^text\/plain\b/i.test(ct);
+      if (!looksStructured) return;
+      const p = (async () => {
+        try {
+          const buf = await res.body().catch(() => null);
+          if (!buf || buf.length === 0 || buf.length > MAX_NET_BODY) return;
+          const text = buf.toString("utf8");
+          const body = parseStructuredPayloadBody(text, ct, url);
+          if (!body) return;
+          const hit = classifyAndScorePayload({ url, status, contentType: ct, body }, pageUrl);
+          if (hit) scored.push(hit);
+        } catch {
+          // response closed/aborted
+        }
+      })();
+      pending.push(p);
+    };
+    page.on("response", onResponse);
+    return {
+      hasAuthoritative: () => scored.some((s) => s.score >= 80),
+      async best(): Promise<ScoredPayload | undefined> {
+        await Promise.allSettled(pending.splice(0));
+        if (!scored.length) return undefined;
+        scored.sort((a, b) => b.score - a.score);
+        return scored[0];
+      },
+      dispose() {
+        page.off("response", onResponse);
+      },
+    };
+  }
+
   // -------------------------------------------------------------------------
-  // Public Operation 1: Direct Text Extraction (SPA/JS Rendering -> Markdown)
+  // Public Operation 1: Direct Text Extraction (SPA/JS Rendering + H_11 Payload Synthesis)
   // -------------------------------------------------------------------------
 
   async function extractText(
@@ -1593,33 +1783,55 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
     try {
       await enforceRobots(url, respect, o.signal);
       return await withIsolatedPage("text", url, { cookies: o.cookies, signal: o.signal }, async (s) => {
-        const { pageInfo } = await navigateAndSettle(s, url, "text", timeoutMs, o.signal);
-        if ((pageInfo.httpStatus ?? 0) >= 400) {
-          const row = pageRow({ _url: url, _error: `HTTP ${pageInfo.httpStatus}` }, "text", pageInfo, new Date().toISOString());
-          return { row, pageInfo, timingMs: performance.now() - t0 };
+        const payloadCap = attachStructuredPayloadCapture(s.page, url);
+        try {
+          const { pageInfo } = await navigateAndSettle(s, url, "text", timeoutMs, o.signal, payloadCap.hasAuthoritative);
+          if ((pageInfo.httpStatus ?? 0) >= 400) {
+            const row = pageRow({ _url: url, _error: `HTTP ${pageInfo.httpStatus}` }, "text", pageInfo, new Date().toISOString());
+            return { row, pageInfo, timingMs: performance.now() - t0 };
+          }
+          const structured = structuredNote(pageInfo.contentType, pageInfo.sniffed);
+          if (structured) {
+            const row = pageRow({ _url: url, _error: structured }, "text", pageInfo, new Date().toISOString());
+            return { row, pageInfo, timingMs: performance.now() - t0 };
+          }
+          const extracted = await extractRenderedMarkdown(s.page, textOpts);
+          let finalText = extracted.text;
+          let finalTitle = extracted.title;
+          let finalWordCount = extracted.word_count;
+          let finalPageWords = extracted.pageWords;
+
+          // H_11: If rendered DOM is still thin/empty, stuck on a loading stub, or only rendered a small shell/header (< 80 words)
+          // while an authoritative structured XHR/fetch payload arrived (OpenAPI, JSON doc, collection), synthesize lossless CommonMark!
+          const looksThinOrLoading =
+            extracted.word_count < 80 ||
+            /\b(?:loading|please wait|initializing|fetching)\b/i.test(extracted.text);
+          if (looksThinOrLoading) {
+            const bestPayload = await payloadCap.best();
+            if (bestPayload) {
+              const synth = synthesizePayloadMarkdown(bestPayload);
+              const threshold = extracted.word_count < 30 ? Math.max(extracted.word_count * 2, 15) : Math.max(extracted.word_count * 4, 80);
+              if (synth.wordCount > threshold) {
+                finalText = synth.markdown;
+                finalTitle = synth.title || finalTitle;
+                finalWordCount = synth.wordCount;
+                finalPageWords = Math.max(finalPageWords, synth.wordCount);
+              }
+            }
+          }
+
+          const rowData: Row = {
+            _url: url,
+            ...(textOpts.includeMetadata ? { ...extracted.metadata, title: finalTitle } : { title: finalTitle }),
+            text: finalText,
+            word_count: finalWordCount,
+          };
+          const fullInfo: PageInfo = { ...pageInfo, pageWords: finalPageWords };
+          const row = pageRow(rowData, "text", fullInfo, new Date().toISOString());
+          return { row, pageInfo: fullInfo, timingMs: performance.now() - t0 };
+        } finally {
+          payloadCap.dispose();
         }
-        const structured = structuredNote(pageInfo.contentType, pageInfo.sniffed);
-        if (structured) {
-          const row = pageRow({ _url: url, _error: structured }, "text", pageInfo, new Date().toISOString());
-          return { row, pageInfo, timingMs: performance.now() - t0 };
-        }
-        const extracted = await extractRenderedMarkdown(s.page, textOpts);
-        const finalText = opts.htmlToMarkdown
-          ? (() => {
-              // When Wave 2 provides a custom fast_extract hook, still prefer our live-computed-style IPI-pruned Markdown
-              // since it knows real Chromium CSS visibility; clean Unicode regardless.
-              return extracted.text;
-            })()
-          : extracted.text;
-        const rowData: Row = {
-          _url: url,
-          ...(textOpts.includeMetadata ? extracted.metadata : { title: extracted.title }),
-          text: finalText,
-          word_count: extracted.word_count,
-        };
-        const fullInfo: PageInfo = { ...pageInfo, pageWords: extracted.pageWords };
-        const row = pageRow(rowData, "text", fullInfo, new Date().toISOString());
-        return { row, pageInfo: fullInfo, timingMs: performance.now() - t0 };
       });
     } catch (e) {
       if (e instanceof BrowserUnavailableError) {
@@ -2328,6 +2540,8 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
   }
 
   async function close(): Promise<void> {
+    const slots = contextPool.splice(0);
+    await Promise.allSettled(slots.map((s) => s.context.close().catch(() => {})));
     const h = owned;
     owned = null;
     await h?.browser.close().catch(() => {});
@@ -2340,7 +2554,12 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
     detectLists,
     captureApi,
     runJob,
-    stats: () => ({ ...semaphore.stats, browserConnected: Boolean(owned?.browser.isConnected()) }),
+    stats: () => ({
+      ...semaphore.stats,
+      browserConnected: Boolean(owned?.browser.isConnected()),
+      poolSize: contextPool.length,
+      poolIdle: contextPool.filter((s) => !s.inUse).length,
+    }),
     close,
   };
 }
