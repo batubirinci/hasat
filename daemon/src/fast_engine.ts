@@ -543,7 +543,7 @@ export class FastEngine {
 
 export { AdaptiveRouter, derivePathPattern } from "./adaptive_router";
 export { extractFromHtml } from "./fast_extract";
-export { discoverLlmsTxt, discoverMarkdownTwin, fastHttpFetch, FastHttpError } from "./fast_http";
+export { closeFastHttpPool, discoverLlmsTxt, discoverMarkdownTwin, fastHttpFetch, FastHttpError, fastHttpPoolSize } from "./fast_http";
 export { hasSvgActiveContent, isHiddenHtmlElement, isHiddenInlineStyle, sanitizeSvg, sanitizeTextPlane, wrapUntrustedContent } from "./ipi_sanitize";
 export { extractPdfBuffer } from "./pdf_extract";
 export { RobotsCache } from "./robots_cache";

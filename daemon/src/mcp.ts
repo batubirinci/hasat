@@ -249,12 +249,11 @@ function hintTopicForTool(tool: string): HelpTopic {
 }
 
 /** Told to every client when it connects (MCP instructions, not part of tools/list): the rules no one tool description carries. */
-const INSTRUCTIONS = `Hasat reads web pages and keeps persisted runs.
-- Use \`read\` for single-page docs/articles/JSON or quick bounded list previews (ephemeral by default; pass persist: true for run_id).
-- Before multi-page scrapes, try small and show columns: max_items 20, max_urls 3 (json and a list over urls only), or pagination.max_pages 2.
-- Check quality, warnings, _reason and _next: follow _next; never report blocked, captcha or sign-in pages as empty.
-- browser "chrome", use_session and respect_robots false (with robots_reason) require user permission.
-- Call hasat_help {topic} for detailed mode, recipe, sink or filter schemas.`;
+const INSTRUCTIONS = `Hasat web reader & scraper.
+- Use \`read\` for single docs/JSON or bounded list previews (ephemeral; persist: true for run_id).
+- Start small: max_items 20, max_urls 3 (json and a list over urls only), or pagination.max_pages 2.
+- Follow _next on quality/warnings/_reason; never report blocked/captcha/login pages as empty.
+- browser "chrome", use_session, respect_robots false require user permission. Call hasat_help for schemas.`;
 
 /** The MCP server with its tools; progressMs = how often a long tool tells the client it is working, callTimeoutMs = how long a call to the daemon may take (shared DAEMON_CALL_TIMEOUT_MS: above every hub wait). */
 export function buildServer(
@@ -284,49 +283,49 @@ export function buildServer(
 
   server.tool(
     "read",
-    "Single-intent extraction: auto-routes docs/PDF/JSON/API or bounded list preview (default max_items 20, max_pages 2, returning other_candidates). Supports section/cursor chunking and ephemeral reads (persist: true saves run_id).",
+    "Auto-route doc/PDF/JSON/API or bounded list preview (max_items 20, max_pages 2; section/cursor; ephemeral unless persist: true).",
     mcpReadShape,
     (a) => call("read", a),
   );
 
   server.tool(
     "hasat_help",
-    "On-demand schema and usage guide by topic (modes, recipes, sinks, filters, join, blockers, pagination, cli, all).",
+    "Schema & usage help by topic (modes, recipes, sinks, filters, join, blockers, pagination, cli, all).",
     mcpHelpShape,
     async (a) => ({ content: [{ type: "text" as const, text: getHelpText(a.topic) }] }),
   );
 
   server.tool(
     "detect_lists",
-    "Find repeating lists on a page (up to 5 candidates with use {item, candidate} and fields_rare). Never pass container as item; use scrape mode json for JSON/CSV/XML.",
+    "Find page lists (up to 5 candidates with use {item, candidate}). Use scrape mode json for JSON/CSV/XML.",
     verboseSchemas ? detectShape : mcpDetectShape,
     (a: Record<string, unknown>, extra: Notifier) => withProgress(extra, "detect_lists: waiting for the browser", () => call("detect_lists", a), progressMs),
   );
 
   server.tool(
     "scrape",
-    "Extract data into a run (modes: list, details, api, json, contacts, images, text, shopify, maps, join). Pass detect_lists use {item, candidate} or capture_api next_call; call hasat_help {topic: \"modes\"} for mode options.",
+    "Extract data into a run (list/details/api/json/contacts/images/text/shopify/maps/join). Pass detect_lists use or capture_api next_call.",
     verboseSchemas ? scrapeShape : mcpScrapeShape,
     (a: Record<string, unknown>) => call("scrape", a),
   );
 
   server.tool(
     "get_run",
-    "Status, progress and rows (offset/limit <= 500, limit 0 = status, wait_seconds <= 240). Supports where/sort/columns views. max_cell_chars 0 returns whole cells; unless it is given, a text run keeps the text column whole.",
+    "Run status/rows (limit<=500, wait<=240s, views); unless it is given, a text run keeps the text column whole.",
     verboseSchemas ? getRunShape : mcpGetRunShape,
     (a: Record<string, unknown>) => call("get_run", a),
   );
 
   server.tool(
     "list_runs",
-    "List runs newest first (run_id, status, source, row_count, mode, url, recipe, columns_changed).",
+    "List runs newest first.",
     verboseSchemas ? listRunsShape : mcpListRunsShape,
     (a: Record<string, unknown>) => call("list_runs", a),
   );
 
   server.tool(
     "cancel_run",
-    "Cancel a queued or running run, keeping rows collected so far.",
+    "Cancel a queued or running run.",
     verboseSchemas ? runIdShape : mcpRunIdShape,
     (a: Record<string, unknown>) => call("cancel_run", a),
   );
@@ -360,53 +359,53 @@ export function buildServer(
 
   server.tool(
     "export_run",
-    "Export a run to csv, json, jsonl, xlsx, images_dir, or a configured sink. Supports where/sort/columns views on file exports.",
+    "Export run to file (csv/json/jsonl/xlsx/images_dir) or sink.",
     verboseSchemas ? exportShape : mcpExportShape,
     async (a: SignedArgs) => call("export_run", await withRoots(a)),
   );
 
   server.tool(
     "save_recipe",
-    "Create or patch a recipe (camelCase fields; omit to keep, null to remove). Call hasat_help {topic: \"recipes\"} for field mapping.",
+    "Create or patch recipe (camelCase; null removes). Call hasat_help {topic: \"recipes\"} for fields.",
     verboseSchemas ? recipePatchShape : mcpSaveRecipeShape,
     (a: Record<string, unknown>) => call("save_recipe", a),
   );
 
-  server.tool("list_recipes", "List saved recipes with schedules, sinks and last run.", {}, (a: Record<string, unknown>) => call("list_recipes", a));
-  server.tool("get_recipe", "Get full recipe JSON by id.", verboseSchemas ? recipeIdShape : mcpRecipeIdShape, (a: Record<string, unknown>) => call("get_recipe", a));
-  server.tool("delete_recipe", "Delete a recipe and its schedule (runs kept).", verboseSchemas ? recipeIdShape : mcpRecipeIdShape, (a: Record<string, unknown>) => call("delete_recipe", a));
+  server.tool("list_recipes", "List saved recipes.", {}, (a: Record<string, unknown>) => call("list_recipes", a));
+  server.tool("get_recipe", "Get recipe JSON by id.", verboseSchemas ? recipeIdShape : mcpRecipeIdShape, (a: Record<string, unknown>) => call("get_recipe", a));
+  server.tool("delete_recipe", "Delete recipe and schedule.", verboseSchemas ? recipeIdShape : mcpRecipeIdShape, (a: Record<string, unknown>) => call("delete_recipe", a));
 
   server.tool(
     "import_recipe",
-    "Import and save a Hasat or Ultimate Web Scraper recipe JSON.",
+    "Import Hasat or Ultimate Web Scraper recipe JSON.",
     verboseSchemas ? importShape : mcpImportShape,
     (a: Record<string, unknown>) => call("import_recipe", a),
   );
 
   server.tool(
     "run_recipe",
-    "Run a saved recipe now (optional urls override, wait_seconds, preview view, sink delivery).",
+    "Run saved recipe (optional urls, view, sinks).",
     verboseSchemas ? runRecipeShape : mcpRunRecipeShape,
     (a: Record<string, unknown>) => call("run_recipe", a),
   );
 
   server.tool(
     "diff_runs",
-    "Compare two runs (or recipe_id's last two completed runs) by key: added, removed, changed rows and column diffs.",
+    "Diff two runs (or recipe_id's last two) by key.",
     verboseSchemas ? diffShape : mcpDiffShape,
     (a: Record<string, unknown>) => call("diff_runs", a),
   );
 
   server.tool(
     "capture_api",
-    "Inspect page XHR/fetch JSON and embedded data (__NEXT_DATA__, RSC, JSON-LD). Returns verdict and scrape next_call.",
+    "Capture page XHR/fetch JSON and embedded data; returns scrape next_call.",
     verboseSchemas ? captureShape : mcpCaptureShape,
     (a: Record<string, unknown>, extra: Notifier) => withProgress(extra, "capture_api: waiting for the browser", () => call("capture_api", a), progressMs),
   );
 
   server.tool(
     "discover_urls",
-    "Find site URLs via sitemap (including .xml.gz) or same-origin browser crawl; feed run_id via urls_from.",
+    "Discover URLs via sitemap (.xml/.xml.gz) or same-origin crawl.",
     verboseSchemas ? discoverShape : mcpDiscoverShape,
     (a: Record<string, unknown>) => call("discover_urls", a),
   );

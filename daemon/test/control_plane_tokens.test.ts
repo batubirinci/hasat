@@ -9,7 +9,10 @@ import { describe, expect, it } from "vitest";
 import type { Config } from "../src/config";
 import { formatHelp } from "../src/cli";
 import { buildServer, getHelpText } from "../src/mcp";
+import { scrape, type Deps } from "../src/api";
 import { HELP_TOPICS, readArgs } from "../src/schemas";
+import { openStore } from "../src/store";
+import type { Hub, RunEvent } from "../src/hub";
 
 const REPO = process.cwd();
 const VENV_PY = join(REPO, ".edd", "baselines", ".venv", "bin", "python");
@@ -60,7 +63,7 @@ describe("Codex-compliant compact control plane & progressive disclosure (H_4, H
     const skillTok = tok.skill_md.o200k_base;
     const combined = idleMcp + skillTok;
 
-    expect(idleMcp, `idle MCP o200k=${idleMcp}`).toBeLessThanOrEqual(3_500);
+    expect(idleMcp, `idle MCP o200k=${idleMcp}`).toBeLessThanOrEqual(2_650);
     expect(skillTok, `SKILL.md o200k=${skillTok}`).toBeLessThanOrEqual(1_500);
     expect(combined, `combined idle MCP + SKILL.md o200k=${combined}`).toBeLessThanOrEqual(5_000);
     expect(tok.cli_help.o200k_base, `hasat --help o200k=${tok.cli_help.o200k_base}`).toBeLessThan(350);
@@ -157,5 +160,118 @@ describe("Codex-compliant compact control plane & progressive disclosure (H_4, H
       expect(existsSync(p), `missing ${p}`).toBe(true);
       expect(readFileSync(p, "utf8").length).toBeGreaterThan(1000);
     }
+  });
+
+  it("keeps single-document scrape(mode='text') useful content ratio >= 0.80 on static docs and >= 0.90 on >100KB chunked docs (H_5 v2)", async () => {
+    const makeDeps = (events: RunEvent[]): Deps => {
+      const store = openStore(":memory:");
+      const hub = {
+        run: (_conn: unknown, _runId: string, _job: unknown, on: (e: RunEvent) => void) => {
+          queueMicrotask(() => {
+            for (const ev of events) on(ev);
+          });
+        },
+        pick: () => undefined,
+        list: () => [],
+      } as unknown as Hub;
+      return {
+        cfg: { port: 1, token: "t", home: "/tmp", extensionDir: "/tmp" } as Config,
+        store,
+        hub,
+        instance: async () => ({ id: "h", kind: "headless", sock: {} as never, runs: new Set(), queue: [] }),
+      };
+    };
+
+    const staticMd = [
+      "# Deterministic Extraction Pipeline Guide",
+      "",
+      "Anchor: `S1_STATIC_DOC_ANCHOR_101`. This guide explains how coding agents fetch static technical documentation with minimal token overhead.",
+      "",
+      "## Core Stages",
+      "",
+      "1. Inspect content-type and negotiate `text/markdown` when supported.",
+      "2. Strip boilerplate navigation, cookie banners, and duplicate footers.",
+      "3. Preserve headings, code blocks, links, and tables intact.",
+      "",
+      "```python",
+      'def extract(url: str) -> dict:',
+      '    return {"url": url, "status": "ok", "anchor": "S1_STATIC_DOC_CODE_102"}',
+      "```",
+      "",
+      "| Stage | Budget (ms) | Output |",
+      "| --- | --- | --- |",
+      "| Fetch | 45 | UTF-8 stream |",
+      "| Normalize | 12 | CommonMark |",
+    ].join("\n");
+
+    const largeMd = Array.from(
+      { length: 30 },
+      (_, i) =>
+        `## ${i + 1}. Subsystem ${String(i + 1).padStart(2, "0")}\n\n` +
+        `Stage ${i + 1} enforces strict bounded-memory ingestion with checksum verification and canonical CommonMark output.\n\n` +
+        "```typescript\nexport function stage" + i + "() { return true; }\n```\n\n" +
+        Array.from({ length: 12 }, (_, j) => `- Invariant INV-${i}-${j}: preserve UTF-8 grapheme boundaries, inline code spans, and link href fidelity.`).join("\n"),
+    ).join("\n\n");
+
+    const dStatic = makeDeps([
+      {
+        type: "rows",
+        startIdx: 0,
+        rows: [
+          {
+            _url: "http://127.0.0.1:18901/s1/static-doc",
+            title: "Deterministic Extraction Pipeline Guide",
+            description: "Guide",
+            text: staticMd,
+            word_count: 85,
+            _status: "ok",
+            _http_status: 200,
+            _final_url: "http://127.0.0.1:18901/s1/static-doc",
+            _fetched_at: "2026-12-09T00:00:00.000Z",
+          },
+        ],
+      },
+      { type: "done", status: "completed" },
+    ]);
+    const rStatic = await scrape(dStatic, { mode: "text", urls: ["http://127.0.0.1:18901/s1/static-doc"] });
+    const staticRaw = JSON.stringify(rStatic);
+    const staticText = String(rStatic.rows[0].text ?? "");
+
+    const dLarge = makeDeps([
+      {
+        type: "rows",
+        startIdx: 0,
+        rows: [
+          {
+            _url: "http://127.0.0.1:18901/s1/large-tech-doc",
+            title: "Large Doc",
+            text: largeMd,
+            word_count: 8000,
+            _status: "ok",
+            _http_status: 200,
+            _final_url: "http://127.0.0.1:18901/s1/large-tech-doc",
+            _fetched_at: "2026-12-09T00:00:00.000Z",
+          },
+        ],
+      },
+      { type: "done", status: "completed" },
+    ]);
+    const rLarge = await scrape(dLarge, { mode: "text", urls: ["http://127.0.0.1:18901/s1/large-tech-doc"] });
+    const largeRaw = JSON.stringify(rLarge);
+    const largeText = String(rLarge.rows[0].text ?? "");
+
+    expect(rLarge.truncated).toBe(true);
+    expect(rLarge.run_id).toBeTruthy();
+    expect(rLarge.rows[0]._status).toBe("partial");
+    expect((rLarge as { next_cursor?: number | null }).next_cursor).toBeGreaterThan(15_000);
+    expect((rLarge as { total_chars?: number }).total_chars).toBe(largeMd.length);
+
+    const tok = countO200k({ staticRaw, staticText, largeRaw, largeText });
+    const staticRatio = tok.staticText.o200k_base / tok.staticRaw.o200k_base;
+    const largeRatio = tok.largeText.o200k_base / tok.largeRaw.o200k_base;
+    expect(staticRatio, `S1_static ratio=${staticRatio.toFixed(4)} (${tok.staticText.o200k_base}/${tok.staticRaw.o200k_base})`).toBeGreaterThanOrEqual(0.8);
+    expect(largeRatio, `S1_large ratio=${largeRatio.toFixed(4)} (${tok.largeText.o200k_base}/${tok.largeRaw.o200k_base})`).toBeGreaterThanOrEqual(0.9);
+    dStatic.store.close();
+    dLarge.store.close();
   });
 });

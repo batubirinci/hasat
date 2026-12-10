@@ -232,6 +232,51 @@ export type DirectMode = "text" | "details" | "list" | "detect_lists" | "api" | 
 const TRACKER_HOST = /(?:^|\.)(?:google-analytics\.com|googletagmanager\.com|doubleclick\.net|googlesyndication\.com|hotjar\.com|segment\.io|segment\.com|mixpanel\.com|amplitude\.com|fullstory\.com|intercom\.io|connect\.facebook\.net|clarity\.ms|sentry\.io|newrelic\.com|nr-data\.net|datadoghq\.com)$/i;
 
 /**
+ * Native Chromium `Network.setBlockedURLs` patterns (zero Node↔Chromium IPC overhead!).
+ * Blocks heavy media, webfonts, and analytics/telemetry trackers without touching JS, CSS, XHR/fetch, or images.
+ */
+export const NATIVE_BLOCKED_URL_PATTERNS: readonly string[] = [
+  "*.mp4",
+  "*.webm",
+  "*.avi",
+  "*.mov",
+  "*.mp3",
+  "*.wav",
+  "*.ogg",
+  "*.woff",
+  "*.woff2",
+  "*.ttf",
+  "*.otf",
+  "*.eot",
+  "*google-analytics.com*",
+  "*googletagmanager.com*",
+  "*doubleclick.net*",
+  "*googlesyndication.com*",
+  "*hotjar.com*",
+  "*segment.io*",
+  "*segment.com*",
+  "*mixpanel.com*",
+  "*amplitude.com*",
+  "*fullstory.com*",
+  "*intercom.io*",
+  "*connect.facebook.net*",
+  "*clarity.ms*",
+  "*sentry.io*",
+  "*newrelic.com*",
+  "*nr-data.net*",
+  "*datadoghq.com*",
+];
+
+/**
+ * URL patterns to block natively inside Chromium via CDP `Network.setBlockedURLs` (zero IPC cost).
+ * Returns empty array when `HASAT_DISABLE_RESOURCE_BLOCK=1` or `mode === "images"`.
+ */
+export function getBlockedUrlPatterns(mode: DirectMode): string[] {
+  if (isResourceBlockingDisabled() || mode === "images") return [];
+  return [...NATIVE_BLOCKED_URL_PATTERNS];
+}
+
+/**
  * Decide whether to block a subresource request for performance/RSS savings.
  * - NEVER blocks when `HASAT_DISABLE_RESOURCE_BLOCK=1` (ablation).
  * - NEVER blocks in `images` mode (images + CSS must load in full).
@@ -435,8 +480,12 @@ function trackPageNetwork(page: Page): FlightTracker {
 }
 
 /**
- * Event-driven readiness: exits in ~15ms on static/SSR/catalog pages that already rendered,
- * and uses MutationObserver + XHR quiescence to exit immediately once zero-SSR SPAs hydrate.
+ * Event-driven readiness:
+ * - Exits in ~12ms (zero added latency) when DOM already has meaningful visible text (>= 35 words),
+ *   no loading/spinner skeleton, and zero pending XHR/fetch/script requests.
+ * - When DOM still looks like an empty SPA shell / loading skeleton (< 30 words, spinner/loading indicator,
+ *   known SPA mount container without content, or active in-flight XHR/fetch/script), waits up to ~3.5s
+ *   for `load` + in-flight XHR/fetch requests + DOM mutations to populate real content (e.g. Swagger UI, React CSR).
  */
 async function waitForPageReady(
   page: Page,
@@ -448,18 +497,35 @@ async function waitForPageReady(
   const start = Date.now();
   const deadline = start + maxWaitMs;
 
-  // Fast probe: if DOM already has substantive text and zero in-flight scripts/XHR, micro-settle and exit immediately!
-  const initial = (await page
-    .evaluate(`(() => {
-      const body = document.body;
-      const text = (body && (body.innerText || body.textContent) || "").trim();
-      const hasPendingDeferScript = Boolean(document.querySelector("script[src][defer], script[type='module']"));
-      const emptyShell = text.length < 80 && Boolean(document.querySelector("#root, #app, #__next, [data-reactroot], noscript"));
-      return { len: text.length, emptyShell, hasPendingDeferScript };
-    })()`)
-    .catch(() => ({ len: 0, emptyShell: false, hasPendingDeferScript: false }))) as { len: number; emptyShell: boolean; hasPendingDeferScript: boolean };
+  const PROBE_EXPR = `(() => {
+    const body = document.body;
+    const raw = (body && (body.innerText || body.textContent) || "").trim();
+    const words = raw ? raw.split(/\\s+/).filter(Boolean).length : 0;
+    const hasSpaMount = Boolean(document.querySelector("#root, #app, #__next, #swagger-ui, [data-reactroot], [ng-app], [data-v-app]"));
+    const swaggerLoading = Boolean(document.querySelector("#swagger-ui")) && !document.querySelector(".opblock, .information-container .info");
+    const hasSpinner = Boolean(document.querySelector("[aria-busy='true'], .loading-container, .loading, .spinner, [class*='skeleton'], [data-testid='loading']"));
+    const loadingText = words < 30 && /\\b(?:loading|please wait|initializing|fetching)\\b/i.test(raw);
+    const hasLoading = swaggerLoading || (words < 30 && hasSpinner) || loadingText;
+    const emptyShell = words < 30 && (hasSpaMount || Boolean(document.querySelector("noscript")) || raw.length < 80);
+    const mutAgoMs = typeof window.__hasatMutAt === "number" ? performance.now() - window.__hasatMutAt : 9999;
+    const readyState = document.readyState;
+    return { len: raw.length, words, hasSpaMount, hasLoading, emptyShell, mutAgoMs, readyState };
+  })()`;
 
-  if (initial.len >= 120 && !initial.emptyShell && tracker.pending() === 0 && opts.mode !== "capture_api") {
+  type ProbeSnap = {
+    len: number;
+    words: number;
+    hasSpaMount: boolean;
+    hasLoading: boolean;
+    emptyShell: boolean;
+    mutAgoMs: number;
+    readyState: string;
+  };
+  const fallbackSnap: ProbeSnap = { len: 0, words: 0, hasSpaMount: false, hasLoading: false, emptyShell: false, mutAgoMs: 9999, readyState: "complete" };
+
+  // Fast exit: populated page with no loading skeleton and zero in-flight scripts/XHR
+  const initial = (await page.evaluate(PROBE_EXPR).catch(() => fallbackSnap)) as ProbeSnap;
+  if (initial.words >= 35 && !initial.hasLoading && !initial.emptyShell && tracker.pending() === 0 && opts.mode !== "capture_api") {
     await new Promise((r) => setTimeout(r, 12));
     if (tracker.pending() === 0) return;
   }
@@ -489,36 +555,31 @@ async function waitForPageReady(
     .catch(() => {});
 
   try {
-    let sawContent = initial.len >= 80;
+    let sawContent = initial.words >= 30 && !initial.hasLoading;
     let emptyQuietSince = !sawContent && tracker.pending() === 0 ? Date.now() : 0;
 
     while (Date.now() < deadline && !opts.signal?.aborted) {
       await new Promise((r) => setTimeout(r, 25));
       if (opts.signal?.aborted) break;
-      const snap = (await page
-        .evaluate(`(() => {
-          const body = document.body;
-          const textLen = (body && (body.innerText || body.textContent) || "").trim().length;
-          const mutAgoMs = performance.now() - Number(window.__hasatMutAt || 0);
-          const mutCount = Number(window.__hasatMutCount || 0);
-          const readyState = document.readyState;
-          return { textLen, mutAgoMs, mutCount, readyState };
-        })()`)
-        .catch(() => ({ textLen: 0, mutAgoMs: 9999, mutCount: 0, readyState: "complete" }))) as { textLen: number; mutAgoMs: number; mutCount: number; readyState: string };
+      const snap = (await page.evaluate(PROBE_EXPR).catch(() => fallbackSnap)) as ProbeSnap;
 
       const netPending = tracker.pending();
       const netQuietMs = Date.now() - tracker.lastActivityAt();
 
-      if (snap.textLen >= 80) sawContent = true;
+      if (snap.words >= 30 && !snap.hasLoading) sawContent = true;
 
-      if (sawContent && netPending === 0 && snap.mutAgoMs >= quietMs && netQuietMs >= quietMs && snap.readyState !== "loading") {
-        return;
+      // Populated content settled and no active XHR/fetch/script
+      if (sawContent && !snap.hasLoading && netPending === 0 && snap.mutAgoMs >= quietMs && netQuietMs >= quietMs && snap.readyState !== "loading") {
+        // If SPA mount is present and readyState hasn't reached "complete" yet (e.g. window.onload bootstraps async XHR), wait briefly for load
+        if (!snap.hasSpaMount || snap.readyState === "complete" || snap.words >= 50) return;
       }
 
-      // If page stays truly empty with no network activity or mutations after 650ms (e.g. intentionally empty or 404/challenge), exit without stalling 3.5s
+      // If page stays thin/empty with no active network requests after document finished loading, avoid stalling the full budget
       if (!sawContent && netPending === 0 && snap.readyState === "complete") {
         if (!emptyQuietSince) emptyQuietSince = Date.now();
-        if (Date.now() - emptyQuietSince >= 650 && snap.mutAgoMs >= 250) return;
+        // Give SPA shells / loading indicators longer to trigger post-onload XHR (1200ms); genuinely empty pages exit at 350ms
+        const emptyCapMs = snap.hasSpaMount || snap.hasLoading ? 1200 : 350;
+        if (Date.now() - emptyQuietSince >= emptyCapMs && snap.mutAgoMs >= 250) return;
       } else {
         emptyQuietSince = 0;
       }
@@ -669,6 +730,8 @@ const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
         top = s;
       }
     }
+    // Avoid collapsing multi-section dashboards/API explorers (e.g. Swagger UI) to one tiny paragraph container
+    if (best !== root && totalLen >= 200 && iterativeText(best).length < totalLen * 0.35) return root;
     return best;
   }
 
@@ -1369,26 +1432,26 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
 
       // Single persistent CDP session per isolated page:
       // 1) Keeps Emulation.setUserAgentOverride (high-entropy Client Hints) active for the page lifetime (detaching reverts it).
-      // 2) Intercepts EVERY request AND 3xx redirect hop via Fetch.requestPaused before packets leave Chromium!
+      // 2) Scopes Fetch.enable strictly to Document requests so top-level navigations AND all 3xx document redirect hops get
+      //    100% DNS-time SSRF & protocol blocking with ZERO Node↔Chromium IPC roundtrips on JS/CSS/font/image/XHR subresources!
+      // 3) Uses Chromium's native zero-IPC Network.setBlockedURLs for media/font/analytics blocking (respects mode==="images" & ablation).
       cdp = await context.newCDPSession(page);
       if (clientHints) {
         await applyClientHints(cdp, clientHints).catch(() => {});
       }
-      await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
+      const blockedUrls = getBlockedUrlPatterns(mode);
+      if (blockedUrls.length) {
+        await cdp.send("Network.enable").catch(() => {});
+        await cdp.send("Network.setBlockedURLs", { urls: blockedUrls }).catch(() => {});
+      }
+      await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request", resourceType: "Document" }] });
       const activeCdp = cdp;
       activeCdp.on("Fetch.requestPaused", (ev) => {
         void (async () => {
           const rUrl = ev.request.url;
-          const rType = (ev.resourceType ?? "").toLowerCase();
-          const isNav = rType === "document";
-
-          const verdict = await checkRequestTarget(rUrl, currentStartHost, isNav);
+          const verdict = await checkRequestTarget(rUrl, currentStartHost, true);
           if (!verdict.allowed) {
-            if (isNav) ssrfError = verdict.reason;
-            await activeCdp.send("Fetch.failRequest", { requestId: ev.requestId, errorReason: "BlockedByClient" }).catch(() => {});
-            return;
-          }
-          if (!isNav && shouldBlockResource(mode, rType, rUrl)) {
+            ssrfError = verdict.reason;
             await activeCdp.send("Fetch.failRequest", { requestId: ev.requestId, errorReason: "BlockedByClient" }).catch(() => {});
             return;
           }

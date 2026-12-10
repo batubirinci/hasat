@@ -4,12 +4,13 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { blockTitle, classifyHttpResponse } from "@hasat/shared";
 import { AdaptiveRouter, derivePathPattern } from "../src/adaptive_router";
 import { extractFromHtml } from "../src/fast_extract";
 import { FastEngine } from "../src/fast_engine";
-import { fastHttpFetch } from "../src/fast_http";
+import { closeFastHttpPool, fastHttpFetch, fastHttpPoolSize } from "../src/fast_http";
 import { RobotsCache } from "../src/robots_cache";
 
 const DEV_REPLAY_SERVER = path.resolve(process.cwd(), ".edd/datasets/dev_replay/server.mjs");
@@ -539,5 +540,85 @@ describe("FastEngine against Dev-Replay S1/S2/S3/S5/S6/S7/S8", () => {
     expect(classifyHttpResponse({ status: 429, headers: { "retry-after": "30" } }).reason).toBe("rate_limited");
     expect(extractFromHtml("<html><body><div id='root'></div><script src='/app.js'></script></body></html>").needsBrowser).toBe(true);
     expect(typeof fastHttpFetch).toBe("function");
+  });
+
+  it("Wave 3b NEG-004: SSRF-safe pinned-IP keep-alive pool reuses 1 TCP socket across robots.txt + gzip pages, retries stale sockets, and blocks private IPs", async () => {
+    let connections = 0;
+    const requestedPaths: string[] = [];
+    const gzHtml = gzipSync(
+      Buffer.from("<!doctype html><html><head><title>Gzip KA</title></head><body><main><h1>Gzip Keep-Alive</h1><p>Pinned socket reuse verified.</p></main></body></html>"),
+    );
+
+    const kaServer = createServer((req, res) => {
+      const p = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      requestedPaths.push(p);
+      if (p === "/robots.txt") {
+        const body = "User-agent: *\nAllow: /\n";
+        res.writeHead(200, { "content-type": "text/plain", "content-length": String(body.length), connection: "keep-alive" }).end(body);
+        return;
+      }
+      if (p === "/gz-doc") {
+        res
+          .writeHead(200, {
+            "content-type": "text/html; charset=utf-8",
+            "content-encoding": "gzip",
+            "content-length": String(gzHtml.length),
+            connection: "keep-alive",
+          })
+          .end(gzHtml);
+        return;
+      }
+      if (p === "/reset-once") {
+        // Drop the existing keep-alive socket abruptly on the first hit to verify transparent retry on a fresh socket
+        const hits = requestedPaths.filter((x) => x === "/reset-once").length;
+        if (hits === 1) {
+          req.socket.destroy();
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/plain", "content-length": "9" }).end("recovered");
+        return;
+      }
+      res.writeHead(404).end("not found");
+    });
+    kaServer.on("connection", () => connections++);
+    await new Promise<void>((r) => kaServer.listen(0, "127.0.0.1", r));
+    const kaBase = `http://127.0.0.1:${(kaServer.address() as AddressInfo).port}`;
+
+    const engine = new FastEngine();
+    try {
+      // 1. First read fetches /robots.txt AND /gz-doc over ONE reused TCP connection (no speculative .md / llms.txt requests!)
+      const r1 = await engine.read(`${kaBase}/gz-doc`);
+      expect(r1.status).toBe("ok");
+      expect(r1.markdown).toContain("Pinned socket reuse verified.");
+      expect(requestedPaths).toEqual(["/robots.txt", "/gz-doc"]);
+      expect(connections).toBe(1);
+
+      // 2. Second read hits in-memory robots cache (0 ms, no /robots.txt fetch) and reuses the EXACT same TCP connection!
+      const r2 = await engine.read(`${kaBase}/gz-doc`);
+      expect(r2.status).toBe("ok");
+      expect(requestedPaths).toEqual(["/robots.txt", "/gz-doc", "/gz-doc"]);
+      expect(connections).toBe(1);
+
+      // 3. Direct fastHttpFetch confirms reusedSocket=true on gzipped keep-alive response
+      const direct = await fastHttpFetch(`${kaBase}/gz-doc`);
+      expect(direct.status).toBe(200);
+      expect(direct.reusedSocket).toBe(true);
+      expect(connections).toBe(1);
+
+      // 4. Stale keep-alive socket abruptly reset by server -> transparently retries once on a fresh socket!
+      const recovered = await fastHttpFetch(`${kaBase}/reset-once`);
+      expect(recovered.status).toBe(200);
+      expect(recovered.text).toBe("recovered");
+      expect(connections).toBe(2);
+
+      // 5. SSRF guard still blocks private IP literals when allowPrivate: false
+      await expect(fastHttpFetch("http://169.254.169.254/latest/meta-data/", { allowPrivate: false })).rejects.toThrow(/private address 169\.254\.169\.254 was blocked/i);
+      expect(fastHttpPoolSize()).toBeGreaterThan(0);
+    } finally {
+      engine.close();
+      closeFastHttpPool();
+      expect(fastHttpPoolSize()).toBe(0);
+      await new Promise<void>((r) => kaServer.close(() => r()));
+    }
   });
 });

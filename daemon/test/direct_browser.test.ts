@@ -6,6 +6,7 @@ import {
   canDirectHandle,
   checkRequestTarget,
   createDirectBrowser,
+  getBlockedUrlPatterns,
   isDirectBrowserDisabled,
   isResourceBlockingDisabled,
   shouldBlockResource,
@@ -229,6 +230,43 @@ function startTestServer(): Promise<{ server: Server; base: string; seenRequests
       return;
     }
 
+    if (url.pathname === "/swagger-like-spa") {
+      return send(
+        200,
+        "text/html",
+        `<!doctype html><html><head><title>Swagger UI Mock</title></head><body>
+          <div id="swagger-ui"><div class="loading-container">Swagger Petstore — Loading...</div></div>
+          <script>
+            window.addEventListener("load", () => {
+              setTimeout(async () => {
+                const r = await fetch("/api/openapi.json");
+                const spec = await r.json();
+                const eps = spec.paths.map((p) => '<section class="opblock"><h3>' + p.method + ' ' + p.path + '</h3><p>' + p.summary + '</p></section>').join("");
+                document.getElementById("swagger-ui").innerHTML =
+                  '<div class="information-container"><div class="info"><h1>' + spec.title + '</h1><p>' + spec.description + '</p></div></div>' + eps;
+              }, 220);
+            });
+          </script>
+        </body></html>`,
+      );
+    }
+
+    if (url.pathname === "/api/openapi.json") {
+      return send(
+        200,
+        "application/json",
+        JSON.stringify({
+          title: "Petstore OpenAPI v3",
+          description: "Complete async-loaded Swagger API documentation with anchor SWAGGER_ASYNC_HYDRATED_901.",
+          paths: Array.from({ length: 8 }, (_, i) => ({
+            method: i % 2 === 0 ? "GET" : "POST",
+            path: `/v2/pet/${i + 1}`,
+            summary: `Endpoint ${i + 1} handles pet inventory operations and returns deterministic JSON schema details.`,
+          })),
+        }),
+      );
+    }
+
     send(404, "text/plain", "not found");
   });
 
@@ -303,6 +341,13 @@ describe("direct_browser pure unit checks (Client Hints, SSRF, Resource Blocking
     expect(isResourceBlockingDisabled()).toBe(true);
     expect(shouldBlockResource("text", "image", "https://cdn.example.com/a.jpg")).toBe(false);
     expect(shouldBlockResource("text", "font", "https://cdn.example.com/f.woff2")).toBe(false);
+    expect(getBlockedUrlPatterns("text")).toEqual([]);
+    delete process.env.HASAT_DISABLE_RESOURCE_BLOCK;
+    expect(getBlockedUrlPatterns("images")).toEqual([]);
+    const native = getBlockedUrlPatterns("text");
+    expect(native).toContain("*.woff2");
+    expect(native).toContain("*google-analytics.com*");
+    expect(native.some((p) => p.includes(".css") || p.includes(".js"))).toBe(false);
   });
 
   it("ablation flags disable direct browser cleanly", () => {
@@ -547,6 +592,16 @@ describe("direct_browser live Playwright integration (isolated contexts, Client 
     expect(String(imgs.rows[0]?.url)).toContain("/pixel.png");
     expect(seenRequests.filter((r) => r.url === "/pixel.png").length).toBeGreaterThan(beforePixel);
   }, 25_000);
+
+  it("waits past window.onload loading skeleton for async-XHR Swagger-like SPA", async () => {
+    const res = await db.extractText(`${base}/swagger-like-spa`, { respectRobots: false });
+    expect(res.row._status).toBe("ok");
+    const text = String(res.row.text ?? "");
+    expect(text).toContain("Petstore OpenAPI v3");
+    expect(text).toContain("SWAGGER_ASYNC_HYDRATED_901");
+    expect(text).toContain("GET /v2/pet/1");
+    expect(text).toContain("POST /v2/pet/8");
+  }, 20_000);
 
   it("handles C=8 concurrent SPA extractions with 0% error rate", async () => {
     const t0 = performance.now();

@@ -643,7 +643,7 @@ type DocChunkOpts = { cursor?: number; section?: string };
 async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Budget = BUDGET, w?: View, chunkOpts?: DocChunkOpts) {
   await within(s.done, waitSeconds);
   try {
-    return view(d, s.runId, 0, rows, b, w, chunkOpts);
+    return view(d, s.runId, 0, rows, b, w, chunkOpts, true);
   } catch (e) {
     if (!w) throw e;
     throw new Error(`${errorText(e)} — the run ${s.runId} was started: get_run ${JSON.stringify({ run_id: s.runId })} with a fixed where, columns or sort reads it`);
@@ -738,7 +738,7 @@ const typeCounts = (t: Record<string, string>) => Object.values(t).reduce<Record
  * end to fit (next_offset then points at the first row left out) and a lone row over it is cut harder (row_cut); with b off
  * only the 1 MB page cap applies. w: where → sort → offset/limit → columns over the rows (matched counts those passing where; next_offset pages them).
  */
-function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET, w?: View, chunkOpts?: DocChunkOpts) {
+function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET, w?: View, chunkOpts?: DocChunkOpts, compactDoc = false) {
   // ponytail: error, url, sink_errors, hint, join stats and failed-URL text are never cut — a run whose meta is still over the budget at 10 columns answers over it
   const r = d.store.getRun(runId);
   if (!r) throw new Error(`unknown run_id ${runId}`);
@@ -910,6 +910,23 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
   // For single-row text/read documents, use lossless section-indexed chunking instead of collapsing the cell to a 209-char stub (H_5).
   let docMeta: { total_chars: number; returned_range: [number, number]; next_cursor: number | null; sections: DocSection[]; useful_ratio: number; matched_section?: DocSection; section_not_found?: true } | undefined;
   const isDocMode = s.mode === "text" || s.mode === "read";
+  const singleDocEligible =
+    isDocMode &&
+    rows.length === 1 &&
+    s.row_count === 1 &&
+    s.status === "completed" &&
+    !r.error &&
+    !v.hint &&
+    !v.reasons &&
+    !v.sink_errors &&
+    !v.columns_changed &&
+    (!v.robots || v.robots === "allowed") &&
+    !w?.where &&
+    !w?.columns &&
+    !w?.sort &&
+    b.responseChars > 0 &&
+    b.cellChars === undefined &&
+    typeof raws[0]?.text === "string";
   if (
     isDocMode &&
     rows.length === 1 &&
@@ -917,8 +934,9 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     b.cellChars === undefined &&
     ((b.responseChars && JSON.stringify(v).length > b.responseChars) || chunkOpts?.cursor !== undefined || chunkOpts?.section !== undefined)
   ) {
-    const reserve = Math.max(1500, JSON.stringify({ ...v, rows: [] }).length + 450);
-    const fitted = fitDocumentRow(only(shape(raws[0])), {
+    const reserve = singleDocEligible && compactDoc ? 650 : Math.max(1500, JSON.stringify({ ...v, rows: [] }).length + 450);
+    const baseRow = singleDocEligible && compactDoc ? ({ _status: raws[0]._status, text: raws[0].text } as Row) : only(shape(raws[0]));
+    const fitted = fitDocumentRow(baseRow, {
       textColumn: "text",
       maxResponseChars: b.responseChars,
       cursor: chunkOpts?.cursor,
@@ -950,6 +968,31 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       }
   }
   noteCuts();
+  // H_5 v2: On single-row healthy or chunked document scrapes, strip redundant tabular wrapper fields so useful content density stays >= 0.80 (static) / >= 0.90 (large).
+  if (compactDoc && singleDocEligible && !v.row_cut && (rows[0]._status === "ok" || Boolean(docMeta))) {
+    const docRow: Row = { _status: rows[0]._status, text: rows[0].text };
+    if (docMeta) {
+      const compactSections = docMeta.sections.slice(0, 12).map((sec) => `${sec.start}:${sec.heading}`);
+      return {
+        ...({} as typeof v),
+        run_id: s.run_id,
+        status: s.status,
+        ...(v.truncated ? { truncated: true as const } : {}),
+        total_chars: docMeta.total_chars,
+        returned_range: docMeta.returned_range,
+        next_cursor: docMeta.next_cursor,
+        ...(compactSections.length ? { sections: compactSections } : {}),
+        ...(docMeta.matched_section ? { matched_section: docMeta.matched_section } : {}),
+        ...(docMeta.section_not_found ? { section_not_found: true as const } : {}),
+        rows: [docRow],
+      };
+    }
+    return {
+      ...({} as typeof v),
+      status: s.status,
+      rows: [docRow],
+    };
+  }
   return docMeta ? { ...v, ...docMeta } : v;
 }
 
@@ -1875,24 +1918,23 @@ export async function readPage(d: Deps, raw: unknown) {
       }
     }
 
+    const compactSections = chunk.truncated || chunk.section_not_found ? chunk.sections.slice(0, 12).map((sec) => `${sec.start}:${sec.heading}`) : [];
     return {
       status: status === "empty" ? "empty" : chunk.status,
-      url: a.url,
-      final_url: finalUrl,
-      content_type: contentType,
-      title: title || undefined,
-      lane,
-      format: a.format ?? (parsedJson !== undefined ? "json" : "md"),
+      ...(title ? { title } : {}),
+      ...(finalUrl && finalUrl !== a.url ? { final_url: finalUrl } : {}),
       ...(parsedJson !== undefined ? { data: parsedJson } : { content: chunk.content }),
-      truncated: chunk.truncated,
-      total_chars: chunk.total_chars,
-      returned_range: chunk.returned_range,
-      next_cursor: chunk.next_cursor,
-      sections: chunk.sections,
+      ...(chunk.truncated || a.cursor !== undefined || a.section !== undefined
+        ? {
+            truncated: chunk.truncated,
+            total_chars: chunk.total_chars,
+            returned_range: chunk.returned_range,
+            next_cursor: chunk.next_cursor,
+          }
+        : {}),
+      ...(compactSections.length ? { sections: compactSections } : {}),
       ...(chunk.matched_section ? { matched_section: chunk.matched_section } : {}),
       ...(chunk.section_not_found ? { section_not_found: true } : {}),
-      useful_ratio: chunk.useful_ratio,
-      persisted: persist,
       ...(runId ? { run_id: runId } : {}),
       ...(reason ? { _reason: reason } : {}),
       ...(next ? { _next: next } : {}),

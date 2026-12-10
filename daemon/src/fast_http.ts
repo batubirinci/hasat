@@ -1,8 +1,8 @@
 import { isMarkdownContentType } from "@hasat/shared";
 import { lookup as dnsLookup } from "node:dns";
-import { get as httpGet, type IncomingMessage } from "node:http";
-import { get as httpsGet } from "node:https";
-import { isIP, type LookupFunction } from "node:net";
+import { Agent as HttpAgent, get as httpGet, type IncomingMessage } from "node:http";
+import { Agent as HttpsAgent, get as httpsGet } from "node:https";
+import { isIP, type LookupFunction, type Socket } from "node:net";
 import { Transform } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { privateAddress, startAllowsPrivate } from "./sitemap";
@@ -26,6 +26,8 @@ export type FastHttpOptions = {
   disableProtocolNative?: boolean;
   /** Explicit override for private-address access (default: auto-allowed ONLY for same-host local dev start URL). */
   allowPrivate?: boolean;
+  /** Disable keep-alive socket pooling for this request (default: false — pinned-IP keep-alive enabled). */
+  disableKeepAlive?: boolean;
   /** Max decompressed/compressed ratio before aborting a decompression bomb. */
   maxCompressionRatio?: number;
   /** Optional custom user-agent. */
@@ -51,6 +53,8 @@ export type FastHttpResponse = {
   retriedFrom406: boolean;
   redirectChain: string[];
   elapsedMs: number;
+  /** Whether this response reused an existing pinned-IP keep-alive socket. */
+  reusedSocket?: boolean;
 };
 
 export class FastHttpError extends Error {
@@ -77,6 +81,128 @@ export const publicDnsLookup: LookupFunction = (host, opts, cb) => {
   });
 };
 
+// ---------------------------------------------------------------------------
+// SSRF-Safe Pinned-IP Keep-Alive Connection Pool (Wave 3b / NEG-004 fix)
+// ---------------------------------------------------------------------------
+
+type ValidatedAddr = { address: string; family: 4 | 6 };
+
+type PooledAgentEntry = {
+  agent: HttpAgent | HttpsAgent;
+  lastUsed: number;
+};
+
+const MAX_POOLED_AGENTS = 64;
+const AGENT_IDLE_EVICT_MS = 60_000;
+const pinnedAgentPool = new Map<string, PooledAgentEntry>();
+
+/**
+ * Resolve `hostname` and enforce DNS-time SSRF BlockList validation on EVERY returned IP.
+ * No DNS result caching is done here (OS resolver answers in <0.5ms), preserving zero
+ * DNS-rebinding window while allowing safe keep-alive pooling keyed by the validated IP.
+ */
+function resolveValidatedAddress(u: URL, allowPrivate: boolean): Promise<ValidatedAddr> {
+  const host = u.hostname.replace(/^\[|\]$/g, "");
+  const ipFamily = isIP(host);
+  if (ipFamily === 4 || ipFamily === 6) {
+    if (!allowPrivate && privateAddress(host)) {
+      return Promise.reject(new FastHttpError("ssrf_blocked", u.href, blockedMsg(host)));
+    }
+    return Promise.resolve({ address: host, family: ipFamily });
+  }
+  return new Promise((resolve, reject) => {
+    dnsLookup(host, { all: true }, (err, addrs) => {
+      if (err) return reject(new FastHttpError("network", u.href, `${u.href}: ${err.message}`));
+      if (!addrs.length) return reject(new FastHttpError("network", u.href, `${u.href}: DNS returned no addresses`));
+      if (!allowPrivate) {
+        const priv = addrs.find((a) => privateAddress(a.address));
+        if (priv) return reject(new FastHttpError("ssrf_blocked", u.href, blockedMsg(priv.address)));
+      }
+      resolve({ address: addrs[0].address, family: addrs[0].family as 4 | 6 });
+    });
+  });
+}
+
+function makePinnedLookup(addr: ValidatedAddr): LookupFunction {
+  return (_host, opts, cb) => {
+    if (opts && (opts as { all?: boolean }).all) {
+      cb(null, [{ address: addr.address, family: addr.family }]);
+    } else {
+      cb(null, addr.address, addr.family);
+    }
+  };
+}
+
+function evictStaleAgents(now: number): void {
+  for (const [key, entry] of pinnedAgentPool) {
+    if (now - entry.lastUsed > AGENT_IDLE_EVICT_MS) {
+      entry.agent.destroy();
+      pinnedAgentPool.delete(key);
+    }
+  }
+  while (pinnedAgentPool.size >= MAX_POOLED_AGENTS) {
+    const oldestKey = pinnedAgentPool.keys().next().value;
+    if (!oldestKey) break;
+    pinnedAgentPool.get(oldestKey)?.agent.destroy();
+    pinnedAgentPool.delete(oldestKey);
+  }
+}
+
+/**
+ * Retrieve or create a keep-alive Agent pinned to `(protocol, hostname, port, validatedIP)`.
+ * Idle sockets are `.unref()`'d immediately so CLI one-shot processes exit with zero hang,
+ * while long-lived daemons reuse warm TCP/TLS connections across requests.
+ */
+function getPinnedAgent(u: URL, addr: ValidatedAddr): HttpAgent | HttpsAgent {
+  const port = u.port || (u.protocol === "https:" ? "443" : "80");
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const key = `${u.protocol}|${host}|${port}|${addr.address}`;
+  const now = Date.now();
+
+  const existing = pinnedAgentPool.get(key);
+  if (existing) {
+    existing.lastUsed = now;
+    // Refresh LRU order
+    pinnedAgentPool.delete(key);
+    pinnedAgentPool.set(key, existing);
+    return existing.agent;
+  }
+
+  evictStaleAgents(now);
+
+  const common = {
+    keepAlive: true,
+    keepAliveMsecs: 15_000,
+    maxSockets: 8,
+    maxFreeSockets: 4,
+    timeout: 30_000,
+    lookup: makePinnedLookup(addr),
+  };
+
+  const agent = u.protocol === "https:" ? new HttpsAgent(common) : new HttpAgent(common);
+
+  // Unref idle sockets placed back in the free pool so they never keep a short-lived CLI process alive
+  agent.on("free", (socket: Socket) => {
+    socket.unref();
+  });
+
+  pinnedAgentPool.set(key, { agent, lastUsed: now });
+  return agent;
+}
+
+/** Destroy all pooled keep-alive agents cleanly (used on daemon shutdown or test cleanup). */
+export function closeFastHttpPool(): void {
+  for (const entry of pinnedAgentPool.values()) {
+    entry.agent.destroy();
+  }
+  pinnedAgentPool.clear();
+}
+
+/** Current count of pinned-IP keep-alive agents (diagnostic/test helper). */
+export function fastHttpPoolSize(): number {
+  return pinnedAgentPool.size;
+}
+
 function isLocalDevAllowedForHop(initialHost: string, hopHost: string, explicitAllowPrivate?: boolean): boolean {
   if (explicitAllowPrivate === false) return false;
   if (explicitAllowPrivate === true) return true;
@@ -87,31 +213,65 @@ function isLocalDevAllowedForHop(initialHost: string, hopHost: string, explicitA
   return startAllowsPrivate(initNorm) && initNorm === hopNorm;
 }
 
-function requestOnce(
+function isStaleKeepAliveError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const code = (err as NodeJS.ErrnoException).code;
+  return code === "ECONNRESET" || code === "EPIPE" || /socket hang up/i.test(err.message);
+}
+
+async function requestOnce(
   u: URL,
   headers: Record<string, string>,
   allowPrivate: boolean,
   signal: AbortSignal,
-): Promise<IncomingMessage> {
-  return new Promise((resolve, reject) => {
-    const h = u.hostname.replace(/^\[|\]$/g, "");
-    if (!allowPrivate && isIP(h) && privateAddress(h)) {
-      return reject(new FastHttpError("ssrf_blocked", u.href, blockedMsg(h)));
-    }
-    const lookup = allowPrivate ? undefined : publicDnsLookup;
-    const req = (u.protocol === "https:" ? httpsGet : httpGet)(
-      u,
-      { agent: false, signal, lookup, headers },
-      (res) => resolve(res),
-    );
-    req.on("error", (err) => {
-      if (err instanceof FastHttpError) return reject(err);
-      if (signal.aborted || (err as NodeJS.ErrnoException)?.name === "AbortError" || (err as NodeJS.ErrnoException)?.name === "TimeoutError") {
-        return reject(new FastHttpError("timeout", u.href, `request timed out: ${u.href}`));
-      }
-      reject(new FastHttpError("network", u.href, `${u.href}: ${err.message}`));
+  disableKeepAlive = false,
+): Promise<{ res: IncomingMessage; reusedSocket: boolean }> {
+  // Always resolve and validate IP against BlockList BEFORE touching any socket or agent pool!
+  const addr = await resolveValidatedAddress(u, allowPrivate);
+  const pinnedLookup = makePinnedLookup(addr);
+  const usePool = !disableKeepAlive;
+
+  const exec = (freshSocket: boolean): Promise<{ res: IncomingMessage; reusedSocket: boolean }> =>
+    new Promise((resolve, reject) => {
+      const agent = usePool && !freshSocket ? getPinnedAgent(u, addr) : false;
+      let reusedSocket = false;
+      const req = (u.protocol === "https:" ? httpsGet : httpGet)(
+        u,
+        { agent, signal, lookup: pinnedLookup, headers },
+        (res) => resolve({ res, reusedSocket }),
+      );
+      req.on("socket", (socket: Socket) => {
+        reusedSocket = req.reusedSocket;
+        // Re-ref socket while request is actively in flight (idle sockets were unref'd on free)
+        socket.ref();
+      });
+      req.on("error", (err) => {
+        if (err instanceof FastHttpError) return reject(err);
+        if (signal.aborted || (err as NodeJS.ErrnoException)?.name === "AbortError" || (err as NodeJS.ErrnoException)?.name === "TimeoutError") {
+          return reject(new FastHttpError("timeout", u.href, `request timed out: ${u.href}`));
+        }
+        const wrapped = new FastHttpError("network", u.href, `${u.href}: ${err.message}`);
+        (wrapped as FastHttpError & { reusedSocket?: boolean; causeCode?: string }).reusedSocket = reusedSocket;
+        (wrapped as FastHttpError & { causeCode?: string }).causeCode = (err as NodeJS.ErrnoException).code;
+        reject(wrapped);
+      });
     });
-  });
+
+  try {
+    return await exec(false);
+  } catch (err) {
+    // Transparent single retry on a fresh socket if a remote server closed an idle keep-alive connection mid-write
+    const meta = err as FastHttpError & { reusedSocket?: boolean; causeCode?: string };
+    if (
+      usePool &&
+      !signal.aborted &&
+      meta?.reusedSocket &&
+      (meta.causeCode === "ECONNRESET" || meta.causeCode === "EPIPE" || isStaleKeepAliveError(err))
+    ) {
+      return exec(true);
+    }
+    throw err;
+  }
 }
 
 function normalizeHeaders(raw: IncomingMessage["headers"]): Record<string, string> {
@@ -276,7 +436,7 @@ const LOOKS_LIKE_HTML_RE = /^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b|<mai
 
 /**
  * Streaming HTTP/HTTPS fetch with:
- * - DNS-time SSRF BlockList guard (and safe same-host local-dev boundary blocking 169.254.169.254 pivots)
+ * - DNS-time SSRF BlockList guard + SSRF-safe pinned-IP keep-alive connection pooling
  * - Redirect-loop detection + max redirect hop cap
  * - Streaming byte-budget cutoff without relying on Content-Length
  * - Decompression-bomb-safe gzip/deflate/br handling
@@ -302,6 +462,7 @@ export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Pr
     const redirectChain: string[] = [];
     let currentUrl = initialUrl;
     let res: IncomingMessage | undefined;
+    let reusedSocket = false;
 
     for (let hop = 0; ; hop++) {
       const href = currentUrl.href;
@@ -328,11 +489,16 @@ export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Pr
         }
       }
 
-      res = await requestOnce(currentUrl, reqHeaders, allowPriv, signal);
+      const got = await requestOnce(currentUrl, reqHeaders, allowPriv, signal, opts.disableKeepAlive);
+      res = got.res;
+      reusedSocket = got.reusedSocket;
       const status = res.statusCode ?? 0;
       if (status >= 300 && status <= 399 && res.headers.location) {
         const loc = res.headers.location;
-        res.destroy();
+        // Drain small redirect bodies so the keep-alive socket can be cleanly reused on same-origin redirects
+        const cl = Number(res.headers["content-length"] ?? -1);
+        if (cl >= 0 && cl <= 16_384) res.resume();
+        else res.destroy();
         if (hop >= maxRedirects) {
           throw new FastHttpError("too_many_redirects", href, `${url}: too many redirects (>${maxRedirects})`);
         }
@@ -381,6 +547,7 @@ export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Pr
       protocolNativeMarkdown,
       mislabeledMarkdown,
       redirectChain,
+      reusedSocket,
     };
   };
 

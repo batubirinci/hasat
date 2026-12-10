@@ -489,146 +489,140 @@ export const helpArgs = z.object(helpShape);
 // Full strict validation stays enforced by the daemon (*Args & recipeSchema).
 // ---------------------------------------------------------------------------
 
-const cStr = () => z.string().optional();
-const cNum = () => z.number().optional();
-const cBool = () => z.boolean().optional();
-const cArrStr = () => z.array(z.string()).optional();
 const cAny = () => z.unknown().optional();
-
-const cBrowser = z.enum(["auto", "chrome", "headless"]).optional();
-const cMaxCellChars = z.number().optional().describe("0 = whole; default 200, which spares a contacts run's data and a text run's text");
-const cMaxResponseChars = z.number().optional().describe("0 (no cap) or at least 2000 (default 24000)");
+const cMaxCellChars = z.unknown().optional().describe("0=whole; default 200, which spares a contacts run's data and a text run's text");
+const cMaxResponseChars = z.unknown().optional().describe("0 or >=2000");
 const cView = {
-  where: cStr(),
-  columns: cArrStr(),
+  where: cAny(),
+  columns: cAny(),
   sort: cAny(),
 };
 
 export const mcpDetectShape = {
   url: z.string(),
-  browser: cStr(),
-  respect_robots: cBool(),
-  robots_reason: cStr(),
-  timeout_seconds: cNum(),
+  browser: cAny(),
+  respect_robots: cAny(),
+  robots_reason: cAny(),
+  timeout_seconds: cAny(),
 };
 
 export const mcpScrapeShape = {
-  mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]).optional(),
-  url: cStr(),
-  urls: cArrStr(),
-  item: cStr(),
-  candidate: cNum(),
+  mode: cAny(),
+  url: cAny(),
+  urls: cAny(),
+  item: cAny(),
+  candidate: cAny(),
   use: listUse.optional(),
   fields: cAny(),
-  fields_add: cAny().describe("add columns relative to each list item"),
+  fields_add: cAny().describe("columns relative to each list item"),
   pagination: z
     .object({
       method: z.string(),
-      next_css: cStr(),
-      max_pages: z.number().optional().describe("max pages; stops at a page already read"),
+      next_css: cAny(),
+      max_pages: z.unknown().optional().describe("stops if already read"),
     })
     .passthrough()
     .optional(),
-  actions: cArrStr(),
+  actions: cAny(),
   api: cAny(),
   json: cAny(),
   urls_from: cAny(),
-  base: cAny().describe("join base {run_id|recipe_id}; waits for running source"),
+  base: cAny().describe("join base; waits for running"),
   aggregate: z
     .object({
       by: z.string(),
-      last: z.string().optional().describe("a number or an ISO date"),
+      last: z.unknown().optional().describe("a number or an ISO date"),
       columns: cAny(),
     })
     .passthrough()
     .optional()
-    .describe("group by column; each fn over its of column"),
-  join: cAny().describe("left join using recipe_id's last completed run; only mode join waits"),
+    .describe("each fn over col"),
+  join: cAny().describe("recipe_id's last completed run; only mode join waits"),
   contacts: z
     .object({
-      customPatterns: cAny().describe("regex rules capturing whole links"),
+      customPatterns: cAny().describe("regex for whole links"),
     })
     .passthrough()
     .optional(),
   shopify: z
     .object({
-      detailPass: z.boolean().optional().describe("fetch product details (one more request each)"),
+      detailPass: cAny().describe("one more request each"),
     })
     .passthrough()
     .optional(),
   text: cAny(),
   images: z
     .object({
-      exclude: cArrStr().describe("avatar (square under 800 px or <300 px) or icon (under 300 px wide or of unknown width)"),
+      exclude: cAny().describe("square under 800 px; under 300 px wide or of unknown width"),
     })
     .passthrough()
     .optional(),
   unblocker: cAny(),
-  max_items: z.number().optional().describe("row cap (details/text/contacts: URLs; shopify: products; maps: places)"),
-  max_urls: z.number().optional().describe("json/list URL cap; other modes ignore it"),
-  retry_failed_from: z.string().optional().describe("re-run failed rows merged in order"),
-  concurrency: cNum(),
-  delay_ms: cNum(),
-  timeout_seconds: cNum(),
-  browser: cBrowser,
-  clean: cBool(),
-  destinations: cBool(),
-  use_session: cBool(),
-  wait_seconds: z.number().optional().describe("wait up to 240s; run continues"),
-  respect_robots: cBool(),
-  robots_reason: cStr(),
-  preview_rows: cNum(),
+  max_items: cAny().describe("cap (URLs/products/places)"),
+  max_urls: cAny().describe("json/list; other modes ignore it"),
+  retry_failed_from: cAny().describe("merged in order"),
+  concurrency: cAny(),
+  delay_ms: cAny(),
+  timeout_seconds: cAny(),
+  browser: cAny(),
+  clean: cAny(),
+  destinations: cAny(),
+  use_session: cAny(),
+  wait_seconds: cAny().describe("max 240s; run continues"),
+  respect_robots: cAny(),
+  robots_reason: cAny(),
+  preview_rows: cAny(),
   max_cell_chars: cMaxCellChars,
   max_response_chars: cMaxResponseChars,
-  cursor: cNum(),
-  section: cStr(),
-  where: cStr(),
-  columns: cArrStr(),
+  cursor: cAny(),
+  section: cAny(),
+  where: cAny(),
+  columns: cAny(),
   sort: cAny().describe("plain numerals as numbers, then text, empty cells last"),
 };
 
 export const mcpGetRunShape = {
   run_id: z.string(),
-  offset: cNum(),
-  limit: cNum(),
+  offset: cAny(),
+  limit: cAny(),
   max_cell_chars: cMaxCellChars,
   max_response_chars: cMaxResponseChars,
-  cursor: cNum(),
-  section: cStr(),
-  wait_seconds: cNum(),
+  cursor: cAny(),
+  section: cAny(),
+  wait_seconds: cAny(),
   ...cView,
 };
 
 export const mcpExportShape = {
   run_id: z.string(),
-  format: z.enum(["csv", "json", "jsonl", "xlsx", "images_dir"]).optional().describe("images_dir downloads into a new folder"),
-  path: cStr(),
-  dir: cStr(),
-  sink: cStr(),
-  template: cStr(),
+  format: cAny().describe("images_dir uses new folder"),
+  path: cAny(),
+  dir: cAny(),
+  sink: cAny(),
+  template: cAny(),
   ...cView,
 };
 
 export const mcpRunIdShape = { run_id: z.string() };
 
 export const mcpListRunsShape = {
-  offset: cNum(),
-  limit: cNum(),
-  recipe_id: cStr(),
+  offset: cAny(),
+  limit: cAny(),
+  recipe_id: cAny(),
 };
 
 export const mcpRecipeIdShape = { id: z.string() };
 
 export const mcpRunRecipeShape = {
   id: z.string(),
-  urls: cArrStr(),
-  retry_failed_from: z.string().optional().describe("re-run failed rows merged in order"),
-  browser: cStr(),
-  use_session: cBool(),
-  wait_seconds: cNum(),
-  respect_robots: cBool(),
-  robots_reason: cStr(),
-  preview_rows: cNum(),
+  urls: cAny(),
+  retry_failed_from: cAny().describe("merged in order"),
+  browser: cAny(),
+  use_session: cAny(),
+  wait_seconds: cAny(),
+  respect_robots: cAny(),
+  robots_reason: cAny(),
+  preview_rows: cAny(),
   max_cell_chars: cMaxCellChars,
   max_response_chars: cMaxResponseChars,
   ...cView,
@@ -639,11 +633,11 @@ export const mcpImportShape = {
 };
 
 export const mcpDiffShape = {
-  run_a: cStr(),
-  run_b: cStr(),
-  recipe_id: cStr(),
-  key: cStr(),
-  limit: cNum(),
+  run_a: cAny(),
+  run_b: cAny(),
+  recipe_id: cAny(),
+  key: cAny(),
+  limit: cAny(),
   max_cell_chars: cMaxCellChars,
   max_response_chars: cMaxResponseChars,
 };
@@ -651,26 +645,26 @@ export const mcpDiffShape = {
 export const mcpCaptureShape = {
   url: z.string(),
   actions: cAny(),
-  detail: cBool(),
-  endpoint: cStr(),
-  respect_robots: cBool(),
-  robots_reason: cStr(),
-  timeout_seconds: cNum(),
-  include_noise: cBool(),
-  browser: cStr(),
+  detail: cAny(),
+  endpoint: cAny(),
+  respect_robots: cAny(),
+  robots_reason: cAny(),
+  timeout_seconds: cAny(),
+  include_noise: cAny(),
+  browser: cAny(),
 };
 
 export const mcpDiscoverShape = {
   url: z.string(),
   source: z.enum(["sitemap", "crawl"]),
-  pattern: cStr(),
-  max: cNum(),
-  depth: cNum(),
-  respect_robots: z.boolean().optional().describe("default true; crawl neither opens nor lists disallowed URLs"),
-  robots_reason: cStr(),
-  timeout_seconds: cNum(),
-  browser: cStr(),
-  wait_seconds: cNum(),
+  pattern: cAny(),
+  max: cAny(),
+  depth: cAny(),
+  respect_robots: cAny().describe("crawl neither opens nor lists disallowed"),
+  robots_reason: cAny(),
+  timeout_seconds: cAny(),
+  browser: cAny(),
+  wait_seconds: cAny(),
 };
 
 export const mcpSaveRecipeShape = {
@@ -686,7 +680,7 @@ export const mcpSaveRecipeShape = {
   pagination: z
     .object({
       method: z.string(),
-      maxPages: z.number().optional().describe("max pages; stops at a page already read"),
+      maxPages: cAny().describe("stops if already read"),
     })
     .passthrough()
     .nullable()
@@ -695,15 +689,15 @@ export const mcpSaveRecipeShape = {
   api: cAny(),
   json: cAny(),
   urlsFrom: cAny(),
-  base: cAny().describe("join base {recipeId}; waits for running source"),
+  base: cAny().describe("waits for running"),
   aggregate: cAny(),
-  join: cAny().describe("left join; only a join mode recipe waits for one still running"),
+  join: cAny().describe("only a join mode recipe waits for running"),
   contacts: cAny(),
   shopify: cAny(),
   text: cAny(),
   images: cAny(),
   options: cAny(),
-  cleaning: cAny().describe("false keeps raw; an object cleans as clean: true"),
+  cleaning: cAny().describe("an object cleans as clean: true"),
   unblocker: cAny(),
   key: cAny(),
   requiresSession: cAny(),
@@ -716,21 +710,21 @@ export const mcpSaveRecipeShape = {
 
 export const mcpReadShape = {
   url: z.string(),
-  intent: z.enum(["auto", "doc", "list", "api", "data"]).optional(),
-  format: z.enum(["md", "json", "text"]).optional(),
-  section: cStr(),
-  cursor: cNum(),
-  max_chars: cNum(),
-  max_items: cNum(),
-  max_pages: cNum(),
+  intent: cAny(),
+  format: cAny(),
+  section: cAny(),
+  cursor: cAny(),
+  max_chars: cAny(),
+  max_items: cAny(),
+  max_pages: cAny(),
   use: cAny(),
-  where: cStr(),
-  columns: cArrStr(),
-  persist: cBool(),
-  browser: cBrowser,
-  use_session: cBool(),
-  respect_robots: cBool(),
-  robots_reason: cStr(),
+  where: cAny(),
+  columns: cAny(),
+  persist: cAny(),
+  browser: cAny(),
+  use_session: cAny(),
+  respect_robots: cAny(),
+  robots_reason: cAny(),
 };
 
 export const mcpHelpShape = {
