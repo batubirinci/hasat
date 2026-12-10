@@ -56,7 +56,7 @@ const NAV_TAGS = new Set(["nav", "header", "footer", "aside", "menu"]);
 const NAV_ROLES = new Set(["navigation", "banner", "contentinfo", "complementary"]);
 const AD_RE = /(?:^|[\s_-])(?:ads?|advert\w*|sponsor\w*|promo\w*|banner|cookie\w*|newsletter|popup|share|social)(?:$|[\s_-])/i;
 const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
-const SPA_MOUNT_IDS = new Set(["root", "app", "__next", "__nuxt", "svelte", "app-root", "react-root", "vue-app"]);
+const SPA_MOUNT_IDS = new Set(["root", "app", "__next", "__nuxt", "svelte", "app-root", "react-root", "vue-app", "swagger-ui", "redoc", "redoc-container"]);
 const NOSCRIPT_JS_RE = /enable\s+javascript|javascript\s+(?:is\s+)?required|requires?\s+javascript|need(?:s)?\s+(?:to\s+enable\s+)?javascript|without\s+javascript/i;
 const HEADING_RE = /^h([1-6])$/;
 
@@ -677,7 +677,7 @@ export function extractFromHtml(html: string, opts: FastExtractOptions = {}): Fa
 
   // Zero-SSR Pure CSR SPA Shell Detection (0% fake_ok, 0% false positive on valid short static pages!)
   const spaSignals: string[] = [];
-  const hasEmptySpaMount = spaMountNodes.some((n) => rawTextOf(n).trim().length < 20);
+  const hasEmptySpaMount = spaMountNodes.some((n) => rawTextOf(n).trim().length < 40);
   if (hasEmptySpaMount) spaSignals.push("empty_spa_mount");
   if (NOSCRIPT_JS_RE.test(noscriptText)) spaSignals.push("noscript_js_required");
   if (externalScriptCount > 0 && wordCount < 25) spaSignals.push("external_js_bundle_thin_body");

@@ -102,8 +102,10 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
   if (kind === "text") {
     const words = Number(row.word_count) || 0;
     if (!words) return { _status: "empty", _warning: `no main text${embeddedTip(page)}` };
-    if (words >= THIN_WORDS || /^(?:text\/(?:plain|markdown|x-markdown)|application\/(?:x-)?pdf)\b/i.test(page.contentType ?? "")) return { _status: "ok" };
+    const text = cellText(row.text);
     const shown = page.pageWords ?? words;
+    const structuredDoc = words >= 50 && !muchMore(words, shown) && (/(?:^|\n)```/.test(text) || /(?:^|\n)\|.+\|\n\|[\s:-]+\|/.test(text));
+    if (words >= THIN_WORDS || structuredDoc || /^(?:text\/(?:plain|markdown|x-markdown)|application\/(?:x-)?pdf)\b/i.test(page.contentType ?? "")) return { _status: "ok" };
     return {
       _status: "partial",
       _warning: muchMore(words, shown)
