@@ -4,6 +4,7 @@ import { Agent as HttpAgent, get as httpGet, type IncomingMessage } from "node:h
 import { Agent as HttpsAgent, get as httpsGet } from "node:https";
 import { isIP, type LookupFunction, type Socket } from "node:net";
 import { Transform } from "node:stream";
+import type { TLSSocket } from "node:tls";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { privateAddress, startAllowsPrivate } from "./sitemap";
 
@@ -96,6 +97,87 @@ const MAX_POOLED_AGENTS = 64;
 const AGENT_IDLE_EVICT_MS = 120_000;
 const pinnedAgentPool = new Map<string, PooledAgentEntry>();
 
+// ---------------------------------------------------------------------------
+// SSRF-Safe TLS Session Ticket Resumption Cache (Dal-2b / NEG-010 fix)
+// Keyed strictly by `(hostname, port, validatedIP)` with bounded LRU & 5-min TTL.
+// Survives idle keep-alive disconnects so reconnects pay 1-RTT TLS resumption!
+// ---------------------------------------------------------------------------
+
+type TlsSessionEntry = {
+  tickets: Buffer[];
+  expiresAt: number;
+};
+
+const MAX_TLS_SESSIONS = 128;
+const TLS_SESSION_TTL_MS = 5 * 60_000;
+const tlsSessionCache = new Map<string, TlsSessionEntry>();
+const tlsListenerAttached = new WeakSet<Socket>();
+const idleCloseTimers = new WeakMap<Socket, ReturnType<typeof setTimeout>>();
+
+function clearIdleCloseTimer(socket: Socket): void {
+  const t = idleCloseTimers.get(socket);
+  if (t) {
+    clearTimeout(t);
+    idleCloseTimers.delete(socket);
+  }
+}
+
+function tlsSessionKeyFor(u: URL, ip: string): string {
+  const port = u.port || "443";
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return `${host}|${port}|${ip}`;
+}
+
+export function storeTlsSession(key: string, session: Buffer, now = Date.now()): void {
+  if (!session || !session.length) return;
+  const existing = tlsSessionCache.get(key);
+  if (existing && existing.expiresAt > now) {
+    existing.tickets.push(session);
+    if (existing.tickets.length > 2) existing.tickets.shift();
+    existing.expiresAt = now + TLS_SESSION_TTL_MS;
+    tlsSessionCache.delete(key);
+    tlsSessionCache.set(key, existing);
+    return;
+  }
+  // Evict expired or oldest LRU entries
+  for (const [k, v] of tlsSessionCache) {
+    if (v.expiresAt <= now) tlsSessionCache.delete(k);
+  }
+  while (tlsSessionCache.size >= MAX_TLS_SESSIONS) {
+    const oldest = tlsSessionCache.keys().next().value;
+    if (!oldest) break;
+    tlsSessionCache.delete(oldest);
+  }
+  tlsSessionCache.set(key, { tickets: [session], expiresAt: now + TLS_SESSION_TTL_MS });
+}
+
+export function takeTlsSession(key: string, now = Date.now()): Buffer | undefined {
+  const entry = tlsSessionCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= now || entry.tickets.length === 0) {
+    tlsSessionCache.delete(key);
+    return undefined;
+  }
+  // Refresh LRU; pop a fresh ticket if >1 available, otherwise reuse the last ticket
+  tlsSessionCache.delete(key);
+  tlsSessionCache.set(key, entry);
+  return entry.tickets.length > 1 ? entry.tickets.shift() : entry.tickets[0];
+}
+
+function hasValidTlsSession(key: string, now = Date.now()): boolean {
+  const entry = tlsSessionCache.get(key);
+  if (!entry) return false;
+  if (entry.expiresAt <= now || entry.tickets.length === 0) {
+    tlsSessionCache.delete(key);
+    return false;
+  }
+  return true;
+}
+
+export function fastHttpTlsSessionCount(): number {
+  return tlsSessionCache.size;
+}
+
 function poolKeyFor(u: URL, ip: string): string {
   const port = u.port || (u.protocol === "https:" ? "443" : "80");
   const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
@@ -114,20 +196,30 @@ function hasFreeSocket(agent: HttpAgent | HttpsAgent): boolean {
 /**
  * Order validated IPs with IP-affinity:
  * 1. Validated IPs that ALREADY have a warm pooled keep-alive agent with a free socket first (fixes CDN DNS round-robin misses!).
- * 2. Validated IPs that already have an existing pooled agent.
- * 3. Remaining validated IPs in DNS order.
+ * 2. Validated IPs that have a cached TLS session ticket (for fast 1-RTT TLS resumption after idle disconnect).
+ * 3. Validated IPs that already have an existing pooled agent.
+ * 4. Remaining validated IPs in DNS order.
  */
 export function orderValidatedAddrs(u: URL, addrs: ValidatedAddr[]): ValidatedAddr[] {
   const freeWarm: ValidatedAddr[] = [];
+  const tlsWarm: ValidatedAddr[] = [];
   const warm: ValidatedAddr[] = [];
   const cold: ValidatedAddr[] = [];
+  const isHttps = u.protocol === "https:";
+  const now = Date.now();
   for (const addr of addrs) {
     const entry = pinnedAgentPool.get(poolKeyFor(u, addr.address));
-    if (!entry) cold.push(addr);
-    else if (hasFreeSocket(entry.agent)) freeWarm.push(addr);
-    else warm.push(addr);
+    if (entry && hasFreeSocket(entry.agent)) {
+      freeWarm.push(addr);
+    } else if (isHttps && hasValidTlsSession(tlsSessionKeyFor(u, addr.address), now)) {
+      tlsWarm.push(addr);
+    } else if (entry) {
+      warm.push(addr);
+    } else {
+      cold.push(addr);
+    }
   }
-  return [...freeWarm, ...warm, ...cold];
+  return [...freeWarm, ...tlsWarm, ...warm, ...cold];
 }
 
 export function selectPreferredValidatedAddr(u: URL, addrs: ValidatedAddr[]): ValidatedAddr {
@@ -228,12 +320,13 @@ function getPinnedAgent(u: URL, addr: ValidatedAddr): HttpAgent | HttpsAgent {
   return agent;
 }
 
-/** Destroy all pooled keep-alive agents cleanly (used on daemon shutdown or test cleanup). */
+/** Destroy all pooled keep-alive agents & TLS session tickets cleanly (used on daemon shutdown or test cleanup). */
 export function closeFastHttpPool(): void {
   for (const entry of pinnedAgentPool.values()) {
     entry.agent.destroy();
   }
   pinnedAgentPool.clear();
+  tlsSessionCache.clear();
 }
 
 /** Current count of pinned-IP keep-alive agents (diagnostic/test helper). */
@@ -273,20 +366,46 @@ async function requestOnce(
   const addrs = await resolveValidatedAddresses(u, allowPrivate);
   const usePool = !disableKeepAlive;
 
-  const execWithAddr = (addr: ValidatedAddr, freshSocket: boolean): Promise<{ res: IncomingMessage; reusedSocket: boolean }> =>
+  const isHttps = u.protocol === "https:";
+  const execWithAddr = (
+    addr: ValidatedAddr,
+    freshSocket: boolean,
+    allowTlsSession = true,
+  ): Promise<{ res: IncomingMessage; reusedSocket: boolean; usedTlsSession: boolean }> =>
     new Promise((resolve, reject) => {
       const pinnedLookup = makePinnedLookup(addr);
       const agent = usePool && !freshSocket ? getPinnedAgent(u, addr) : false;
+      const tlsKey = isHttps ? tlsSessionKeyFor(u, addr.address) : "";
+      // Only attach cached TLS session ticket when we will open a new TLS connection (no idle free socket)
+      const cachedSession =
+        isHttps && allowTlsSession && (!agent || !hasFreeSocket(agent)) ? takeTlsSession(tlsKey) : undefined;
       let reusedSocket = false;
-      const req = (u.protocol === "https:" ? httpsGet : httpGet)(
-        u,
-        { agent, signal, lookup: pinnedLookup, headers },
-        (res) => resolve({ res, reusedSocket }),
-      );
+      const req = isHttps
+        ? httpsGet(
+            u,
+            {
+              agent,
+              signal,
+              lookup: pinnedLookup,
+              headers,
+              ...(cachedSession ? { session: cachedSession } : {}),
+            },
+            (res) => resolve({ res, reusedSocket, usedTlsSession: Boolean(cachedSession) }),
+          )
+        : httpGet(u, { agent, signal, lookup: pinnedLookup, headers }, (res) =>
+            resolve({ res, reusedSocket, usedTlsSession: false }),
+          );
       req.on("socket", (socket: Socket) => {
         reusedSocket = req.reusedSocket;
+        clearIdleCloseTimer(socket);
         // Re-ref socket while request is actively in flight (idle sockets were unref'd on free)
         socket.ref();
+        if (isHttps && !tlsListenerAttached.has(socket)) {
+          tlsListenerAttached.add(socket);
+          (socket as TLSSocket).on("session", (sess: Buffer) => {
+            storeTlsSession(tlsKey, sess);
+          });
+        }
       });
       req.on("error", (err) => {
         if (err instanceof FastHttpError) return reject(err);
@@ -294,8 +413,9 @@ async function requestOnce(
           return reject(new FastHttpError("timeout", u.href, `request timed out: ${u.href}`));
         }
         const wrapped = new FastHttpError("network", u.href, `${u.href}: ${err.message}`);
-        (wrapped as FastHttpError & { reusedSocket?: boolean; causeCode?: string }).reusedSocket = reusedSocket;
+        (wrapped as FastHttpError & { reusedSocket?: boolean; causeCode?: string; usedTlsSession?: boolean }).reusedSocket = reusedSocket;
         (wrapped as FastHttpError & { causeCode?: string }).causeCode = (err as NodeJS.ErrnoException).code;
+        (wrapped as FastHttpError & { usedTlsSession?: boolean }).usedTlsSession = Boolean(cachedSession);
         reject(wrapped);
       });
     });
@@ -304,11 +424,40 @@ async function requestOnce(
   for (let i = 0; i < addrs.length; i++) {
     const addr = addrs[i];
     try {
-      return await execWithAddr(addr, false);
+      const got = await execWithAddr(addr, false, true);
+      // Respect server-advertised Keep-Alive timeout so idle sockets don't sit half-closed past server timeout
+      const kaHeader = got.res.headers["keep-alive"];
+      if (usePool && typeof kaHeader === "string") {
+        const tm = /\btimeout\s*=\s*(\d+)/i.exec(kaHeader);
+        if (tm) {
+          const serverIdleMs = Math.max(500, Number(tm[1]) * 1000 - 400);
+          const sock = got.res.socket;
+          if (sock && serverIdleMs < 60_000) {
+            got.res.once("end", () => {
+              if (!sock.destroyed) {
+                clearIdleCloseTimer(sock);
+                const t = setTimeout(() => {
+                  idleCloseTimers.delete(sock);
+                  if (!sock.destroyed) sock.destroy();
+                }, serverIdleMs);
+                t.unref();
+                idleCloseTimers.set(sock, t);
+              }
+            });
+          }
+        }
+      }
+      return { res: got.res, reusedSocket: got.reusedSocket };
     } catch (err) {
       lastErr = err;
+      const meta = err as FastHttpError & { reusedSocket?: boolean; causeCode?: string; usedTlsSession?: boolean };
+      // If a resumed TLS session ticket was rejected by the remote server, evict ticket and retry once cleanly without session
+      if (isHttps && !signal.aborted && meta?.usedTlsSession && !meta.reusedSocket) {
+        tlsSessionCache.delete(tlsSessionKeyFor(u, addr.address));
+        const retried = await execWithAddr(addr, false, false);
+        return { res: retried.res, reusedSocket: retried.reusedSocket };
+      }
       // Transparent single retry on a fresh pooled socket if a remote server closed an idle keep-alive connection mid-write
-      const meta = err as FastHttpError & { reusedSocket?: boolean; causeCode?: string };
       if (
         usePool &&
         !signal.aborted &&
@@ -321,7 +470,8 @@ async function requestOnce(
           stale.agent.destroy();
           pinnedAgentPool.delete(key);
         }
-        return execWithAddr(addr, false);
+        const retried = await execWithAddr(addr, false, true);
+        return { res: retried.res, reusedSocket: retried.reusedSocket };
       }
       // Dual-stack / multi-IP fallback (e.g. localhost ::1 ECONNREFUSED -> 127.0.0.1) across already-validated IPs
       if (!signal.aborted && i + 1 < addrs.length && isConnectFallbackError(err)) {

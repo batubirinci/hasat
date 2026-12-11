@@ -12,6 +12,7 @@ import { AdaptiveRouter, type ExecutionLane, type RouteMode } from "./adaptive_r
 import { extractFromHtml, extractStylesheetUrls, type ExtractedSection, type SsrPayloads } from "./fast_extract";
 import { fastHttpFetch, FastHttpError, type FastHttpOptions } from "./fast_http";
 import {
+  createEmptyCssRuleSet,
   extractHiddenCssRules,
   sanitizeSvg,
   sanitizeTextPlane,
@@ -134,16 +135,18 @@ function sniffImageType(buf: Buffer, contentType: string): string {
  * - Two-plane IPI & SVG XSS sanitizer (H_8)
  * - Multi-lingual honest S3/S7 verdict classifier (H_8)
  */
-const MAX_CSS_SHEETS = 3;
+const MAX_CSS_SHEETS = 2;
 const MAX_CSS_BYTES = 256 * 1024;
 const CSS_CACHE_TTL_MS = 5 * 60_000;
+const CSS_NEGATIVE_CACHE_TTL_MS = 5 * 60_000;
 const MAX_CSS_CACHE_ENTRIES = 128;
+const EMPTY_CSS_RULES: HiddenCssRuleSet = createEmptyCssRuleSet();
 
 export class FastEngine {
   readonly robots: RobotsCache;
   readonly router: AdaptiveRouter;
   private readonly defaultAblations?: AblationFlags;
-  private readonly cssRuleCache = new Map<string, { rules: HiddenCssRuleSet; expiresAt: number }>();
+  private readonly cssRuleCache = new Map<string, { rules: HiddenCssRuleSet; expiresAt: number; ok: boolean }>();
 
   constructor(opts: FastEngineOptions = {}) {
     this.robots = new RobotsCache(opts.robots);
@@ -151,9 +154,22 @@ export class FastEngine {
     this.defaultAblations = opts.ablations;
   }
 
+  private putCssCache(sheetUrl: string, rules: HiddenCssRuleSet, ok: boolean): void {
+    if (this.cssRuleCache.size >= MAX_CSS_CACHE_ENTRIES) {
+      const oldest = this.cssRuleCache.keys().next().value;
+      if (oldest) this.cssRuleCache.delete(oldest);
+    }
+    this.cssRuleCache.set(sheetUrl, {
+      rules,
+      ok,
+      expiresAt: Date.now() + (ok ? CSS_CACHE_TTL_MS : CSS_NEGATIVE_CACHE_TTL_MS),
+    });
+  }
+
   /**
-   * Fetch and parse up to 3 same-origin external `<link rel="stylesheet">` sheets via SSRF-safe keep-alive
-   * `fastHttpFetch` (bounded to <= 256 KB per sheet, short in-memory URL cache so repeat reads pay 0 ms).
+   * Fetch and parse up to 2 same-origin external `<link rel="stylesheet">` sheets in parallel via
+   * SSRF-safe keep-alive `fastHttpFetch` (bounded to <= 256 KB per sheet, tight 2500ms timeout,
+   * caching ALL outcomes — 2xx parsed rules AND non-2xx/error/empty results — so repeat reads pay 0 ms).
    */
   private async resolveExternalCssRules(
     html: string,
@@ -170,7 +186,7 @@ export class FastEngine {
     for (const sheetUrl of urls) {
       const cached = this.cssRuleCache.get(sheetUrl);
       if (cached && cached.expiresAt > now) {
-        results.push(cached.rules);
+        if (cached.ok) results.push(cached.rules);
       } else {
         if (cached) this.cssRuleCache.delete(sheetUrl);
         toFetch.push(sheetUrl);
@@ -178,37 +194,41 @@ export class FastEngine {
     }
 
     if (toFetch.length > 0) {
-      const sheetTimeout = Math.min(opts.timeoutMs ?? 10_000, 3_000);
-      const fetched = await Promise.allSettled(
-        toFetch.map(async (sheetUrl) => {
-          const r = await fastHttpFetch(sheetUrl, {
-            timeoutMs: sheetTimeout,
-            maxBytes: MAX_CSS_BYTES,
-            overflowPolicy: "truncate",
-            disableProtocolNative: true,
-            allowPrivate: opts.allowPrivate,
-            headers: {
-              ...(opts.headers?.["user-agent"] ? { "user-agent": opts.headers["user-agent"] } : {}),
-              accept: "text/css,*/*;q=0.1",
-            },
-          });
-          if (r.status >= 200 && r.status < 300 && r.text) {
-            const ct = r.contentType.split(";")[0].trim().toLowerCase();
-            if (!ct || ct === "text/css" || ct === "text/plain") {
-              const parsed = extractHiddenCssRules(r.text);
-              if (this.cssRuleCache.size >= MAX_CSS_CACHE_ENTRIES) {
-                const oldest = this.cssRuleCache.keys().next().value;
-                if (oldest) this.cssRuleCache.delete(oldest);
+      const sheetTimeout = Math.min(opts.timeoutMs ?? 10_000, 2_500);
+      const fetched = await Promise.all(
+        toFetch.map(async (sheetUrl): Promise<HiddenCssRuleSet | null> => {
+          try {
+            const r = await fastHttpFetch(sheetUrl, {
+              timeoutMs: sheetTimeout,
+              maxBytes: MAX_CSS_BYTES,
+              overflowPolicy: "truncate",
+              disableProtocolNative: true,
+              allowPrivate: opts.allowPrivate,
+              headers: {
+                ...(opts.headers?.["user-agent"] ? { "user-agent": opts.headers["user-agent"] } : {}),
+                accept: "text/css,*/*;q=0.1",
+              },
+            });
+            if (r.status >= 200 && r.status < 300 && r.text) {
+              const ct = r.contentType.split(";")[0].trim().toLowerCase();
+              if (!ct || ct === "text/css" || ct === "text/plain") {
+                const parsed = extractHiddenCssRules(r.text);
+                this.putCssCache(sheetUrl, parsed, true);
+                return parsed;
               }
-              this.cssRuleCache.set(sheetUrl, { rules: parsed, expiresAt: Date.now() + CSS_CACHE_TTL_MS });
-              return parsed;
             }
+            // Negative-cache non-2xx, empty, or non-CSS responses so repeat reads pay 0 ms
+            this.putCssCache(sheetUrl, EMPTY_CSS_RULES, false);
+            return null;
+          } catch {
+            // Negative-cache failed/timed-out stylesheet fetches so repeat reads pay 0 ms
+            this.putCssCache(sheetUrl, EMPTY_CSS_RULES, false);
+            return null;
           }
-          return null;
         }),
       );
-      for (const item of fetched) {
-        if (item.status === "fulfilled" && item.value) results.push(item.value);
+      for (const parsed of fetched) {
+        if (parsed) results.push(parsed);
       }
     }
 

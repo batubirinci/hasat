@@ -10,7 +10,16 @@ import { blockTitle, classifyHttpResponse } from "@hasat/shared";
 import { AdaptiveRouter, derivePathPattern } from "../src/adaptive_router";
 import { extractFromHtml } from "../src/fast_extract";
 import { FastEngine } from "../src/fast_engine";
-import { closeFastHttpPool, decodeBufferSafe, fastHttpFetch, fastHttpPoolSize, orderValidatedAddrs } from "../src/fast_http";
+import {
+  closeFastHttpPool,
+  decodeBufferSafe,
+  fastHttpFetch,
+  fastHttpPoolSize,
+  fastHttpTlsSessionCount,
+  orderValidatedAddrs,
+  storeTlsSession,
+  takeTlsSession,
+} from "../src/fast_http";
 import { classifyAndScorePayload, parseStructuredPayloadBody, synthesizePayloadMarkdown } from "../src/payload_markdown";
 import { RobotsCache } from "../src/robots_cache";
 
@@ -763,5 +772,88 @@ describe("FastEngine against Dev-Replay S1/S2/S3/S5/S6/S7/S8", () => {
     }
     const utf16BeBuf = Buffer.concat([Buffer.from([0xfe, 0xff]), utf16BePayload]);
     expect(decodeBufferSafe(utf16BeBuf, "text/html")).toBe("<h1>BE</h1>");
+  });
+
+  it("Dal-2b (NEG-010): parallel negative-cached external CSS fetch & SSRF-safe TLS session ticket cache + IP-affinity", async () => {
+    let okCssHits = 0;
+    let missingCssHits = 0;
+    let thirdCssHits = 0;
+    const srv = createServer((req, res) => {
+      const p = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      if (p === "/robots.txt") {
+        res.writeHead(200, { "content-type": "text/plain" }).end("User-agent: *\nAllow: /\n");
+        return;
+      }
+      if (p === "/a.css") {
+        okCssHits++;
+        res.writeHead(200, { "content-type": "text/css" }).end(".hide-a{display:none}");
+        return;
+      }
+      if (p === "/missing.css") {
+        missingCssHits++;
+        res.writeHead(404, { "content-type": "text/plain" }).end("not found");
+        return;
+      }
+      if (p === "/third.css") {
+        thirdCssHits++;
+        res.writeHead(200, { "content-type": "text/css" }).end(".hide-c{display:none}");
+        return;
+      }
+      if (p === "/page") {
+        res
+          .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          .end(
+            '<!doctype html><html><head><link rel="stylesheet" href="/a.css"><link rel="stylesheet" href="/missing.css"><link rel="stylesheet" href="/third.css"></head><body><main><h1>Dal2b</h1><p>PROSE_OK</p><p class="hide-a">TRAP_A</p></main></body></html>',
+          );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+
+    const engine = new FastEngine();
+    try {
+      // First read: fetches at most 2 sheets in parallel (/a.css + /missing.css), skips 3rd, strips .hide-a
+      const r1 = await engine.read(`${base}/page`);
+      expect(r1.status).toBe("ok");
+      expect(r1.markdown).toContain("PROSE_OK");
+      expect(r1.markdown).not.toContain("TRAP_A");
+      expect(okCssHits).toBe(1);
+      expect(missingCssHits).toBe(1);
+      expect(thirdCssHits).toBe(0);
+
+      // Second read: BOTH 2xx (/a.css) AND 404 (/missing.css) served from cache -> 0 extra CSS fetches!
+      const r2 = await engine.read(`${base}/page`);
+      expect(r2.markdown).not.toContain("TRAP_A");
+      expect(okCssHits).toBe(1);
+      expect(missingCssHits).toBe(1);
+    } finally {
+      engine.close();
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+
+    // SSRF-safe TLS session cache keyed by (hostname, port, validatedIP) + IP-affinity ordering
+    closeFastHttpPool();
+    expect(fastHttpTlsSessionCount()).toBe(0);
+    const key = "example.test|443|93.184.216.34";
+    storeTlsSession(key, Buffer.from("ticket-1"));
+    storeTlsSession(key, Buffer.from("ticket-2"));
+    expect(fastHttpTlsSessionCount()).toBe(1);
+
+    // orderValidatedAddrs prefers the validated IP that has a warm TLS session ticket over a cold IP!
+    const ordered = orderValidatedAddrs(new URL("https://example.test/doc"), [
+      { address: "198.51.100.10", family: 4 },
+      { address: "93.184.216.34", family: 4 },
+    ]);
+    expect(ordered[0].address).toBe("93.184.216.34");
+
+    // takeTlsSession consumes fresh ticket when >1 queued, then reuses remaining ticket cleanly
+    expect(takeTlsSession(key)?.toString()).toBe("ticket-1");
+    expect(takeTlsSession(key)?.toString()).toBe("ticket-2");
+    expect(takeTlsSession(key)?.toString()).toBe("ticket-2");
+
+    closeFastHttpPool();
+    expect(fastHttpTlsSessionCount()).toBe(0);
   });
 });
