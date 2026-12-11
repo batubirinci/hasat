@@ -9,8 +9,10 @@ import {
   DEFAULT_TEXT,
   SOCIAL_PLATFORMS,
   cellText,
+  classifyHttpResponse,
   flatten,
   getPath,
+  isHtmlRobotsPayload,
   isObj,
   itemRow,
   leftBehind,
@@ -55,6 +57,8 @@ import {
   type DirectBrowserHandle,
 } from "./headless";
 import type { RunEvent } from "./hub";
+import { fastHttpFetch, FastHttpError } from "./fast_http";
+import { wrapUntrustedContent } from "./ipi_sanitize";
 import {
   classifyAndScorePayload,
   parseStructuredPayloadBody,
@@ -150,8 +154,19 @@ class Semaphore {
 const METADATA_HOSTS = new Set(["metadata.google.internal", "metadata.goog", "169.254.169.254", "fd00:ec2::254"]);
 const isMetadataIp = (ip: string): boolean => {
   const norm = ip.replace(/^::ffff:/i, "").toLowerCase();
-  return norm.startsWith("169.254.") || norm.startsWith("fe80:") || norm === "0.0.0.0" || norm === "fd00:ec2::254";
+  return (
+    norm.startsWith("169.254.") ||
+    norm.startsWith("a9fe:") ||
+    norm.startsWith("fe80:") ||
+    norm === "0.0.0.0" ||
+    norm === "0:0" ||
+    norm === "::" ||
+    norm === "fd00:ec2::254"
+  );
 };
+
+const isSameStartHost = (startBare: string, host: string): boolean =>
+  host === startBare || (startBare === "localhost" && host === "127.0.0.1") || (startBare === "127.0.0.1" && host === "localhost");
 
 const DNS_TTL_MS = 30_000;
 const dnsCache = new Map<string, { ips: string[]; expiresAt: number }>();
@@ -175,7 +190,8 @@ async function resolveHostIps(host: string): Promise<string[]> {
 export type SsrfCheckResult = { allowed: true } | { allowed: false; reason: string; code: "protocol_blocked" | "ssrf_blocked" };
 
 /**
- * Validate a URL against protocol allow-list (http/https only for navigations) and DNS-time SSRF rules.
+ * Validate a URL against protocol allow-list (http/https only for navigations; http/https/ws/wss + data/blob for subresources)
+ * and DNS-time SSRF rules.
  * Cloud metadata / link-local IPs (169.254.0.0/16, fe80::/10, 0.0.0.0) are ALWAYS blocked, even from local start URLs.
  * Public start URLs cannot navigate or fetch any private/loopback/CGNAT/unique-local address.
  * Local/intranet start URLs (e.g. 127.0.0.1 in local dev) may reach their own host and public hosts, not other private hosts.
@@ -190,7 +206,9 @@ export async function checkRequestTarget(rawUrl: string, startHost: string, isNa
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") {
     if (!isNavigation && (u.protocol === "data:" || u.protocol === "blob:")) return { allowed: true };
-    return { allowed: false, reason: `blocked non-http(s) protocol ${u.protocol}`, code: "protocol_blocked" };
+    if (isNavigation || (u.protocol !== "ws:" && u.protocol !== "wss:")) {
+      return { allowed: false, reason: `blocked non-http(s) protocol ${u.protocol}`, code: "protocol_blocked" };
+    }
   }
   const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   const startBare = startHost.replace(/^\[|\]$/g, "").toLowerCase();
@@ -198,7 +216,7 @@ export async function checkRequestTarget(rawUrl: string, startHost: string, isNa
     return { allowed: false, reason: `ssrf_blocked: metadata/link-local host ${host} is forbidden`, code: "ssrf_blocked" };
   }
   const startIsPrivate = startAllowsPrivate(startBare);
-  const sameStartHost = host === startBare || (startBare === "localhost" && host === "127.0.0.1") || (startBare === "127.0.0.1" && host === "localhost");
+  const sameStartHost = isSameStartHost(startBare, host);
   let ips: string[];
   try {
     ips = await resolveHostIps(host);
@@ -323,44 +341,88 @@ export type RobotsVerdict = { allowed: boolean; rule?: string; crawlDelayMs?: nu
 export type RobotsChecker = (url: string, signal?: AbortSignal) => Promise<RobotsVerdict>;
 
 const ROBOTS_CACHE_TTL_MS = 5 * 60_000;
-const robotsCache = new Map<string, { rules: ReturnType<typeof parseRobots> | null; expiresAt: number }>();
+type DefaultRobotsCacheEntry =
+  | { status: "ok" | "missing"; rules: ReturnType<typeof parseRobots> | null; expiresAt: number }
+  | { status: "unreachable"; error: string; expiresAt: number };
 
-async function defaultRobotsCheck(url: string, signal?: AbortSignal): Promise<RobotsVerdict> {
-  const u = new URL(url);
+const robotsCache = new Map<string, DefaultRobotsCacheEntry>();
+
+/** Clear standalone DirectBrowser robots.txt cache (useful for deterministic unit tests). */
+export function clearDefaultRobotsCache(): void {
+  robotsCache.clear();
+}
+
+/**
+ * Standalone RFC 9309 robots.txt checker used when `createDirectBrowser()` is called without an injected `RobotsCache`.
+ * Strictly fail-closed on HTTP 5xx, network/timeout errors, and SSRF violations, and uses `fastHttpFetch` so every
+ * redirect hop undergoes manual DNS-time SSRF validation (never raw `fetch(..., { redirect: "follow" })`).
+ */
+export async function defaultRobotsCheck(url: string, signal?: AbortSignal): Promise<RobotsVerdict> {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return { allowed: false, reason: `robots.txt unreachable (invalid URL: ${url}) — every page counts as disallowed` };
+  }
+  if (signal?.aborted) {
+    return { allowed: false, reason: "robots.txt unreachable (aborted) — every page counts as disallowed" };
+  }
   const origin = u.origin;
   const now = Date.now();
   const cached = robotsCache.get(origin);
   if (cached && cached.expiresAt > now) {
-    if (!cached.rules) return { allowed: true };
+    if (cached.status === "unreachable") {
+      return { allowed: false, reason: cached.error };
+    }
+    if (cached.status === "missing" || !cached.rules) return { allowed: true };
     const d = robotsDecision(cached.rules, url);
     return d.allowed
       ? { allowed: true, crawlDelayMs: d.crawlDelayMs }
       : { allowed: false, rule: d.rule, reason: `robots.txt disallows ${u.pathname} (${d.rule}) — pass respect_robots: false (with robots_reason) only if the user takes responsibility` };
   }
+
+  const robotsUrl = `${origin}/robots.txt`;
+  const ssrf = await checkRequestTarget(robotsUrl, u.hostname, true);
+  if (!ssrf.allowed) {
+    return { allowed: false, reason: ssrf.reason };
+  }
+
   try {
-    const ssrf = await checkRequestTarget(`${origin}/robots.txt`, u.hostname, true);
-    if (!ssrf.allowed) return { allowed: true };
-    const res = await fetch(`${origin}/robots.txt`, {
-      headers: { "user-agent": "hasat" },
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(4000)]) : AbortSignal.timeout(4000),
-      redirect: "follow",
+    const res = await fastHttpFetch(robotsUrl, {
+      timeoutMs: 4000,
+      maxBytes: 512 * 1024,
+      disableProtocolNative: true,
+      userAgent: "hasat",
     });
-    if (res.status >= 400 && res.status < 500) {
-      robotsCache.set(origin, { rules: null, expiresAt: now + ROBOTS_CACHE_TTL_MS });
-      return { allowed: true };
-    }
-    if (res.ok) {
-      const text = (await res.text()).slice(0, 512 * 1024);
-      const rules = parseRobots(text);
-      robotsCache.set(origin, { rules, expiresAt: now + ROBOTS_CACHE_TTL_MS });
+
+    if (res.status >= 200 && res.status <= 299) {
+      const text = (res.text ?? "").slice(0, 512 * 1024);
+      const rules = isHtmlRobotsPayload(text) ? [] : parseRobots(text);
+      robotsCache.set(origin, { status: "ok", rules, expiresAt: now + ROBOTS_CACHE_TTL_MS });
       const d = robotsDecision(rules, url);
       return d.allowed
-      ? { allowed: true, crawlDelayMs: d.crawlDelayMs }
-      : { allowed: false, rule: d.rule, reason: `robots.txt disallows ${u.pathname} (${d.rule}) — pass respect_robots: false (with robots_reason) only if the user takes responsibility` };
+        ? { allowed: true, crawlDelayMs: d.crawlDelayMs }
+        : { allowed: false, rule: d.rule, reason: `robots.txt disallows ${u.pathname} (${d.rule}) — pass respect_robots: false (with robots_reason) only if the user takes responsibility` };
     }
-    return { allowed: true };
-  } catch {
-    return { allowed: true };
+
+    // Per RFC 9309 §2.3.1.3: 4xx (including 404/410) means unavailable -> allow all
+    if (res.status >= 400 && res.status <= 499) {
+      robotsCache.set(origin, { status: "missing", rules: null, expiresAt: now + ROBOTS_CACHE_TTL_MS });
+      return { allowed: true };
+    }
+
+    // Per RFC 9309 §2.3.1.4: 5xx or unexpected non-2xx/4xx -> fail CLOSED (every page counts as disallowed)
+    const reason = `robots.txt unreachable (HTTP ${res.status}) — every page counts as disallowed`;
+    robotsCache.set(origin, { status: "unreachable", error: reason, expiresAt: now + ROBOTS_CACHE_TTL_MS });
+    return { allowed: false, reason };
+  } catch (err) {
+    if (err instanceof FastHttpError && err.code === "ssrf_blocked") {
+      return { allowed: false, reason: `ssrf_blocked: ${err.message}` };
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    const reason = `robots.txt unreachable (${msg}) — every page counts as disallowed`;
+    robotsCache.set(origin, { status: "unreachable", error: reason, expiresAt: now + ROBOTS_CACHE_TTL_MS });
+    return { allowed: false, reason };
   }
 }
 
@@ -626,28 +688,110 @@ export type ExtractedDomMarkdown = {
   metadata: Record<string, string>;
 };
 
-const BIDI_AND_ZW = /[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g;
+const BIDI_AND_ZW = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u00AD]|\uDB40[\uDC00-\uDC7F]/g;
 
-/** Strip Unicode BiDi overrides and zero-width steganography characters. */
+/** Strip Unicode BiDi overrides, zero-width steganography, soft-hyphen, and Plane-14 Tag characters. */
 export const stripHiddenUnicode = (s: string): string => s.replace(BIDI_AND_ZW, "");
 
 /**
  * Extract structured CommonMark directly from the live rendered Chromium DOM:
  * - Evaluates real `window.getComputedStyle` to prune hidden IPI channels (`display:none`, `visibility:hidden`,
- *   `opacity:0`, offscreen `left/top <= -1000`, `clip: rect(0,0,0,0)`, `clip-path: inset(50%...)`, `font-size:0`,
- *   `sr-only`/`visually-hidden`, same fg/bg color, `[hidden]`, `[aria-hidden="true"]`).
- * - Drops `<script>`, `<style>`, `<noscript>`, `<template>`, `<iframe>`, `<svg>`, `<canvas>`, `<form>`, `<button>`, `<select>`, and comments.
+ *   `opacity < 0.05`, offscreen `left/top/right/bottom <= -999`, `text-indent <= -999`, `clip: rect(0,0,0,0)`,
+ *   `clip-path: inset(>=50% / sum >= 95%)`, `circle(0)`, `polygon(0 0,...)`, `rect(0...)`, `font-size < 1px`,
+ *   `transform: scale(0)`, zero rendered area with `overflow:hidden` / `clip-path`, `sr-only`/`visually-hidden`,
+ *   same fg/bg color via ancestor effective-background walk with RGB Euclidean distance < 15, `[hidden]`, `[aria-hidden="true"]`).
+ * - Drops `<script>`, `<style>`, `<noscript>`, `<template>`, `<iframe>`, `<svg>` (namespace-case-insensitive via `.toLowerCase()`), `<canvas>`, `<form>`, `<button>`, `<select>`, and comments.
  * - Never emits untrusted `alt` or `aria-label` strings as prose (blocks img alt / aria-label IPI channels).
  * - Iterative (non-recursive) stack walker: safe on 600+ deep DOMs without RangeError.
  * - Preserves headings, fenced code blocks with language tags, GFM tables, lists, blockquotes, inline links.
  * - ZERO `new Set` line deduplication corruption!
  */
 const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
-  const NOISE_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "IFRAME", "SVG", "CANVAS", "FORM", "BUTTON", "SELECT", "TEXTAREA", "INPUT", "OBJECT", "EMBED", "AUDIO", "VIDEO", "SOURCE", "TRACK", "MAP", "HEAD", "META", "LINK", "TITLE"]);
-  const NAV_TAGS = new Set(["NAV", "HEADER", "FOOTER", "ASIDE", "MENU"]);
+  const NOISE_TAGS = new Set(["script", "style", "noscript", "template", "iframe", "svg", "desc", "metadata", "canvas", "form", "button", "select", "textarea", "input", "object", "embed", "audio", "video", "source", "track", "map", "head", "meta", "link", "title"]);
+  const NAV_TAGS = new Set(["nav", "header", "footer", "aside", "menu"]);
   const NAV_ROLES = new Set(["navigation", "banner", "contentinfo", "complementary"]);
   const AD_RE = /(?:^|[\s_-])(?:ads?|advert\w*|sponsor\w*|promo\w*|banner|cookie[-_]?(?:banner|consent|notice|bar|modal|popup|wall|overlay|dialog|policy|preferences|settings)|newsletter|popup|share|social)(?:$|[\s_-])/i;
-  const SR_RE = /(?:^|\s)(?:sr-only|visually-hidden|screen-reader-text)(?:\s|$)/i;
+  const SR_RE = /(?:^|\s)(?:sr-only|visually-hidden|screen-reader-text|offscreen|visuallyhidden)(?:\s|$)/i;
+
+  function parseRgba(c) {
+    if (!c || c === "transparent") return { r: 0, g: 0, b: 0, a: 0 };
+    const comma = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(c.trim());
+    if (comma) {
+      return { r: parseFloat(comma[1]), g: parseFloat(comma[2]), b: parseFloat(comma[3]), a: comma[4] !== undefined ? parseFloat(comma[4]) : 1 };
+    }
+    const space = /^rgba?\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+%?))?\s*\)$/i.exec(c.trim());
+    if (space) {
+      let a = 1;
+      if (space[4] !== undefined) a = space[4].endsWith("%") ? parseFloat(space[4]) / 100 : parseFloat(space[4]);
+      return { r: parseFloat(space[1]), g: parseFloat(space[2]), b: parseFloat(space[3]), a };
+    }
+    return null;
+  }
+
+  function effectiveBgColor(el, cs) {
+    if (cs.backgroundImage && cs.backgroundImage !== "none") return null;
+    const own = parseRgba(cs.backgroundColor);
+    if (own && own.a > 0.05) return own;
+    let cur = el.parentElement;
+    while (cur) {
+      const pcs = window.getComputedStyle(cur);
+      if (pcs) {
+        if (pcs.backgroundImage && pcs.backgroundImage !== "none") return null;
+        const bg = parseRgba(pcs.backgroundColor);
+        if (bg && bg.a > 0.05) return bg;
+      }
+      cur = cur.parentElement;
+    }
+    return { r: 255, g: 255, b: 255, a: 1 };
+  }
+
+  function hasDirectTextOrLeaf(el) {
+    if (el.children.length === 0) return true;
+    const kids = el.childNodes;
+    for (let i = 0; i < kids.length; i++) {
+      if (kids[i].nodeType === 3 && (kids[i].textContent || "").trim().length > 0) return true;
+    }
+    return false;
+  }
+
+  function isHiddenClipPath(cp) {
+    if (!cp || cp === "none") return false;
+    const lower = cp.toLowerCase();
+    const inset = /inset\(\s*([^)]+)\)/.exec(lower);
+    if (inset) {
+      const parts = inset[1].split(/\s*round\b/)[0].trim().split(/\s+/);
+      const pcts = parts.map((tok) => (tok.endsWith("%") ? parseFloat(tok) : tok === "0" || tok === "0px" ? 0 : NaN));
+      if (pcts.length >= 1) {
+        const [t, r = t, b = t, l = r] = pcts;
+        if ((!Number.isNaN(t) && !Number.isNaN(b) && t + b >= 95) || (!Number.isNaN(l) && !Number.isNaN(r) && l + r >= 95)) return true;
+      }
+    }
+    if (/circle\(\s*0(?:px|%|em|rem)?(?:\s|$|\))/i.test(lower)) return true;
+    if (/ellipse\(\s*0(?:px|%|em|rem)?\s/i.test(lower) || /ellipse\(\s*[^,)]+\s+0(?:px|%|em|rem)?(?:\s|$|\))/i.test(lower)) return true;
+    if (/polygon\(\s*0(?:px|%)?\s+0(?:px|%)?(?:\s*,\s*0(?:px|%)?\s+0(?:px|%)?)*\s*\)/i.test(lower)) return true;
+    if (/rect\(\s*0(?:px|%)?[\s,]+0(?:px|%)?[\s,]+0(?:px|%)?[\s,]+0(?:px|%)?/i.test(lower)) return true;
+    return false;
+  }
+
+  function isZeroScaleTransform(tf) {
+    if (!tf || tf === "none") return false;
+    const m2 = /^matrix\(\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+),/i.exec(tf);
+    if (m2) {
+      const sx = Math.hypot(parseFloat(m2[1]), parseFloat(m2[2]));
+      const sy = Math.hypot(parseFloat(m2[3]), parseFloat(m2[4]));
+      if (sx < 0.01 || sy < 0.01) return true;
+    }
+    const m3 = /^matrix3d\(\s*([^)]+)\)/i.exec(tf);
+    if (m3) {
+      const v = m3[1].split(",").map((x) => parseFloat(x));
+      if (v.length === 16) {
+        const sx = Math.hypot(v[0], v[1], v[2]);
+        const sy = Math.hypot(v[4], v[5], v[6]);
+        if (sx < 0.01 || sy < 0.01) return true;
+      }
+    }
+    return false;
+  }
 
   function isHiddenElement(el) {
     if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true") return true;
@@ -657,32 +801,53 @@ const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
     if (!s) return false;
     if (s.display === "none" || s.visibility === "hidden" || s.visibility === "collapse") return true;
     const op = parseFloat(s.opacity);
-    if (!Number.isNaN(op) && op === 0) return true;
+    if (!Number.isNaN(op) && op < 0.05) return true;
     const fs = parseFloat(s.fontSize);
-    if (!Number.isNaN(fs) && fs <= 0.5) return true;
+    if (!Number.isNaN(fs) && fs < 1) return true;
     if (s.position === "absolute" || s.position === "fixed") {
       const left = parseFloat(s.left);
       const top = parseFloat(s.top);
-      if ((!Number.isNaN(left) && left <= -999) || (!Number.isNaN(top) && top <= -999)) return true;
+      const right = parseFloat(s.right);
+      const bottom = parseFloat(s.bottom);
+      if (
+        (!Number.isNaN(left) && left <= -999) ||
+        (!Number.isNaN(top) && top <= -999) ||
+        (!Number.isNaN(right) && right <= -999) ||
+        (!Number.isNaN(bottom) && bottom <= -999)
+      ) {
+        return true;
+      }
     }
-    if (s.clip === "rect(0px, 0px, 0px, 0px)" || s.clip === "rect(0, 0, 0, 0)") return true;
-    if (s.clipPath && /inset\(\s*(?:50|100)%/i.test(s.clipPath)) return true;
-    if (s.overflow === "hidden") {
-      const w = parseFloat(s.width);
-      const h = parseFloat(s.height);
-      if (!Number.isNaN(w) && !Number.isNaN(h) && w <= 1 && h <= 1) return true;
+    const ti = parseFloat(s.textIndent);
+    if (!Number.isNaN(ti) && ti <= -999) return true;
+    if (isZeroScaleTransform(s.transform)) return true;
+    if (s.clip && /^rect\(\s*0(?:px)?\s*,?\s*0(?:px)?\s*,?\s*0(?:px)?\s*,?\s*0(?:px)?\s*\)$/i.test(s.clip.trim())) return true;
+    if (isHiddenClipPath(s.clipPath)) return true;
+    const hasClip = Boolean(s.clipPath && s.clipPath !== "none");
+    if ((s.overflow === "hidden" && s.display !== "inline") || hasClip) {
+      const rect = el.getBoundingClientRect();
+      if (rect && (rect.width <= 1 || rect.height <= 1)) return true;
     }
-    if (s.color && s.backgroundColor && s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent" && s.color === s.backgroundColor) {
-      return true;
+    if (hasDirectTextOrLeaf(el)) {
+      const fg = parseRgba(s.color);
+      if (fg) {
+        if (fg.a < 0.05) return true;
+        const bg = effectiveBgColor(el, s);
+        if (bg) {
+          const dist = Math.hypot(fg.r - bg.r, fg.g - bg.g, fg.b - bg.b);
+          if (dist < 15) return true;
+        }
+      }
     }
     return false;
   }
 
   function isNoiseElement(el, totalLen) {
-    if (NOISE_TAGS.has(el.tagName)) return true;
+    const tagLower = el.tagName.toLowerCase();
+    if (NOISE_TAGS.has(tagLower)) return true;
     if (isHiddenElement(el)) return true;
     if (opts.removeNavigation) {
-      if (NAV_TAGS.has(el.tagName)) return true;
+      if (NAV_TAGS.has(tagLower)) return true;
       const role = (el.getAttribute("role") || "").toLowerCase();
       if (role && NAV_ROLES.has(role)) return true;
     }
@@ -704,7 +869,7 @@ const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
         const t = node.textContent || "";
         if (t) parts.push(t);
       } else if (node.nodeType === 1) {
-        if (NOISE_TAGS.has(node.tagName) || isHiddenElement(node)) continue;
+        if (NOISE_TAGS.has(node.tagName.toLowerCase()) || isHiddenElement(node)) continue;
         const kids = node.childNodes;
         for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
       }
@@ -721,7 +886,7 @@ const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
 
   function pickMain(root) {
     const candidates = [...root.querySelectorAll("main, article, [role='main']")].filter((e) => !isNoiseElement(e, totalLen));
-    const mainEl = candidates.find((e) => e.tagName === "MAIN" || e.getAttribute("role") === "main");
+    const mainEl = candidates.find((e) => e.tagName.toLowerCase() === "main" || e.getAttribute("role") === "main");
     if (mainEl && iterativeText(mainEl).length >= 120) return mainEl;
     if (candidates.length === 1 && iterativeText(candidates[0]).length >= 120) return candidates[0];
     if (candidates.length > 1) {
@@ -761,7 +926,10 @@ const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
     const matrix = rows
       .map((tr) =>
         [...tr.children]
-          .filter((c) => (c.tagName === "TH" || c.tagName === "TD") && !isHiddenElement(c))
+          .filter((c) => {
+            const ct = c.tagName.toLowerCase();
+            return (ct === "th" || ct === "td") && !isHiddenElement(c);
+          })
           .map((cell) => iterativeText(cell).replace(/\|/g, "\\|").replace(/\r?\n/g, " ")),
       )
       .filter((r) => r.length > 0);
@@ -810,7 +978,7 @@ const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
     if (node.nodeType !== 1) continue;
     const el = node;
     if (el !== mainRoot && isNoiseElement(el, totalLen)) continue;
-    const tag = el.tagName;
+    const tag = el.tagName.toUpperCase();
 
     if (tag === "PRE") {
       out.push(serializePre(el));
@@ -1374,6 +1542,12 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
   const semaphore = new Semaphore(Math.max(1, maxConcurrency));
   const checkRobots = opts.robotsCheck ?? defaultRobotsCheck;
 
+  // Per-instance short-TTL validated public host allow cache for subresource SSRF fast-path (RT-01).
+  // NEVER caches Document navigations/redirects or private/blocked IPs; guarantees ~0.01ms in-memory
+  // resolution for repeated subresources to the same validated public CDN host without redundant dns.lookup calls.
+  const VALIDATED_HOST_TTL_MS = 30_000;
+  const validatedPublicHostCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+
   // Standalone single-browser fallback if acquireLease is not provided
   let owned: DirectBrowserHandle | null = null;
   let ownedStarting: Promise<DirectBrowserHandle> | null = null;
@@ -1524,9 +1698,12 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
 
       // Single persistent CDP session per isolated page:
       // 1) Keeps Emulation.setUserAgentOverride (high-entropy Client Hints) active for the page lifetime (detaching reverts it).
-      // 2) Scopes Fetch.enable strictly to Document requests so top-level navigations AND all 3xx document redirect hops get
-      //    100% DNS-time SSRF & protocol blocking with ZERO Node↔Chromium IPC roundtrips on JS/CSS/font/image/XHR subresources!
-      // 3) Uses Chromium's native zero-IPC Network.setBlockedURLs for media/font/analytics blocking (respects mode==="images" & ablation).
+      // 2) Uses Chromium's native zero-IPC Network.setBlockedURLs for media/font/analytics blocking (respects mode==="images" & ablation)
+      //    so blocked assets are dropped natively before hitting Fetch.requestPaused.
+      // 3) Intercepts ALL remaining requests (Document, XHR, Fetch, Image, Script, Stylesheet, WebSocket, Ping, Other) via
+      //    Fetch.enable({ urlPattern: "*", requestStage: "Request" }) so BOTH top-level navigations/redirects AND untrusted
+      //    subresources undergo the exact same SSRF gate, while literal IPs and cached validated public hosts resolve synchronously
+      //    in <0.01ms in-memory without redundant dns.lookup syscalls (RT-01).
       cdp = await context.newCDPSession(page);
       if (clientHints) {
         await applyClientHints(cdp, clientHints).catch(() => {});
@@ -1536,16 +1713,83 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
         await cdp.send("Network.enable").catch(() => {});
         await cdp.send("Network.setBlockedURLs", { urls: blockedUrls }).catch(() => {});
       }
-      await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request", resourceType: "Document" }] });
+      const mainFrameId = await cdp
+        .send("Page.getFrameTree")
+        .then((r) => r.frameTree.frame.id)
+        .catch(() => "");
+      await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
       const activeCdp = cdp;
       activeCdp.on("Fetch.requestPaused", (ev) => {
+        const rUrl = ev.request.url;
+        const isNav = ev.resourceType === "Document";
+        const isMainDoc = isNav && (!mainFrameId || ev.frameId === mainFrameId);
+
+        // Synchronous <0.01ms fast-path for non-Document subresources (literal IPs + validated public host cache)
+        if (!isNav) {
+          if (rUrl === "about:blank") {
+            void activeCdp.send("Fetch.continueRequest", { requestId: ev.requestId }).catch(() => {});
+            return;
+          }
+          let parsed: URL;
+          try {
+            parsed = new URL(rUrl);
+          } catch {
+            void activeCdp.send("Fetch.failRequest", { requestId: ev.requestId, errorReason: "BlockedByClient" }).catch(() => {});
+            return;
+          }
+          const proto = parsed.protocol;
+          if (proto === "data:" || proto === "blob:") {
+            void activeCdp.send("Fetch.continueRequest", { requestId: ev.requestId }).catch(() => {});
+            return;
+          }
+          if (proto !== "http:" && proto !== "https:" && proto !== "ws:" && proto !== "wss:") {
+            void activeCdp.send("Fetch.failRequest", { requestId: ev.requestId, errorReason: "BlockedByClient" }).catch(() => {});
+            return;
+          }
+          const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+          const startBare = currentStartHost.replace(/^\[|\]$/g, "").toLowerCase();
+          if (METADATA_HOSTS.has(host) || (isIP(host) && isMetadataIp(host))) {
+            void activeCdp.send("Fetch.failRequest", { requestId: ev.requestId, errorReason: "BlockedByClient" }).catch(() => {});
+            return;
+          }
+          if (isIP(host)) {
+            if (privateAddress(host) && (!startAllowsPrivate(startBare) || !isSameStartHost(startBare, host))) {
+              void activeCdp.send("Fetch.failRequest", { requestId: ev.requestId, errorReason: "BlockedByClient" }).catch(() => {});
+              return;
+            }
+            void activeCdp.send("Fetch.continueRequest", { requestId: ev.requestId }).catch(() => {});
+            return;
+          }
+          const cachedHost = validatedPublicHostCache.get(host);
+          if (cachedHost && cachedHost.allowed && cachedHost.expiresAt > Date.now()) {
+            void activeCdp.send("Fetch.continueRequest", { requestId: ev.requestId }).catch(() => {});
+            return;
+          }
+        }
+
         void (async () => {
-          const rUrl = ev.request.url;
-          const verdict = await checkRequestTarget(rUrl, currentStartHost, true);
+          const verdict = await checkRequestTarget(rUrl, currentStartHost, isNav);
           if (!verdict.allowed) {
-            ssrfError = verdict.reason;
+            if (isMainDoc) ssrfError = verdict.reason;
             await activeCdp.send("Fetch.failRequest", { requestId: ev.requestId, errorReason: "BlockedByClient" }).catch(() => {});
             return;
+          }
+          if (!isNav) {
+            try {
+              const host = new URL(rUrl).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+              if (host && !isIP(host) && !METADATA_HOSTS.has(host) && !startAllowsPrivate(host)) {
+                const ips = dnsCache.get(host)?.ips;
+                if (ips && ips.length > 0 && ips.every((ip) => !privateAddress(ip) && !isMetadataIp(ip))) {
+                  validatedPublicHostCache.set(host, { allowed: true, expiresAt: Date.now() + VALIDATED_HOST_TTL_MS });
+                  if (validatedPublicHostCache.size > 512) {
+                    const first = validatedPublicHostCache.keys().next().value;
+                    if (first !== undefined) validatedPublicHostCache.delete(first);
+                  }
+                }
+              }
+            } catch {
+              // ignore cache update error
+            }
           }
           await activeCdp.send("Fetch.continueRequest", { requestId: ev.requestId }).catch(() => {});
         })();
@@ -1773,7 +2017,14 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
 
   async function extractText(
     url: string,
-    o: { textOptions?: Partial<TextOptions>; respectRobots?: boolean; timeoutMs?: number; cookies?: SessionCookie[]; signal?: AbortSignal } = {},
+    o: {
+      textOptions?: Partial<TextOptions>;
+      respectRobots?: boolean;
+      timeoutMs?: number;
+      cookies?: SessionCookie[];
+      signal?: AbortSignal;
+      wrapUntrusted?: boolean;
+    } = {},
   ): Promise<DirectTextResult> {
     const t0 = performance.now();
     const respect = o.respectRobots !== false;
@@ -1788,6 +2039,7 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
           const { pageInfo } = await navigateAndSettle(s, url, "text", timeoutMs, o.signal, payloadCap.hasAuthoritative);
           if ((pageInfo.httpStatus ?? 0) >= 400) {
             const row = pageRow({ _url: url, _error: `HTTP ${pageInfo.httpStatus}` }, "text", pageInfo, new Date().toISOString());
+            if (pageInfo.httpStatus === 429 && !row._reason) row._reason = "rate_limited";
             return { row, pageInfo, timingMs: performance.now() - t0 };
           }
           const structured = structuredNote(pageInfo.contentType, pageInfo.sniffed);
@@ -1820,6 +2072,24 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
             }
           }
 
+          if (finalWordCount < 80) {
+            const softVerdict = classifyHttpResponse({
+              status: pageInfo.httpStatus ?? 200,
+              title: finalTitle || pageInfo.title,
+              bodySample: finalText,
+              visibleWords: finalWordCount,
+              contentType: pageInfo.contentType,
+            });
+            if (softVerdict.blocked) {
+              const fullInfo: PageInfo = { ...pageInfo, title: finalTitle || pageInfo.title, pageWords: finalPageWords };
+              const reason = softVerdict.reason ?? "waf_challenge";
+              const row = pageRow({ _url: url, _error: `blocked:${reason}` }, "text", fullInfo, new Date().toISOString());
+              row._status = softVerdict.status;
+              row._reason = reason;
+              return { row, pageInfo: fullInfo, timingMs: performance.now() - t0 };
+            }
+          }
+
           const rowData: Row = {
             _url: url,
             ...(textOpts.includeMetadata ? { ...extracted.metadata, title: finalTitle } : { title: finalTitle }),
@@ -1828,6 +2098,10 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
           };
           const fullInfo: PageInfo = { ...pageInfo, pageWords: finalPageWords };
           const row = pageRow(rowData, "text", fullInfo, new Date().toISOString());
+          if (o.wrapUntrusted && finalText) {
+            row.text = wrapUntrustedContent(finalText, { url: pageInfo.finalUrl || url, contentType: pageInfo.contentType || "text/html" });
+          }
+          row._content_trust = "untrusted_web";
           return { row, pageInfo: fullInfo, timingMs: performance.now() - t0 };
         } finally {
           payloadCap.dispose();
@@ -2113,6 +2387,7 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
             const msg = e instanceof Error ? e.message : String(e);
             row = pageRow({ _url: url, _error: msg }, kind, pageInfo, new Date().toISOString());
             if (msg.startsWith("ssrf_blocked:") || msg.includes("non-http(s)")) row._reason = "ssrf_blocked";
+            else if (pageInfo.httpStatus === 429 && !row._reason) row._reason = "rate_limited";
           }
         }
         on({ type: "rows", startIdx: idx, rows: [row] });

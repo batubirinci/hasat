@@ -8,7 +8,7 @@ import { mcpKey, signedRoots, type Config } from "./config";
 import type { DirectBrowser } from "./direct_browser";
 import { diffRows } from "./diff";
 import { exportDir, writeExport } from "./exportfile";
-import { FastEngine } from "./fast_engine";
+import { FastEngine, wrapUntrustedContent } from "./fast_engine";
 import { runFastJsonJob, runFastShopifyJob, runFastTextJob } from "./fast_jobs";
 import { useMv3Headless } from "./headless";
 import type { Hub, HubConn, RunEvent } from "./hub";
@@ -1919,17 +1919,43 @@ export async function readPage(d: Deps, raw: unknown) {
     }
 
     const compactSections = chunk.truncated || chunk.section_not_found ? chunk.sections.slice(0, 12).map((sec) => `${sec.start}:${sec.heading}`) : [];
+    const sourceTruncated = status === "partial" || Boolean(res.truncatedByByteCap) || Boolean(res.pdf?.truncatedByPageCap);
+    const outStatus = status === "empty" ? "empty" : sourceTruncated ? "partial" : chunk.status;
+    const outTruncated = chunk.truncated || sourceTruncated;
+    const outWarning =
+      warning ??
+      (res.truncatedByByteCap
+        ? `response truncated at streaming byte cap (${res.bytesRead} bytes)`
+        : res.pdf?.truncatedByPageCap
+          ? `PDF truncated at page cap: extracted ${res.pdf.extractedPages} of ${res.pdf.pages} pages${res.pdf.nextPageCursor != null ? ` (next_page_cursor=${res.pdf.nextPageCursor})` : ""}`
+          : undefined);
+    const wrapDefault = process.env.HASAT_DISABLE_UNTRUSTED_WRAP !== "1";
+    const outContent =
+      parsedJson !== undefined
+        ? undefined
+        : wrapDefault && chunk.content
+          ? wrapUntrustedContent(chunk.content, { url: finalUrl || a.url, contentType })
+          : chunk.content;
+
     return {
-      status: status === "empty" ? "empty" : chunk.status,
+      status: outStatus,
+      content_trust: "untrusted_web" as const,
       ...(title ? { title } : {}),
       ...(finalUrl && finalUrl !== a.url ? { final_url: finalUrl } : {}),
-      ...(parsedJson !== undefined ? { data: parsedJson } : { content: chunk.content }),
-      ...(chunk.truncated || a.cursor !== undefined || a.section !== undefined
+      ...(parsedJson !== undefined ? { data: parsedJson } : { content: outContent }),
+      ...(outTruncated || a.cursor !== undefined || a.section !== undefined
         ? {
-            truncated: chunk.truncated,
+            truncated: outTruncated,
             total_chars: chunk.total_chars,
             returned_range: chunk.returned_range,
             next_cursor: chunk.next_cursor,
+          }
+        : {}),
+      ...(res.pdf?.truncatedByPageCap
+        ? {
+            pdf_pages: res.pdf.pages,
+            pdf_extracted_pages: res.pdf.extractedPages,
+            next_page_cursor: res.pdf.nextPageCursor ?? null,
           }
         : {}),
       ...(compactSections.length ? { sections: compactSections } : {}),
@@ -1938,7 +1964,7 @@ export async function readPage(d: Deps, raw: unknown) {
       ...(runId ? { run_id: runId } : {}),
       ...(reason ? { _reason: reason } : {}),
       ...(next ? { _next: next } : {}),
-      ...(warning ? { _warning: warning } : {}),
+      ...(outWarning ? { _warning: outWarning } : {}),
       ...(warnings.length ? { warnings } : {}),
     };
   } finally {

@@ -1,5 +1,14 @@
 import { Parser } from "htmlparser2";
-import { isHiddenHtmlElement, sanitizeTextPlane } from "./ipi_sanitize";
+import {
+  DEFAULT_CANVAS_BG,
+  evaluateElementCssVisibility,
+  extractHiddenCssRules,
+  HIDDEN_TAG_NAMES,
+  isHiddenHtmlElement,
+  mergeHiddenCssRuleSets,
+  sanitizeTextPlane,
+  type HiddenCssRuleSet,
+} from "./ipi_sanitize";
 
 type TextNode = { kind: "text"; text: string };
 type ElNode = {
@@ -31,6 +40,10 @@ export type FastExtractOptions = {
   removeAds?: boolean;
   resolveRelativeUrls?: boolean;
   disableIpiSanitize?: boolean;
+  /** Optional raw external CSS text blocks (e.g. fetched same-origin <link rel="stylesheet">). */
+  externalCss?: string[];
+  /** Optional pre-parsed HiddenCssRuleSets (e.g. from FastEngine's in-memory stylesheet cache). */
+  externalCssRules?: HiddenCssRuleSet[];
 };
 
 export type FastExtractResult = {
@@ -49,6 +62,8 @@ export type FastExtractResult = {
   ssr: SsrPayloads;
   needsBrowser: boolean;
   spaSignals: string[];
+  /** Same-origin external stylesheet URLs discovered in <link rel="stylesheet">. */
+  stylesheetUrls: string[];
   elapsedMs: number;
 };
 
@@ -59,7 +74,69 @@ const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "i
 const SPA_MOUNT_IDS = new Set(["root", "app", "__next", "__nuxt", "svelte", "app-root", "react-root", "vue-app"]);
 const SPA_MOUNT_ID_RE = /(?:^|[-_])(?:root|app|ui|viewer|explorer)$/i;
 const NOSCRIPT_JS_RE = /enable\s+javascript|javascript\s+(?:is\s+)?required|requires?\s+javascript|need(?:s)?\s+(?:to\s+enable\s+)?javascript|without\s+javascript/i;
+const LOADING_STUB_RE = /\b(?:loading|please\s+wait|initializing|bootstrapping|fetching\s+data|starting\s+app|yükleniyor|bitte\s+warten)\b|読み込み中/i;
 const HEADING_RE = /^h([1-6])$/;
+
+/**
+ * Quickly extract up to `maxSheets` unique same-origin `<link rel="stylesheet" href="...">` URLs from raw HTML.
+ * Ignores `media="print"`, `disabled`, and cross-origin or non-HTTP(S) links.
+ */
+export function extractStylesheetUrls(html: string, baseUrl?: string, maxSheets = 3): string[] {
+  if (!html || !baseUrl || maxSheets <= 0) return [];
+  let baseOrigin: string;
+  try {
+    baseOrigin = new URL(baseUrl).origin;
+  } catch {
+    return [];
+  }
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  const linkRe = /<link\b([^>]*)>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = linkRe.exec(html)) && urls.length < maxSheets) {
+    const attrs = m[1];
+    if (!/\brel\s*=\s*(?:"[^"]*\bstylesheet\b[^"]*"|'[^']*\bstylesheet\b[^']*'|stylesheet\b)/i.test(attrs)) continue;
+    if (/\bdisabled\b/i.test(attrs)) continue;
+    const mediaM = /\bmedia\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+    const media = (mediaM?.[1] ?? mediaM?.[2] ?? mediaM?.[3] ?? "").toLowerCase();
+    if (media && /\bprint\b/.test(media) && !/\b(?:screen|all)\b/.test(media)) continue;
+    const hrefM = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+    const href = (hrefM?.[1] ?? hrefM?.[2] ?? hrefM?.[3] ?? "").trim();
+    if (!href || /^(?:data:|javascript:|mailto:)/i.test(href)) continue;
+    try {
+      const resolved = new URL(href, baseUrl);
+      if (!/^https?:$/i.test(resolved.protocol)) continue;
+      if (resolved.origin !== baseOrigin) continue;
+      if (!seen.has(resolved.href)) {
+        seen.add(resolved.href);
+        urls.push(resolved.href);
+      }
+    } catch {
+      // ignore invalid href
+    }
+  }
+  return urls;
+}
+
+/** Iterative CSS-cascade hiding pass (embedded <style>, external stylesheets, inline style + inherited background). */
+function pruneCssHiddenNodes(root: ElNode, rules: HiddenCssRuleSet): void {
+  const stack: { node: ElNode; bg: [number, number, number, number] }[] = [{ node: root, bg: DEFAULT_CANVAS_BG }];
+  while (stack.length) {
+    const { node, bg } = stack.pop()!;
+    const kept: DomNode[] = [];
+    for (const ch of node.children) {
+      if (ch.kind === "text") {
+        kept.push(ch);
+        continue;
+      }
+      const res = evaluateElementCssVisibility(ch, rules, bg);
+      if (res.hidden) continue;
+      kept.push(ch);
+      stack.push({ node: ch, bg: res.effectiveBg });
+    }
+    node.children = kept;
+  }
+}
 
 const countWords = (s: string) => {
   const cleaned = s.replace(/^[ \t]*#{1,6}[ \t]+/gm, "").replace(/^[ \t]*(`{3,}|~{3,})[^\n]*$/gm, "");
@@ -503,13 +580,18 @@ export function extractFromHtml(html: string, opts: FastExtractOptions = {}): Fa
   let language = "";
   let inTitle = false;
   let inNoscript = false;
+  let inStyle = false;
+  let styleBuf: string[] = [];
+  const styleBlocks: string[] = [];
   let noscriptText = "";
   let scriptCapture: { kind: "next_data" | "ld_json" | "rsc" | "nuxt"; buf: string[] } | null = null;
   let externalScriptCount = 0;
   let inlineScriptCount = 0;
   const spaMountNodes: ElNode[] = [];
+  const idContainerNodes: ElNode[] = [];
 
   const ssr: SsrPayloads = { jsonLd: [], rscChunks: [] };
+  const stylesheetUrls = extractStylesheetUrls(html, opts.url, 3);
 
   // When skipping hidden subtrees (Plane-1 IPI), track nesting depth
   let hiddenSkipDepth = 0;
@@ -531,6 +613,11 @@ export function extractFromHtml(html: string, opts: FastExtractOptions = {}): Fa
         }
         if (tag === "title") {
           inTitle = true;
+          return;
+        }
+        if (tag === "style") {
+          inStyle = true;
+          styleBuf = [];
           return;
         }
         if (tag === "noscript") {
@@ -556,12 +643,14 @@ export function extractFromHtml(html: string, opts: FastExtractOptions = {}): Fa
         }
 
         // Plane-1 IPI hidden-channel stripping (unless ablated)
-        if (!disableIpi && isHiddenHtmlElement(tag, attribs)) {
+        // Note: inline `style` + `<style>` + external CSS cascade run right after parse in pruneCssHiddenNodes()
+        // so inherited background colors (e.g. body { background: #fff }) and late <style> rules apply accurately.
+        if (!disableIpi && (HIDDEN_TAG_NAMES.has(tag) || isHiddenHtmlElement(tag, { ...attribs, style: undefined }))) {
           if (!VOID_TAGS.has(tag)) hiddenSkipDepth = 1;
           return;
         }
-        // Always skip non-content style/template/head/svg even if IPI ablation is set (except template/hidden-css in ablation!)
-        if (disableIpi && (tag === "style" || tag === "head" || tag === "link" || tag === "meta")) {
+        // Always skip non-content head/link/meta even if IPI ablation is set (except template/hidden-css in ablation!)
+        if (disableIpi && (tag === "head" || tag === "link" || tag === "meta")) {
           if (!VOID_TAGS.has(tag)) hiddenSkipDepth = 1;
           return;
         }
@@ -575,12 +664,19 @@ export function extractFromHtml(html: string, opts: FastExtractOptions = {}): Fa
         if (SPA_MOUNT_IDS.has(id) || SPA_MOUNT_ID_RE.test(id) || "data-reactroot" in attribs || tag === "app-root") {
           spaMountNodes.push(el);
         }
+        if (id && (tag === "div" || tag === "section" || tag === "main")) {
+          idContainerNodes.push(el);
+        }
 
         if (!VOID_TAGS.has(tag)) stack.push(el);
       },
       ontext(data) {
         if (inTitle) {
           title += data;
+          return;
+        }
+        if (inStyle) {
+          if (!disableIpi && !inNoscript) styleBuf.push(data);
           return;
         }
         if (inNoscript) {
@@ -598,7 +694,7 @@ export function extractFromHtml(html: string, opts: FastExtractOptions = {}): Fa
       },
       oncomment(data) {
         // Plane-1 IPI: HTML comments are NEVER emitted unless IPI sanitize is explicitly ablated
-        if (disableIpi && hiddenSkipDepth === 0 && data.trim()) {
+        if (disableIpi && hiddenSkipDepth === 0 && !inStyle && data.trim()) {
           const parent = stack[stack.length - 1];
           parent.children.push({ kind: "text", text: data });
         }
@@ -607,6 +703,16 @@ export function extractFromHtml(html: string, opts: FastExtractOptions = {}): Fa
         const tag = name.toLowerCase();
         if (tag === "title") {
           inTitle = false;
+          return;
+        }
+        if (tag === "style") {
+          if (inStyle) {
+            inStyle = false;
+            if (!disableIpi && styleBuf.length) {
+              styleBlocks.push(styleBuf.join(""));
+            }
+            styleBuf = [];
+          }
           return;
         }
         if (tag === "noscript") {
@@ -663,6 +769,22 @@ export function extractFromHtml(html: string, opts: FastExtractOptions = {}): Fa
   parser.write(html);
   parser.end();
 
+  // Apply deterministic CSS cascade hiding pass (embedded <style>, external stylesheets, inline styles + inherited bg)
+  if (!disableIpi) {
+    const ruleSets: HiddenCssRuleSet[] = [];
+    if (opts.externalCssRules?.length) {
+      for (const rs of opts.externalCssRules) ruleSets.push(rs);
+    }
+    if (opts.externalCss?.length) {
+      for (const css of opts.externalCss) ruleSets.push(extractHiddenCssRules(css));
+    }
+    for (const css of styleBlocks) {
+      ruleSets.push(extractHiddenCssRules(css));
+    }
+    const mergedRules = ruleSets.length === 1 ? ruleSets[0] : mergeHiddenCssRuleSets(ruleSets);
+    pruneCssHiddenNodes(root, mergedRules);
+  }
+
   const body = bodyNode ?? root;
   computeTextLengths(body);
   pruneBoilerplate(body, removeNavigation, removeAds);
@@ -684,13 +806,24 @@ export function extractFromHtml(html: string, opts: FastExtractOptions = {}): Fa
   if (externalScriptCount > 0 && wordCount < 25) spaSignals.push("external_js_bundle_thin_body");
   if (wordCount === 0 && (externalScriptCount > 0 || inlineScriptCount > 0)) spaSignals.push("zero_text_with_scripts");
 
+  const hasLoadingStub = LOADING_STUB_RE.test(cleanMarkdown);
+  if ((externalScriptCount > 0 || inlineScriptCount > 0) && wordCount < 25 && hasLoadingStub) {
+    spaSignals.push("spa_loading_stub");
+  }
+  const hasEmptyIdContainer = idContainerNodes.some((n) => rawTextOf(n).trim().length === 0);
+  if (externalScriptCount > 0 && wordCount < 10 && hasEmptyIdContainer) {
+    spaSignals.push("external_js_empty_mount");
+  }
+
   const hasSsrPayload = ssr.nextData !== undefined || ssr.jsonLd.length > 0 || ssr.rscChunks.length > 0;
   const needsBrowser =
     wordCount < 25 &&
     !hasSsrPayload &&
     (spaSignals.includes("empty_spa_mount") ||
       spaSignals.includes("noscript_js_required") ||
-      spaSignals.includes("zero_text_with_scripts"));
+      spaSignals.includes("zero_text_with_scripts") ||
+      spaSignals.includes("spa_loading_stub") ||
+      spaSignals.includes("external_js_empty_mount"));
 
   return {
     title: cleanTitle,
@@ -708,6 +841,7 @@ export function extractFromHtml(html: string, opts: FastExtractOptions = {}): Fa
     ssr,
     needsBrowser,
     spaSignals,
+    stylesheetUrls,
     elapsedMs: performance.now() - t0,
   };
 }

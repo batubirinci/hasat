@@ -10,7 +10,8 @@ import { blockTitle, classifyHttpResponse } from "@hasat/shared";
 import { AdaptiveRouter, derivePathPattern } from "../src/adaptive_router";
 import { extractFromHtml } from "../src/fast_extract";
 import { FastEngine } from "../src/fast_engine";
-import { closeFastHttpPool, fastHttpFetch, fastHttpPoolSize } from "../src/fast_http";
+import { closeFastHttpPool, decodeBufferSafe, fastHttpFetch, fastHttpPoolSize, orderValidatedAddrs } from "../src/fast_http";
+import { classifyAndScorePayload, parseStructuredPayloadBody, synthesizePayloadMarkdown } from "../src/payload_markdown";
 import { RobotsCache } from "../src/robots_cache";
 
 const DEV_REPLAY_SERVER = path.resolve(process.cwd(), ".edd/datasets/dev_replay/server.mjs");
@@ -614,11 +615,153 @@ describe("FastEngine against Dev-Replay S1/S2/S3/S5/S6/S7/S8", () => {
       // 5. SSRF guard still blocks private IP literals when allowPrivate: false
       await expect(fastHttpFetch("http://169.254.169.254/latest/meta-data/", { allowPrivate: false })).rejects.toThrow(/private address 169\.254\.169\.254 was blocked/i);
       expect(fastHttpPoolSize()).toBeGreaterThan(0);
+
+      // 6. L-01 IP-affinity: when DNS rotates order putting a cold IP first and warm 127.0.0.1 second,
+      // orderValidatedAddrs MUST prefer warm 127.0.0.1!
+      const ordered = orderValidatedAddrs(new URL(kaBase), [
+        { address: "198.51.100.99", family: 4 },
+        { address: "127.0.0.1", family: 4 },
+      ]);
+      expect(ordered[0].address).toBe("127.0.0.1");
     } finally {
       engine.close();
       closeFastHttpPool();
       expect(fastHttpPoolSize()).toBe(0);
       await new Promise<void>((r) => kaServer.close(() => r()));
     }
+  });
+
+  it("Dal-2 regressions: RT-02 external CSS fetch+cache, RT-04 custom SPA mount, RT-05 AsyncAPI 2/3 & OpenAPI dedup, RT-09 charset/BOM, F4b-2 json robots audit", async () => {
+    let cssHits = 0;
+    const srv = createServer((req, res) => {
+      const p = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      if (p === "/robots.txt") {
+        res.writeHead(200, { "content-type": "text/plain" }).end("User-agent: *\nAllow: /\n");
+        return;
+      }
+      if (p === "/site.css") {
+        cssHits++;
+        res.writeHead(200, { "content-type": "text/css" }).end("body{background:#fff}.trap{display:none}.wh{color:#fff}");
+        return;
+      }
+      if (p === "/css-page") {
+        res
+          .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          .end('<!doctype html><html><head><link rel="stylesheet" href="/site.css"></head><body><main><h1>Doc</h1><p>VISIBLE_OK</p><p class="trap">HIDDEN_TRAP_1</p><p class="wh">HIDDEN_TRAP_2</p></main></body></html>');
+        return;
+      }
+      if (p === "/api/items.json") {
+        res.writeHead(200, { "content-type": "application/json" }).end('{"items":[{"id":1}]}');
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+
+    const engine = new FastEngine();
+    try {
+      // RT-02: fetches same-origin stylesheet once, strips traps, and caches on repeat read (0 extra CSS hits!)
+      const r1 = await engine.read(`${base}/css-page`);
+      expect(r1.status).toBe("ok");
+      expect(r1.markdown).toContain("VISIBLE_OK");
+      expect(r1.markdown).not.toContain("HIDDEN_TRAP_1");
+      expect(r1.markdown).not.toContain("HIDDEN_TRAP_2");
+      expect(cssHits).toBe(1);
+
+      const r2 = await engine.read(`${base}/css-page`);
+      expect(r2.markdown).not.toContain("HIDDEN_TRAP_1");
+      expect(cssHits).toBe(1); // served from in-memory CSS rule cache!
+
+      // F4b-2: json mode respectRobots:false override is recorded in RobotsCache audit log!
+      const jr = await engine.read(`${base}/api/items.json`, {
+        mode: "json",
+        respectRobots: false,
+        robotsReason: "explicit user json audit test",
+      });
+      expect(jr.status).toBe("ok");
+      expect(engine.robots.getOverrideAuditLog()).toHaveLength(1);
+      expect(engine.robots.getOverrideAuditLog()[0].robotsReason).toBe("explicit user json audit test");
+    } finally {
+      engine.close();
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+
+    // RT-04: generic custom SPA mount ID with loading stub triggers needsBrowser, static short page stays fast HTTP
+    const spaShell = extractFromHtml(
+      '<!doctype html><html><body><div id="page-shell"><h1>Acme Catalog</h1><p>Loading...</p></div><script src="/static/catalog.js"></script></body></html>',
+    );
+    expect(spaShell.needsBrowser).toBe(true);
+    expect(spaShell.spaSignals).toContain("spa_loading_stub");
+
+    const staticShort = extractFromHtml(
+      "<!doctype html><html><body><main><h1>Status</h1><p>All services are operational today.</p></main></body></html>",
+    );
+    expect(staticShort.needsBrowser).toBe(false);
+
+    // RT-05: AsyncAPI 2.x YAML & 3.x JSON synthesis + OpenAPI non-duplicate endpoint emission
+    const asyncYaml = `asyncapi: "2.6.0"\ninfo:\n  title: Order Events\n  version: "1.0.0"\n  description: Broker spec ASYNC_YAML_ANCHOR\nchannels:\n  orders/created:\n    publish:\n      summary: Emit order created\n      operationId: publishOrderCreated\n`;
+    const parsedAsync = parseStructuredPayloadBody(asyncYaml, "application/yaml", "https://a.test/events.yaml");
+    const scoredAsync = classifyAndScorePayload({ url: "https://a.test/events.yaml", status: 200, contentType: "application/yaml", body: parsedAsync }, "https://a.test/");
+    expect(scoredAsync?.kind).toBe("openapi");
+    const synthAsync = synthesizePayloadMarkdown(scoredAsync!);
+    expect(synthAsync.markdown).toContain("ASYNC_YAML_ANCHOR");
+    expect(synthAsync.markdown).toContain("orders/created");
+    expect(synthAsync.markdown).toContain("publishOrderCreated");
+
+    const asyncV3 = {
+      asyncapi: "3.0.0",
+      info: { title: "Payments Mesh", version: "3.0.0" },
+      channels: { paymentEvents: { address: "payments.settled", messages: { settled: { title: "PaymentSettled" } } } },
+      operations: { sendPayment: { action: "send", channel: { $ref: "#/channels/paymentEvents" }, summary: "Send settled payment" } },
+    };
+    const scoredV3 = classifyAndScorePayload({ url: "https://a.test/v3.json", status: 200, contentType: "application/json", body: asyncV3 }, "https://a.test/");
+    expect(scoredV3?.kind).toBe("openapi");
+    const synthV3 = synthesizePayloadMarkdown(scoredV3!);
+    expect(synthV3.markdown).toContain("payments.settled");
+    expect(synthV3.markdown).toContain("Send settled payment");
+
+    // OpenAPI deduplication: detailed endpoint with params MUST appear ONLY ONCE (not duplicated in ## Endpoints table!)
+    const oaSpec = {
+      openapi: "3.0.3",
+      info: { title: "Pet API", version: "1.0" },
+      paths: {
+        "/health": { get: { summary: "Health check", tags: ["ops"], responses: { "200": { description: "OK" } } } },
+        "/pets/{id}": {
+          get: {
+            summary: "Find pet by ID",
+            operationId: "getPetById",
+            parameters: [{ name: "id", in: "path", required: true, description: "Pet ID" }],
+            responses: { "200": { description: "Pet record" } },
+          },
+        },
+      },
+    };
+    const oaScored = classifyAndScorePayload({ url: "https://a.test/openapi.json", status: 200, contentType: "application/json", body: oaSpec }, "https://a.test/");
+    const oaMd = synthesizePayloadMarkdown(oaScored!).markdown;
+    expect(oaMd.match(/\/pets\/\{id\}/g)?.length).toBe(1);
+    expect(oaMd.match(/\/health/g)?.length).toBe(1);
+
+    // RT-09: Charset & BOM sniffing (meta charset windows-1252, UTF-16 LE/BE BOM, UTF-8 BOM)
+    const winMetaBuf = Buffer.concat([
+      Buffer.from('<meta charset="windows-1252"><p>', "ascii"),
+      Buffer.from([0x93, 0x50, 0x72, 0xfc, 0x66, 0x75, 0x6e, 0x67, 0x94]),
+      Buffer.from("</p>", "ascii"),
+    ]);
+    const decodedWin = decodeBufferSafe(winMetaBuf, "text/html");
+    expect(decodedWin).toContain("“Prüfung”");
+    expect(decodedWin).not.toContain("\uFFFD");
+
+    const utf16LeBuf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("<h1>UTF16LE_OK</h1>", "utf16le")]);
+    expect(decodeBufferSafe(utf16LeBuf, "text/html")).toBe("<h1>UTF16LE_OK</h1>");
+
+    const utf16BeText = "<h1>BE</h1>";
+    const utf16BePayload = Buffer.alloc(utf16BeText.length * 2);
+    for (let i = 0; i < utf16BeText.length; i++) {
+      utf16BePayload[i * 2] = 0;
+      utf16BePayload[i * 2 + 1] = utf16BeText.charCodeAt(i);
+    }
+    const utf16BeBuf = Buffer.concat([Buffer.from([0xfe, 0xff]), utf16BePayload]);
+    expect(decodeBufferSafe(utf16BeBuf, "text/html")).toBe("<h1>BE</h1>");
   });
 });

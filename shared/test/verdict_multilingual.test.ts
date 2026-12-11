@@ -148,4 +148,45 @@ describe("Multi-lingual soft-block, WAF, 429, TLS & login classifier (H_8 / S3)"
     expect(parseRetryAfterSeconds("Thu, 01 Oct 2026 00:01:00 GMT", now)).toBe(60);
     expect(parseRetryAfterSeconds("invalid")).toBeUndefined();
   });
+
+  it("RT-06: detects compound TR/DE/JA HTTP 200 soft-blocks with 0% false positives on legitimate Turkish tech blogs", () => {
+    const cases = [
+      {
+        title: "Bot doğrulaması gerekiyor — Erişim engellendi",
+        body: "<h1>Bot doğrulaması gerekiyor — Erişim engellendi</h1><p>İsteğiniz güvenlik duvarımız tarafından durduruldu. Devam etmek için lütfen bot doğrulamasını tamamlayın.</p>",
+      },
+      {
+        title: "Sicherheitsprüfung — Zugriff verweigert",
+        body: "<h1>Sicherheitsprüfung — Zugriff verweigert</h1><p>Ihre Anfrage wurde aus Sicherheitsgründen blockiert. Bitte schließen Sie die Überprüfung ab.</p>",
+      },
+      {
+        title: "アクセスが拒否されました — ボット確認",
+        body: "<h1>アクセスが拒否されました — ボット確認</h1><p>セキュリティシステムによりアクセスが制限されました。続行するにはボット確認を完了してください。</p>",
+      },
+    ];
+    for (const c of cases) {
+      expect(blockTitle(c.title), c.title).toMatchObject({ kind: "challenge" });
+      const res = classifyHttpResponse({ status: 200, title: c.title, bodySample: c.body, contentType: "text/html" });
+      expect(res.blocked, c.title).toBe(true);
+      expect(res.status, c.title).toBe("blocked");
+    }
+
+    // Legitimate non-vendor title MUST NOT trigger blockTitle
+    expect(blockTitle("Access denied - The Hindu")).toBeUndefined();
+
+    // Legitimate >= 80 word Turkish technical blog discussing HTTP 403 / Erişim Engellendi -> 0% FP!
+    const trArticle =
+      "<article><h1>HTTP 403 ve Erişim Engellendi Hatalarını Çözme Rehberi</h1>" +
+      "<p>Modern web uygulamalarında HTTP 403 Forbidden ve erişim engellendi yanıtları genellikle yanlış yapılandırılmış yetkilendirme kuralları, ters vekil başlık eksiklikleri veya dosya sistemi izin hatalarından kaynaklanır. ".repeat(
+        6,
+      ) +
+      "</p></article>";
+    const legitRes = classifyHttpResponse({
+      status: 200,
+      title: "HTTP 403 ve Erişim Engellendi Hatalarını Çözme Rehberi",
+      bodySample: trArticle,
+      contentType: "text/html",
+    });
+    expect(legitRes).toEqual({ blocked: false, status: "ok" });
+  });
 });

@@ -186,6 +186,14 @@ export async function runFastTextJob(
               if (res.truncatedByByteCap) {
                 row._status = "partial";
                 row._warning = res.warning ?? `response truncated at streaming byte cap (${res.bytesRead} bytes)`;
+              } else if (res.pdf?.truncatedByPageCap) {
+                row._status = "partial";
+                row._warning =
+                  res.warning ??
+                  `PDF truncated at page cap: extracted ${res.pdf.extractedPages} of ${res.pdf.pages} pages${res.pdf.nextPageCursor != null ? ` (next_page_cursor=${res.pdf.nextPageCursor})` : ""}`;
+              } else if (res.status === "partial") {
+                row._status = "partial";
+                if (res.warning && !row._warning) row._warning = res.warning;
               } else if (res.warning && !row._warning) {
                 row._warning = res.warning;
               }
@@ -194,6 +202,7 @@ export async function runFastTextJob(
               }
               if (res.reason && !row._reason && row._status !== "ok") row._reason = res.reason;
               if (res.next && !row._next && row._status !== "ok") row._next = res.next;
+              row._content_trust = "untrusted_web";
             }
           }
         } catch (e) {

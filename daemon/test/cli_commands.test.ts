@@ -138,6 +138,76 @@ describe("First-class Hasat CLI commands (H_4, H_5, H_10)", () => {
     const direct = runDoctor(cfg, { probeCmd: () => ({ missing: true, status: null }), envMap: {} });
     expect(direct.env.isolated).toBe(false);
   });
+
+  it("D5-01/02/03 & RT-10: doctor checks real Chromium executable & agy in PATH without side effects, and read exits non-zero on browser_unavailable", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "hasat-doctor-d5-"));
+    try {
+      const emptyPw = join(tmp, "empty-pw");
+      const fakeBin = join(tmp, "bin");
+      mkdirSync(emptyPw, { recursive: true });
+      mkdirSync(fakeBin, { recursive: true });
+      writeFileSync(join(fakeBin, "agy"), "#!/bin/sh\necho 1.0.0\n", { mode: 0o755 });
+
+      const cfg = dummyCfg(join(tmp, "home"));
+      // Empty PLAYWRIGHT_BROWSERS_PATH MUST report chromium.available = false; agy detected via PATH
+      const rEmpty = runDoctor(cfg, {
+        homeDir: tmp,
+        envMap: { PLAYWRIGHT_BROWSERS_PATH: emptyPw, PATH: fakeBin },
+      });
+      expect(rEmpty.chromium.available).toBe(false);
+      expect(rEmpty.harnesses.agy).toBe(true);
+      expect(rEmpty.harnesses.codex).toBe(false);
+      expect(existsSync(join(tmp, ".codex"))).toBe(false); // zero side-effect!
+
+      // When a real Playwright Chromium executable exists, chromium.available = true
+      const chromeDir = join(emptyPw, "chromium-1200", "chrome-linux");
+      mkdirSync(chromeDir, { recursive: true });
+      writeFileSync(join(chromeDir, "chrome"), "#!/bin/sh\n", { mode: 0o755 });
+      const rFound = runDoctor(cfg, {
+        homeDir: tmp,
+        envMap: { PLAYWRIGHT_BROWSERS_PATH: emptyPw, PATH: fakeBin },
+      });
+      expect(rFound.chromium.available).toBe(true);
+
+      // CLI `hasat read <spa>` MUST exit non-zero (1) when daemon reports browser_unavailable!
+      const outErr: string[] = [];
+      const exitCode = await runCli(["read", "https://spa.example.test/"], {
+        cfg,
+        fastRead: async (url) => ({ status: "empty", url, needs_browser: true }),
+        callDaemon: async () => ({ status: "error", _reason: "browser_unavailable", _error: "Chromium missing" }),
+        stdout: (s) => outErr.push(s),
+        stderr: () => {},
+      });
+      expect(exitCode).toBe(1);
+      expect(outErr.join("\n")).toContain("browser_unavailable");
+
+      // CLI `hasat read` wraps untrusted content with <hasat_untrusted_content> by default and tags content_trust in JSON
+      const outMd: string[] = [];
+      const mdCode = await runCli(["read", "https://example.test/doc", "--format", "md"], {
+        cfg,
+        fastRead: async (url) => ({ status: "ok", url, content_type: "text/html", markdown: "# Hello\n\nWorld" }),
+        stdout: (s) => outMd.push(s),
+      });
+      expect(mdCode).toBe(0);
+      expect(outMd.join("\n")).toContain('<hasat_untrusted_content url="https://example.test/doc"');
+      expect(outMd.join("\n")).toContain("</hasat_untrusted_content>");
+
+      const outJson: string[] = [];
+      const jsonCode = await runCli(["read", "https://example.test/doc", "--format", "json"], {
+        cfg,
+        fastRead: async (url) => ({ status: "partial", url, truncated: true, _warning: "byte cap", markdown: "# Partial" }),
+        stdout: (s) => outJson.push(s),
+      });
+      expect(jsonCode).toBe(0);
+      const parsedJson = JSON.parse(outJson.join("\n"));
+      expect(parsedJson.status).toBe("partial");
+      expect(parsedJson.truncated).toBe(true);
+      expect(parsedJson._warning).toBe("byte cap");
+      expect(parsedJson.content_trust).toBe("untrusted_web");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Multi-harness setup (--target claude|codex|agy|all, --dry-run)", () => {

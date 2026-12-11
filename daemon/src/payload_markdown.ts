@@ -182,12 +182,15 @@ export function classifyAndScorePayload(payload: CapturedPayload, pageUrl: strin
 
   const body = payload.body;
 
-  // 1. OpenAPI 3.x / Swagger 2.x / AsyncAPI specification
+  // 1. OpenAPI 3.x / Swagger 2.x / AsyncAPI 2.x & 3.x specification
   if (isObj(body)) {
     const isOpenApi = (typeof body.openapi === "string" || typeof body.swagger === "string") && isObj(body.paths);
-    const isAsyncApi = typeof body.asyncapi === "string" && isObj(body.channels);
+    const isAsyncApi = typeof body.asyncapi === "string" && (isObj(body.channels) || isObj(body.operations));
     if (isOpenApi || isAsyncApi) {
-      const routeCount = Object.keys((isOpenApi ? body.paths : body.channels) as Record<string, unknown>).length;
+      const routeCount = isOpenApi
+        ? Object.keys(body.paths as Record<string, unknown>).length
+        : (isObj(body.channels) ? Object.keys(body.channels).length : 0) +
+          (isObj(body.operations) ? Object.keys(body.operations).length : 0);
       if (routeCount > 0) {
         const info = isObj(body.info) ? body.info : undefined;
         const score = 200 + Math.min(200, routeCount * 4) + (typeof info?.title === "string" ? 25 : 0);
@@ -241,7 +244,179 @@ export function classifyAndScorePayload(payload: CapturedPayload, pageUrl: strin
 // Generic CommonMark Synthesizers
 // ---------------------------------------------------------------------------
 
+function synthesizeAsyncApiMarkdown(spec: Record<string, unknown>, sourceUrl: string): { title: string; markdown: string } {
+  const info = isObj(spec.info) ? spec.info : {};
+  const rawTitle = typeof info.title === "string" && info.title.trim() ? cleanText(info.title) : humanizeUrlTitle(sourceUrl);
+  const version = typeof info.version === "string" && info.version.trim() ? cleanText(info.version) : "";
+  const lines: string[] = [];
+
+  lines.push(`# ${rawTitle}${version ? ` (v${version})` : ""}`);
+
+  if (typeof info.description === "string" && info.description.trim()) {
+    lines.push("", stripInlineHtml(info.description));
+  }
+
+  // Servers (AsyncAPI 2.x / 3.x object map or array)
+  const servers: string[] = [];
+  if (isObj(spec.servers)) {
+    for (const [name, srv] of Object.entries(spec.servers)) {
+      if (!isObj(srv)) continue;
+      const addr =
+        typeof srv.url === "string" && srv.url.trim()
+          ? cleanText(srv.url)
+          : typeof srv.host === "string" && srv.host.trim()
+            ? cleanText(srv.host) + (typeof srv.pathname === "string" ? cleanText(srv.pathname) : "")
+            : "";
+      const proto = typeof srv.protocol === "string" && srv.protocol.trim() ? cleanText(srv.protocol) : "";
+      if (addr) servers.push(`\`${addr}\`${proto ? ` (${proto})` : ""} [${cleanText(name)}]`);
+    }
+  } else if (Array.isArray(spec.servers)) {
+    for (const srv of spec.servers) {
+      if (isObj(srv) && typeof srv.url === "string" && srv.url.trim()) servers.push(`\`${cleanText(srv.url)}\``);
+    }
+  }
+  if (servers.length) {
+    lines.push("", `**Servers:** ${servers.join(", ")}`);
+  }
+
+  // Channels (AsyncAPI 2.x publish/subscribe & 3.x address/messages)
+  type AsyncOpEntry = {
+    action: string;
+    channel: string;
+    summary: string;
+    description: string;
+    operationId: string;
+    tags: string[];
+    messages: string[];
+  };
+  const ops: AsyncOpEntry[] = [];
+  const channelAddressByKey = new Map<string, string>();
+
+  if (isObj(spec.channels)) {
+    for (const [chKey, rawCh] of Object.entries(spec.channels)) {
+      if (!isObj(rawCh)) continue;
+      const chName = typeof rawCh.address === "string" && rawCh.address.trim() ? cleanText(rawCh.address) : cleanText(chKey);
+      channelAddressByKey.set(chKey, chName);
+      const chDesc = typeof rawCh.description === "string" ? stripInlineHtml(rawCh.description) : "";
+
+      // AsyncAPI 2.x: publish / subscribe
+      let foundV2Op = false;
+      for (const dir of ["publish", "subscribe"] as const) {
+        const rawOp = rawCh[dir];
+        if (!isObj(rawOp)) continue;
+        foundV2Op = true;
+        const summary = typeof rawOp.summary === "string" ? stripInlineHtml(rawOp.summary) : "";
+        const description = typeof rawOp.description === "string" ? stripInlineHtml(rawOp.description) : chDesc;
+        const operationId = typeof rawOp.operationId === "string" ? cleanText(rawOp.operationId) : "";
+        const tags = Array.isArray(rawOp.tags)
+          ? rawOp.tags
+              .map((t) => (typeof t === "string" ? cleanText(t) : isObj(t) && typeof t.name === "string" ? cleanText(t.name) : ""))
+              .filter(Boolean)
+          : [];
+        const messages: string[] = [];
+        if (isObj(rawOp.message)) {
+          const mName =
+            typeof rawOp.message.name === "string"
+              ? cleanText(rawOp.message.name)
+              : typeof rawOp.message.title === "string"
+                ? cleanText(rawOp.message.title)
+                : "";
+          const mSum = typeof rawOp.message.summary === "string" ? stripInlineHtml(rawOp.message.summary) : "";
+          if (mName || mSum) messages.push([mName, mSum].filter(Boolean).join(": "));
+        }
+        ops.push({ action: dir.toUpperCase(), channel: chName, summary, description, operationId, tags, messages });
+      }
+
+      // AsyncAPI 3.x: channel with messages (or standalone channel entry when no 2.x publish/subscribe)
+      if (!foundV2Op) {
+        const messages: string[] = [];
+        if (isObj(rawCh.messages)) {
+          for (const [mKey, mVal] of Object.entries(rawCh.messages)) {
+            if (isObj(mVal)) {
+              const mName = typeof mVal.name === "string" ? cleanText(mVal.name) : typeof mVal.title === "string" ? cleanText(mVal.title) : cleanText(mKey);
+              const mSum = typeof mVal.summary === "string" ? stripInlineHtml(mVal.summary) : typeof mVal.description === "string" ? stripInlineHtml(mVal.description) : "";
+              messages.push(mSum ? `\`${mName}\`: ${mSum}` : `\`${mName}\``);
+            } else {
+              messages.push(`\`${cleanText(mKey)}\``);
+            }
+          }
+        }
+        const chSummary = typeof rawCh.summary === "string" ? stripInlineHtml(rawCh.summary) : typeof rawCh.title === "string" ? cleanText(rawCh.title) : "";
+        if (!isObj(spec.operations) || messages.length || chSummary || chDesc) {
+          ops.push({ action: "CHANNEL", channel: chName, summary: chSummary, description: chDesc, operationId: cleanText(chKey), tags: [], messages });
+        }
+      }
+    }
+  }
+
+  // AsyncAPI 3.x top-level `operations`
+  if (isObj(spec.operations)) {
+    for (const [opKey, rawOp] of Object.entries(spec.operations)) {
+      if (!isObj(rawOp)) continue;
+      const action = typeof rawOp.action === "string" && rawOp.action.trim() ? cleanText(rawOp.action).toUpperCase() : "OPERATION";
+      let chRef = "";
+      if (typeof rawOp.channel === "string") {
+        chRef = cleanText(rawOp.channel);
+      } else if (isObj(rawOp.channel) && typeof rawOp.channel.$ref === "string") {
+        const refKey = rawOp.channel.$ref.replace(/^#\/channels\//, "");
+        chRef = channelAddressByKey.get(refKey) ?? cleanText(refKey);
+      }
+      const summary = typeof rawOp.summary === "string" ? stripInlineHtml(rawOp.summary) : typeof rawOp.title === "string" ? cleanText(rawOp.title) : "";
+      const description = typeof rawOp.description === "string" ? stripInlineHtml(rawOp.description) : "";
+      const tags = Array.isArray(rawOp.tags)
+        ? rawOp.tags
+            .map((t) => (typeof t === "string" ? cleanText(t) : isObj(t) && typeof t.name === "string" ? cleanText(t.name) : ""))
+            .filter(Boolean)
+        : [];
+      ops.push({ action, channel: chRef || cleanText(opKey), summary, description, operationId: cleanText(opKey), tags, messages: [] });
+    }
+  }
+
+  if (ops.length) {
+    lines.push("", "## Channels", "", "| Action | Channel | Operation ID | Summary |", "| --- | --- | --- | --- |");
+    for (const op of ops.slice(0, 100)) {
+      const descPart = op.summary || op.description || op.messages.join("; ") || "-";
+      lines.push(
+        `| ${escapePipe(op.action)} | \`${escapePipe(op.channel)}\` | ${op.operationId ? `\`${escapePipe(op.operationId)}\`` : "-"} | ${escapePipe(descPart)} |`,
+      );
+    }
+  }
+
+  // Schemas & Messages from components
+  const components = isObj(spec.components) ? spec.components : undefined;
+  const schemas = components && isObj(components.schemas) ? components.schemas : undefined;
+  if (schemas) {
+    const entries = Object.entries(schemas);
+    if (entries.length) {
+      lines.push("", "## Schemas", "");
+      for (const [name, def] of entries.slice(0, 60)) {
+        if (!isObj(def)) continue;
+        const props = isObj(def.properties) ? Object.keys(def.properties).slice(0, 16) : [];
+        const propList = props.length ? `: ${props.map((p) => `\`${cleanText(p)}\``).join(", ")}` : "";
+        lines.push(`- **${cleanText(name)}**${propList}`);
+      }
+    }
+  }
+  const compMessages = components && isObj(components.messages) ? components.messages : undefined;
+  if (compMessages) {
+    const entries = Object.entries(compMessages);
+    if (entries.length) {
+      lines.push("", "## Messages", "");
+      for (const [name, def] of entries.slice(0, 60)) {
+        if (!isObj(def)) continue;
+        const summary = typeof def.summary === "string" ? `: ${stripInlineHtml(def.summary)}` : typeof def.title === "string" ? `: ${cleanText(def.title)}` : "";
+        lines.push(`- **${cleanText(name)}**${summary}`);
+      }
+    }
+  }
+
+  return { title: rawTitle, markdown: lines.join("\n").replace(/\n{3,}/g, "\n\n").trim() };
+}
+
 function synthesizeOpenApiMarkdown(spec: Record<string, unknown>, sourceUrl: string): { title: string; markdown: string } {
+  if (typeof spec.asyncapi === "string") {
+    return synthesizeAsyncApiMarkdown(spec, sourceUrl);
+  }
   const info = isObj(spec.info) ? spec.info : {};
   const rawTitle = typeof info.title === "string" && info.title.trim() ? cleanText(info.title) : humanizeUrlTitle(sourceUrl);
   const version = typeof info.version === "string" && info.version.trim() ? cleanText(info.version) : "";
@@ -325,22 +500,31 @@ function synthesizeOpenApiMarkdown(spec: Record<string, unknown>, sourceUrl: str
     }
   }
 
+  // Deduplicated emission: simple summary-only endpoints go once in `## Endpoints` table;
+  // detailed endpoints (with parameters or descriptions) go once under `## Operations` (0 duplicate endpoints!).
   if (ops.length) {
-    lines.push("", "## Endpoints", "", "| Method | Path | Summary | Tags |", "| --- | --- | --- | --- |");
-    for (const op of ops) {
-      lines.push(
-        `| ${escapePipe(op.method)} | \`${escapePipe(op.path)}\` | ${escapePipe(op.summary || op.operationId || "-")} | ${escapePipe(op.tags.join(", ") || "-")} |`,
-      );
+    const simpleOps = ops.filter((op) => op.params.length === 0 && (!op.description || op.description === op.summary));
+    const detailedOps = ops.filter((op) => op.params.length > 0 || (!!op.description && op.description !== op.summary));
+
+    if (simpleOps.length) {
+      lines.push("", "## Endpoints", "", "| Method | Path | Summary | Tags |", "| --- | --- | --- | --- |");
+      for (const op of simpleOps) {
+        lines.push(
+          `| ${escapePipe(op.method)} | \`${escapePipe(op.path)}\` | ${escapePipe(op.summary || op.operationId || "-")} | ${escapePipe(op.tags.join(", ") || "-")} |`,
+        );
+      }
     }
 
-    lines.push("", "## Operations");
-    for (const op of ops.slice(0, 100)) {
-      lines.push("", `### ${op.method} \`${op.path}\``);
-      if (op.summary) lines.push("", op.summary);
-      if (op.description && op.description !== op.summary) lines.push("", op.description);
-      if (op.operationId) lines.push("", `- **Operation ID:** \`${op.operationId}\``);
-      if (op.params.length) lines.push(`- **Parameters:** ${op.params.join("; ")}`);
-      if (op.responses.length) lines.push(`- **Responses:** ${op.responses.join(", ")}`);
+    if (detailedOps.length) {
+      lines.push("", "## Operations");
+      for (const op of detailedOps.slice(0, 100)) {
+        lines.push("", `### ${op.method} \`${op.path}\``);
+        if (op.summary) lines.push("", op.summary);
+        if (op.description && op.description !== op.summary) lines.push("", op.description);
+        if (op.operationId) lines.push("", `- **Operation ID:** \`${op.operationId}\``);
+        if (op.params.length) lines.push(`- **Parameters:** ${op.params.join("; ")}`);
+        if (op.responses.length) lines.push(`- **Responses:** ${op.responses.join(", ")}`);
+      }
     }
   }
 
@@ -580,50 +764,204 @@ export function parseStructuredPayloadBody(text: string, contentType: string, ur
       return undefined;
     }
   }
-  // Minimal zero-dependency OpenAPI/Swagger YAML summary extraction when served as YAML
+  // Minimal zero-dependency OpenAPI / Swagger / AsyncAPI 2.x & 3.x YAML parser when specs are served as YAML
   if (/\b(?:yaml|yml)\b/i.test(contentType) || /\.ya?ml(?:$|\?)/i.test(url)) {
+    const stripYamlQuotes = (v: string) => v.trim().replace(/^["']|["']$/g, "").trim();
+    const lines = trimmed.split(/\r?\n/);
+
+    // Parse top-level `info:` section (title, version, description)
+    const parseInfo = (): { title: string; version: string; description: string } => {
+      let inInfo = false;
+      let infoTitle = "";
+      let infoVersion = "";
+      let infoDescription = "";
+      for (const line of lines) {
+        if (/^info\s*:\s*$/.test(line)) {
+          inInfo = true;
+          continue;
+        }
+        if (inInfo && /^[a-zA-Z0-9_-]/.test(line)) {
+          inInfo = false;
+          continue;
+        }
+        if (!inInfo) continue;
+        const m = /^\s+(title|version|description)\s*:\s*(.+)$/.exec(line);
+        if (!m) continue;
+        const k = m[1];
+        const v = stripYamlQuotes(m[2]);
+        if (k === "title" && !infoTitle) infoTitle = v;
+        else if (k === "version" && !infoVersion) infoVersion = v;
+        else if (k === "description" && !infoDescription) infoDescription = v;
+      }
+      return {
+        title: infoTitle || humanizeUrlTitle(url),
+        version: infoVersion,
+        description: infoDescription,
+      };
+    };
+
     const openapiMatch = /^(?:openapi|swagger)\s*:\s*["']?([^"'\n]+)["']?/m.exec(trimmed);
     if (openapiMatch) {
-      const titleMatch = /^\s+title\s*:\s*["']?([^"'\n]+)["']?/m.exec(trimmed);
-      const versionMatch = /^\s+version\s*:\s*["']?([^"'\n]+)["']?/m.exec(trimmed);
-      const paths: Record<string, Record<string, { summary: string }>> = {};
-      const lines = trimmed.split(/\r?\n/);
+      const info = parseInfo();
+      const paths: Record<string, Record<string, { summary: string; description?: string; operationId?: string }>> = {};
       let inPaths = false;
+      let pathIndent = -1;
+      let methodIndent = -1;
       let curPath = "";
       let curMethod = "";
       for (const line of lines) {
-        if (/^paths\s*:/.test(line)) {
-          inPaths = true;
-          continue;
-        }
-        if (inPaths && /^[a-zA-Z]/.test(line)) {
-          inPaths = false;
+        if (!line.trim() || /^\s*#/.test(line)) continue;
+        const indent = line.length - line.trimStart().length;
+        if (indent === 0) {
+          inPaths = /^paths\s*:\s*$/.test(line);
+          pathIndent = -1;
+          methodIndent = -1;
+          curPath = "";
+          curMethod = "";
           continue;
         }
         if (!inPaths) continue;
-        const pm = /^  (\/[^:\s]*)\s*:/.exec(line);
-        if (pm) {
-          curPath = pm[1];
+        const content = line.trim();
+        if ((pathIndent === -1 || indent === pathIndent) && /^["']?\/[^:\s"']*["']?\s*:/.test(content)) {
+          pathIndent = indent;
+          methodIndent = -1;
+          curPath = stripYamlQuotes(content.slice(0, content.indexOf(":")));
           curMethod = "";
           paths[curPath] ??= {};
           continue;
         }
-        const mm = /^    (get|post|put|patch|delete|head|options|trace)\s*:/i.exec(line);
-        if (mm && curPath) {
-          curMethod = mm[1].toLowerCase();
-          paths[curPath][curMethod] = { summary: "" };
-          continue;
+        if (curPath && indent > pathIndent && (methodIndent === -1 || indent === methodIndent)) {
+          const mm = /^(get|post|put|patch|delete|head|options|trace)\s*:\s*$/i.exec(content);
+          if (mm) {
+            methodIndent = indent;
+            curMethod = mm[1].toLowerCase();
+            paths[curPath][curMethod] = { summary: "" };
+            continue;
+          }
         }
-        const sm = /^      summary\s*:\s*["']?(.+?)["']?\s*$/.exec(line);
-        if (sm && curPath && curMethod && paths[curPath]?.[curMethod]) {
-          paths[curPath][curMethod].summary = sm[1];
+        if (curPath && curMethod && methodIndent !== -1 && indent > methodIndent) {
+          const fm = /^(summary|description|operationId)\s*:\s*(.+)$/.exec(content);
+          if (fm && paths[curPath]?.[curMethod]) {
+            const val = stripYamlQuotes(fm[2]);
+            if (fm[1] === "summary") paths[curPath][curMethod].summary = val;
+            else if (fm[1] === "description") paths[curPath][curMethod].description = val;
+            else if (fm[1] === "operationId") paths[curPath][curMethod].operationId = val;
+          }
         }
       }
       if (Object.keys(paths).length > 0) {
         return {
           openapi: openapiMatch[1].trim(),
-          info: { title: titleMatch?.[1]?.trim() ?? humanizeUrlTitle(url), version: versionMatch?.[1]?.trim() ?? "" },
+          info,
           paths,
+        };
+      }
+    }
+
+    const asyncapiMatch = /^asyncapi\s*:\s*["']?([^"'\n]+)["']?/m.exec(trimmed);
+    if (asyncapiMatch) {
+      const info = parseInfo();
+      const channels: Record<string, Record<string, unknown>> = {};
+      const operations: Record<string, Record<string, unknown>> = {};
+      let section: "" | "channels" | "operations" = "";
+      let itemIndent = -1;
+      let subIndent = -1;
+      let curItem = "";
+      let curSub = "";
+      let curMsg = "";
+      let msgIndent = -1;
+
+      for (const line of lines) {
+        if (!line.trim() || /^\s*#/.test(line)) continue;
+        const indent = line.length - line.trimStart().length;
+        const content = line.trim();
+        if (indent === 0) {
+          section = /^channels\s*:\s*$/.test(content) ? "channels" : /^operations\s*:\s*$/.test(content) ? "operations" : "";
+          itemIndent = -1;
+          subIndent = -1;
+          msgIndent = -1;
+          curItem = "";
+          curSub = "";
+          curMsg = "";
+          continue;
+        }
+        if (!section) continue;
+
+        if (itemIndent === -1 || indent === itemIndent) {
+          const km = /^([^:]+?)\s*:\s*$/.exec(content);
+          if (km) {
+            itemIndent = indent;
+            subIndent = -1;
+            msgIndent = -1;
+            curItem = stripYamlQuotes(km[1]);
+            curSub = "";
+            curMsg = "";
+            if (section === "channels") channels[curItem] ??= {};
+            else operations[curItem] ??= {};
+          }
+          continue;
+        }
+
+        if (!curItem) continue;
+
+        if (section === "channels") {
+          const chObj = channels[curItem];
+          if (indent > itemIndent && (subIndent === -1 || indent === subIndent)) {
+            const subObjM = /^(publish|subscribe|messages)\s*:\s*$/i.exec(content);
+            if (subObjM) {
+              subIndent = indent;
+              msgIndent = -1;
+              curSub = subObjM[1].toLowerCase();
+              curMsg = "";
+              chObj[curSub] ??= {};
+              continue;
+            }
+            const scalarM = /^(address|title|summary|description)\s*:\s*(.+)$/.exec(content);
+            if (scalarM) {
+              subIndent = indent;
+              curSub = "";
+              chObj[scalarM[1]] = stripYamlQuotes(scalarM[2]);
+              continue;
+            }
+          }
+          if (curSub && subIndent !== -1 && indent > subIndent) {
+            if (curSub === "publish" || curSub === "subscribe") {
+              const opObj = chObj[curSub] as Record<string, unknown>;
+              const fm = /^(summary|description|operationId)\s*:\s*(.+)$/.exec(content);
+              if (fm) opObj[fm[1]] = stripYamlQuotes(fm[2]);
+            } else if (curSub === "messages") {
+              const msgsObj = chObj.messages as Record<string, Record<string, unknown>>;
+              if (msgIndent === -1 || indent === msgIndent) {
+                const mm = /^([^:]+?)\s*:\s*(.*)$/.exec(content);
+                if (mm) {
+                  msgIndent = indent;
+                  curMsg = stripYamlQuotes(mm[1]);
+                  msgsObj[curMsg] ??= {};
+                }
+              } else if (curMsg && indent > msgIndent) {
+                const fm = /^(name|title|summary|description)\s*:\s*(.+)$/.exec(content);
+                if (fm) msgsObj[curMsg][fm[1]] = stripYamlQuotes(fm[2]);
+              }
+            }
+          }
+        } else if (section === "operations") {
+          const opObj = operations[curItem];
+          const fm = /^(action|channel|title|summary|description)\s*:\s*(.+)$/.exec(content);
+          if (fm) {
+            opObj[fm[1]] = stripYamlQuotes(fm[2]);
+          } else if (/^\$ref\s*:\s*(.+)$/.test(content)) {
+            const rm = /^\$ref\s*:\s*(.+)$/.exec(content);
+            if (rm && !opObj.channel) opObj.channel = { $ref: stripYamlQuotes(rm[1]) };
+          }
+        }
+      }
+
+      if (Object.keys(channels).length > 0 || Object.keys(operations).length > 0) {
+        return {
+          asyncapi: asyncapiMatch[1].trim(),
+          info,
+          ...(Object.keys(channels).length > 0 ? { channels } : {}),
+          ...(Object.keys(operations).length > 0 ? { operations } : {}),
         };
       }
     }

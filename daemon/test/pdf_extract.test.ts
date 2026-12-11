@@ -109,4 +109,64 @@ describe("Local $0 Multi-Column Technical PDF Extractor (H_6 / S6)", () => {
     expect(res.isPdf).toBe(false);
     expect(res.ok).toBe(false);
   });
+
+  it("RT-07: extracts 130-page PDF completely under default maxPages=250 and emits mandatory warning + nextPageCursor when capped", async () => {
+    const buildMultiPagePdf = (numPages: number): Buffer => {
+      const objects: string[] = ["", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
+      const addObj = (body: string) => {
+        objects.push(body);
+        return objects.length;
+      };
+      const pageIds: number[] = [];
+      for (let p = 1; p <= numPages; p++) {
+        const marker = p === 125 ? " PDF_PAGE_125_CANARY" : "";
+        const stream = `BT\n/F1 12 Tf\n72 720 Td\n(Document Page ${p} of ${numPages}${marker}) Tj\nET\n`;
+        const contentId = addObj(`<< /Length ${Buffer.byteLength(stream, "ascii")} >>\nstream\n${stream}endstream`);
+        const pageId = addObj(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`);
+        pageIds.push(pageId);
+      }
+      objects[0] = "<< /Type /Catalog /Pages 2 0 R >>";
+      objects[1] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${numPages} >>`;
+      const chunks: Buffer[] = [Buffer.from("%PDF-1.4\n", "ascii")];
+      const offsets: number[] = [0];
+      let pos = chunks[0].length;
+      for (let i = 0; i < objects.length; i++) {
+        offsets.push(pos);
+        const b = Buffer.from(`${i + 1} 0 obj\n${objects[i]}\nendobj\n`, "ascii");
+        chunks.push(b);
+        pos += b.length;
+      }
+      const xrefOffset = pos;
+      let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+      for (let i = 1; i <= objects.length; i++) xref += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+      chunks.push(Buffer.from(`${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`, "ascii"));
+      return Buffer.concat(chunks);
+    };
+
+    const pdf130 = buildMultiPagePdf(130);
+    const full = await extractPdfBuffer(pdf130);
+    expect(full.ok).toBe(true);
+    expect(full.pages).toBe(130);
+    expect(full.extractedPages).toBe(130);
+    expect(full.truncatedByPageCap).toBe(false);
+    expect(full.nextPageCursor).toBeNull();
+    expect(full.markdown).toContain("PDF_PAGE_125_CANARY");
+
+    // Explicit smaller page cap MUST set truncatedByPageCap, non-null warning, and nextPageCursor
+    const capped = await extractPdfBuffer(pdf130, { maxPages: 50 });
+    expect(capped.ok).toBe(true);
+    expect(capped.pages).toBe(130);
+    expect(capped.extractedPages).toBe(50);
+    expect(capped.truncatedByPageCap).toBe(true);
+    expect(capped.nextPageCursor).toBe(51);
+    expect(capped.warning).toMatch(/truncated at page cap/i);
+
+    // Continue from pageStart=121 -> reaches page 125 canary!
+    const tail = await extractPdfBuffer(pdf130, { pageStart: 121, maxPages: 20 });
+    expect(tail.ok).toBe(true);
+    expect(tail.pageStart).toBe(121);
+    expect(tail.extractedPages).toBe(10);
+    expect(tail.nextPageCursor).toBeNull();
+    expect(tail.markdown).toContain("PDF_PAGE_125_CANARY");
+  });
 });

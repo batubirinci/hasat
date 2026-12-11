@@ -39,32 +39,44 @@ const BLOCK_TITLES: { re: RegExp; phrase: string; kind: "challenge" | "refused" 
     ["verify you are human", "Verify you are human", "challenge"],
     ["checking your browser", "Checking your browser", "challenge"],
     ["security check", "Security Check", "challenge"],
+    ["security verification", "Security Verification", "challenge"],
+    ["bot verification", "Bot Verification", "challenge"],
+    ["bot check", "Bot Check", "challenge"],
     // Turkish challenges
     ["bir dakika(?:\\s+lütfen)?", "Bir dakika", "challenge"],
     ["bir saniye(?:\\s+lütfen)?", "Bir saniye", "challenge"],
     ["lütfen bekleyin(?:iz)?", "Lütfen bekleyin", "challenge"],
     ["güvenlik kontrolü", "Güvenlik kontrolü", "challenge"],
+    ["güvenlik doğrulaması(?:\\s+gerekiyor)?", "Güvenlik doğrulaması", "challenge"],
+    ["bot doğrulaması(?:\\s+gerekiyor)?", "Bot doğrulaması", "challenge"],
+    ["robot doğrulaması(?:\\s+gerekiyor)?", "Robot doğrulaması", "challenge"],
     ["insan olduğunuzu doğrulayın", "İnsan olduğunuzu doğrulayın", "challenge"],
     // German challenges
     ["einen moment(?:,?\\s+bitte)?", "Einen Moment, bitte", "challenge"],
     ["einen augenblick(?:,?\\s+bitte)?", "Einen Augenblick, bitte", "challenge"],
     ["bitte warten", "Bitte warten", "challenge"],
-    ["sicherheitsüberprüfung", "Sicherheitsüberprüfung", "challenge"],
+    ["sicherheits(?:über)?prüfung", "Sicherheitsprüfung", "challenge"],
+    ["bot[-\\s]?prüfung", "Bot-Prüfung", "challenge"],
+    ["menschliche\\s+überprüfung", "Menschliche Überprüfung", "challenge"],
     // French challenges
     ["un instant(?:,?\\s+veuillez patienter)?", "Un instant", "challenge"],
     ["un moment", "Un moment", "challenge"],
     ["veuillez patienter", "Veuillez patienter", "challenge"],
     ["vérification de sécurité", "Vérification de sécurité", "challenge"],
+    ["vérification (?:anti[-\\s]?bot|humaine)", "Vérification de sécurité", "challenge"],
     ["attention requise", "Attention requise", "challenge"],
     // Spanish challenges
     ["un momento(?:,?\\s+por favor)?", "Un momento", "challenge"],
     ["por favor,?\\s+espere", "Por favor espere", "challenge"],
     ["verificación de seguridad", "Verificación de seguridad", "challenge"],
+    ["verificación (?:de bot|humana)", "Verificación de seguridad", "challenge"],
     ["atención requerida", "Atención requerida", "challenge"],
     // Japanese challenges
     ["しばらくお待ちください", "しばらくお待ちください", "challenge"],
     ["少々お待ちください", "少々お待ちください", "challenge"],
     ["セキュリティチェック", "セキュリティチェック", "challenge"],
+    ["セキュリティ確認", "セキュリティ確認", "challenge"],
+    ["ボット確認", "ボット確認", "challenge"],
     ["人間であることを確認しています", "人間であることを確認しています", "challenge"],
     // English refusals
     ["access denied(?:\\s*\\|\\s*[\\w.-]+ used cloudflare to restrict access)?", "Access Denied", "refused"],
@@ -102,8 +114,36 @@ const BLOCK_TITLES: { re: RegExp; phrase: string; kind: "challenge" | "refused" 
     ["リクエストが拒否されました", "リクエストが拒否されました", "refused"],
   ] as const
 ).map(([src, phrase, kind]) => ({ re: new RegExp(`^\\s*${src}\\s*(?:\\.{1,3}|…|!|。)?(?:\\s*[|\\-–—]\\s*(?:${VENDORS}))?\\s*$`, "i"), phrase, kind }));
-/** The known block-page title a title is (its phrase as Hasat spells it, and its class), or undefined: the page's own text is never passed on. */
-export const blockTitle = (title = ""): { phrase: string; kind: "challenge" | "refused" } | undefined => BLOCK_TITLES.find((b) => b.re.test(title));
+const VENDOR_ONLY_RE = new RegExp(`^\\s*(?:${VENDORS})\\s*$`, "i");
+const COMPOUND_TITLE_SPLIT_RE = /\s+(?:—|–|-|\||:|\/)\s+|\s*[—–]\s*/;
+
+/**
+ * The known block-page title a title is (its phrase as Hasat spells it, and its class), or undefined:
+ * the page's own text is never passed on. Supports compound titles where every segment is a known
+ * block/challenge phrase or protection vendor (e.g. "Bot doğrulaması gerekiyor — Erişim engellendi",
+ * "Sicherheitsprüfung — Zugriff verweigert", "アクセスが拒否されました — ボット確認") without matching
+ * articles like "Access denied - The Hindu".
+ */
+export function blockTitle(title = ""): { phrase: string; kind: "challenge" | "refused" } | undefined {
+  const direct = BLOCK_TITLES.find((b) => b.re.test(title));
+  if (direct) return direct;
+  const parts = title
+    .split(COMPOUND_TITLE_SPLIT_RE)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length < 2 || parts.length > 3) return undefined;
+  const matched: { phrase: string; kind: "challenge" | "refused" }[] = [];
+  for (const part of parts) {
+    const hit = BLOCK_TITLES.find((b) => b.re.test(part));
+    if (hit) {
+      matched.push(hit);
+    } else if (!VENDOR_ONLY_RE.test(part)) {
+      return undefined;
+    }
+  }
+  if (!matched.length) return undefined;
+  return matched.find((m) => m.kind === "challenge") ?? matched[0];
+}
 /**
  * The document answered an error (HTTP ≥ 400), or its whole title is a known block page's: what Hasat read is not the page's content. On a page
  * that loaded (a 2xx / 3xx status) only a challenge title counts — "Access Denied" is then that page's own title; with no status (a cached page) any does.
@@ -238,6 +278,10 @@ const TLS_REFUSAL_BODY_RE = /\b(?:error\s+1020|ja3|tls\s+fingerprint|automated\s
 const LOGIN_TITLE_RE =
   /^\s*(?:sign\s*in|log\s*in|login|oturum\s+aç|giriş\s+yap|anmelden|einloggen|connexion|se\s+connecter|iniciar\s+sesión|ログイン)(?:\s*[|\-–—:].{0,60})?\s*$/i;
 const LOGIN_FORM_RE = /<input\b[^>]*type=["']password["'][^>]*>/i;
+const SOFT_BLOCK_PHRASE_RE =
+  /(?:bot\s+doğrulaması|erişim\s+engellendi|erişim\s+reddedildi|güvenlik\s+doğrulaması|sicherheits(?:über)?prüfung|zugriff\s+verweigert|bot[-\s]?prüfung|アクセスが拒否|ボット確認|セキュリティチェック|vérification\s+de\s+sécurité|accès\s+refusé|verificación\s+de\s+seguridad|acceso\s+denegado|access\s+denied|request\s+blocked|bot\s+verification|human\s+verification|security\s+check)/i;
+const SOFT_BLOCK_CHALLENGE_CUE_RE =
+  /(?:bot\s+doğrulaması|güvenlik\s+(?:duvarı|doğrulaması|kontrolü)|sicherheits(?:über)?prüfung|sicherheitsgründen|bot[-\s]?prüfung|überprüfung\s+ab|ボット確認|セキュリティ|captcha|waf|challenge|verify\s+you\s+are\s+human|robot\s+check)/i;
 
 /**
  * Multi-lingual HTTP response classifier for direct HTTP & fast-engine fetches.
@@ -321,6 +365,22 @@ export function classifyHttpResponse(input: HttpClassificationInput): HttpClassi
     }
     if (bt?.kind === "challenge" || CF_CHALLENGE_BODY_RE.test(body)) {
       return { blocked: true, status: "blocked", reason: "waf_challenge", kind: "waf_challenge", escalateToBrowser: true };
+    }
+    // Thin HTTP 200 multi-lingual WAF/soft-block pages (strictly gated to visibleWords < 80 to guarantee 0% FP on real articles!)
+    if (visibleWords < 80) {
+      if (bt?.kind === "refused") {
+        const isChallengeBody = SOFT_BLOCK_CHALLENGE_CUE_RE.test(body);
+        return {
+          blocked: true,
+          status: "blocked",
+          reason: isChallengeBody ? "waf_challenge" : "http_error",
+          kind: isChallengeBody ? "waf_challenge" : "http_error",
+          ...(isChallengeBody ? { escalateToBrowser: true } : {}),
+        };
+      }
+      if (title && SOFT_BLOCK_PHRASE_RE.test(title) && SOFT_BLOCK_CHALLENGE_CUE_RE.test(body)) {
+        return { blocked: true, status: "blocked", reason: "waf_challenge", kind: "waf_challenge", escalateToBrowser: true };
+      }
     }
     if (LOGIN_TITLE_RE.test(title) && LOGIN_FORM_RE.test(body) && visibleWords < 150) {
       return { blocked: true, status: "blocked", reason: "login_required", kind: "login_required" };

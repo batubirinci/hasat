@@ -2,7 +2,12 @@ import { isPdfBytes } from "@hasat/shared";
 import { getDocumentProxy } from "unpdf";
 import { sanitizeTextPlane } from "./ipi_sanitize";
 
+export const DEFAULT_PDF_MAX_PAGES = 250;
+
 export type PdfExtractOptions = {
+  /** 1-based starting page index (default: 1). */
+  pageStart?: number;
+  /** Maximum number of pages to extract starting at `pageStart` (default: 250). */
   maxPages?: number;
   disableIpiSanitize?: boolean;
 };
@@ -12,8 +17,11 @@ export type PdfExtractResult = {
   isPdf: boolean;
   isScanned: boolean;
   pages: number;
+  pageStart: number;
   extractedPages: number;
   truncatedByPageCap: boolean;
+  /** 1-based page number to pass as `pageStart` to continue reading if truncated, else null. */
+  nextPageCursor: number | null;
   title: string;
   markdown: string;
   wordCount: number;
@@ -393,7 +401,8 @@ function reconstructPageMarkdown(
  */
 export async function extractPdfBuffer(bytes: Uint8Array | Buffer, opts: PdfExtractOptions = {}): Promise<PdfExtractResult> {
   const t0 = performance.now();
-  const maxPages = opts.maxPages ?? 100;
+  const maxPages = Math.max(1, Math.floor(opts.maxPages ?? DEFAULT_PDF_MAX_PAGES));
+  const requestedStart = Math.max(1, Math.floor(opts.pageStart ?? 1));
   const disableIpi = opts.disableIpiSanitize ?? process.env.HASAT_DISABLE_IPI_SANITIZE === "1";
 
   if (!isPdfBytes(bytes)) {
@@ -402,8 +411,10 @@ export async function extractPdfBuffer(bytes: Uint8Array | Buffer, opts: PdfExtr
       isPdf: false,
       isScanned: false,
       pages: 0,
+      pageStart: requestedStart,
       extractedPages: 0,
       truncatedByPageCap: false,
+      nextPageCursor: null,
       title: "",
       markdown: "",
       wordCount: 0,
@@ -417,13 +428,15 @@ export async function extractPdfBuffer(bytes: Uint8Array | Buffer, opts: PdfExtr
   try {
     const doc = await getDocumentProxy(new Uint8Array(bytes));
     const totalPages = doc.numPages;
-    const pagesToRead = Math.min(totalPages, maxPages);
+    const startPage = Math.min(requestedStart, Math.max(1, totalPages));
+    const endPage = totalPages > 0 && requestedStart <= totalPages ? Math.min(totalPages, startPage + maxPages - 1) : startPage - 1;
+    const extractedPages = endPage >= startPage ? endPage - startPage + 1 : 0;
     const pageMarkdowns: string[] = [];
     let totalTables = 0;
     let totalCodeBlocks = 0;
     let detectedTitle = "";
 
-    for (let p = 1; p <= pagesToRead; p++) {
+    for (let p = startPage; p <= endPage; p++) {
       const page = await doc.getPage(p);
       const viewport = page.getViewport({ scale: 1 });
       const tc = await page.getTextContent();
@@ -448,7 +461,7 @@ export async function extractPdfBuffer(bytes: Uint8Array | Buffer, opts: PdfExtr
       const rows = groupIntoRows(spans);
       const reconstructed = reconstructPageMarkdown(rows, viewport.width || 595);
       if (reconstructed.markdown) {
-        pageMarkdowns.push(pagesToRead > 1 ? `<!-- page ${p} -->\n${reconstructed.markdown}` : reconstructed.markdown);
+        pageMarkdowns.push(totalPages > 1 ? `<!-- page ${p} -->\n${reconstructed.markdown}` : reconstructed.markdown);
       }
       totalTables += reconstructed.tableCount;
       totalCodeBlocks += reconstructed.codeBlockCount;
@@ -458,22 +471,33 @@ export async function extractPdfBuffer(bytes: Uint8Array | Buffer, opts: PdfExtr
     const joined = pageMarkdowns.join("\n\n").trim();
     const markdown = disableIpi ? joined : sanitizeTextPlane(joined);
     const wordCount = (markdown.match(/\S+/g) ?? []).length;
-    const isScanned = totalPages > 0 && markdown.replace(/\s+/g, "").length < 20;
+    const isScanned = totalPages > 0 && extractedPages > 0 && markdown.replace(/\s+/g, "").length < 20;
+    const truncatedByPageCap = endPage < totalPages || requestedStart > 1;
+    const nextPageCursor = endPage < totalPages ? endPage + 1 : null;
+
+    let warning: string | undefined;
+    if (isScanned) {
+      warning = "PDF appears to be image-only/scanned (no selectable text layer)";
+    } else if (truncatedByPageCap) {
+      warning = `PDF truncated at page cap: extracted pages ${startPage}..${endPage} of ${totalPages}${nextPageCursor !== null ? ` (next_page_cursor=${nextPageCursor})` : ""}`;
+    }
 
     return {
-      ok: !isScanned,
+      ok: !isScanned && extractedPages > 0,
       isPdf: true,
       isScanned,
       pages: totalPages,
-      extractedPages: pagesToRead,
-      truncatedByPageCap: totalPages > maxPages,
+      pageStart: startPage,
+      extractedPages,
+      truncatedByPageCap,
+      nextPageCursor,
       title: disableIpi ? detectedTitle : sanitizeTextPlane(detectedTitle),
       markdown,
       wordCount,
       tableCount: totalTables,
       codeBlockCount: totalCodeBlocks,
       elapsedMs: performance.now() - t0,
-      ...(isScanned ? { warning: "PDF appears to be image-only/scanned (no selectable text layer)" } : {}),
+      ...(warning ? { warning } : {}),
     };
   } catch (err) {
     return {
@@ -481,8 +505,10 @@ export async function extractPdfBuffer(bytes: Uint8Array | Buffer, opts: PdfExtr
       isPdf: true,
       isScanned: false,
       pages: 0,
+      pageStart: requestedStart,
       extractedPages: 0,
       truncatedByPageCap: false,
+      nextPageCursor: null,
       title: "",
       markdown: "",
       wordCount: 0,

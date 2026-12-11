@@ -93,22 +93,60 @@ type PooledAgentEntry = {
 };
 
 const MAX_POOLED_AGENTS = 64;
-const AGENT_IDLE_EVICT_MS = 60_000;
+const AGENT_IDLE_EVICT_MS = 120_000;
 const pinnedAgentPool = new Map<string, PooledAgentEntry>();
+
+function poolKeyFor(u: URL, ip: string): string {
+  const port = u.port || (u.protocol === "https:" ? "443" : "80");
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return `${u.protocol}|${host}|${port}|${ip}`;
+}
+
+function hasFreeSocket(agent: HttpAgent | HttpsAgent): boolean {
+  const free = agent.freeSockets;
+  if (!free) return false;
+  for (const list of Object.values(free)) {
+    if (list && list.length > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Order validated IPs with IP-affinity:
+ * 1. Validated IPs that ALREADY have a warm pooled keep-alive agent with a free socket first (fixes CDN DNS round-robin misses!).
+ * 2. Validated IPs that already have an existing pooled agent.
+ * 3. Remaining validated IPs in DNS order.
+ */
+export function orderValidatedAddrs(u: URL, addrs: ValidatedAddr[]): ValidatedAddr[] {
+  const freeWarm: ValidatedAddr[] = [];
+  const warm: ValidatedAddr[] = [];
+  const cold: ValidatedAddr[] = [];
+  for (const addr of addrs) {
+    const entry = pinnedAgentPool.get(poolKeyFor(u, addr.address));
+    if (!entry) cold.push(addr);
+    else if (hasFreeSocket(entry.agent)) freeWarm.push(addr);
+    else warm.push(addr);
+  }
+  return [...freeWarm, ...warm, ...cold];
+}
+
+export function selectPreferredValidatedAddr(u: URL, addrs: ValidatedAddr[]): ValidatedAddr {
+  return orderValidatedAddrs(u, addrs)[0];
+}
 
 /**
  * Resolve `hostname` and enforce DNS-time SSRF BlockList validation on EVERY returned IP.
  * No DNS result caching is done here (OS resolver answers in <0.5ms), preserving zero
- * DNS-rebinding window while allowing safe keep-alive pooling keyed by the validated IP.
+ * DNS-rebinding window while preferring IPs with an already-warm keep-alive socket.
  */
-function resolveValidatedAddress(u: URL, allowPrivate: boolean): Promise<ValidatedAddr> {
+function resolveValidatedAddresses(u: URL, allowPrivate: boolean): Promise<ValidatedAddr[]> {
   const host = u.hostname.replace(/^\[|\]$/g, "");
   const ipFamily = isIP(host);
   if (ipFamily === 4 || ipFamily === 6) {
     if (!allowPrivate && privateAddress(host)) {
       return Promise.reject(new FastHttpError("ssrf_blocked", u.href, blockedMsg(host)));
     }
-    return Promise.resolve({ address: host, family: ipFamily });
+    return Promise.resolve([{ address: host, family: ipFamily }]);
   }
   return new Promise((resolve, reject) => {
     dnsLookup(host, { all: true }, (err, addrs) => {
@@ -118,7 +156,8 @@ function resolveValidatedAddress(u: URL, allowPrivate: boolean): Promise<Validat
         const priv = addrs.find((a) => privateAddress(a.address));
         if (priv) return reject(new FastHttpError("ssrf_blocked", u.href, blockedMsg(priv.address)));
       }
-      resolve({ address: addrs[0].address, family: addrs[0].family as 4 | 6 });
+      const validated: ValidatedAddr[] = addrs.map((a) => ({ address: a.address, family: a.family as 4 | 6 }));
+      resolve(orderValidatedAddrs(u, validated));
     });
   });
 }
@@ -154,9 +193,7 @@ function evictStaleAgents(now: number): void {
  * while long-lived daemons reuse warm TCP/TLS connections across requests.
  */
 function getPinnedAgent(u: URL, addr: ValidatedAddr): HttpAgent | HttpsAgent {
-  const port = u.port || (u.protocol === "https:" ? "443" : "80");
-  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  const key = `${u.protocol}|${host}|${port}|${addr.address}`;
+  const key = poolKeyFor(u, addr.address);
   const now = Date.now();
 
   const existing = pinnedAgentPool.get(key);
@@ -172,10 +209,11 @@ function getPinnedAgent(u: URL, addr: ValidatedAddr): HttpAgent | HttpsAgent {
 
   const common = {
     keepAlive: true,
-    keepAliveMsecs: 15_000,
+    keepAliveMsecs: 30_000,
     maxSockets: 8,
-    maxFreeSockets: 4,
-    timeout: 30_000,
+    maxFreeSockets: 8,
+    scheduling: "lifo" as const,
+    timeout: 60_000,
     lookup: makePinnedLookup(addr),
   };
 
@@ -219,6 +257,11 @@ function isStaleKeepAliveError(err: unknown): boolean {
   return code === "ECONNRESET" || code === "EPIPE" || /socket hang up/i.test(err.message);
 }
 
+function isConnectFallbackError(err: unknown): boolean {
+  const code = (err as { causeCode?: string; code?: string })?.causeCode ?? (err as NodeJS.ErrnoException)?.code;
+  return code === "ECONNREFUSED" || code === "ENETUNREACH" || code === "EHOSTUNREACH" || code === "EADDRNOTAVAIL";
+}
+
 async function requestOnce(
   u: URL,
   headers: Record<string, string>,
@@ -226,13 +269,13 @@ async function requestOnce(
   signal: AbortSignal,
   disableKeepAlive = false,
 ): Promise<{ res: IncomingMessage; reusedSocket: boolean }> {
-  // Always resolve and validate IP against BlockList BEFORE touching any socket or agent pool!
-  const addr = await resolveValidatedAddress(u, allowPrivate);
-  const pinnedLookup = makePinnedLookup(addr);
+  // Always resolve and validate ALL IPs against BlockList BEFORE touching any socket or agent pool!
+  const addrs = await resolveValidatedAddresses(u, allowPrivate);
   const usePool = !disableKeepAlive;
 
-  const exec = (freshSocket: boolean): Promise<{ res: IncomingMessage; reusedSocket: boolean }> =>
+  const execWithAddr = (addr: ValidatedAddr, freshSocket: boolean): Promise<{ res: IncomingMessage; reusedSocket: boolean }> =>
     new Promise((resolve, reject) => {
+      const pinnedLookup = makePinnedLookup(addr);
       const agent = usePool && !freshSocket ? getPinnedAgent(u, addr) : false;
       let reusedSocket = false;
       const req = (u.protocol === "https:" ? httpsGet : httpGet)(
@@ -257,21 +300,43 @@ async function requestOnce(
       });
     });
 
-  try {
-    return await exec(false);
-  } catch (err) {
-    // Transparent single retry on a fresh socket if a remote server closed an idle keep-alive connection mid-write
-    const meta = err as FastHttpError & { reusedSocket?: boolean; causeCode?: string };
-    if (
-      usePool &&
-      !signal.aborted &&
-      meta?.reusedSocket &&
-      (meta.causeCode === "ECONNRESET" || meta.causeCode === "EPIPE" || isStaleKeepAliveError(err))
-    ) {
-      return exec(true);
+  let lastErr: unknown;
+  for (let i = 0; i < addrs.length; i++) {
+    const addr = addrs[i];
+    try {
+      return await execWithAddr(addr, false);
+    } catch (err) {
+      lastErr = err;
+      // Transparent single retry on a fresh pooled socket if a remote server closed an idle keep-alive connection mid-write
+      const meta = err as FastHttpError & { reusedSocket?: boolean; causeCode?: string };
+      if (
+        usePool &&
+        !signal.aborted &&
+        meta?.reusedSocket &&
+        (meta.causeCode === "ECONNRESET" || meta.causeCode === "EPIPE" || isStaleKeepAliveError(err))
+      ) {
+        const key = poolKeyFor(u, addr.address);
+        const stale = pinnedAgentPool.get(key);
+        if (stale) {
+          stale.agent.destroy();
+          pinnedAgentPool.delete(key);
+        }
+        return execWithAddr(addr, false);
+      }
+      // Dual-stack / multi-IP fallback (e.g. localhost ::1 ECONNREFUSED -> 127.0.0.1) across already-validated IPs
+      if (!signal.aborted && i + 1 < addrs.length && isConnectFallbackError(err)) {
+        const key = poolKeyFor(u, addr.address);
+        const failed = pinnedAgentPool.get(key);
+        if (failed) {
+          failed.agent.destroy();
+          pinnedAgentPool.delete(key);
+        }
+        continue;
+      }
+      throw err;
     }
-    throw err;
   }
+  throw lastErr;
 }
 
 function normalizeHeaders(raw: IncomingMessage["headers"]): Record<string, string> {
@@ -417,14 +482,64 @@ function isBinaryContentType(ct: string): boolean {
   return base === "application/pdf" || base === "application/x-pdf" || base === "application/octet-stream" || base === "application/gzip" || base === "application/zip";
 }
 
-function extractCharset(ct: string): string {
+function extractHeaderCharset(ct: string): string | null {
   const m = /charset\s*=\s*["']?([a-z0-9._-]+)["']?/i.exec(ct);
-  return (m?.[1] ?? "utf-8").toLowerCase();
+  return m?.[1] ? m[1].toLowerCase() : null;
 }
 
-/** Decode buffer to string with non-fatal malformed UTF-8 recovery (never crashes on invalid bytes). */
+function sniffBomCharset(buf: Buffer): "utf-8" | "utf-16le" | "utf-16be" | null {
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return "utf-8";
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return "utf-16le";
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return "utf-16be";
+  return null;
+}
+
+function sniffMetaCharset(buf: Buffer): string | null {
+  const head = buf.subarray(0, Math.min(buf.length, 2048)).toString("latin1");
+  // <meta charset="windows-1252">
+  const direct = /<meta\b[^>]*\bcharset\s*=\s*(?:"([^"'\s;>]+)"|'([^"'\s;>]+)'|([^\s"'/>;]+))/i.exec(head);
+  if (direct) return (direct[1] ?? direct[2] ?? direct[3] ?? "").toLowerCase() || null;
+
+  // <meta http-equiv="content-type" content="text/html; charset=windows-1252"> (either attribute order)
+  const metaTags = head.matchAll(/<meta\b([^>]*)>/gi);
+  for (const m of metaTags) {
+    const attrs = m[1];
+    if (!/\bhttp-equiv\s*=\s*["']?\s*content-type\b/i.test(attrs)) continue;
+    const cm = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+    const contentVal = cm?.[1] ?? cm?.[2] ?? "";
+    const cs = /charset\s*=\s*["']?([a-z0-9._-]+)["']?/i.exec(contentVal);
+    if (cs?.[1]) return cs[1].toLowerCase();
+  }
+
+  // XML declaration <?xml version="1.0" encoding="windows-1252"?>
+  const xmlEnc = /^[\s]*<\?xml\b[^>]*\bencoding\s*=\s*["']([a-z0-9._-]+)["']/i.exec(head);
+  if (xmlEnc?.[1]) return xmlEnc[1].toLowerCase();
+
+  return null;
+}
+
+function normalizeCharsetLabel(raw: string): string {
+  const s = raw.trim().toLowerCase();
+  // WHATWG Encoding Standard maps iso-8859-1 / latin1 / ascii to windows-1252
+  if (s === "latin1" || s === "latin-1" || s === "iso-8859-1" || s === "iso8859-1" || s === "iso_8859-1" || s === "us-ascii" || s === "ascii") {
+    return "windows-1252";
+  }
+  if (s === "utf8") return "utf-8";
+  if (s === "utf16le" || s === "utf-16") return "utf-16le";
+  if (s === "utf16be") return "utf-16be";
+  return s;
+}
+
+/**
+ * Decode buffer to string with BOM sniffing (UTF-16 LE/BE, UTF-8), HTTP Content-Type charset,
+ * HTML `<meta charset>` / `<meta http-equiv="content-type">` prescan (first 2 KB),
+ * and non-fatal malformed UTF-8 recovery (never crashes on invalid bytes).
+ */
 export function decodeBufferSafe(buf: Buffer, contentType = ""): string {
-  const charset = extractCharset(contentType);
+  const bom = sniffBomCharset(buf);
+  const headerCharset = extractHeaderCharset(contentType);
+  const sniffed = bom ?? headerCharset ?? sniffMetaCharset(buf) ?? "utf-8";
+  const charset = normalizeCharsetLabel(sniffed);
   try {
     return new TextDecoder(charset, { fatal: false }).decode(buf);
   } catch {

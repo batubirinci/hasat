@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DAEMON_CALL_TIMEOUT_MS } from "@hasat/shared";
 import { chunkDocument, DOC_DEFAULT_MAX_CHARS } from "./budget";
 import { env, loadConfig, type Config } from "./config";
 import { startDaemon } from "./daemon";
-import { FastEngine } from "./fast_engine";
+import { FastEngine, wrapUntrustedContent } from "./fast_engine";
 import { ensureDaemon, runMcp } from "./mcp";
 import { installNative, removeLegacyNative, runNativeHost, stableNodePath, uninstallNative } from "./native";
 import { parseSetupTarget, registrationEnv, setup } from "./setup";
@@ -103,6 +103,8 @@ export type FastReadResult = {
   text?: string;
   data?: unknown;
   needs_browser?: boolean;
+  truncated?: boolean;
+  _warning?: string;
   _reason?: string;
   _next?: string;
   run_id?: string;
@@ -226,6 +228,8 @@ async function directFastEngineRead(
       title: res.title || undefined,
       markdown: res.markdown,
       text: res.markdown,
+      ...(res.truncatedByByteCap || res.pdf?.truncatedByPageCap ? { truncated: true } : {}),
+      ...(res.warning ? { _warning: res.warning } : {}),
       ...(data !== undefined ? { data } : {}),
     };
   } finally {
@@ -238,27 +242,103 @@ export type DoctorReport = {
   node: { version: string; ok: boolean; required: string };
   env: { hasat_home: string; hasat_port: number; isolated: boolean };
   chromium: { available: boolean; hint?: string };
-  harnesses: { claude: boolean; codex: boolean; agy_skills_dir: boolean };
+  harnesses: { claude: boolean; codex: boolean; agy: boolean; agy_skills_dir: boolean };
   sandbox_ready: boolean;
 };
 
+const CHROMIUM_BIN_NAMES = new Set([
+  "Chromium",
+  "Google Chrome for Testing",
+  "chrome",
+  "chrome.exe",
+  "chrome-headless-shell",
+  "chrome-headless-shell.exe",
+  "headless_shell",
+]);
+
+function isExecutableFile(p: string): boolean {
+  try {
+    if (!statSync(p).isFile()) return false;
+    if (process.platform !== "win32") accessSync(p, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Side-effect-free PATH lookup (never spawns `codex --version` which would create `$HOME/.codex/tmp`). */
+function binaryInPath(cmd: string, envPath?: string): boolean {
+  if (!cmd || !envPath) return false;
+  const exts = process.platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
+  for (const dir of envPath.split(delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      if (isExecutableFile(join(dir, `${cmd}${ext}`))) return true;
+    }
+  }
+  return false;
+}
+
+/** Verify an actual Playwright Chromium executable exists inside `pwCacheDir` (returns false on empty dirs!). */
+function hasPlaywrightChromiumExecutable(pwCacheDir: string): boolean {
+  if (!pwCacheDir || !existsSync(pwCacheDir)) return false;
+  let topEntries: string[];
+  try {
+    topEntries = readdirSync(pwCacheDir);
+  } catch {
+    return false;
+  }
+  const chromiumDirs = topEntries.filter((name) => /^chromium(?:_headless_shell)?-/i.test(name));
+  if (!chromiumDirs.length) return false;
+
+  const findBinary = (dir: string, depth: number): boolean => {
+    if (depth > 5) return false;
+    let items: string[];
+    try {
+      items = readdirSync(dir);
+    } catch {
+      return false;
+    }
+    for (const name of items.slice(0, 60)) {
+      const full = join(dir, name);
+      if (CHROMIUM_BIN_NAMES.has(name) && isExecutableFile(full)) return true;
+      try {
+        if (statSync(full).isDirectory() && findBinary(full, depth + 1)) return true;
+      } catch {
+        // ignore unreadable entries
+      }
+    }
+    return false;
+  };
+
+  for (const dirName of chromiumDirs) {
+    if (findBinary(join(pwCacheDir, dirName), 0)) return true;
+  }
+  return false;
+}
+
 /** Zero-side-effect environment & harness readiness check (does not launch Chromium or touch ~/.hasat / :7878). */
 export function runDoctor(cfg: Config, opts: { probeCmd?: (cmd: string, args: string[]) => ProbeResult; envMap?: NodeJS.ProcessEnv; homeDir?: string } = {}): DoctorReport {
-  const probe = opts.probeCmd ?? defaultProbe;
   const envMap = opts.envMap ?? process.env;
   const home = opts.homeDir ?? homedir();
   const [maj, min] = process.versions.node.split(".").map(Number);
   const nodeOk = maj > 22 || (maj === 22 && min >= 13);
 
-  // Check Playwright Chromium cache paths without launching a browser
+  // Check real Playwright Chromium executable existence without launching a browser
   const pwCache =
     envMap.PLAYWRIGHT_BROWSERS_PATH ??
     (process.platform === "darwin" ? resolve(home, "Library", "Caches", "ms-playwright") : resolve(home, ".cache", "ms-playwright"));
-  const chromiumAvailable = Boolean(envMap.HASAT_CHROMIUM_PATH && existsSync(envMap.HASAT_CHROMIUM_PATH)) || existsSync(pwCache);
+  const explicitChromium = Boolean(envMap.HASAT_CHROMIUM_PATH && isExecutableFile(envMap.HASAT_CHROMIUM_PATH));
+  const chromiumAvailable = explicitChromium || hasPlaywrightChromiumExecutable(pwCache);
 
-  const hasClaude = !probe("claude", ["--version"]).missing;
-  const hasCodex = !probe("codex", ["--version"]).missing;
-  const hasAgy = existsSync(resolve(home, ".agents", "skills"));
+  // Use injected probeCmd in unit tests; otherwise perform side-effect-free PATH lookups (no $HOME/.codex/tmp creation)
+  const hasBin = (name: string) =>
+    opts.probeCmd ? !opts.probeCmd(name, ["--version"]).missing : binaryInPath(name, envMap.PATH ?? process.env.PATH);
+
+  const hasClaude = hasBin("claude");
+  const hasCodex = hasBin("codex");
+  const hasAgyBin = hasBin("agy");
+  const hasAgySkillsDir = existsSync(resolve(home, ".agents", "skills"));
   const isolated = Boolean(envMap.HASAT_HOME || envMap.HASAT_PORT);
 
   return {
@@ -269,7 +349,7 @@ export function runDoctor(cfg: Config, opts: { probeCmd?: (cmd: string, args: st
       available: chromiumAvailable,
       ...(chromiumAvailable ? {} : { hint: "run `npx playwright install chromium` for JS/SPA fallback" }),
     },
-    harnesses: { claude: hasClaude, codex: hasCodex, agy_skills_dir: hasAgy },
+    harnesses: { claude: hasClaude, codex: hasCodex, agy: hasAgyBin, agy_skills_dir: hasAgySkillsDir },
     sandbox_ready: nodeOk,
   };
 }
@@ -310,7 +390,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
 
   try {
     if (cmd === "doctor") {
-      const report = runDoctor(cfg, { probeCmd: probe, envMap: deps.envMap });
+      const report = runDoctor(cfg, { probeCmd: deps.probeCmd, envMap: deps.envMap });
       if (flags.json) {
         stdout(JSON.stringify(report, null, 2));
       } else {
@@ -319,7 +399,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
             `node: ${report.node.version} (${report.node.ok ? "ok" : `need ${report.node.required}`})`,
             `env: home=${report.env.hasat_home} port=${report.env.hasat_port} isolated=${report.env.isolated}`,
             `chromium: ${report.chromium.available ? "available" : `missing (${report.chromium.hint})`}`,
-            `harnesses: claude=${report.harnesses.claude} codex=${report.harnesses.codex} agy=${report.harnesses.agy_skills_dir}`,
+            `harnesses: claude=${report.harnesses.claude} codex=${report.harnesses.codex} agy=${report.harnesses.agy}`,
             `status: ${report.ok ? "ok" : "issues found"}`,
           ].join("\n"),
         );
@@ -345,6 +425,13 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       const itemsPath = strFlag(flags, "items-path");
       const filter = strFlag(flags, "filter");
 
+      const isDaemonFailure = (r: Record<string, unknown>) =>
+        r.status === "error" ||
+        r.status === "blocked" ||
+        r.status === "http_error" ||
+        r.status === "robots_disallowed" ||
+        r._reason === "browser_unavailable";
+
       if (persist && !explicitNoBrowser) {
         const res = await callDaemon("read", {
           url,
@@ -356,7 +443,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
           persist: true,
         });
         emitOutput(JSON.stringify(res), outPath, stdout, writeOut);
-        return 0;
+        return isDaemonFailure(res) ? 1 : 0;
       }
 
       const fast = deps.fastRead
@@ -384,7 +471,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
               : "";
           emitOutput(`${textOut}${footer}`, outPath, stdout, writeOut);
         }
-        return 0;
+        return isDaemonFailure(res) ? 1 : 0;
       }
 
       if (fast.status === "blocked" || fast.status === "error") {
@@ -395,31 +482,43 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
 
       const rawText = fast.markdown ?? fast.text ?? (fast.data !== undefined ? JSON.stringify(fast.data, null, 2) : "");
       const chunk = chunkDocument(rawText, { maxChars, cursor, section });
+      const sourcePartial = fast.status === "partial" || Boolean(fast.truncated);
+      const outStatus = fast.status === "empty" ? "empty" : sourcePartial ? "partial" : chunk.status;
+      const outTruncated = chunk.truncated || sourcePartial;
 
       if (format === "json") {
         const payload = JSON.stringify({
-          status: chunk.status,
+          status: outStatus,
+          content_trust: "untrusted_web",
           url: fast.final_url ?? fast.url,
           ...(fast.title ? { title: fast.title } : {}),
           ...(fast.content_type ? { content_type: fast.content_type } : {}),
-          ...(fast.data !== undefined && !chunk.truncated ? { data: fast.data } : { content: chunk.content }),
-          truncated: chunk.truncated,
+          ...(fast.data !== undefined && !outTruncated ? { data: fast.data } : { content: chunk.content }),
+          truncated: outTruncated,
           total_chars: chunk.total_chars,
           returned_range: chunk.returned_range,
           next_cursor: chunk.next_cursor,
           sections: chunk.sections,
           ...(chunk.matched_section ? { matched_section: chunk.matched_section } : {}),
           ...(chunk.section_not_found ? { section_not_found: true } : {}),
+          ...(fast._warning ? { _warning: fast._warning } : {}),
           ephemeral: !persist,
         });
         emitOutput(payload, outPath, stdout, writeOut);
         return 0;
       }
 
+      const wrapDefault = cmd === "read" && process.env.HASAT_DISABLE_UNTRUSTED_WRAP !== "1";
+      const bodyOut =
+        wrapDefault && chunk.content
+          ? wrapUntrustedContent(chunk.content, { url: fast.final_url ?? fast.url, contentType: fast.content_type })
+          : chunk.content;
       const footer = chunk.truncated
         ? `\n\n<!-- partial: ${chunk.returned_range[0]}..${chunk.returned_range[1]}/${chunk.total_chars} next_cursor=${chunk.next_cursor} -->`
-        : "";
-      emitOutput(`${chunk.content}${footer}`, outPath, stdout, writeOut);
+        : sourcePartial && fast._warning
+          ? `\n\n<!-- partial: ${fast._warning} -->`
+          : "";
+      emitOutput(`${bodyOut}${footer}`, outPath, stdout, writeOut);
       return 0;
     }
 

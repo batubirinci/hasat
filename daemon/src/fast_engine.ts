@@ -9,9 +9,15 @@ import {
   type RowStatus,
 } from "@hasat/shared";
 import { AdaptiveRouter, type ExecutionLane, type RouteMode } from "./adaptive_router";
-import { extractFromHtml, type ExtractedSection, type SsrPayloads } from "./fast_extract";
+import { extractFromHtml, extractStylesheetUrls, type ExtractedSection, type SsrPayloads } from "./fast_extract";
 import { fastHttpFetch, FastHttpError, type FastHttpOptions } from "./fast_http";
-import { sanitizeSvg, sanitizeTextPlane, wrapUntrustedContent } from "./ipi_sanitize";
+import {
+  extractHiddenCssRules,
+  sanitizeSvg,
+  sanitizeTextPlane,
+  wrapUntrustedContent,
+  type HiddenCssRuleSet,
+} from "./ipi_sanitize";
 import { extractPdfBuffer } from "./pdf_extract";
 import { RobotsCache, type RobotsCacheOptions } from "./robots_cache";
 
@@ -39,6 +45,7 @@ export type FastReadOptions = {
   timeoutMs?: number;
   maxBytes?: number;
   maxPdfPages?: number;
+  pdfPageStart?: number;
   removeNavigation?: boolean;
   removeAds?: boolean;
   resolveRelativeUrls?: boolean;
@@ -82,7 +89,14 @@ export type FastReadResult = {
   protocolNativeMarkdown?: boolean;
   truncatedByByteCap?: boolean;
   /** For PDF responses */
-  pdf?: { pages: number; extractedPages: number; isScanned: boolean; truncatedByPageCap: boolean };
+  pdf?: {
+    pages: number;
+    extractedPages: number;
+    pageStart?: number;
+    nextPageCursor?: number | null;
+    isScanned: boolean;
+    truncatedByPageCap: boolean;
+  };
   /** For SVG responses */
   svg?: { sanitized: string; strippedActiveContent: boolean };
   /** For structured JSON/CSV/XML responses */
@@ -120,15 +134,85 @@ function sniffImageType(buf: Buffer, contentType: string): string {
  * - Two-plane IPI & SVG XSS sanitizer (H_8)
  * - Multi-lingual honest S3/S7 verdict classifier (H_8)
  */
+const MAX_CSS_SHEETS = 3;
+const MAX_CSS_BYTES = 256 * 1024;
+const CSS_CACHE_TTL_MS = 5 * 60_000;
+const MAX_CSS_CACHE_ENTRIES = 128;
+
 export class FastEngine {
   readonly robots: RobotsCache;
   readonly router: AdaptiveRouter;
   private readonly defaultAblations?: AblationFlags;
+  private readonly cssRuleCache = new Map<string, { rules: HiddenCssRuleSet; expiresAt: number }>();
 
   constructor(opts: FastEngineOptions = {}) {
     this.robots = new RobotsCache(opts.robots);
     this.router = new AdaptiveRouter({ ttlMs: opts.routerTtlMs });
     this.defaultAblations = opts.ablations;
+  }
+
+  /**
+   * Fetch and parse up to 3 same-origin external `<link rel="stylesheet">` sheets via SSRF-safe keep-alive
+   * `fastHttpFetch` (bounded to <= 256 KB per sheet, short in-memory URL cache so repeat reads pay 0 ms).
+   */
+  private async resolveExternalCssRules(
+    html: string,
+    finalUrl: string,
+    opts: { timeoutMs?: number; allowPrivate?: boolean; headers?: Record<string, string> },
+  ): Promise<HiddenCssRuleSet[]> {
+    const urls = extractStylesheetUrls(html, finalUrl, MAX_CSS_SHEETS);
+    if (!urls.length) return [];
+
+    const now = Date.now();
+    const results: HiddenCssRuleSet[] = [];
+    const toFetch: string[] = [];
+
+    for (const sheetUrl of urls) {
+      const cached = this.cssRuleCache.get(sheetUrl);
+      if (cached && cached.expiresAt > now) {
+        results.push(cached.rules);
+      } else {
+        if (cached) this.cssRuleCache.delete(sheetUrl);
+        toFetch.push(sheetUrl);
+      }
+    }
+
+    if (toFetch.length > 0) {
+      const sheetTimeout = Math.min(opts.timeoutMs ?? 10_000, 3_000);
+      const fetched = await Promise.allSettled(
+        toFetch.map(async (sheetUrl) => {
+          const r = await fastHttpFetch(sheetUrl, {
+            timeoutMs: sheetTimeout,
+            maxBytes: MAX_CSS_BYTES,
+            overflowPolicy: "truncate",
+            disableProtocolNative: true,
+            allowPrivate: opts.allowPrivate,
+            headers: {
+              ...(opts.headers?.["user-agent"] ? { "user-agent": opts.headers["user-agent"] } : {}),
+              accept: "text/css,*/*;q=0.1",
+            },
+          });
+          if (r.status >= 200 && r.status < 300 && r.text) {
+            const ct = r.contentType.split(";")[0].trim().toLowerCase();
+            if (!ct || ct === "text/css" || ct === "text/plain") {
+              const parsed = extractHiddenCssRules(r.text);
+              if (this.cssRuleCache.size >= MAX_CSS_CACHE_ENTRIES) {
+                const oldest = this.cssRuleCache.keys().next().value;
+                if (oldest) this.cssRuleCache.delete(oldest);
+              }
+              this.cssRuleCache.set(sheetUrl, { rules: parsed, expiresAt: Date.now() + CSS_CACHE_TTL_MS });
+              return parsed;
+            }
+          }
+          return null;
+        }),
+      );
+      for (const item of fetched) {
+        if (item.status === "fulfilled" && item.value) results.push(item.value);
+      }
+    }
+
+    return results;
   }
 
   async read(url: string, opts: FastReadOptions = {}): Promise<FastReadResult> {
@@ -167,10 +251,8 @@ export class FastEngine {
       };
     }
 
-    // 2. Strict RFC 9309 robots.txt check BEFORE fetching the target URL
-    const isStructuredApi = route.lane === "structured_direct" && (mode === "json" || mode === "shopify");
-    // Check robots.txt for HTML/document reads (and when respectRobots is not explicitly false)
-    if (!isStructuredApi || opts.respectRobots !== false) {
+    // 2. Strict RFC 9309 robots.txt check BEFORE fetching the target URL (always runs so json/shopify respect_robots:false overrides are audited)
+    {
       let robotsCheck;
       try {
         robotsCheck = await this.robots.check(url, {
@@ -332,11 +414,17 @@ export class FastEngine {
     // 5a. PDF binary extraction (Content-Type or %PDF- magic bytes)
     if (isPdfContentType(ct) || isPdfBytes(res.body)) {
       const pdfRes = await extractPdfBuffer(res.body, {
+        pageStart: opts.pdfPageStart,
         maxPages: opts.maxPdfPages,
         disableIpiSanitize: ab.disableIpiSanitize,
       });
       this.router.recordOutcome(url, "pdf_direct", "pdf_extracted", ab.disableAdaptiveCache);
       const md = opts.wrapUntrusted && pdfRes.markdown ? wrapUntrustedContent(pdfRes.markdown, { url: res.finalUrl, contentType: ct }) : pdfRes.markdown;
+      const pdfWarning =
+        pdfRes.warning ??
+        (pdfRes.truncatedByPageCap
+          ? `PDF truncated at page cap: extracted ${pdfRes.extractedPages} of ${pdfRes.pages} pages${pdfRes.nextPageCursor !== null ? ` (next_page_cursor=${pdfRes.nextPageCursor})` : ""}`
+          : undefined);
       return {
         handled: true,
         needsBrowser: false,
@@ -348,7 +436,7 @@ export class FastEngine {
         status: pdfRes.ok ? (pdfRes.truncatedByPageCap ? "partial" : "ok") : "empty",
         reason: pdfRes.ok ? undefined : pdfRes.isScanned ? "empty" : "error",
         next: pdfRes.ok ? undefined : nextStep(pdfRes.isScanned ? "empty" : "error", { mode }),
-        warning: pdfRes.warning,
+        warning: pdfWarning,
         error: pdfRes.error,
         title: pdfRes.title,
         markdown: md,
@@ -359,6 +447,8 @@ export class FastEngine {
         pdf: {
           pages: pdfRes.pages,
           extractedPages: pdfRes.extractedPages,
+          pageStart: pdfRes.pageStart,
+          nextPageCursor: pdfRes.nextPageCursor,
           isScanned: pdfRes.isScanned,
           truncatedByPageCap: pdfRes.truncatedByPageCap,
         },
@@ -424,6 +514,7 @@ export class FastEngine {
         httpStatus: res.status,
         contentType: ct,
         status: res.truncatedByByteCap ? "partial" : "ok",
+        warning: res.truncatedByByteCap ? `response truncated at streaming byte cap (${res.bytesRead} bytes)` : undefined,
         title: "",
         markdown: raw,
         rawBody: raw,
@@ -463,14 +554,22 @@ export class FastEngine {
       };
     }
 
-    // 5f. HTML semantic extraction + zero-SSR SPA shell detection
+    // 5f. HTML semantic extraction + CSS-cascade IPI defense + zero-SSR SPA shell detection
     const html = res.text ?? "";
+    const externalCssRules = ab.disableIpiSanitize
+      ? undefined
+      : await this.resolveExternalCssRules(html, res.finalUrl, {
+          timeoutMs: opts.timeoutMs,
+          allowPrivate: opts.allowPrivate,
+          headers: opts.headers,
+        });
     const extracted = extractFromHtml(html, {
       url: res.finalUrl,
       removeNavigation: opts.removeNavigation,
       removeAds: opts.removeAds,
       resolveRelativeUrls: opts.resolveRelativeUrls,
       disableIpiSanitize: ab.disableIpiSanitize,
+      externalCssRules,
     });
 
     if (extracted.needsBrowser) {
@@ -542,8 +641,18 @@ export class FastEngine {
 }
 
 export { AdaptiveRouter, derivePathPattern } from "./adaptive_router";
-export { extractFromHtml } from "./fast_extract";
+export { extractFromHtml, extractStylesheetUrls } from "./fast_extract";
 export { closeFastHttpPool, discoverLlmsTxt, discoverMarkdownTwin, fastHttpFetch, FastHttpError, fastHttpPoolSize } from "./fast_http";
-export { hasSvgActiveContent, isHiddenHtmlElement, isHiddenInlineStyle, sanitizeSvg, sanitizeTextPlane, wrapUntrustedContent } from "./ipi_sanitize";
+export {
+  evaluateElementCssVisibility,
+  extractHiddenCssRules,
+  hasSvgActiveContent,
+  isHiddenHtmlElement,
+  isHiddenInlineStyle,
+  mergeHiddenCssRuleSets,
+  sanitizeSvg,
+  sanitizeTextPlane,
+  wrapUntrustedContent,
+} from "./ipi_sanitize";
 export { extractPdfBuffer } from "./pdf_extract";
 export { RobotsCache } from "./robots_cache";

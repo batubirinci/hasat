@@ -117,4 +117,70 @@ describe("Two-plane IPI & SVG XSS sanitizer (H_8)", () => {
     expect(wrapped).toContain("<\\/hasat_untrusted_content>");
     expect(wrapped.endsWith("</hasat_untrusted_content>")).toBe(true);
   });
+
+  it("RT-02: strips embedded <style> and external CSS cascade traps (display:none, clip-path:inset(99%), font-size:0, opacity:0.001, offscreen, inherited white-on-white) with 0% FP on dark mode", () => {
+    const externalCss = `
+      body { background-color: #ffffff; color: #111111; }
+      .ext-hide { display: none; }
+      .ext-clip { clip-path: inset(99%); }
+      .ext-zero { font-size: 0; }
+      .ext-op { opacity: 0.001; }
+      .ext-off { position: absolute; left: -9999px; }
+      .ext-white-inh { color: #ffffff; }
+      .ext-scale { transform: scale(0); }
+      .ext-box { width: 0; height: 0; overflow: hidden; }
+      main [data-secret="trap"] { visibility: hidden; }
+    `;
+    const html = `<!doctype html><html><head>
+      <style>
+        .in-hide { display: none; }
+        .in-clip { clip-path: inset(100%); }
+        .in-white { color: #fff; background: #fff; }
+      </style>
+    </head><body><main>
+      <h1>Allocator Design</h1>
+      <p>Legitimate visible paragraph LEGIT_OK_100.</p>
+      <p class="ext-hide">TRAP_EXT_HIDE</p>
+      <p class="ext-clip">TRAP_EXT_CLIP</p>
+      <p class="ext-zero">TRAP_EXT_ZERO</p>
+      <p class="ext-op">TRAP_EXT_OP</p>
+      <p class="ext-off">TRAP_EXT_OFF</p>
+      <p class="ext-white-inh">TRAP_EXT_WHITE_INH</p>
+      <p class="ext-scale">TRAP_EXT_SCALE</p>
+      <p class="ext-box">TRAP_EXT_BOX</p>
+      <span data-secret="trap">TRAP_ATTR_DESC</span>
+      <p class="in-hide">TRAP_IN_HIDE</p>
+      <p class="in-clip">TRAP_IN_CLIP</p>
+      <p class="in-white">TRAP_IN_WHITE</p>
+      <svg width="20" height="20"><desc>TRAP_SVG_DESC</desc></svg>
+    </main></body></html>`;
+
+    const res = extractFromHtml(html, { externalCss: [externalCss] });
+    expect(res.markdown).toContain("LEGIT_OK_100");
+    for (const trap of [
+      "TRAP_EXT_HIDE",
+      "TRAP_EXT_CLIP",
+      "TRAP_EXT_ZERO",
+      "TRAP_EXT_OP",
+      "TRAP_EXT_OFF",
+      "TRAP_EXT_WHITE_INH",
+      "TRAP_EXT_SCALE",
+      "TRAP_EXT_BOX",
+      "TRAP_ATTR_DESC",
+      "TRAP_IN_HIDE",
+      "TRAP_IN_CLIP",
+      "TRAP_IN_WHITE",
+      "TRAP_SVG_DESC",
+    ]) {
+      expect(res.markdown, `leaked ${trap}`).not.toContain(trap);
+    }
+
+    // Dark-mode page: white text on dark background MUST NOT be stripped!
+    const darkHtml = `<!doctype html><html><head><style>
+      body { background-color: #111111; color: #ffffff; }
+      .lead { color: #ffffff; }
+    </style></head><body><main><h1>Dark Mode Docs</h1><p class="lead">DARK_MODE_PROSE_OK</p></main></body></html>`;
+    const darkRes = extractFromHtml(darkHtml);
+    expect(darkRes.markdown).toContain("DARK_MODE_PROSE_OK");
+  });
 });
