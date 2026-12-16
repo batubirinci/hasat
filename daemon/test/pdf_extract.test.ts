@@ -169,4 +169,75 @@ describe("Local $0 Multi-Column Technical PDF Extractor (H_6 / S6)", () => {
     expect(tail.nextPageCursor).toBeNull();
     expect(tail.markdown).toContain("PDF_PAGE_125_CANARY");
   });
+
+  it("Dal-3 G1: rejoins kerning/ligature-split LaTeX chunks, de-hyphenates wrapped prose, strips Type3 control chars, and keeps centered headers above 2-column prose", async () => {
+    // Build a synthetic 1-page 2-column LaTeX-style PDF with:
+    // - Full-width title + narrower centered affiliation crossing page center x=306
+    // - Kerning/ligature splits via TJ adjustments ("al"+"gorithm", "fi"+"gure", "e"+"ffi"+"ciency")
+    // - Wrapped prose hyphenation ("repli-\ncated", "under-\nstandable") AND compound hyphen ("high-\nspeed")
+    // - Left column (x=68..280) and right column (x=325..540) at the same y coordinates
+    const stream = [
+      "BT",
+      "/F1 16 Tf",
+      "120 740 Td (Scalable Distributed Consensus Protocol) Tj",
+      "/F1 11 Tf",
+      "1 0 0 1 258 720 Tm (Systems Research Lab) Tj",
+      "/F1 10 Tf",
+      // Left column: kerning-split words + wrapped hyphenation + compound hyphen
+      "1 0 0 1 68 680 Tm [(al) -5 (gorithm) -250 (e) -5 (ffi) -5 (ciency) -250 (repli-)] TJ",
+      "1 0 0 1 68 666 Tm [(cated) -250 (across) -250 (nodes) -250 (with) -250 (high-)] TJ",
+      "1 0 0 1 68 652 Tm [(speed) -250 (recovery) -250 (and) -250 (fi) -5 (gure) -250 (one.)] TJ",
+      "1 0 0 1 68 638 Tm (LEFT_COL_END_TOKEN_101) Tj",
+      // Right column at the exact same y coordinates: must appear AFTER all of left column!
+      "1 0 0 1 328 680 Tm [(RIGHT_COL_START_TOKEN_202) -250 (under-)] TJ",
+      "1 0 0 1 328 666 Tm (standable design simplifies) Tj",
+      "1 0 0 1 328 652 Tm (leader election and safety) Tj",
+      "1 0 0 1 328 638 Tm (RIGHT_COL_END_TOKEN_303) Tj",
+      "ET",
+    ].join("\n");
+
+    const objs = [
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>",
+      `<< /Length ${Buffer.byteLength(stream, "ascii")} >>\nstream\n${stream}\nendstream`,
+    ];
+    let pdf = "%PDF-1.4\n";
+    const offsets: number[] = [];
+    for (let i = 0; i < objs.length; i++) {
+      offsets.push(Buffer.byteLength(pdf, "ascii"));
+      pdf += `${i + 1} 0 obj\n${objs[i]}\nendobj\n`;
+    }
+    const xrefOffset = Buffer.byteLength(pdf, "ascii");
+    pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+    for (const off of offsets) pdf += `${String(off).padStart(10, "0")} 00000 n \n`;
+    pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+
+    const res = await extractPdfBuffer(Buffer.from(pdf, "ascii"));
+    expect(res.ok).toBe(true);
+    // Kerning & ligature chunks joined without spurious spaces
+    expect(res.markdown).toContain("algorithm");
+    expect(res.markdown).toContain("efficiency");
+    expect(res.markdown).toContain("figure");
+    expect(res.markdown).not.toMatch(/\bal\s+gorithm\b/);
+    expect(res.markdown).not.toMatch(/\bfi\s+gure\b/);
+    // Wrapped prose words de-hyphenated; compound modifier keeps hyphen without extra space
+    expect(res.markdown).toContain("replicated");
+    expect(res.markdown).toContain("understandable");
+    expect(res.markdown).toContain("high-speed");
+    expect(res.markdown).not.toContain("repli- cated");
+    expect(res.markdown).not.toContain("under- standable");
+    // Centered affiliation stays before columns, and ALL of left column appears BEFORE right column!
+    const idxTitle = res.markdown.indexOf("Scalable Distributed Consensus Protocol");
+    const idxAffil = res.markdown.indexOf("Systems Research Lab");
+    const idxLeftEnd = res.markdown.indexOf("LEFT_COL_END_TOKEN_101");
+    const idxRightStart = res.markdown.indexOf("RIGHT_COL_START_TOKEN_202");
+    const idxRightEnd = res.markdown.indexOf("RIGHT_COL_END_TOKEN_303");
+    expect(idxTitle).toBeGreaterThan(-1);
+    expect(idxAffil).toBeGreaterThan(idxTitle);
+    expect(idxLeftEnd).toBeGreaterThan(idxAffil);
+    expect(idxRightStart).toBeGreaterThan(idxLeftEnd);
+    expect(idxRightEnd).toBeGreaterThan(idxRightStart);
+  });
 });

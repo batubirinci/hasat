@@ -41,6 +41,7 @@ type PdfSpan = {
   endX: number;
   fontName: string;
   isMonospace: boolean;
+  spaceBefore?: boolean;
 };
 
 type PdfRow = {
@@ -53,6 +54,50 @@ type PdfRow = {
 };
 
 const MONO_FONT_RE = /courier|mono|consolas|menlo|inconsolata|fira\s*code|jetbrains|source\s*code|fixed|typewriter|cmtt/i;
+// Strip ASCII control characters (often emitted by Type3 math fonts without ToUnicode CMap) while keeping tab/space
+const PDF_CTRL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
+const COMPOUND_HYPHEN_PREFIXES = new Set([
+  "self",
+  "non",
+  "well",
+  "high",
+  "low",
+  "real",
+  "open",
+  "full",
+  "half",
+  "long",
+  "short",
+  "large",
+  "peer",
+  "single",
+  "double",
+  "two",
+  "three",
+  "client",
+  "server",
+  "zero",
+  "cross",
+  "multi",
+  "read",
+  "write",
+  "end",
+]);
+
+/** Character-length-weighted median height of a row's spans (prevents a single tall inline math glyph/superscript from turning prose into a heading). */
+function weightedMedianHeight(spans: PdfSpan[]): number {
+  if (!spans.length) return 10;
+  const weighted = spans
+    .map((s) => ({ h: s.height, w: Math.max(1, s.text.trim().length) }))
+    .sort((a, b) => a.h - b.h);
+  const totalW = weighted.reduce((acc, item) => acc + item.w, 0);
+  let seen = 0;
+  for (const item of weighted) {
+    seen += item.w;
+    if (seen >= totalW / 2) return item.h;
+  }
+  return weighted[weighted.length - 1].h;
+}
 
 function groupIntoRows(spans: PdfSpan[]): PdfRow[] {
   if (!spans.length) return [];
@@ -68,24 +113,39 @@ function groupIntoRows(spans: PdfSpan[]): PdfRow[] {
       rows.push(target);
     }
     target.spans.push(sp);
-    if (sp.height > target.height) target.height = sp.height;
     if (sp.x < target.minX) target.minX = sp.x;
     if (sp.endX > target.maxX) target.maxX = sp.endX;
     if (!sp.isMonospace) target.isMonospace = false;
   }
 
-  // Sort spans within each row left-to-right and rows top-to-bottom
-  for (const r of rows) r.spans.sort((a, b) => a.x - b.x);
+  // Sort spans within each row left-to-right, compute dominant row height, and sort rows top-to-bottom
+  for (const r of rows) {
+    r.spans.sort((a, b) => a.x - b.x);
+    r.height = weightedMedianHeight(r.spans);
+  }
   rows.sort((a, b) => b.y - a.y);
   return rows;
 }
 
-/** Join horizontally adjacent spans on the same row into logical cell/phrase segments. */
+/** Estimate median glyph advance width of a row's spans (0 if unavailable). */
+function medianCharWidth(spans: PdfSpan[]): number {
+  const widths: number[] = [];
+  for (const sp of spans) {
+    const len = sp.text.length;
+    if (len >= 2 && sp.width > 0) widths.push(sp.width / len);
+  }
+  if (!widths.length) return 0;
+  widths.sort((a, b) => a - b);
+  return widths[Math.floor(widths.length / 2)];
+}
+
+/** Join horizontally adjacent spans on the same row using font-relative advance gap thresholds (fixes kerning/ligature/per-glyph splits). */
 function joinSpans(spans: PdfSpan[], preserveIndent = false, baseX = 0): string {
   if (!spans.length) return "";
+  const medCharW = medianCharWidth(spans);
   let out = "";
   if (preserveIndent && spans[0].x > baseX + 2) {
-    const charW = Math.max(spans[0].height * 0.55, 4);
+    const charW = medCharW > 1 ? medCharW : Math.max(spans[0].height * 0.55, 4);
     const spaces = Math.max(0, Math.min(32, Math.round((spans[0].x - baseX) / charW)));
     out += " ".repeat(spaces);
   }
@@ -94,14 +154,25 @@ function joinSpans(spans: PdfSpan[], preserveIndent = false, baseX = 0): string 
     if (i > 0) {
       const prev = spans[i - 1];
       const gap = cur.x - prev.endX;
-      const spaceW = Math.max(1.5, cur.height * 0.18);
-      if (gap > spaceW && !out.endsWith(" ") && !cur.text.startsWith(" ")) {
-        out += " ";
+      const refFont = Math.min(prev.height, cur.height);
+      const spaceThreshold =
+        medCharW > 0
+          ? Math.max(refFont * 0.16, Math.min(medCharW * 0.42, refFont * 0.25))
+          : Math.max(1.2, refFont * 0.20);
+      const hasExplicitSpace = Boolean(cur.spaceBefore && gap >= -refFont * 0.1);
+      if ((gap >= spaceThreshold || hasExplicitSpace) && !out.endsWith(" ") && !cur.text.startsWith(" ")) {
+        if (preserveIndent && gap >= spaceThreshold * 2) {
+          const charW = medCharW > 1 ? medCharW : Math.max(refFont * 0.55, 4);
+          const count = Math.max(1, Math.min(16, Math.round(gap / charW)));
+          out += " ".repeat(count);
+        } else {
+          out += " ";
+        }
       }
     }
     out += cur.text;
   }
-  return preserveIndent ? out.replace(/\s+$/, "") : out.replace(/\s+/g, " ").trim();
+  return preserveIndent ? out.replace(/\s+$/, "") : out.replace(/[ \t]+/g, " ").trim();
 }
 
 /** Split a row into distinct cells separated by wide horizontal gaps (for table detection). */
@@ -120,40 +191,66 @@ function splitRowCells(row: PdfRow, minGap = 12): { x: number; endX: number; tex
 }
 
 /** Find a clean vertical gutter splitting a contiguous row slice into two prose columns. */
-function detectTwoColumnGutter(rows: PdfRow[], pageWidth: number): number | null {
+function detectTwoColumnGutter(rows: PdfRow[], pageWidth: number, allowCrossing = false): number | null {
   if (rows.length < 3) return null;
   const lo = pageWidth * 0.36;
   const hi = pageWidth * 0.64;
 
   // Try candidate gutter positions in the middle band
   let bestGutter: number | null = null;
-  let bestScore = 0;
+  let bestScore = -Infinity;
 
-  for (let gx = Math.floor(lo); gx <= Math.ceil(hi); gx += 4) {
+  for (let gx = Math.floor(lo); gx <= Math.ceil(hi); gx += 2) {
     let leftRows = 0;
     let rightRows = 0;
     let bothSides = 0;
-    let crossed = false;
+    let crossedRows = 0;
+    let minClearance = 30;
 
     for (const r of rows) {
       let hasLeft = false;
       let hasRight = false;
+      let rowCrossed = false;
       for (const sp of r.spans) {
-        if (sp.x < gx && sp.endX > gx) {
-          crossed = true;
+        if (sp.x < gx - 2 && sp.endX > gx + 2) {
+          rowCrossed = true;
           break;
         }
-        if (sp.endX <= gx) hasLeft = true;
-        else if (sp.x >= gx) hasRight = true;
+        const mid = (sp.x + sp.endX) / 2;
+        if (mid < gx) {
+          hasLeft = true;
+          minClearance = Math.min(minClearance, Math.max(0, gx - sp.endX));
+        } else {
+          hasRight = true;
+          minClearance = Math.min(minClearance, Math.max(0, sp.x - gx));
+        }
       }
-      if (crossed) break;
+      if (rowCrossed) {
+        crossedRows++;
+        if (!allowCrossing) break;
+        continue;
+      }
       if (hasLeft) leftRows++;
       if (hasRight) rightRows++;
       if (hasLeft && hasRight) bothSides++;
     }
 
-    if (!crossed && leftRows >= 3 && rightRows >= 3 && bothSides >= 2) {
-      const score = bothSides * 10 + Math.min(leftRows, rightRows);
+    if (!allowCrossing && crossedRows > 0) continue;
+    const minBoth = allowCrossing ? 3 : 2;
+    const maxCrossed = allowCrossing ? Math.max(2, Math.floor(rows.length * 0.25)) : 0;
+    if (
+      leftRows >= 3 &&
+      rightRows >= 3 &&
+      bothSides >= minBoth &&
+      crossedRows <= maxCrossed &&
+      (!allowCrossing || bothSides >= crossedRows * 2)
+    ) {
+      const score =
+        bothSides * 20 +
+        Math.min(leftRows, rightRows) * 2 -
+        crossedRows * 25 +
+        Math.min(minClearance, 20) -
+        Math.abs(gx - pageWidth * 0.5) * 0.05;
       if (score > bestScore) {
         bestScore = score;
         bestGutter = gx;
@@ -215,6 +312,35 @@ function renderPdfTable(rows: PdfRow[]): string {
   return [`| ${header.join(" | ")} |`, `| ${sep.join(" | ")} |`, ...body.map((r) => `| ${r.join(" | ")} |`)].join("\n");
 }
 
+/** How to join two consecutive wrapped prose lines in the same column when the first ends with a hyphen. */
+function hyphenJoinMode(prevLine: string, nextLine: string): "strip" | "keep" | "space" {
+  if (!prevLine.endsWith("-") || prevLine.endsWith("--")) return "space";
+  if (/(?:https?:\/\/|\/[^\s]+-)$/.test(prevLine)) return "space";
+  const prevMatch = /(?:^|[\s([{"'“])([A-Za-z]{2,})-$/.exec(prevLine);
+  if (!prevMatch) return "space";
+  const stem = prevMatch[1];
+  if (/^[A-Z]{2,}$/.test(stem)) return "space";
+  if (!/^[a-z]{2,}/.test(nextLine)) return "space";
+  // Compound hyphenated modifiers ("high-\nspeed" -> "high-speed") keep the hyphen without injecting a space;
+  // ordinary wrapped prose words ("algo-\nrithm" -> "algorithm") strip the soft line-break hyphen.
+  return COMPOUND_HYPHEN_PREFIXES.has(stem.toLowerCase()) ? "keep" : "strip";
+}
+
+function appendProseLine(curPara: string[], nextLine: string): void {
+  if (curPara.length > 0) {
+    const mode = hyphenJoinMode(curPara[curPara.length - 1], nextLine);
+    if (mode === "strip") {
+      curPara[curPara.length - 1] = curPara[curPara.length - 1].slice(0, -1) + nextLine;
+      return;
+    }
+    if (mode === "keep") {
+      curPara[curPara.length - 1] = curPara[curPara.length - 1] + nextLine;
+      return;
+    }
+  }
+  curPara.push(nextLine);
+}
+
 function renderProseLines(rows: PdfRow[], bodyFontSize: number): string {
   if (!rows.length) return "";
   const paragraphs: string[] = [];
@@ -225,7 +351,8 @@ function renderProseLines(rows: PdfRow[], bodyFontSize: number): string {
     const line = joinSpans(r.spans);
     if (!line) continue;
 
-    const isHeading = r.height >= bodyFontSize * 1.25 && line.length < 140;
+    const hasLettersOrDigits = /[A-Za-z0-9\p{L}]/u.test(line);
+    const isHeading = hasLettersOrDigits && r.height >= bodyFontSize * 1.25 && line.length < 140;
     const prevY = i > 0 ? rows[i - 1].y : r.y;
     const yGap = prevY - r.y;
     const isParaBreak = i > 0 && yGap > Math.max(r.height * 1.75, 16);
@@ -255,10 +382,48 @@ function renderProseLines(rows: PdfRow[], bodyFontSize: number): string {
       continue;
     }
 
-    curPara.push(line);
+    appendProseLine(curPara, line);
   }
   if (curPara.length) paragraphs.push(curPara.join(" "));
   return paragraphs.join("\n\n");
+}
+
+function renderTwoColumnSlice(slice: PdfRow[], gutter: number, bodyFontSize: number, blocks: string[]): void {
+  if (!slice.length) return;
+  const leftRows: PdfRow[] = [];
+  const rightRows: PdfRow[] = [];
+  for (const r of slice) {
+    const ls: PdfSpan[] = [];
+    const rs: PdfSpan[] = [];
+    for (const sp of r.spans) {
+      if ((sp.x + sp.endX) / 2 < gutter) ls.push(sp);
+      else rs.push(sp);
+    }
+    if (ls.length) {
+      leftRows.push({
+        y: r.y,
+        height: weightedMedianHeight(ls),
+        spans: ls,
+        minX: Math.min(...ls.map((s) => s.x)),
+        maxX: Math.max(...ls.map((s) => s.endX)),
+        isMonospace: ls.every((s) => s.isMonospace),
+      });
+    }
+    if (rs.length) {
+      rightRows.push({
+        y: r.y,
+        height: weightedMedianHeight(rs),
+        spans: rs,
+        minX: Math.min(...rs.map((s) => s.x)),
+        maxX: Math.max(...rs.map((s) => s.endX)),
+        isMonospace: rs.every((s) => s.isMonospace),
+      });
+    }
+  }
+  const leftMd = renderProseLines(leftRows, bodyFontSize);
+  const rightMd = renderProseLines(rightRows, bodyFontSize);
+  if (leftMd) blocks.push(leftMd);
+  if (rightMd) blocks.push(rightMd);
 }
 
 function reconstructPageMarkdown(
@@ -327,8 +492,8 @@ function reconstructPageMarkdown(
         }
         if (isTrueTableRun(cand, pageWidth)) break;
       }
-      // If a single span crosses the page center (e.g. full-width title or section header), split the band
-      const spansMiddle = rows[i].spans.some((sp) => sp.x < pageWidth * 0.42 && sp.endX > pageWidth * 0.58);
+      // If a single span crosses the page center band (e.g. full-width title, centered affiliation, or wide caption), split the band
+      const spansMiddle = rows[i].spans.some((sp) => sp.x < pageWidth * 0.48 && sp.endX > pageWidth * 0.52);
       if (spansMiddle) {
         if (band.length === 0) {
           band.push(rows[i]);
@@ -345,38 +510,39 @@ function reconstructPageMarkdown(
       i++;
     }
 
-    const gutter = detectTwoColumnGutter(band, pageWidth);
+    const gutter = detectTwoColumnGutter(band, pageWidth, true);
     if (gutter !== null) {
-      const leftRows: PdfRow[] = [];
-      const rightRows: PdfRow[] = [];
-      for (const r of band) {
-        const ls = r.spans.filter((sp) => sp.endX <= gutter);
-        const rs = r.spans.filter((sp) => sp.x >= gutter);
-        if (ls.length) {
-          leftRows.push({
-            y: r.y,
-            height: Math.max(...ls.map((s) => s.height)),
-            spans: ls,
-            minX: Math.min(...ls.map((s) => s.x)),
-            maxX: Math.max(...ls.map((s) => s.endX)),
-            isMonospace: ls.every((s) => s.isMonospace),
-          });
+      // Partition band vertically around full-width / centered rows crossing the gutter (e.g. centered affiliation, captions, page footers)
+      // so they stay in natural vertical order while contiguous 2-column regions emit LEFT column before RIGHT column!
+      let twoColSlice: PdfRow[] = [];
+      let fullWidthSlice: PdfRow[] = [];
+      const flushTwoCol = () => {
+        if (!twoColSlice.length) return;
+        renderTwoColumnSlice(twoColSlice, gutter, bodyFontSize, blocks);
+        twoColSlice = [];
+      };
+      const flushFullWidth = () => {
+        if (!fullWidthSlice.length) return;
+        const md = renderProseLines(fullWidthSlice, bodyFontSize);
+        if (!firstTitle && fullWidthSlice[0] && fullWidthSlice[0].height >= bodyFontSize * 1.25) {
+          firstTitle = joinSpans(fullWidthSlice[0].spans);
         }
-        if (rs.length) {
-          rightRows.push({
-            y: r.y,
-            height: Math.max(...rs.map((s) => s.height)),
-            spans: rs,
-            minX: Math.min(...rs.map((s) => s.x)),
-            maxX: Math.max(...rs.map((s) => s.endX)),
-            isMonospace: rs.every((s) => s.isMonospace),
-          });
+        if (md) blocks.push(md);
+        fullWidthSlice = [];
+      };
+
+      for (const r of band) {
+        const crossesGutter = r.spans.some((sp) => sp.x < gutter - 2 && sp.endX > gutter + 2);
+        if (crossesGutter) {
+          flushTwoCol();
+          fullWidthSlice.push(r);
+        } else {
+          flushFullWidth();
+          twoColSlice.push(r);
         }
       }
-      const leftMd = renderProseLines(leftRows, bodyFontSize);
-      const rightMd = renderProseLines(rightRows, bodyFontSize);
-      if (leftMd) blocks.push(leftMd);
-      if (rightMd) blocks.push(rightMd);
+      flushFullWidth();
+      flushTwoCol();
     } else {
       const md = renderProseLines(band, bodyFontSize);
       if (!firstTitle && band[0] && band[0].height >= bodyFontSize * 1.25) {
@@ -443,19 +609,30 @@ export async function extractPdfBuffer(bytes: Uint8Array | Buffer, opts: PdfExtr
       const styles = (tc.styles ?? {}) as Record<string, { fontFamily?: string }>;
       const spans: PdfSpan[] = [];
 
+      let pendingSpaceY: number | null = null;
       for (const rawItem of tc.items) {
         if (!("str" in rawItem)) continue;
-        const text = rawItem.str;
-        if (!text || !text.trim()) continue;
+        const cleaned = rawItem.str.replace(PDF_CTRL_RE, "");
         const transform = rawItem.transform as number[];
         const x = transform[4] ?? 0;
         const y = transform[5] ?? 0;
-        const height = Math.abs(rawItem.height || transform[3] || 10);
-        const width = rawItem.width || text.length * height * 0.5;
+        if (!cleaned) continue;
+        if (!cleaned.trim()) {
+          // Preserve explicit PDF space glyphs so tight italic/math word boundaries don't glue together
+          if (cleaned.length > 0) pendingSpaceY = y;
+          continue;
+        }
+        const scaleX = Math.hypot(transform[0] ?? 0, transform[1] ?? 0);
+        const scaleY = Math.hypot(transform[2] ?? 0, transform[3] ?? 0);
+        const rawH = Math.abs(rawItem.height || 0);
+        const height = scaleX >= 1 ? scaleX : rawH >= 1 ? rawH : scaleY >= 1 ? scaleY : 10;
+        const width = rawItem.width > 0 ? rawItem.width : cleaned.length * height * 0.5;
         const fontName = rawItem.fontName ?? "";
         const fam = styles[fontName]?.fontFamily ?? "";
         const isMonospace = fam === "monospace" || MONO_FONT_RE.test(fontName);
-        spans.push({ text, x, y, width, height, endX: x + width, fontName, isMonospace });
+        const spaceBefore = pendingSpaceY !== null && Math.abs(pendingSpaceY - y) <= Math.max(2.5, height * 0.42);
+        pendingSpaceY = null;
+        spans.push({ text: cleaned, x, y, width, height, endX: x + width, fontName, isMonospace, ...(spaceBefore ? { spaceBefore: true } : {}) });
       }
 
       const rows = groupIntoRows(spans);

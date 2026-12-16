@@ -820,10 +820,29 @@ export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Pr
   const primaryAccept = disableProtocolNative ? HTML_FALLBACK_ACCEPT : PROTOCOL_NATIVE_ACCEPT;
   const first = await runAttempt(primaryAccept);
 
-  // Safe 406 Not Acceptable fallback when negotiating text/markdown
-  if (first.status === 406 && !disableProtocolNative && !hasExplicitAccept) {
-    const second = await runAttempt(HTML_FALLBACK_ACCEPT);
-    return { ...second, retriedFrom406: true, elapsedMs: performance.now() - t0 };
+  // Safe content-negotiation fallback when proactively sending `Accept: text/markdown`:
+  // - Always retry once with standard browser HTML Accept on 406 / 415.
+  // - Also retry once on 404 / 500 / 502 when the response shows negotiation rejection
+  //   (Markdown error response, redirect to a missing `.md` twin, `Vary: Accept`, or 500 error on non-.md URL).
+  if (!disableProtocolNative && !hasExplicitAccept) {
+    const isDirectNegotiationReject = first.status === 406 || first.status === 415;
+    const requestedMd = /\.md(?:$|[?#])/i.test(url);
+    const redirectedToMd =
+      !requestedMd &&
+      (/\.md(?:$|[?#])/i.test(first.finalUrl) || first.redirectChain.some((hop) => /\.md(?:$|[?#])/i.test(hop)));
+    const varyAccept = /\baccept\b/i.test(first.headers["vary"] ?? "");
+    const isNegotiatedRouteError =
+      !requestedMd &&
+      (first.status === 404 || first.status === 500 || first.status === 502) &&
+      (isMarkdownContentType(first.contentType) || redirectedToMd || varyAccept || first.status === 500);
+
+    if (isDirectNegotiationReject || isNegotiatedRouteError) {
+      const second = await runAttempt(HTML_FALLBACK_ACCEPT);
+      if (isDirectNegotiationReject || second.status < 400) {
+        return { ...second, retriedFrom406: true, elapsedMs: performance.now() - t0 };
+      }
+      return { ...second, retriedFrom406: false, elapsedMs: performance.now() - t0 };
+    }
   }
 
   return { ...first, retriedFrom406: false, elapsedMs: performance.now() - t0 };

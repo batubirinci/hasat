@@ -690,7 +690,12 @@ export function extractFromHtml(html: string, opts: FastExtractOptions = {}): Fa
         if (hiddenSkipDepth > 0) return;
         if (!data) return;
         const parent = stack[stack.length - 1];
-        parent.children.push({ kind: "text", text: data });
+        const prev = parent.children[parent.children.length - 1];
+        if (prev && prev.kind === "text") {
+          prev.text += data;
+        } else {
+          parent.children.push({ kind: "text", text: data });
+        }
       },
       oncomment(data) {
         // Plane-1 IPI: HTML comments are NEVER emitted unless IPI sanitize is explicitly ablated

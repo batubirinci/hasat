@@ -38,17 +38,18 @@ export type RobotsCacheOptions = {
   dbPath?: string;
   /** TTL for successful / missing robots.txt entries (default 1 hour). */
   ttlMs?: number;
-  /** TTL for unreachable / error entries (default 5 minutes). */
+  /** TTL for unreachable / error entries (default 60 seconds; transient timeouts use <= 15 s). */
   errorTtlMs?: number;
-  /** Per-request timeout when fetching /robots.txt (default 3000 ms). */
+  /** Per-request timeout when fetching /robots.txt (default 8000 ms). */
   timeoutMs?: number;
   /** Explicit allowPrivate override (default: follows fastHttpFetch same-host local dev policy). */
   allowPrivate?: boolean;
 };
 
 const DEFAULT_TTL_MS = 60 * 60 * 1000;
-const DEFAULT_ERROR_TTL_MS = 5 * 60 * 1000;
-const DEFAULT_TIMEOUT_MS = 3_000;
+const DEFAULT_ERROR_TTL_MS = 60 * 1000;
+const TRANSIENT_TIMEOUT_ERROR_TTL_MS = 15 * 1000;
+const DEFAULT_TIMEOUT_MS = 8_000;
 
 /**
  * Persistent (optional SQLite-backed) RFC 9309 robots.txt cache with TTL, fast timeout,
@@ -208,11 +209,13 @@ export class RobotsCache {
         throw err;
       }
       const msg = err instanceof Error ? err.message : String(err);
+      const isTransientTimeout = err instanceof FastHttpError && err.code === "timeout";
+      const errTtl = isTransientTimeout ? Math.min(this.errorTtlMs, TRANSIENT_TIMEOUT_ERROR_TTL_MS) : this.errorTtlMs;
       // Probe origin root once to distinguish robots_unreachable from site_unreachable
       const rootUrl = `${origin}/`;
       try {
         await fastHttpFetch(rootUrl, {
-          timeoutMs: Math.min(this.timeoutMs, 2000),
+          timeoutMs: Math.min(this.timeoutMs, 4_000),
           maxBytes: 4096,
           disableProtocolNative: true,
           allowPrivate: this.allowPrivate,
@@ -223,12 +226,14 @@ export class RobotsCache {
           rules: [],
           error: `robots.txt unreachable (${msg}) — every page counts as disallowed; ${rootUrl} answers`,
           fetchedAt: now,
-          expiresAt: now + this.errorTtlMs,
+          expiresAt: now + errTtl,
         };
         this.putCached(entry);
         return entry;
       } catch (rootErr) {
         const rootMsg = rootErr instanceof Error ? rootErr.message : String(rootErr);
+        const rootTimedOut = rootErr instanceof FastHttpError && rootErr.code === "timeout";
+        const downTtl = isTransientTimeout || rootTimedOut ? Math.min(this.errorTtlMs, TRANSIENT_TIMEOUT_ERROR_TTL_MS) : this.errorTtlMs;
         const host = new URL(origin).host;
         const entry: RobotsCacheEntry = {
           origin,
@@ -236,7 +241,7 @@ export class RobotsCache {
           rules: [],
           error: siteDown(host, msg, rootUrl, rootMsg),
           fetchedAt: now,
-          expiresAt: now + this.errorTtlMs,
+          expiresAt: now + downTtl,
         };
         this.putCached(entry);
         return entry;

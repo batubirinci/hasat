@@ -37,6 +37,9 @@ const BLOCK_TITLES: { re: RegExp; phrase: string; kind: "challenge" | "refused" 
     ["pardon our interruption", "Pardon Our Interruption", "challenge"],
     ["human verification", "Human Verification", "challenge"],
     ["verify you are human", "Verify you are human", "challenge"],
+    ["verify you are a human", "Verify you are a human", "challenge"],
+    ["confirm you are human", "Confirm you are human", "challenge"],
+    ["it needs a human touch", "It needs a human touch", "challenge"],
     ["checking your browser", "Checking your browser", "challenge"],
     ["security check", "Security Check", "challenge"],
     ["security verification", "Security Verification", "challenge"],
@@ -270,24 +273,33 @@ export function parseRetryAfterSeconds(raw: string, nowMs = Date.now()): number 
 }
 
 const CAPTCHA_WIDGET_RE =
-  /class=["'][^"']*\b(?:g-recaptcha|h-captcha|cf-turnstile)\b|data-sitekey=["']|recaptcha\/api\.js|js\.hcaptcha\.com\/1\/api\.js|challenges\.cloudflare\.com\/turnstile|geo\.captcha-delivery\.com/i;
+  /class=["'][^"']*\b(?:g-recaptcha|h-captcha|cf-turnstile|px-captcha)\b|id=["']px-captcha["']|data-sitekey=["']|recaptcha\/api\.js|js\.hcaptcha\.com\/1\/api\.js|challenges\.cloudflare\.com\/turnstile|geo\.captcha-delivery\.com|captcha\.px-cdn\.net|\/px\/captcha|datadome\.co\/captcha/i;
+const INTERSTITIAL_CAPTCHA_RE =
+  /id=["']px-captcha["']|class=["'][^"']*\bpx-captcha\b|captcha\.px-cdn\.net|\/px\/captcha|geo\.captcha-delivery\.com|datadome\.co\/captcha/i;
+const PX_SENSOR_RE = /\b_pxAppId\b|client\.px-cdn\.net|perimeterx\.net|humansecurity\.com/i;
 const CF_CHALLENGE_BODY_RE =
   /id=["']cf-wrapper["']|class=["'][^"']*\bcf-browser-verification\b|id=["']challenge-stage["']|\/cdn-cgi\/challenge-platform\//i;
 const AWS_WAF_BODY_RE = /awsWafCookieDomainList|awswaf\.com\/.*\/challenge\.js|x-amzn-waf/i;
+const INCAPSULA_BODY_RE = /_Incapsula_Resource|incapsula\s+incident\s+id/i;
+const DATADOME_BODY_RE = /dd\.datadome\.co|ct\.captcha-delivery\.com/i;
 const TLS_REFUSAL_BODY_RE = /\b(?:error\s+1020|ja3|tls\s+fingerprint|automated\s+tls)\b/i;
 const LOGIN_TITLE_RE =
   /^\s*(?:sign\s*in|log\s*in|login|oturum\s+aç|giriş\s+yap|anmelden|einloggen|connexion|se\s+connecter|iniciar\s+sesión|ログイン)(?:\s*[|\-–—:].{0,60})?\s*$/i;
 const LOGIN_FORM_RE = /<input\b[^>]*type=["']password["'][^>]*>/i;
+const STRONG_CHALLENGE_PHRASE_RE =
+  /(?:press\s*(?:&amp;|&|and)\s*hold|it\s+needs\s+a\s+human\s+touch|verify\s+you\s+are\s+(?:a\s+)?human|confirm\s+you\s+are\s+(?:a\s+)?human|checking\s+your\s+browser|access\s+to\s+this\s+page\s+has\s+been\s+denied|suspicious\s+activity\s+(?:has\s+been\s+)?detected|enable\s+javascript\s+and\s+cookies\s+to\s+continue|performing\s+security\s+verification|pardon\s+our\s+interruption)/i;
 const SOFT_BLOCK_PHRASE_RE =
-  /(?:bot\s+doğrulaması|erişim\s+engellendi|erişim\s+reddedildi|güvenlik\s+doğrulaması|sicherheits(?:über)?prüfung|zugriff\s+verweigert|bot[-\s]?prüfung|アクセスが拒否|ボット確認|セキュリティチェック|vérification\s+de\s+sécurité|accès\s+refusé|verificación\s+de\s+seguridad|acceso\s+denegado|access\s+denied|request\s+blocked|bot\s+verification|human\s+verification|security\s+check)/i;
+  /(?:bot\s+doğrulaması|erişim\s+engellendi|erişim\s+reddedildi|güvenlik\s+doğrulaması|sicherheits(?:über)?prüfung|zugriff\s+verweigert|bot[-\s]?prüfung|アクセスが拒否|ボット確認|セキュリティチェック|vérification\s+de\s+sécurité|accès\s+refusé|verificación\s+de\s+seguridad|acceso\s+denegado|access\s+denied|request\s+blocked|bot\s+verification|human\s+verification|security\s+check|human\s+touch)/i;
 const SOFT_BLOCK_CHALLENGE_CUE_RE =
-  /(?:bot\s+doğrulaması|güvenlik\s+(?:duvarı|doğrulaması|kontrolü)|sicherheits(?:über)?prüfung|sicherheitsgründen|bot[-\s]?prüfung|überprüfung\s+ab|ボット確認|セキュリティ|captcha|waf|challenge|verify\s+you\s+are\s+human|robot\s+check)/i;
+  /(?:bot\s+doğrulaması|güvenlik\s+(?:duvarı|doğrulaması|kontrolü)|sicherheits(?:über)?prüfung|sicherheitsgründen|bot[-\s]?prüfung|überprüfung\s+ab|ボット確認|セキュリティ|captcha|waf|challenge|verify\s+you\s+are\s+(?:a\s+)?human|robot\s+check|press\s*(?:&amp;|&|and)\s*hold|human\s+touch|suspicious\s+activity)/i;
 
 /**
  * Multi-lingual HTTP response classifier for direct HTTP & fast-engine fetches.
  * Distinguishes WAF JS challenges, CAPTCHA gates, 429 rate limits (with Retry-After),
  * TLS/JA3 403 refusals, 401/soft login walls, and 404/5xx errors without false positives
  * on technical articles that merely discuss HTTP 403, WAF, or CAPTCHA.
+ *
+ * HARD INVARIANT: Any HTTP status >= 400 NEVER returns `blocked: false` / `status: "ok"`.
  */
 export function classifyHttpResponse(input: HttpClassificationInput): HttpClassification {
   const s = input.status;
@@ -305,6 +317,7 @@ export function classifyHttpResponse(input: HttpClassificationInput): HttpClassi
       .split(/\s+/)
       .filter(Boolean).length;
   const isShortPage = visibleWords < 250;
+  const isChallengeLength = visibleWords <= 350;
 
   // 1. Explicit protocol headers first (authoritative, never fooled by article prose)
   const retryAfter = parseRetryAfterSeconds(headerValue(input.headers, "retry-after"));
@@ -322,13 +335,13 @@ export function classifyHttpResponse(input: HttpClassificationInput): HttpClassi
   if (awsWaf === "captcha") {
     return { blocked: true, status: "blocked", reason: "captcha", kind: "captcha", vendor: "aws_waf" };
   }
-  if (awsWaf === "challenge" || ((s === 202 || s === 206) && isHtml && isShortPage && AWS_WAF_BODY_RE.test(body))) {
+  if (awsWaf === "challenge" || ((s === 202 || s === 206) && isHtml && isChallengeLength && AWS_WAF_BODY_RE.test(body))) {
     return { blocked: true, status: "blocked", reason: "waf_challenge", kind: "waf_challenge", vendor: "aws_waf", escalateToBrowser: true };
   }
 
   const cfMitigated = headerValue(input.headers, "cf-mitigated").toLowerCase();
   if (cfMitigated === "challenge") {
-    if (isHtml && isShortPage && CAPTCHA_WIDGET_RE.test(body)) {
+    if (isHtml && isChallengeLength && CAPTCHA_WIDGET_RE.test(body)) {
       return { blocked: true, status: "blocked", reason: "captcha", kind: "captcha", vendor: "cloudflare" };
     }
     return { blocked: true, status: "blocked", reason: "waf_challenge", kind: "waf_challenge", vendor: "cloudflare", escalateToBrowser: true };
@@ -339,17 +352,29 @@ export function classifyHttpResponse(input: HttpClassificationInput): HttpClassi
     return { blocked: true, status: "http_error", reason: "http_error", kind: "tls_refusal" };
   }
 
-  // 2. Error statuses >= 400: inspect short HTML error pages for CAPTCHA vs WAF challenge vs TLS refusal vs plain HTTP error
+  // 2. Error statuses >= 400: HARD INVARIANT — NEVER return ok regardless of body word count!
   if (s >= 400) {
     const bt = blockTitle(title);
-    if (isHtml && isShortPage && CAPTCHA_WIDGET_RE.test(body)) {
+    const hasPxChallenge = PX_SENSOR_RE.test(body) && STRONG_CHALLENGE_PHRASE_RE.test(body);
+    if (isHtml && isChallengeLength && (INTERSTITIAL_CAPTCHA_RE.test(body) || CAPTCHA_WIDGET_RE.test(body) || hasPxChallenge)) {
       return { blocked: true, status: "blocked", reason: "captcha", kind: "captcha" };
     }
-    if (isHtml && isShortPage && (CF_CHALLENGE_BODY_RE.test(body) || AWS_WAF_BODY_RE.test(body) || bt?.kind === "challenge")) {
+    if (
+      isHtml &&
+      isChallengeLength &&
+      (CF_CHALLENGE_BODY_RE.test(body) ||
+        AWS_WAF_BODY_RE.test(body) ||
+        INCAPSULA_BODY_RE.test(body) ||
+        DATADOME_BODY_RE.test(body) ||
+        bt?.kind === "challenge")
+    ) {
       return { blocked: true, status: "blocked", reason: "waf_challenge", kind: "waf_challenge", escalateToBrowser: true };
     }
     if (s === 403 && isHtml && isShortPage && TLS_REFUSAL_BODY_RE.test(body)) {
       return { blocked: true, status: "http_error", reason: "http_error", kind: "tls_refusal" };
+    }
+    if (isHtml && isChallengeLength && STRONG_CHALLENGE_PHRASE_RE.test(body)) {
+      return { blocked: true, status: "blocked", reason: "waf_challenge", kind: "waf_challenge" };
     }
     if (s === 503 && retryAfter !== undefined) {
       return { blocked: true, status: "http_error", reason: "rate_limited", kind: "rate_limited", retryAfterSeconds: retryAfter };
@@ -357,14 +382,31 @@ export function classifyHttpResponse(input: HttpClassificationInput): HttpClassi
     return { blocked: true, status: "http_error", reason: "http_error", kind: "http_error" };
   }
 
-  // 3. Soft-block checks on 2xx/3xx responses (ONLY on short HTML pages to guarantee 0% false positives on articles!)
-  if (isHtml && isShortPage) {
+  // 3. Soft-block checks on 2xx/3xx responses (strictly gated to prevent 0% FP on legitimate articles!)
+  if (isHtml && isChallengeLength) {
     const bt = blockTitle(title);
-    if (CAPTCHA_WIDGET_RE.test(body) && (bt || visibleWords < 120)) {
+    const hasStrongPhrase = STRONG_CHALLENGE_PHRASE_RE.test(body);
+    const hasPxChallenge = PX_SENSOR_RE.test(body) && hasStrongPhrase;
+
+    // Dedicated anti-bot interstitial CAPTCHA DOM/scripts (PerimeterX px-captcha, DataDome) or sensor+challenge copy
+    if (INTERSTITIAL_CAPTCHA_RE.test(body) || hasPxChallenge) {
       return { blocked: true, status: "blocked", reason: "captcha", kind: "captcha" };
     }
-    if (bt?.kind === "challenge" || CF_CHALLENGE_BODY_RE.test(body)) {
+    // Generic CAPTCHA widget (reCAPTCHA/hCaptcha/Turnstile): require block title, strong challenge phrase, or short page (< 120 words)
+    if (CAPTCHA_WIDGET_RE.test(body) && (bt || hasStrongPhrase || visibleWords < 120)) {
+      return { blocked: true, status: "blocked", reason: "captcha", kind: "captcha" };
+    }
+    // Structural WAF JS challenge pages (Cloudflare / AWS WAF / Incapsula / DataDome)
+    if (CF_CHALLENGE_BODY_RE.test(body) || AWS_WAF_BODY_RE.test(body) || INCAPSULA_BODY_RE.test(body) || DATADOME_BODY_RE.test(body)) {
       return { blocked: true, status: "blocked", reason: "waf_challenge", kind: "waf_challenge", escalateToBrowser: true };
+    }
+    // Challenge title on short/medium block interstitial (e.g. "It needs a human touch", "Just a moment...", "Verify you are human")
+    if (bt?.kind === "challenge" && (isShortPage || hasStrongPhrase)) {
+      return { blocked: true, status: "blocked", reason: "waf_challenge", kind: "waf_challenge", escalateToBrowser: true };
+    }
+    // Refused title paired with explicit anti-bot challenge copy (up to 350 words; never fires on articles because blockTitle rejects non-vendor article titles!)
+    if (bt?.kind === "refused" && hasStrongPhrase) {
+      return { blocked: true, status: "blocked", reason: "waf_challenge", kind: "waf_challenge" };
     }
     // Thin HTTP 200 multi-lingual WAF/soft-block pages (strictly gated to visibleWords < 80 to guarantee 0% FP on real articles!)
     if (visibleWords < 80) {

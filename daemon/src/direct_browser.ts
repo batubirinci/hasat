@@ -341,6 +341,8 @@ export type RobotsVerdict = { allowed: boolean; rule?: string; crawlDelayMs?: nu
 export type RobotsChecker = (url: string, signal?: AbortSignal) => Promise<RobotsVerdict>;
 
 const ROBOTS_CACHE_TTL_MS = 5 * 60_000;
+const ROBOTS_ERROR_TTL_MS = 15_000;
+const ROBOTS_FETCH_TIMEOUT_MS = 8_000;
 type DefaultRobotsCacheEntry =
   | { status: "ok" | "missing"; rules: ReturnType<typeof parseRobots> | null; expiresAt: number }
   | { status: "unreachable"; error: string; expiresAt: number };
@@ -389,7 +391,7 @@ export async function defaultRobotsCheck(url: string, signal?: AbortSignal): Pro
 
   try {
     const res = await fastHttpFetch(robotsUrl, {
-      timeoutMs: 4000,
+      timeoutMs: ROBOTS_FETCH_TIMEOUT_MS,
       maxBytes: 512 * 1024,
       disableProtocolNative: true,
       userAgent: "hasat",
@@ -411,9 +413,9 @@ export async function defaultRobotsCheck(url: string, signal?: AbortSignal): Pro
       return { allowed: true };
     }
 
-    // Per RFC 9309 §2.3.1.4: 5xx or unexpected non-2xx/4xx -> fail CLOSED (every page counts as disallowed)
+    // Per RFC 9309 §2.3.1.4: 5xx or unexpected non-2xx/4xx -> fail CLOSED (short negative TTL avoids poisoning slow origins)
     const reason = `robots.txt unreachable (HTTP ${res.status}) — every page counts as disallowed`;
-    robotsCache.set(origin, { status: "unreachable", error: reason, expiresAt: now + ROBOTS_CACHE_TTL_MS });
+    robotsCache.set(origin, { status: "unreachable", error: reason, expiresAt: now + ROBOTS_ERROR_TTL_MS });
     return { allowed: false, reason };
   } catch (err) {
     if (err instanceof FastHttpError && err.code === "ssrf_blocked") {
@@ -421,7 +423,7 @@ export async function defaultRobotsCheck(url: string, signal?: AbortSignal): Pro
     }
     const msg = err instanceof Error ? err.message : String(err);
     const reason = `robots.txt unreachable (${msg}) — every page counts as disallowed`;
-    robotsCache.set(origin, { status: "unreachable", error: reason, expiresAt: now + ROBOTS_CACHE_TTL_MS });
+    robotsCache.set(origin, { status: "unreachable", error: reason, expiresAt: now + ROBOTS_ERROR_TTL_MS });
     return { allowed: false, reason };
   }
 }
@@ -943,15 +945,41 @@ const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
     return "\n\n" + [header, sep, ...bodyRows].join("\n") + "\n\n";
   }
 
+  function iterativeRawText(rootEl) {
+    const parts = [];
+    const stack = [rootEl];
+    while (stack.length) {
+      const node = stack.pop();
+      if (node.nodeType === 3) {
+        const t = node.textContent || "";
+        if (t) parts.push(t);
+      } else if (node.nodeType === 1) {
+        if (NOISE_TAGS.has(node.tagName.toLowerCase()) || isHiddenElement(node)) continue;
+        const kids = node.childNodes;
+        for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+      }
+    }
+    return parts.join("");
+  }
+
   function serializePre(pre) {
     const codeEl = pre.querySelector("code");
     const cls = ((codeEl && codeEl.getAttribute("class")) || "") + " " + (pre.getAttribute("class") || "");
     const langMatch = /(?:language-|lang-)([a-z0-9_+#.-]+)/i.exec(cls);
     const lang = langMatch ? langMatch[1] : "";
-    const rawCode = (codeEl || pre).textContent || "";
+    const rawCode = iterativeRawText(codeEl || pre);
     const cleaned = rawCode.replace(/^\n/, "").replace(/\n$/, "");
     const fence = String.fromCharCode(96, 96, 96);
     return "\n\n" + fence + lang + "\n" + cleaned + "\n" + fence + "\n\n";
+  }
+
+  function safeMarkdownHref(aEl, label) {
+    const rawHref = (aEl.getAttribute("href") || "").trim();
+    if (!rawHref || rawHref === "#" || /^(?:javascript:|vbscript:|data:)/i.test(rawHref)) return "";
+    if (rawHref.startsWith("#")) return rawHref;
+    const resolved = rawHref.startsWith("//") ? (aEl.href || rawHref) : rawHref;
+    const isSafe = !/^[a-z][a-z0-9+.-]*:/i.test(resolved) || /^https?:\/\//i.test(resolved);
+    return isSafe && resolved !== label ? resolved : "";
   }
 
   const out = [];
@@ -998,16 +1026,27 @@ const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
       continue;
     }
     if (tag === "CODE") {
-      const codeText = (el.textContent || "").trim();
+      const codeText = iterativeRawText(el).replace(/\s+/g, " ").trim();
       const bt = String.fromCharCode(96);
-      if (codeText) out.push(bt + codeText.replace(new RegExp(bt, "g"), "\\" + bt) + bt);
+      if (codeText) {
+        const inlineCode = bt + codeText.replace(new RegExp(bt, "g"), "\\" + bt) + bt;
+        const onlyChild = el.children.length === 1 ? el.children[0] : null;
+        if (onlyChild && onlyChild.tagName.toUpperCase() === "A" && iterativeRawText(onlyChild).replace(/\s+/g, " ").trim() === codeText) {
+          const href = safeMarkdownHref(onlyChild, codeText);
+          if (href) {
+            out.push("[" + inlineCode.replace(/\[/g, "\\[").replace(/\]/g, "\\]") + "](" + href + ")");
+            continue;
+          }
+        }
+        out.push(inlineCode);
+      }
       continue;
     }
     if (tag === "A") {
-      const href = el.href || "";
       const label = iterativeText(el);
       if (!label) continue;
-      if (href && /^https?:\/\//i.test(href) && href !== label) {
+      const href = safeMarkdownHref(el, label);
+      if (href) {
         out.push("[" + label.replace(/\[/g, "\\[").replace(/\]/g, "\\]") + "](" + href + ")");
       } else {
         out.push(label);
@@ -1030,6 +1069,7 @@ const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
       continue;
     }
     if (tag === "LI") {
+      if (!iterativeText(el)) continue;
       const top = listStack[listStack.length - 1];
       const indent = "  ".repeat(Math.max(0, listStack.length - 1));
       const marker = top && top.ordered ? (++top.index) + ". " : "- ";
@@ -1082,7 +1122,7 @@ const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
       continue;
     }
     const trimmed = line.replace(/[ \t]+$/g, "").replace(/^[ \t]+(?![-*] |\d+\. )/, "");
-    if (!trimmed) {
+    if (!trimmed || /^(?:[-*]|\d+\.)\s*$/.test(trimmed)) {
       blankRun++;
       if (blankRun <= 1 && normLines.length > 0) normLines.push("");
     } else {
@@ -2011,6 +2051,110 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
     };
   }
 
+  const BROWSER_WAF_WIDGET_RE =
+    /(?:id=["']px-captcha["']|_pxAppId|captcha\.px-cdn\.net|perimeterx\.net\/|challenges\.cloudflare\.com\/cdn-cgi\/challenge-platform|id=["']cf-wrapper["']|class=["'][^"']*\bcf-browser-verification\b|geo\.captcha-delivery\.com|awswaf\.com\/.*\/challenge\.js)/i;
+  const BROWSER_CAPTCHA_WIDGET_RE =
+    /(?:id=["']px-captcha["']|captcha\.px-cdn\.net|geo\.captcha-delivery\.com|class=["'][^"']*\b(?:g-recaptcha|h-captcha|cf-turnstile)\b|challenges\.cloudflare\.com\/turnstile)/i;
+  const BROWSER_CHALLENGE_TITLE_RE =
+    /^\s*(?:it\s+needs\s+a\s+human\s+touch|human\s+verification|verify\s+you\s+are\s+human|just\s+a\s+moment|access\s+to\s+this\s+page\s+has\s+been\s+denied|pardon\s+our\s+interruption)\s*[.!?…]*$/i;
+  const BROWSER_CHALLENGE_BODY_CUE_RE =
+    /\b(?:press\s*(?:&|and)\s*hold|confirm\s+you\s+are\s+(?:a\s+)?human|not\s+a\s+bot|reference\s+id|checking\s+your\s+browser|security\s+check|verify\s+you\s+are\s+human)\b/i;
+
+  /**
+   * Honest HTTP >= 400 and WAF/CAPTCHA soft-block classifier for DirectBrowser.
+   * - Guarantees HTTP >= 400 NEVER returns `_status: "ok"`.
+   * - Inspects response headers + bounded raw HTML + title + visible word count via `shared/src/verdict.ts`
+   *   so PerimeterX/HUMAN, Cloudflare, DataDome, AWS WAF, CAPTCHA, and 429/503 Retry-After challenges
+   *   are classified accurately without false positives on legitimate articles.
+   */
+  async function classifyBrowserBlock(
+    page: Page,
+    url: string,
+    kind: "text" | "details",
+    response: Response | null,
+    pageInfo: PageInfo,
+    optsBlock: { title?: string; text?: string; visibleWords?: number; pageWords?: number } = {},
+  ): Promise<{ row: Row; pageInfo: PageInfo } | null> {
+    const httpStatus = pageInfo.httpStatus ?? 0;
+    const headers = response?.headers();
+    const title = optsBlock.title || pageInfo.title || "";
+    const text = optsBlock.text ?? "";
+    const visibleWords = optsBlock.visibleWords;
+
+    if (httpStatus >= 400) {
+      const rawHtml = (await page.content().catch(() => "")).slice(0, 32_768);
+      const verdict = classifyHttpResponse({
+        status: httpStatus,
+        headers,
+        title,
+        bodySample: rawHtml,
+        visibleWords,
+        contentType: pageInfo.contentType,
+      });
+      let status = verdict.status === "ok" ? "http_error" : verdict.status;
+      let reason =
+        verdict.reason ??
+        (httpStatus === 429 ? "rate_limited" : httpStatus === 404 || httpStatus === 410 ? "not_found" : httpStatus === 401 ? "login_required" : "http_error");
+      if (status === "http_error" && httpStatus === 403 && (visibleWords === undefined || visibleWords < 250)) {
+        if (BROWSER_CAPTCHA_WIDGET_RE.test(rawHtml)) {
+          status = "blocked";
+          reason = "captcha";
+        } else if (BROWSER_WAF_WIDGET_RE.test(rawHtml) || (BROWSER_CHALLENGE_TITLE_RE.test(title) && BROWSER_CHALLENGE_BODY_CUE_RE.test(rawHtml))) {
+          status = "blocked";
+          reason = "waf_challenge";
+        }
+      }
+      const errMsg =
+        status === "blocked"
+          ? `blocked:${reason} — HTTP ${httpStatus}`
+          : reason === "rate_limited" && verdict.retryAfterSeconds !== undefined
+            ? `HTTP ${httpStatus}: retry after ${verdict.retryAfterSeconds}s`
+            : `HTTP ${httpStatus}`;
+      const fullInfo: PageInfo = { ...pageInfo, title: title || pageInfo.title, ...(optsBlock.pageWords !== undefined ? { pageWords: optsBlock.pageWords } : {}) };
+      const row = pageRow({ _url: url, _error: errMsg }, kind, fullInfo, new Date().toISOString());
+      row._status = status;
+      row._reason = reason;
+      return { row, pageInfo: fullInfo };
+    }
+
+    // Soft-block / active WAF challenge checks on 2xx/3xx responses (strictly gated to < 250 visible words to keep 0% FP on articles!)
+    if (pageInfo.challenge || (visibleWords !== undefined && visibleWords < 250)) {
+      const rawHtml = (await page.content().catch(() => "")).slice(0, 32_768);
+      const bodySample = rawHtml ? `${rawHtml}\n${text}` : text;
+      const softVerdict = classifyHttpResponse({
+        status: httpStatus || 200,
+        headers,
+        title,
+        bodySample,
+        visibleWords,
+        contentType: pageInfo.contentType,
+      });
+      if (softVerdict.blocked) {
+        const fullInfo: PageInfo = { ...pageInfo, title: title || pageInfo.title, ...(optsBlock.pageWords !== undefined ? { pageWords: optsBlock.pageWords } : {}) };
+        const reason = softVerdict.reason ?? "waf_challenge";
+        const row = pageRow({ _url: url, _error: `blocked:${reason}` }, kind, fullInfo, new Date().toISOString());
+        row._status = softVerdict.status === "ok" ? "blocked" : softVerdict.status;
+        row._reason = reason;
+        return { row, pageInfo: fullInfo };
+      }
+      if (visibleWords !== undefined && visibleWords < 250) {
+        const hasCaptchaWidget = BROWSER_CAPTCHA_WIDGET_RE.test(rawHtml);
+        const hasWafWidget = BROWSER_WAF_WIDGET_RE.test(rawHtml);
+        const hasChallengeTitleAndCue = BROWSER_CHALLENGE_TITLE_RE.test(title) && BROWSER_CHALLENGE_BODY_CUE_RE.test(text || rawHtml);
+        if (hasCaptchaWidget || hasWafWidget || hasChallengeTitleAndCue || pageInfo.challenge) {
+          const reason = hasCaptchaWidget ? "captcha" : "waf_challenge";
+          const fullInfo: PageInfo = { ...pageInfo, title: title || pageInfo.title, ...(optsBlock.pageWords !== undefined ? { pageWords: optsBlock.pageWords } : {}) };
+          const row = pageRow({ _url: url, _error: `blocked:${reason}` }, kind, fullInfo, new Date().toISOString());
+          row._status = "blocked";
+          row._reason = reason;
+          return { row, pageInfo: fullInfo };
+        }
+      }
+    }
+
+    return null;
+  }
+
   // -------------------------------------------------------------------------
   // Public Operation 1: Direct Text Extraction (SPA/JS Rendering + H_11 Payload Synthesis)
   // -------------------------------------------------------------------------
@@ -2036,10 +2180,12 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
       return await withIsolatedPage("text", url, { cookies: o.cookies, signal: o.signal }, async (s) => {
         const payloadCap = attachStructuredPayloadCapture(s.page, url);
         try {
-          const { pageInfo } = await navigateAndSettle(s, url, "text", timeoutMs, o.signal, payloadCap.hasAuthoritative);
+          const { response, pageInfo } = await navigateAndSettle(s, url, "text", timeoutMs, o.signal, payloadCap.hasAuthoritative);
           if ((pageInfo.httpStatus ?? 0) >= 400) {
+            const blocked = await classifyBrowserBlock(s.page, url, "text", response, pageInfo);
+            if (blocked) return { ...blocked, timingMs: performance.now() - t0 };
             const row = pageRow({ _url: url, _error: `HTTP ${pageInfo.httpStatus}` }, "text", pageInfo, new Date().toISOString());
-            if (pageInfo.httpStatus === 429 && !row._reason) row._reason = "rate_limited";
+            if (row._status === "ok") row._status = "http_error";
             return { row, pageInfo, timingMs: performance.now() - t0 };
           }
           const structured = structuredNote(pageInfo.contentType, pageInfo.sniffed);
@@ -2072,22 +2218,14 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
             }
           }
 
-          if (finalWordCount < 80) {
-            const softVerdict = classifyHttpResponse({
-              status: pageInfo.httpStatus ?? 200,
-              title: finalTitle || pageInfo.title,
-              bodySample: finalText,
-              visibleWords: finalWordCount,
-              contentType: pageInfo.contentType,
-            });
-            if (softVerdict.blocked) {
-              const fullInfo: PageInfo = { ...pageInfo, title: finalTitle || pageInfo.title, pageWords: finalPageWords };
-              const reason = softVerdict.reason ?? "waf_challenge";
-              const row = pageRow({ _url: url, _error: `blocked:${reason}` }, "text", fullInfo, new Date().toISOString());
-              row._status = softVerdict.status;
-              row._reason = reason;
-              return { row, pageInfo: fullInfo, timingMs: performance.now() - t0 };
-            }
+          const softBlocked = await classifyBrowserBlock(s.page, url, "text", response, pageInfo, {
+            title: finalTitle,
+            text: finalText,
+            visibleWords: finalWordCount,
+            pageWords: finalPageWords,
+          });
+          if (softBlocked) {
+            return { ...softBlocked, timingMs: performance.now() - t0 };
           }
 
           const rowData: Row = {
@@ -2351,6 +2489,8 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
             const nav = await navigateAndSettle(s, url, isTextMode ? "text" : "details", timeoutMs, runOpts.signal);
             pageInfo = nav.pageInfo;
             if ((pageInfo.httpStatus ?? 0) >= 400) {
+              const blocked = await classifyBrowserBlock(s.page, url, isTextMode ? "text" : "details", nav.response, pageInfo);
+              if (blocked) return { ...blocked, preStamped: true as const };
               throw new Error(`HTTP ${pageInfo.httpStatus}`);
             }
             const structured = structuredNote(pageInfo.contentType, pageInfo.sniffed);
@@ -2370,15 +2510,22 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
             }
             if (textStep) {
               const md = await extractRenderedMarkdown(s.page, textStep.options);
+              const softBlocked = await classifyBrowserBlock(s.page, url, "text", nav.response, pageInfo, {
+                title: md.title,
+                text: md.text,
+                visibleWords: md.word_count,
+                pageWords: md.pageWords,
+              });
+              if (softBlocked) return { ...softBlocked, preStamped: true as const };
               Object.assign(outRow, textStep.options.includeMetadata ? md.metadata : { title: md.title }, {
                 text: md.text,
                 word_count: md.word_count,
               });
               pageWords = md.pageWords;
             }
-            return { row: outRow, pageInfo: { ...pageInfo, pageWords } };
+            return { row: outRow, pageInfo: { ...pageInfo, pageWords }, preStamped: false as const };
           });
-          row = pageRow(result.row, kind, result.pageInfo, new Date().toISOString());
+          row = result.preStamped ? result.row : pageRow(result.row, kind, result.pageInfo, new Date().toISOString());
         } catch (e) {
           if (runOpts.signal?.aborted) return;
           if (e instanceof BrowserUnavailableError) {

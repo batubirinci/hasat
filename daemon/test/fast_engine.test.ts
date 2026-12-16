@@ -856,4 +856,132 @@ describe("FastEngine against Dev-Replay S1/S2/S3/S5/S6/S7/S8", () => {
     closeFastHttpPool();
     expect(fastHttpTlsSessionCount()).toBe(0);
   });
+
+  it("Dal-3 G4a/G3/G2: Accept: text/markdown 404/415 fallback, HTML entity text-node normalization, heavy-head soft-block detection, and RobotsCache transient timeout recovery", async () => {
+    let mdRedirectHits = 0;
+    let genuine404Hits = 0;
+    let robotsAttempt = 0;
+
+    const srv = createServer((req, res) => {
+      const p = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      const accept = String(req.headers.accept ?? "");
+      if (p === "/robots.txt") {
+        robotsAttempt++;
+        // First request hangs past short timeout to simulate transient slow origin; second succeeds immediately
+        if (robotsAttempt === 1) {
+          setTimeout(() => {
+            if (!res.writableEnded) res.writeHead(200, { "content-type": "text/plain" }).end("User-agent: *\nAllow: /\n");
+          }, 800);
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/plain" }).end("User-agent: *\nAllow: /\n");
+        return;
+      }
+      if (p === "/") {
+        setTimeout(() => {
+          if (!res.writableEnded) res.writeHead(200, { "content-type": "text/html" }).end("ok");
+        }, 800);
+        return;
+      }
+      // Simulates SSR docs server redirecting Accept: text/markdown -> /raw/...md (404 text/markdown),
+      // while standard browser HTML Accept redirects cleanly to /docs/v4/intro (200 text/html)
+      if (p === "/docs/intro") {
+        mdRedirectHits++;
+        if (/text\/markdown/i.test(accept)) {
+          res.writeHead(307, { location: "/raw/docs/intro.md" }).end();
+          return;
+        }
+        res.writeHead(302, { location: "/docs/v4/intro" }).end();
+        return;
+      }
+      if (p === "/raw/docs/intro.md") {
+        res.writeHead(404, { "content-type": "text/markdown; charset=utf-8" }).end("# 404 Page Not Found\n");
+        return;
+      }
+      if (p === "/docs/v4/intro") {
+        res
+          .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          .end(
+            '<!doctype html><html><head><title>Intro v4</title></head><body><main><h1>Intro</h1><div>Framework&#39;s goal is clean SSR fallback.</div></main></body></html>',
+          );
+        return;
+      }
+      if (p === "/strict-415") {
+        if (/text\/markdown/i.test(accept)) {
+          res.writeHead(415, { "content-type": "text/plain" }).end("Unsupported Media Type");
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end("<html><body><main><h1>415 Recovered</h1></main></body></html>");
+        return;
+      }
+      if (p === "/genuine-404") {
+        genuine404Hits++;
+        res.writeHead(404, { "content-type": "text/html; charset=utf-8" }).end("<html><body><h1>Not Found</h1></body></html>");
+        return;
+      }
+      // Heavy 40KB <head> before a 180-word PerimeterX-style HTTP 200 soft-block in <body>
+      if (p === "/heavy-head-softblock") {
+        const bigStyle = `<style>${"/* pad */".repeat(5000)}</style>`;
+        const body =
+          '<div id="px-captcha"></div><h1>It needs a human touch</h1><p>Press &amp; hold to verify you are a human. ' +
+          "Please enable cookies and JavaScript to continue browsing. ".repeat(14) +
+          "</p>";
+        res
+          .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          .end(`<!doctype html><html><head><title>It needs a human touch</title>${bigStyle}</head><body>${body}</body></html>`);
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+
+    try {
+      // 1. G4a: Accept: text/markdown -> 307 /raw/...md -> 404 text/markdown retries once with HTML_FALLBACK_ACCEPT -> 200 HTML!
+      const rIntro = await fastHttpFetch(`${base}/docs/intro`);
+      expect(rIntro.status).toBe(200);
+      expect(rIntro.retriedFrom406).toBe(true);
+      expect(rIntro.finalUrl).toBe(`${base}/docs/v4/intro`);
+      expect(mdRedirectHits).toBe(2);
+
+      // HTML entity inside generic <div> does NOT split into separate paragraphs ("Framework's goal")
+      const ext = extractFromHtml(rIntro.text ?? "", { url: rIntro.finalUrl });
+      expect(ext.markdown).toContain("Framework's goal is clean SSR fallback.");
+      expect(ext.markdown).not.toContain("Framework\n\n'");
+
+      // 415 Unsupported Media Type retries with HTML Accept cleanly
+      const r415 = await fastHttpFetch(`${base}/strict-415`);
+      expect(r415.status).toBe(200);
+      expect(r415.retriedFrom406).toBe(true);
+      expect(r415.text).toContain("415 Recovered");
+
+      // Genuine 404 HTML page (no Vary: Accept, no .md redirect) does NOT waste an extra retry!
+      const r404 = await fastHttpFetch(`${base}/genuine-404`);
+      expect(r404.status).toBe(404);
+      expect(r404.retriedFrom406).toBe(false);
+      expect(genuine404Hits).toBe(1);
+
+      // 2. G3: RobotsCache transient timeout fails closed on attempt 1, uses short negative TTL (not 5 min), and recovers cleanly!
+      const rc = new RobotsCache({ timeoutMs: 120, errorTtlMs: 200 });
+      const firstCheck = await rc.check(`${base}/docs/v4/intro`);
+      expect(firstCheck.allowed).toBe(false);
+      expect(firstCheck.reason).toBe("site_unreachable");
+      await new Promise((r) => setTimeout(r, 250));
+      const recoveredCheck = await rc.check(`${base}/docs/v4/intro`);
+      expect(recoveredCheck.allowed).toBe(true);
+      rc.close();
+
+      // 3. G2: Heavy-head (>40KB) + 180-word PerimeterX-style HTTP 200 soft-block is caught as blocked:captcha!
+      const eng = new FastEngine();
+      try {
+        const sb = await eng.read(`${base}/heavy-head-softblock`);
+        expect(sb.status).toBe("blocked");
+        expect(sb.reason).toBe("captcha");
+      } finally {
+        eng.close();
+      }
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
 });

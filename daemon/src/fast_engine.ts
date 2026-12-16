@@ -124,6 +124,21 @@ function sniffImageType(buf: Buffer, contentType: string): string {
 }
 
 /**
+ * Sample raw HTML for WAF/CAPTCHA/soft-block classification so large inline `<style>`/`<script>`
+ * blocks in `<head>` never push `<body>` challenge widgets or copy past the sample window.
+ */
+function sampleHtmlForClassification(text: string | undefined): string | undefined {
+  if (!text) return undefined;
+  if (text.length <= 65_536) return text;
+  const headPart = text.slice(0, 32_768);
+  const bodyIdx = text.search(/<body\b/i);
+  if (bodyIdx >= 32_768) {
+    return `${headPart}\n${text.slice(bodyIdx, bodyIdx + 32_768)}`;
+  }
+  return text.slice(0, 65_536);
+}
+
+/**
  * Unified local $0 Fast Engine facade (Wave 1 Track A -> consumed by Wave 2 api.ts & cli.ts).
  *
  * Orchestrates:
@@ -371,16 +386,9 @@ export class FastEngine {
 
     // 4. Honest S3/S7 HTTP verdict classification (multi-lingual WAF, CAPTCHA, 429, 401, 403 TLS, 404, 5xx)
     const htmlTitleMatch = res.text ? /<title[^>]*>([\s\S]*?)<\/title>/i.exec(res.text)?.[1]?.replace(/\s+/g, " ").trim() : undefined;
-    const classification = classifyHttpResponse({
-      status: res.status,
-      headers: res.headers,
-      title: htmlTitleMatch,
-      bodySample: res.text?.slice(0, 16_384),
-      contentType: ct,
-    });
-
-    if (classification.blocked) {
-      const reason = classification.reason ?? "http_error";
+    const htmlSample = sampleHtmlForClassification(res.text);
+    const buildBlockedResult = (cls: ReturnType<typeof classifyHttpResponse>, titleText?: string): FastReadResult => {
+      const reason = cls.reason ?? "http_error";
       const sample = res.text ?? "";
       const captchaKind =
         reason === "captcha"
@@ -393,8 +401,8 @@ export class FastEngine {
                 : "custom_captcha"
           : undefined;
       const errText =
-        reason === "rate_limited" && classification.retryAfterSeconds !== undefined
-          ? `HTTP ${res.status}: ${new URL(res.finalUrl).host} asks to wait ${classification.retryAfterSeconds} s (Retry-After) — try again later`
+        reason === "rate_limited" && cls.retryAfterSeconds !== undefined
+          ? `HTTP ${res.status}: ${new URL(res.finalUrl).host} asks to wait ${cls.retryAfterSeconds} s (Retry-After) — try again later`
           : reason === "waf_challenge"
             ? `blocked:waf_challenge — HTTP ${res.status}`
             : reason === "captcha"
@@ -404,9 +412,9 @@ export class FastEngine {
               : `HTTP ${res.status}`;
 
       // AWS WAF 202/206 or Cloudflare JS challenge: record escalation hint for browser-capable callers
-      const escalate = !!classification.escalateToBrowser && !opts.noBrowser;
+      const escalate = !!cls.escalateToBrowser && !opts.noBrowser;
       if (escalate) {
-        this.router.recordOutcome(url, "browser", `escalate:${classification.kind ?? reason}`, ab.disableAdaptiveCache);
+        this.router.recordOutcome(url, "browser", `escalate:${cls.kind ?? reason}`, ab.disableAdaptiveCache);
       }
 
       return {
@@ -417,18 +425,32 @@ export class FastEngine {
         finalUrl: res.finalUrl,
         httpStatus: res.status,
         contentType: ct,
-        status: classification.status,
+        status: cls.status,
         reason,
         next: nextStep(reason, { mode, http: res.status, text: errText }),
         error: errText,
-        retryAfterSeconds: classification.retryAfterSeconds,
-        title: htmlTitleMatch ?? "",
+        retryAfterSeconds: cls.retryAfterSeconds,
+        title: titleText ?? htmlTitleMatch ?? "",
         markdown: "",
         wordCount: 0,
         mediaKind: "error",
         bytesRead: res.bytesRead,
         elapsedMs: performance.now() - t0,
       };
+    };
+
+    const classification = classifyHttpResponse({
+      status: res.status,
+      headers: res.headers,
+      title: htmlTitleMatch,
+      bodySample: htmlSample,
+      contentType: ct,
+    });
+
+    if (classification.blocked || res.status >= 400) {
+      return buildBlockedResult(
+        classification.blocked ? classification : { blocked: true, status: "http_error", reason: "http_error", kind: "http_error" },
+      );
     }
 
     // 5a. PDF binary extraction (Content-Type or %PDF- magic bytes)
@@ -591,6 +613,21 @@ export class FastEngine {
       disableIpiSanitize: ab.disableIpiSanitize,
       externalCssRules,
     });
+
+    // Post-extraction soft-block check using exact visible word count (catches heavy-head/short-body WAF interstitials)
+    if (extracted.pageWords <= 350) {
+      const postClass = classifyHttpResponse({
+        status: res.status,
+        headers: res.headers,
+        title: extracted.title || htmlTitleMatch,
+        bodySample: htmlSample ? `${htmlSample}\n${extracted.markdown.slice(0, 8_192)}` : extracted.markdown.slice(0, 8_192),
+        visibleWords: extracted.pageWords,
+        contentType: ct,
+      });
+      if (postClass.blocked) {
+        return buildBlockedResult(postClass, extracted.title || htmlTitleMatch);
+      }
+    }
 
     if (extracted.needsBrowser) {
       // NEVER fake_ok on a zero-SSR pure CSR SPA shell! Cache path pattern as browser_required.

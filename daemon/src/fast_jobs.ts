@@ -2,9 +2,11 @@ import {
   DEFAULT_TEXT,
   XML_START,
   cellText,
+  classifyHttpResponse,
   getPath,
   isObj,
   itemRow,
+  nextStep,
   pageRow,
   parseFilter,
   structuredKind,
@@ -81,11 +83,60 @@ function detectBrowserNeededHtml(html: string): { needsBrowser: boolean; captcha
   if (/class\s*=\s*["'][^"']*\bcf-turnstile\b/i.test(html)) {
     return { needsBrowser: false, captcha: "cloudflare_turnstile" };
   }
+  if (/id\s*=\s*["']px-captcha["']|class\s*=\s*["'][^"']*\bpx-captcha\b|captcha\.px-cdn\.net/i.test(html)) {
+    return { needsBrowser: false, captcha: "custom_captcha" };
+  }
   // Pages with inline script that fetches and populates empty DOM placeholders (e.g. /echo-page)
   if (/<script\b[^>]*>[\s\S]*?(?:XMLHttpRequest|fetch\s*\()[\s\S]*?(?:textContent|innerHTML)[\s\S]*?<\/script>/i.test(html)) {
     return { needsBrowser: true };
   }
   return { needsBrowser: false };
+}
+
+/**
+ * Hard invariant guard for text rows returned from browser escalation:
+ * - HTTP status >= 400 MUST NEVER return `_status: "ok"` regardless of body word count.
+ * - Short/medium WAF/CAPTCHA soft-block pages (<= 350 words) are honestly classified via `classifyHttpResponse`.
+ */
+function enforceHonestTextRow(url: string, row: Row): Row {
+  const httpStatus = Number(row._http_status ?? 0);
+  const status = cellText(row._status);
+  if (status === "blocked" || status === "http_error" || status === "error" || status === "robots_disallowed" || status === "unsupported_format") {
+    return row;
+  }
+  const title = cellText(row.title);
+  const text = cellText(row.text);
+  const words = Number(row.word_count) || (text ? (text.match(/\S+/g) ?? []).length : 0);
+  if (httpStatus >= 400 || words <= 350) {
+    const cls = classifyHttpResponse({
+      status: httpStatus || 200,
+      title,
+      bodySample: text.slice(0, 16_384),
+      visibleWords: words,
+      contentType: "text/html",
+    });
+    if (cls.blocked || httpStatus >= 400) {
+      const reason = cls.reason ?? "http_error";
+      const errMsg =
+        reason === "waf_challenge"
+          ? `blocked:waf_challenge — HTTP ${httpStatus || 200}`
+          : reason === "captcha"
+            ? `blocked:custom_captcha — HTTP ${httpStatus || 200}`
+            : `HTTP ${httpStatus || 403}`;
+      const info: PageInfo = {
+        finalUrl: cellText(row._final_url) || url,
+        httpStatus: httpStatus || undefined,
+        contentType: "text/html",
+        title: title || undefined,
+      };
+      const blockedRow = pageRow({ _url: url, _error: errMsg }, "text", info, new Date().toISOString());
+      blockedRow._status = cls.status;
+      blockedRow._reason = reason;
+      blockedRow._next = nextStep(reason, { mode: "text", http: httpStatus || undefined, text: errMsg });
+      return blockedRow;
+    }
+  }
+  return row;
 }
 
 export async function runFastTextJob(
@@ -159,11 +210,12 @@ export async function runFastTextJob(
                 timeoutMs,
                 signal,
               });
-              row = direct.row;
-            } else if (res.status === "blocked" || res.status === "robots_disallowed" || res.status === "error" || (res.httpStatus ?? 0) >= 400) {
+              row = enforceHonestTextRow(url, direct.row);
+            } else if (res.status === "blocked" || res.status === "http_error" || res.status === "robots_disallowed" || res.status === "error" || (res.httpStatus ?? 0) >= 400) {
               const info: PageInfo = { finalUrl: res.finalUrl, httpStatus: res.httpStatus, contentType: res.contentType };
               const errMsg = res.error ?? (res.httpStatus ? `HTTP ${res.httpStatus}` : "request failed");
               row = pageRow({ _url: url, _error: errMsg }, "text", info, new Date().toISOString());
+              if (res.status === "blocked" || res.status === "http_error") row._status = res.status;
               if (res.reason) row._reason = res.reason;
               if (res.next) row._next = res.next;
             } else {

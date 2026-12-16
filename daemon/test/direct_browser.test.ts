@@ -524,6 +524,112 @@ function startTestServer(): Promise<{ server: Server; base: string; seenRequests
       return;
     }
 
+    if (url.pathname === "/classic-table") {
+      const archRows = Array.from({ length: 12 }, (_, i) =>
+        `<tr><td><a href="arch-${i + 1}.html"><b>arch${i + 1}</b></a></td><td>Reference architecture ${i + 1} system description</td></tr>`,
+      ).join("\n");
+      return send(
+        200,
+        "text/html; charset=utf-8",
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Supported Platforms</title></head><body>
+          <h2>Supported Platforms</h2>
+          <hr>
+          <table>
+            <tr><td colspan="2"><h3>Tier 1 Architectures</h3><p>Officially maintained targets with full release media.</p></td></tr>
+            <tr><td colspan="2">&nbsp;</td></tr>
+            ${archRows}
+          </table>
+        </body></html>`,
+      );
+    }
+
+    if (url.pathname === "/csr-markdown-fidelity") {
+      return send(
+        200,
+        "text/html; charset=utf-8",
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Package Explorer</title></head><body>
+          <main>
+            <h1>Package Search Results</h1>
+            <ul>
+              <li>
+                <a href="#pkg-alpha">alpha-pkg</a>
+                <p>Fast structural parser with <code><a href="https://spdx.org/licenses/MIT.html">MIT</a></code> license and <a href="guide/getting-started">Getting Started</a> docs.</p>
+                <a href="#">Show more details</a>
+              </li>
+              <li>
+                <a href="#pkg-beta">beta-pkg</a>
+                <p>Includes inline code <code>parse<span style="display:none">CANARY_CODE_HIDDEN</span>()</code> and fenced block:</p>
+                <pre><code class="language-ts">const x = 1;\n<span style="display:none">CANARY_PRE_HIDDEN</span>const y = 2;</code></pre>
+                <a href="javascript:void(0)">Toggle panel</a>
+              </li>
+              <li><button>Previous</button></li>
+              <li><button>Next</button></li>
+            </ul>
+            <p>${"General technical documentation words to satisfy minimum article length cleanly. ".repeat(12)}</p>
+          </main>
+        </body></html>`,
+      );
+    }
+
+    if (url.pathname === "/http-403-verbose") {
+      return send(
+        403,
+        "text/html; charset=utf-8",
+        `<!doctype html><html><head><title>Forbidden</title></head><body><main><h1>403 Forbidden</h1><p>${"Access denied by gateway policy. ".repeat(40)}</p></main></body></html>`,
+      );
+    }
+
+    if (url.pathname === "/http-403-px") {
+      return send(
+        403,
+        "text/html; charset=utf-8",
+        `<!doctype html><html><head><title>It needs a human touch</title></head><body>
+          <h1>It needs a human touch</h1>
+          <div id="px-captcha"></div>
+          <script>window._pxAppId = "PX00000000";</script>
+          <p>Before we continue, please press &amp; hold to confirm you are a human and not a bot. Reference ID 12345-abcde.</p>
+        </body></html>`,
+      );
+    }
+
+    if (url.pathname === "/http-503-retry") {
+      return send(
+        503,
+        "text/html; charset=utf-8",
+        "<html><head><title>Service Unavailable</title></head><body><h1>503 Service Unavailable</h1><p>Try again shortly.</p></body></html>",
+        { "Retry-After": "45" },
+      );
+    }
+
+    if (url.pathname === "/soft-block-px-200-long") {
+      return send(
+        200,
+        "text/html; charset=utf-8",
+        `<!doctype html><html><head><title>It needs a human touch</title></head><body>
+          <main>
+            <h1>It needs a human touch</h1>
+            <div id="px-captcha"></div>
+            <script>window._pxAppId = "PX12345678";</script>
+            <p>Before we continue, we noticed unusual activity from your browser session. Please press &amp; hold the button below to confirm you are a human and not a bot. ${"This security check protects the platform from automated scraping traffic and temporary network anomalies. ".repeat(8)}Reference ID 998877-xyz.</p>
+          </main>
+        </body></html>`,
+      );
+    }
+
+    if (url.pathname === "/soft-block-cf-200-long") {
+      return send(
+        200,
+        "text/html; charset=utf-8",
+        `<!doctype html><html><head><title>Just a moment...</title></head><body>
+          <main id="cf-wrapper">
+            <h1>Checking your browser before accessing the site</h1>
+            <script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script>
+            <p>${"Please wait while our automated security verification checks your connection and browser capabilities before proceeding to the requested page. ".repeat(6)}</p>
+          </main>
+        </body></html>`,
+      );
+    }
+
     send(404, "text/plain", "not found");
   });
 
@@ -1082,6 +1188,101 @@ describe("direct_browser live Playwright integration (isolated contexts, Client 
     expect(legit.row._status).toBe("ok");
     expect(String(legit.row.text ?? "")).toContain("LEGIT_TR_ARTICLE_OK");
   }, 20_000);
+
+  it("G3: detects and extracts all rows from a classic HTML <table> without <thead>/<tbody> and with colspan headers", async () => {
+    const detected = await db.detectLists(`${base}/classic-table`, { respectRobots: false });
+    const candidates = Array.isArray(detected) ? detected : detected.candidates;
+    expect(candidates.length).toBeGreaterThanOrEqual(1);
+    expect(candidates[0].count).toBeGreaterThanOrEqual(12);
+
+    const { rows, done } = await collectJob(db, {
+      mode: "list",
+      url: `${base}/classic-table`,
+      candidate: 0,
+      pagination: { method: "none" },
+      options: { ...DEFAULT_OPTIONS, delayMs: 0 },
+      respectRobots: false,
+    });
+    expect(done?.status).toBe("completed");
+    const serialized = JSON.stringify(rows);
+    expect(rows.length).toBeGreaterThanOrEqual(12);
+    expect(serialized).toContain("arch1");
+    expect(serialized).toContain("arch12");
+    expect(serialized).toContain("Reference architecture 12 system description");
+  }, 20_000);
+
+  it("G4b: preserves hash/relative links, inline code links, suppresses empty <li> bullets, and blocks hidden IPI inside <code>/<pre>", async () => {
+    const res = await db.extractText(`${base}/csr-markdown-fidelity?channel=24&query=alpha`, { respectRobots: false });
+    expect(res.row._status).toBe("ok");
+    const text = String(res.row.text ?? "");
+    // Same-page fragment anchors stay concise (#pkg-alpha) instead of repeating the full page URL+query
+    expect(text).toContain("[alpha-pkg](#pkg-alpha)");
+    expect(text).toContain("[beta-pkg](#pkg-beta)");
+    expect(text).not.toContain("channel=24&query=alpha#pkg-alpha");
+    // Bare-hash and javascript: UI toggles emit plain text without bogus full-page URLs
+    expect(text).toContain("Show more details");
+    expect(text).not.toContain("Show more details](");
+    expect(text).toContain("Toggle panel");
+    expect(text).not.toContain("javascript:void");
+    // Relative links remain concise and inline <code><a href> preserves clickable link
+    expect(text).toContain("[Getting Started](guide/getting-started)");
+    expect(text).toContain("[`MIT`](https://spdx.org/licenses/MIT.html)");
+    // Empty button-only <li> items do not emit bare "-" bullets
+    expect(text).not.toMatch(/^\s*-\s*$/m);
+    // Hidden IPI inside <code> and <pre> is stripped while legitimate code survives
+    expect(text).toContain("`parse()`");
+    expect(text).toContain("const x = 1;\nconst y = 2;");
+    expect(text).not.toContain("CANARY_CODE_HIDDEN");
+    expect(text).not.toContain("CANARY_PRE_HIDDEN");
+  }, 20_000);
+
+  it("G2: never returns _status:'ok' on HTTP >=400 and classifies long WAF/PerimeterX/Cloudflare soft-blocks cleanly", async () => {
+    // 1. Verbose HTTP 403 must NEVER be _status:'ok'
+    const r403 = await db.extractText(`${base}/http-403-verbose`, { respectRobots: false });
+    expect(r403.row._status).toBe("http_error");
+    expect(r403.row._reason).toBe("http_error");
+
+    // 2. HTTP 403 with anti-bot captcha widget -> blocked:captcha
+    const r403Px = await db.extractText(`${base}/http-403-px`, { respectRobots: false });
+    expect(r403Px.row._status).toBe("blocked");
+    expect(r403Px.row._reason).toBe("captcha");
+
+    // 3. HTTP 404 -> http_error:not_found
+    const r404 = await db.extractText(`${base}/does-not-exist-404`, { respectRobots: false });
+    expect(r404.row._status).toBe("http_error");
+    expect(r404.row._reason).toBe("not_found");
+
+    // 4. HTTP 503 with Retry-After -> http_error:rate_limited
+    const r503 = await db.extractText(`${base}/http-503-retry`, { respectRobots: false });
+    expect(r503.row._status).toBe("http_error");
+    expect(r503.row._reason).toBe("rate_limited");
+
+    // 5. Long (~160-word) HTTP 200 PerimeterX soft-block -> blocked:captcha (never fake ok!)
+    const rPx200 = await db.extractText(`${base}/soft-block-px-200-long`, { respectRobots: false });
+    expect(rPx200.row._status).toBe("blocked");
+    expect(rPx200.row._reason).toBe("captcha");
+
+    // 6. Long (~140-word) HTTP 200 Cloudflare challenge soft-block -> blocked:waf_challenge
+    const rCf200 = await db.extractText(`${base}/soft-block-cf-200-long`, { respectRobots: false });
+    expect(rCf200.row._status).toBe("blocked");
+    expect(rCf200.row._reason).toBe("waf_challenge");
+
+    // 7. Parity in runJob({ mode: "details", steps: [{ kind: "text" }] })
+    const jobRes = await collectJob(db, {
+      mode: "details",
+      urls: [`${base}/http-403-verbose`, `${base}/soft-block-px-200-long`],
+      actions: [],
+      steps: [{ kind: "text", options: DEFAULT_TEXT }],
+      options: { ...DEFAULT_OPTIONS, delayMs: 0 },
+      respectRobots: false,
+    });
+    expect(jobRes.done?.status).toBe("completed");
+    const row403 = jobRes.rows.find((r) => r._url === `${base}/http-403-verbose`);
+    const rowPx = jobRes.rows.find((r) => r._url === `${base}/soft-block-px-200-long`);
+    expect(row403?._status).toBe("http_error");
+    expect(rowPx?._status).toBe("blocked");
+    expect(rowPx?._reason).toBe("captcha");
+  }, 30_000);
 
   it("handles C=8 concurrent SPA extractions with 0% error rate", async () => {
     const t0 = performance.now();

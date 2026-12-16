@@ -189,4 +189,81 @@ describe("Multi-lingual soft-block, WAF, 429, TLS & login classifier (H_8 / S3)"
     });
     expect(legitRes).toEqual({ blocked: false, status: "ok" });
   });
+
+  it("Dal-3 G2: enforces HTTP >=400 never-ok invariant and detects 150-350 word PerimeterX/Akamai/Cloudflare/DataDome soft-blocks with 0% FP", () => {
+    // 1. HARD INVARIANT: HTTP >= 400 NEVER returns status:"ok" even with a 600-word body!
+    const big403Body = "<main><h1>Forbidden</h1><p>" + "Detailed server policy explanation text. ".repeat(120) + "</p></main>";
+    for (const status of [400, 401, 403, 404, 429, 500, 503]) {
+      const r = classifyHttpResponse({ status, title: "Error", bodySample: big403Body, contentType: "text/html" });
+      expect(r.blocked, `HTTP ${status} must be blocked`).toBe(true);
+      expect(r.status, `HTTP ${status} must never be ok`).not.toBe("ok");
+    }
+
+    // 2. PerimeterX / HUMAN Security ~180-word challenge page (HTTP 200 soft-block AND HTTP 403)
+    const pxChallengeHtml =
+      '<html><head><title>It needs a human touch</title><script>window._pxAppId="PX1234";</script></head>' +
+      '<body><div id="px-captcha"></div><h1>It needs a human touch</h1>' +
+      "<p>Before we continue, press &amp; hold to confirm you are a human (and not a bot). " +
+      "Why did this happen? Please make sure your browser supports JavaScript and cookies and that you are not blocking them from loading. ".repeat(8) +
+      "</p></body></html>";
+    expect(classifyHttpResponse({ status: 403, title: "It needs a human touch", bodySample: pxChallengeHtml, contentType: "text/html" })).toMatchObject({
+      blocked: true,
+      status: "blocked",
+      reason: "captcha",
+    });
+    expect(classifyHttpResponse({ status: 200, title: "It needs a human touch", bodySample: pxChallengeHtml, contentType: "text/html" })).toMatchObject({
+      blocked: true,
+      status: "blocked",
+      reason: "captcha",
+    });
+
+    // 3. PerimeterX sensor + challenge copy without px-captcha div (~220 words HTTP 200)
+    const pxCopyHtml =
+      '<html><head><title>Access to this page has been denied</title><script>window._pxAppId="PX9999";</script></head>' +
+      "<body><h1>Access to this page has been denied</h1><p>Press and hold to verify you are a human. " +
+      "Suspicious activity detected from your network connection. Reference ID 998877. ".repeat(15) +
+      "</p></body></html>";
+    expect(classifyHttpResponse({ status: 200, title: "Access to this page has been denied", bodySample: pxCopyHtml, contentType: "text/html" })).toMatchObject({
+      blocked: true,
+      status: "blocked",
+      reason: "captcha",
+    });
+
+    // 4. DataDome / Incapsula HTTP 200 interstitial (~200 words)
+    const ddHtml =
+      '<html><head><title>Verification</title><script src="https://dd.datadome.co/tags.js"></script></head>' +
+      '<body><iframe src="https://geo.captcha-delivery.com/captcha/?initialCid=abc"></iframe><p>' +
+      "Please complete the security verification to continue browsing this catalog. ".repeat(15) +
+      "</p></body></html>";
+    expect(classifyHttpResponse({ status: 200, title: "Verification", bodySample: ddHtml, contentType: "text/html" })).toMatchObject({
+      blocked: true,
+      status: "blocked",
+      reason: "captcha",
+    });
+
+    // 5. ZERO FALSE POSITIVES: normal HTTP 200 page that includes PerimeterX telemetry script (_pxAppId) and real content (>400 words)
+    const normalPageWithPxTelemetry =
+      '<html><head><title>Freelance Engineering Services Catalog</title><script>window._pxAppId="PX1234";</script></head>' +
+      "<body><main><h1>Engineering Services</h1><p>" +
+      "Browse experienced software developers, systems architects, and DevOps consultants for your next project. ".repeat(35) +
+      "</p></main></body></html>";
+    expect(
+      classifyHttpResponse({
+        status: 200,
+        title: "Freelance Engineering Services Catalog",
+        bodySample: normalPageWithPxTelemetry,
+        contentType: "text/html",
+      }),
+    ).toEqual({ blocked: false, status: "ok" });
+
+    // 6. ZERO FALSE POSITIVES: normal 200-word contact form with g-recaptcha (no block title, no challenge copy)
+    const contactForm =
+      '<html><head><title>Contact Acme Support</title></head><body><main><h1>Contact Us</h1><p>' +
+      "Reach out to our engineering support team for billing questions, enterprise onboarding, or documentation feedback. ".repeat(10) +
+      '</p><form><div class="g-recaptcha" data-sitekey="abc"></div></form></main></body></html>';
+    expect(classifyHttpResponse({ status: 200, title: "Contact Acme Support", bodySample: contactForm, contentType: "text/html" })).toEqual({
+      blocked: false,
+      status: "ok",
+    });
+  });
 });
