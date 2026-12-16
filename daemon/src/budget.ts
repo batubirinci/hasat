@@ -331,9 +331,19 @@ export function fitDocumentRow(
   const fullText = row[col] as string;
   const maxResp = opts.maxResponseChars ?? BUDGET.responseChars;
   const otherBytes = JSON.stringify({ ...row, [col]: "" }).length;
-  const overhead = (opts.reserveOverhead ?? 1500) + otherBytes;
-  const maxChars = maxResp === 0 ? 0 : Math.max(1000, maxResp - overhead);
-  const chunk = chunkDocument(fullText, { maxChars, cursor: opts.cursor, section: opts.section });
+  const reserve = opts.reserveOverhead ?? 1500;
+  const overhead = reserve + otherBytes;
+  let maxChars = maxResp === 0 ? 0 : Math.max(1000, maxResp - overhead);
+  let chunk = chunkDocument(fullText, { maxChars, cursor: opts.cursor, section: opts.section });
+  // Account for JSON string escaping overhead (e.g. dense \n or \" in large llms.txt / Markdown files)
+  if (maxResp > 0 && chunk.content.length > 1000) {
+    const encodedLen = JSON.stringify({ ...row, [col]: chunk.content }).length + reserve;
+    if (encodedLen > maxResp) {
+      const excess = encodedLen - maxResp;
+      maxChars = Math.max(1000, chunk.content.length - excess);
+      chunk = chunkDocument(fullText, { maxChars, cursor: opts.cursor, section: opts.section });
+    }
+  }
   return {
     row: { ...row, [col]: chunk.content },
     column: col,

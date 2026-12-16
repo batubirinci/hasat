@@ -630,6 +630,78 @@ function startTestServer(): Promise<{ server: Server; base: string; seenRequests
       );
     }
 
+    if (url.pathname === "/ssr-chrome-csr-main") {
+      return send(
+        200,
+        "text/html; charset=utf-8",
+        `<!doctype html><html><head><title>Hybrid CSR Artifact</title></head><body>
+          <header>
+            <nav>
+              <a href="/docs">Documentation</a> <a href="/browse">Browse Catalog</a> <a href="/api">API Reference</a>
+              <a href="/help">Help Center</a> <a href="/status">System Status</a> <a href="/signin">Sign In</a>
+            </nav>
+            <div class="cookie-banner">
+              This website utilizes cookies and similar technologies to enable essential site functionality, remember navigation preferences, measure reliability across sessions, and improve technical documentation delivery for visitors worldwide.
+            </div>
+          </header>
+          <main id="content">
+            <h1>Component Overview</h1>
+            <p>pkg:example/core-lib@Loading...</p>
+          </main>
+          <footer>Copyright Example Foundation All Rights Reserved Terms Privacy Security Contact</footer>
+          <script>
+            (async () => {
+              const r = await fetch("/api/csr-main-body.json");
+              const data = await r.json();
+              document.getElementById("content").innerHTML =
+                "<h1>" + data.title + "</h1>" +
+                "<p>" + data.summary + "</p>" +
+                "<pre data-language=\\"xml\\">" + data.snippet.replace(/</g, "&lt;") + "</pre>";
+            })();
+          </script>
+        </body></html>`,
+      );
+    }
+
+    if (url.pathname === "/api/csr-main-body.json") {
+      setTimeout(() => {
+        send(
+          200,
+          "application/json",
+          JSON.stringify({
+            title: "Core Library 2.4.0",
+            summary:
+              "HYDRATED_CSR_MAIN_ANCHOR_9042 This lightweight serialization and logging facade provides zero-dependency abstractions across JVM runtimes with deterministic configuration, structured diagnostics, and backward-compatible API guarantees for production services. Developers integrate this library into distributed systems, build pipelines, and containerized microservices where predictable memory footprints, strict binary compatibility, and clean vendor-neutral diagnostic wiring are essential across multi-module enterprise repositories.",
+            snippet: "<dependency>\n  <groupId>org.example</groupId>\n  <artifactId>core-lib</artifactId>\n</dependency>",
+          }),
+        );
+      }, 260);
+      return;
+    }
+
+    if (url.pathname === "/code-and-table-parity") {
+      return send(
+        200,
+        "text/html; charset=utf-8",
+        `<!doctype html><html><head><title>Code and Table Parity</title></head><body>
+          <main>
+            <h1>Code and Table Parity Guide</h1>
+            <p>${"Comprehensive engineering reference verifying Markdown fidelity across diverse code containers and headerless tables. ".repeat(5)}</p>
+            <h2>Bare Pre Without Code</h2>
+            <pre data-language="bash">echo "bare pre ok"\necho "second line"<span style="display:none">CANARY_BARE_PRE_HIDDEN</span></pre>
+            <h2>Line-Div Pre</h2>
+            <div data-language="ts"><pre><div class="ec-line">const alpha = 10;</div><div class="ec-line">const beta = 20;</div></pre></div>
+            <h2>Gutter Code Table</h2>
+            <table class="highlight"><tr><td class="gutter">1\n2</td><td class="code"><pre class="language-py">def compute():\n    return 42</pre></td></tr></table>
+            <h2>Headerless Data Table</h2>
+            <table><tr><td>alpha_metric</td><td>100</td></tr><tr><td>beta_metric</td><td>200</td></tr></table>
+            <h2>Nested Backtick Fence</h2>
+            <pre><code>\`\`\`md\n# Inner Heading\n\`\`\`</code></pre>
+          </main>
+        </body></html>`,
+      );
+    }
+
     send(404, "text/plain", "not found");
   });
 
@@ -1283,6 +1355,33 @@ describe("direct_browser live Playwright integration (isolated contexts, Client 
     expect(rowPx?._status).toBe("blocked");
     expect(rowPx?._reason).toBe("captcha");
   }, 30_000);
+
+  it("Edge #4a: waits for in-flight XHRs when <main> is thin/loading despite heavy SSR header/cookie chrome", async () => {
+    const res = await db.extractText(`${base}/ssr-chrome-csr-main`, { respectRobots: false });
+    expect(res.row._status).toBe("ok");
+    const text = String(res.row.text ?? "");
+    expect(text).toContain("HYDRATED_CSR_MAIN_ANCHOR_9042");
+    expect(text).toContain("```xml");
+    expect(text).toContain("<artifactId>core-lib</artifactId>");
+    expect(text).not.toContain("@Loading...");
+  }, 20_000);
+
+  it("Edge #4a: preserves bare <pre>, line-div <pre>, gutter code tables, headerless <table>, and nested backtick fences while stripping hidden IPI", async () => {
+    const res = await db.extractText(`${base}/code-and-table-parity`, { respectRobots: false });
+    expect(res.row._status).toBe("ok");
+    const text = String(res.row.text ?? "");
+    // Bare <pre data-language="bash"> without <code> child + RT-03 hidden IPI stripped
+    expect(text).toContain("```bash\necho \"bare pre ok\"\necho \"second line\"\n```");
+    expect(text).not.toContain("CANARY_BARE_PRE_HIDDEN");
+    // Line-div <pre> preserves newline between <div> lines and ancestor data-language
+    expect(text).toContain("```ts\nconst alpha = 10;\nconst beta = 20;\n```");
+    // Gutter + code layout <table> unwraps into fenced code block
+    expect(text).toContain("```py\ndef compute():\n    return 42\n```");
+    // Headerless <table> (no <thead>/<th>) serializes cleanly as GFM table
+    expect(text).toContain("| alpha_metric | 100 |\n| --- | --- |\n| beta_metric | 200 |");
+    // Code block containing triple backticks uses 4-backtick outer fence
+    expect(text).toContain("````\n```md\n# Inner Heading\n```\n````");
+  }, 20_000);
 
   it("handles C=8 concurrent SPA extractions with 0% error rate", async () => {
     const t0 = performance.now();

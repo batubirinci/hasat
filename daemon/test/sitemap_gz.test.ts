@@ -30,6 +30,47 @@ const server = createServer((req, res) => {
     res.writeHead(200, { "content-type": "application/gzip" }).end(Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad, 0xbe, 0xef]));
     return;
   }
+  if (p === "/ns-index.xml.gz") {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<sm:sitemapindex xmlns:sm="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sm:sitemap>
+    <sm:loc>
+      <![CDATA[ ${base}/ns-child.xml.gz ]]>
+    </sm:loc>
+  </sm:sitemap>
+  <sm:sitemap>
+    <sm:loc>${base}/double-gz.xml.gz</sm:loc>
+  </sm:sitemap>
+</sm:sitemapindex>`;
+    res.writeHead(200, { "content-type": "application/gzip" }).end(gzipSync(Buffer.from(xml, "utf8")));
+    return;
+  }
+  if (p === "/ns-child.xml.gz") {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<sm:urlset xmlns:sm="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sm:url>
+    <sm:loc xml:lang="en">
+      ${base}/docs/page-1?a=1&amp;b=2
+    </sm:loc>
+  </sm:url>
+  <sm:url>
+    <sm:loc><![CDATA[
+      ${base}/docs/page-2?x=1&y=2
+    ]]></sm:loc>
+  </sm:url>
+</sm:urlset>`;
+    res.writeHead(200, { "content-type": "application/x-gzip" }).end(gzipSync(Buffer.from(xml, "utf8")));
+    return;
+  }
+  if (p === "/double-gz.xml.gz") {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>${base}/docs/double-gzip-ok</loc></url>
+</urlset>`;
+    // Simulates a CDN applying Content-Encoding: gzip on top of an already-gzipped .xml.gz file
+    res.writeHead(200, { "content-type": "application/gzip", "content-encoding": "gzip" }).end(gzipSync(gzipSync(Buffer.from(xml, "utf8"))));
+    return;
+  }
   res.writeHead(404).end("not found");
 });
 
@@ -65,5 +106,15 @@ describe("Streaming gzip-bomb-protected sitemap.xml.gz support (H_7 / S5)", () =
   it("handles corrupt gzip streams cleanly with a warning (no crash)", async () => {
     const r = await sitemapUrls(`${base}/corrupt.xml.gz`, 100);
     expect(r.warnings.some((w) => w.includes("/corrupt.xml.gz") && /invalid gzip/i.test(w))).toBe(true);
+  });
+
+  it("Dal-4 Edge #3: handles namespaced <sm:sitemapindex>/<sm:loc>, nested .xml.gz, CDATA with whitespace/&amp;, and double-gzipped .xml.gz", async () => {
+    const r = await sitemapUrls(`${base}/ns-index.xml.gz`, 100);
+    expect(r.sitemaps).toContain(`${base}/ns-index.xml.gz`);
+    expect(r.sitemaps).toContain(`${base}/ns-child.xml.gz`);
+    expect(r.sitemaps).toContain(`${base}/double-gz.xml.gz`);
+    expect(r.urls).toContain(`${base}/docs/page-1?a=1&b=2`);
+    expect(r.urls).toContain(`${base}/docs/page-2?x=1&y=2`);
+    expect(r.urls).toContain(`${base}/docs/double-gzip-ok`);
   });
 });

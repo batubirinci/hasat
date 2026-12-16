@@ -2621,4 +2621,25 @@ describe("an answer leaves out noise the run itself keeps", () => {
     const cut = await getRun(d, { run_id: r.run_id, max_cell_chars: 50 });
     expect(cut.rows[0].text).toBe(`${"w".repeat(50)}…(+450)`);
   });
+
+  it("Dal-4 Edge #1: large >500 KB plain-text/llms.txt scrape returns lossless partial chunking with zero silent truncation", async () => {
+    const bigText =
+      "# Docs Index\n\n" +
+      Array.from({ length: 7000 }, (_, i) => `- [Entry ${i}](https://docs.example.test/e/${i}.md): Details for entry ${i}.`).join("\n") +
+      "\n";
+    expect(bigText.length).toBeGreaterThan(500_000);
+    const d = deps([
+      { type: "rows", startIdx: 0, rows: [{ _url: "https://docs.example.test/llms.txt", _status: "ok", title: "Docs Index", text: bigText, word_count: 36000 }] },
+      { type: "done", status: "completed" },
+    ]);
+    const r = (await scrape(d, { mode: "text", urls: ["https://docs.example.test/llms.txt"] })) as Record<string, unknown>;
+    expect(r.truncated).toBe(true);
+    expect(r.total_chars).toBe(bigText.length);
+    expect(Array.isArray(r.returned_range)).toBe(true);
+    expect(typeof r.next_cursor).toBe("number");
+    const rows = r.rows as Row[];
+    expect(rows[0]._status).toBe("partial");
+    expect(String(rows[0].text).length).toBeGreaterThan(10_000);
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(24_500);
+  });
 });

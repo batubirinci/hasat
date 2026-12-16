@@ -64,7 +64,7 @@ export const fetchText = async (url: string, o?: FetchOptions): Promise<string> 
  * GET with a timeout (whole request) and a size cap; http(s) only. Redirects (≤ 3) are followed by hand, each hop passing
  * check first. Private addresses are refused where the connection is made unless allowPrivate. type = the response's content-type.
  */
-export async function fetchBody(url: string, { check = async () => {}, allowPrivate = false, maxBytes = MAX_BYTES, timeoutMs = 10_000 }: FetchOptions = {}): Promise<{ body: Buffer; type: string }> {
+export async function fetchBody(url: string, { check = async () => {}, allowPrivate = false, maxBytes = MAX_BYTES, timeoutMs = 10_000 }: FetchOptions = {}): Promise<{ body: Buffer; type: string; encoding: string }> {
   const signal = AbortSignal.timeout(timeoutMs);
   let r: IncomingMessage;
   for (let hops = 0; ; hops++) {
@@ -92,18 +92,33 @@ export async function fetchBody(url: string, { check = async () => {}, allowPriv
     }
     parts.push(chunk);
   }
-  return { body: Buffer.concat(parts), type: r.headers["content-type"] ?? "" };
+  return { body: Buffer.concat(parts), type: r.headers["content-type"] ?? "", encoding: String(r.headers["content-encoding"] ?? "") };
 }
 
-const decode = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
-// ponytail: split instead of an XML parser — sitemaps are flat <loc> lists; linear even on unclosed <loc>s
+const decode = (s: string) =>
+  s
+    .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+const LOC_OPEN_RE = /<(?:[a-z0-9_.-]+:)?loc(?:\s[^>]*)?>/i;
+const LOC_CLOSE_RE = /<\/(?:[a-z0-9_.-]+:)?loc\s*>/i;
+const SITEMAP_INDEX_RE = /<(?:[a-z0-9_.-]+:)?sitemapindex(?:\s|>|\/)/i;
+// ponytail: split instead of an XML parser — sitemaps are flat <loc> lists (including namespaced <sm:loc> and CDATA); linear even on unclosed <loc>s
 const locs = (xml: string) =>
   xml
-    .split(/<loc>/i)
+    .split(LOC_OPEN_RE)
     .slice(1)
     .flatMap((c) => {
-      const end = c.search(/<\/loc>/i);
-      return end < 0 ? [] : [decode(c.slice(0, end).trim().replace(/^<!\[CDATA\[\s*([\s\S]*?)\s*\]\]>$/, "$1"))];
+      const end = c.search(LOC_CLOSE_RE);
+      if (end < 0) return [];
+      const raw = c.slice(0, end).trim();
+      const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(raw);
+      const val = cdata ? cdata[1].trim() : decode(raw).trim();
+      return val ? [val] : [];
     });
 const SKIPPED = /^skipped: /;
 /**
@@ -224,9 +239,12 @@ export async function sitemapUrls(start: string, max: number, pattern?: RegExp, 
     seen.add(sm);
     let xml: string;
     try {
-      const { body, type } = await fetchBody(sm, o);
-      const isGz = /\.gz($|\?)/i.test(sm) || /\bgzip\b/i.test(type) || isGzipMagic(body);
-      const raw = isGz ? await gunzipBounded(body, MAX_BYTES, MAX_GZIP_RATIO) : body;
+      const { body, type, encoding } = await fetchBody(sm, o);
+      const isGz = /\.gz($|\?)/i.test(sm) || /\bgzip\b/i.test(type) || /\bgzip\b/i.test(encoding) || isGzipMagic(body);
+      let raw = isGz ? await gunzipBounded(body, MAX_BYTES, MAX_GZIP_RATIO) : body;
+      if (isGz && isGzipMagic(raw)) {
+        raw = await gunzipBounded(raw, MAX_BYTES, MAX_GZIP_RATIO);
+      }
       xml = new TextDecoder("utf-8", { fatal: false }).decode(raw);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -235,7 +253,7 @@ export async function sitemapUrls(start: string, max: number, pattern?: RegExp, 
       continue;
     }
     sitemaps.push(sm);
-    if (/<sitemapindex[\s>]/i.test(xml)) queue.push(...locs(xml));
+    if (SITEMAP_INDEX_RE.test(xml)) queue.push(...locs(xml));
     else
       for (const u of locs(xml)) {
         if (urls.size >= max || !/^https?:\/\//i.test(u) || !URL.canParse(u) || (pattern && !pattern.test(u))) continue;

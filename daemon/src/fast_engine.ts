@@ -340,12 +340,22 @@ export class FastEngine {
 
     // 3. Streaming HTTP fetch with DNS-time SSRF guard, redirect-loop termination, and byte-cap
     const isPdfRoute = route.lane === "pdf_direct";
+    let pathnameLower = "";
+    try {
+      pathnameLower = new URL(url).pathname.toLowerCase();
+    } catch {
+      // ignore malformed URL here; fastHttpFetch validates protocol/URL
+    }
+    // Direct plain-text resources (*.txt, e.g. llms.txt, llms-full.txt) MUST NOT advertise
+    // `Accept: text/markdown`, because content-negotiation middleware on doc sites can rewrite
+    // `.txt` requests with `Accept: text/markdown` to a short HTML-to-Markdown landing page.
+    const isExplicitTxtResource = pathnameLower.endsWith(".txt");
     const fetchOpts: FastHttpOptions = {
       headers: opts.headers,
       timeoutMs: opts.timeoutMs,
       maxBytes: opts.maxBytes ?? (isPdfRoute ? 25 * 1024 * 1024 : 5 * 1024 * 1024),
       overflowPolicy: isPdfRoute ? "error" : "truncate",
-      disableProtocolNative: ab.disableProtocolNative || route.lane === "structured_direct",
+      disableProtocolNative: ab.disableProtocolNative || route.lane === "structured_direct" || isExplicitTxtResource,
       allowPrivate: opts.allowPrivate,
     };
 
@@ -569,8 +579,9 @@ export class FastEngine {
     }
 
     // 5e. Protocol-native Markdown or plain text (llms.txt, .md, Accept: text/markdown)
-    if (res.protocolNativeMarkdown || ctBase === "text/plain") {
-      const laneUsed: ExecutionLane = res.protocolNativeMarkdown ? "protocol_native" : "fast_http";
+    if (res.protocolNativeMarkdown || ctBase === "text/plain" || ctBase === "text/x-markdown" || ctBase === "application/markdown") {
+      const isLlmsTxt = /(?:^|\/)llms(?:-full)?\.txt$/i.test(pathnameLower);
+      const laneUsed: ExecutionLane = res.protocolNativeMarkdown || (!ab.disableProtocolNative && isLlmsTxt) ? "protocol_native" : "fast_http";
       this.router.recordOutcome(url, laneUsed, res.protocolNativeMarkdown ? "protocol_native_md" : "plain_text", ab.disableAdaptiveCache);
       const raw = ab.disableIpiSanitize ? (res.text ?? "") : sanitizeTextPlane(res.text ?? "");
       const headingMatch = /^#\s+(.+)$/m.exec(raw);

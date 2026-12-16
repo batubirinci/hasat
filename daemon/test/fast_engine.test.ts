@@ -984,4 +984,131 @@ describe("FastEngine against Dev-Replay S1/S2/S3/S5/S6/S7/S8", () => {
       await new Promise<void>((r) => srv.close(() => r()));
     }
   });
+
+  it("Dal-4 Edges #1 & #2: large llms.txt skips Accept: text/markdown rewrite, syntax-highlighted <pre>, highlighttable, <dl><dd><pre>, and headerless <table>", async () => {
+    const bigLlms =
+      "# Huge Documentation Index\n\n" +
+      Array.from({ length: 7000 }, (_, i) => `- [Topic ${i}](https://docs.example.test/t/${i}.md): Reference details for topic ${i}.`).join("\n") +
+      "\n";
+    expect(bigLlms.length).toBeGreaterThan(500_000);
+
+    const srv = createServer((req, res) => {
+      const p = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      const accept = String(req.headers.accept ?? "");
+      if (p === "/robots.txt") {
+        res.writeHead(200, { "content-type": "text/plain" }).end("User-agent: *\nAllow: /\n");
+        return;
+      }
+      if (p === "/docs/llms.txt") {
+        // Simulate doc-platform middleware rewriting requests carrying Accept: text/markdown to a short summary!
+        if (/text\/markdown/i.test(accept)) {
+          res.writeHead(200, { "content-type": "text/markdown; charset=utf-8" }).end("# Short Negotiated Landing\n\nSummary only.");
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(bigLlms);
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+
+    const eng = new FastEngine();
+    try {
+      const llms = await eng.read(`${base}/docs/llms.txt`);
+      expect(llms.status).toBe("ok");
+      expect(llms.lane).toBe("protocol_native");
+      expect(llms.markdown.length).toBe(bigLlms.length);
+      expect(llms.markdown).toContain("Topic 4499");
+      expect(llms.markdown).not.toContain("Short Negotiated Landing");
+    } finally {
+      eng.close();
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+
+    // Edge #2a: syntax-highlighted <pre> without <code> child + parent wrapper class highlight-source-*
+    const noCodePre = extractFromHtml(`
+      <html><body><main>
+        <h1>Highlighter</h1>
+        <div class="highlight highlight-source-python"><pre><span class="k">def</span> <span class="nf">hello</span>():\n    <span class="k">return</span> <span class="mi">42</span></pre></div>
+      </main></body></html>
+    `);
+    expect(noCodePre.codeBlockCount).toBe(1);
+    expect(noCodePre.codeLanguages).toContain("python");
+    expect(noCodePre.markdown).toContain("```python\ndef hello():\n    return 42\n```");
+
+    // Edge #2b: line-wrapper <div>s inside <pre><code> (Expressive Code & Prism token-line)
+    const divLinePre = extractFromHtml(`
+      <html><body><main>
+        <h1>Modern Docs</h1>
+        <pre data-language="bash"><code><div class="ec-line"><div class="code"><span>npm</span><span> i</span><span> pkg</span></div></div><div class="ec-line"><div class="code"><span>npx</span><span> pkg</span><span> init</span></div></div></code></pre>
+        <pre class="prism-code language-ts"><code><div class="token-line"><span>const a = 1;</span><br/></div><div class="token-line"><span>const b = 2;</span><br/></div></code></pre>
+      </main></body></html>
+    `);
+    expect(divLinePre.codeBlockCount).toBe(2);
+    expect(divLinePre.codeLanguages).toEqual(expect.arrayContaining(["bash", "ts"]));
+    expect(divLinePre.markdown).toContain("```bash\nnpm i pkg\nnpx pkg init\n```");
+    expect(divLinePre.markdown).toContain("```ts\nconst a = 1;\nconst b = 2;\n```");
+
+    // Edge #2c: <dl><dd><pre> (man2html / API docs) preserves fenced code blocks instead of flattening!
+    const dlPre = extractFromHtml(`
+      <html><body><dl>
+        <dt>max_retries</dt>
+        <dd><p>Example configuration:</p><pre>max_retries = 5\nbackoff_ms = 250</pre></dd>
+      </dl></body></html>
+    `);
+    expect(dlPre.codeBlockCount).toBe(1);
+    expect(dlPre.markdown).toContain("**max_retries**");
+    expect(dlPre.markdown).toContain("```\nmax_retries = 5\nbackoff_ms = 250\n```");
+
+    // Edge #2d: <table class="highlighttable"> / .rouge-table -> fenced code block (NOT a Markdown table!)
+    const highlightTable = extractFromHtml(`
+      <html><body><main>
+        <div class="highlight highlight-source-rust">
+          <table class="highlighttable"><tbody><tr>
+            <td class="linenos"><pre>1\n2</pre></td>
+            <td class="code"><pre><span>fn main() {</span>\n<span>    println!("hi");</span>\n<span>}</span></pre></td>
+          </tr></tbody></table>
+        </div>
+      </main></body></html>
+    `);
+    expect(highlightTable.codeBlockCount).toBe(1);
+    expect(highlightTable.tableCount).toBe(0);
+    expect(highlightTable.codeLanguages).toContain("rust");
+    expect(highlightTable.markdown).toContain('```rust\nfn main() {\n    println!("hi");\n}\n```');
+
+    // Edge #2e: headerless <table>, <tbody><tr><th> without <thead>, nested tags in <td>, and ARIA layout table skip
+    const tablesHtml = extractFromHtml(`
+      <html><body><main>
+        <table role="presentation"><tr><td><h2>Layout Section</h2><p>Not a data table.</p></td></tr></table>
+        <table>
+          <tbody>
+            <tr><th>Key</th><th>Details</th></tr>
+            <tr><td><code>timeout</code></td><td><p>Wait limit.</p><p>See <a href="https://example.test/docs">docs</a>.</p></td></tr>
+          </tbody>
+        </table>
+        <table>
+          <tr><td>Alpha</td><td>100</td></tr>
+          <tr><td>Beta</td><td>200</td></tr>
+        </table>
+      </main></body></html>
+    `);
+    expect(tablesHtml.tableCount).toBe(2);
+    expect(tablesHtml.markdown).toContain("## Layout Section");
+    expect(tablesHtml.markdown).toContain("| Key | Details |");
+    expect(tablesHtml.markdown).toContain("| `timeout` | Wait limit. See [docs](https://example.test/docs). |");
+    expect(tablesHtml.markdown).toContain("| Alpha | 100 |\n| --- | --- |\n| Beta | 200 |");
+
+    // Edge #4a coordination: SSR/RSC hydration shell with <25 visible words + "Loading..." placeholder MUST escalate needsBrowser=true!
+    const rscLoadingShell = extractFromHtml(`
+      <!doctype html><html><body>
+        <main><h1>artifact-lib</h1><p>pkg:example/artifact-lib@Loading...</p></main>
+        <script src="/_next/static/chunks/app.js"></script>
+        <script>self.__next_f.push([1,"bootstrap"]);</script>
+      </body></html>
+    `);
+    expect(rscLoadingShell.ssr.rscChunks.length).toBe(1);
+    expect(rscLoadingShell.spaSignals).toContain("spa_loading_stub");
+    expect(rscLoadingShell.needsBrowser).toBe(true);
+  });
 });

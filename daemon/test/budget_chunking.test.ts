@@ -160,4 +160,55 @@ describe("budget lossless section-indexed chunking (H_5)", () => {
     expect(ch.next_cursor).toBeNull();
     expect(ch.useful_ratio).toBeGreaterThanOrEqual(0.75);
   });
+
+  it("Dal-4 Edge #1: chunks a >500 KB llms.txt / Markdown payload losslessly with zero silent truncation", () => {
+    const sections: string[] = ["# Large Platform Docs Index\n\nOverview of API and SDK guides.\n\n"];
+    for (let s = 1; s <= 40; s++) {
+      sections.push(`## Category ${s}: Service APIs\n\n`);
+      for (let i = 1; i <= 140; i++) {
+        sections.push(`- [Guide ${s}.${i} — "Auth & Tokens"](https://docs.example.test/c${s}/guide-${i}.md): Reference for endpoint ${s}_${i}.\n`);
+      }
+      sections.push("\n");
+    }
+    const payload = sections.join("");
+    expect(payload.length).toBeGreaterThan(500_000);
+
+    // 1. Direct chunkDocument check
+    const first = chunkDocument(payload, { maxChars: 20_000 });
+    expect(first.status).toBe("partial");
+    expect(first.truncated).toBe(true);
+    expect(first.total_chars).toBe(payload.length);
+    expect(first.returned_range[0]).toBe(0);
+    expect(first.returned_range[1]).toBeGreaterThan(10_000);
+    expect(first.next_cursor).toBe(first.returned_range[1]);
+    expect(first.sections.length).toBeGreaterThan(0);
+
+    // Full cursor pagination reconstructs the exact 500+ KB payload byte-for-byte
+    let rebuilt = "";
+    let cursor: number | null = 0;
+    let hops = 0;
+    while (cursor !== null && hops++ < 100) {
+      const ch = chunkDocument(payload, { maxChars: 20_000, cursor });
+      rebuilt += ch.content;
+      if (ch.next_cursor === null) {
+        expect(ch.status).toBe("ok");
+        expect(ch.truncated).toBe(false);
+      } else {
+        expect(ch.status).toBe("partial");
+        expect(ch.truncated).toBe(true);
+      }
+      cursor = ch.next_cursor;
+    }
+    expect(rebuilt).toBe(payload);
+
+    // 2. fitDocumentRow accounts for dense newline/quote JSON escaping and stays within maxResponseChars
+    const row = { _url: "https://docs.example.test/llms.txt", _status: "ok", text: payload };
+    const fitted = fitDocumentRow(row, { maxResponseChars: 24_000, reserveOverhead: 1500 });
+    expect(fitted).not.toBeNull();
+    expect(fitted!.chunk.status).toBe("partial");
+    expect(fitted!.chunk.truncated).toBe(true);
+    expect(fitted!.chunk.total_chars).toBe(payload.length);
+    expect(fitted!.chunk.next_cursor).toBeGreaterThan(10_000);
+    expect(JSON.stringify(fitted!.row).length + 1500).toBeLessThanOrEqual(24_000);
+  });
 });

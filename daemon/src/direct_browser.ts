@@ -574,30 +574,53 @@ async function waitForPageReady(
     const body = document.body;
     const raw = (body && (body.innerText || body.textContent) || "").trim();
     const words = raw ? raw.split(/\\s+/).filter(Boolean).length : 0;
+    const mainEl = document.querySelector("main, [role='main'], article");
+    const hasMain = Boolean(mainEl);
+    const mainRaw = mainEl ? ((mainEl.innerText || mainEl.textContent) || "").trim() : "";
+    const mainWords = mainRaw ? mainRaw.split(/\\s+/).filter(Boolean).length : 0;
     const hasSpaMount = Boolean(document.querySelector("#root, #app, #__next, #__nuxt, [data-reactroot], [ng-app], [data-v-app], [id$='-ui'], [id$='-app'], [id$='-root']"));
-    const hasSpinner = Boolean(document.querySelector("[aria-busy='true'], .loading-container, .loading, .spinner, [class*='skeleton'], [data-testid='loading']"));
-    const loadingText = words < 30 && /\\b(?:loading|please wait|initializing|fetching)\\b/i.test(raw);
-    const hasLoading = (words < 30 && hasSpinner) || loadingText;
-    const emptyShell = words < 30 && (hasSpaMount || Boolean(document.querySelector("noscript")) || raw.length < 80);
+    const spinnerSel = "[aria-busy='true'], .loading-container, .loading, .spinner, [class*='skeleton'], [data-testid='loading']";
+    const hasSpinner = Boolean(document.querySelector(spinnerSel));
+    const mainSpinner = Boolean(mainEl && mainEl.querySelector(spinnerSel));
+    const loadingRe = /\\b(?:loading|please wait|initializing|fetching)\\b/i;
+    const loadingText = words < 30 && loadingRe.test(raw);
+    const mainLoadingText = hasMain && mainWords < 25 && loadingRe.test(mainRaw);
+    const mainThin = hasMain && (mainWords < 25 || mainLoadingText || (mainWords < 40 && mainSpinner));
+    const hasLoading = (words < 30 && hasSpinner) || loadingText || mainLoadingText || (mainWords < 40 && mainSpinner);
+    const emptyShell = (words < 30 || mainThin) && (hasSpaMount || Boolean(document.querySelector("noscript")) || raw.length < 80 || (hasMain && mainRaw.length < 80));
     const mutAgoMs = typeof window.__hasatMutAt === "number" ? performance.now() - window.__hasatMutAt : 9999;
     const readyState = document.readyState;
-    return { len: raw.length, words, hasSpaMount, hasLoading, emptyShell, mutAgoMs, readyState };
+    return { len: raw.length, words, hasMain, mainWords, mainThin, hasSpaMount, hasLoading, emptyShell, mutAgoMs, readyState };
   })()`;
 
   type ProbeSnap = {
     len: number;
     words: number;
+    hasMain: boolean;
+    mainWords: number;
+    mainThin: boolean;
     hasSpaMount: boolean;
     hasLoading: boolean;
     emptyShell: boolean;
     mutAgoMs: number;
     readyState: string;
   };
-  const fallbackSnap: ProbeSnap = { len: 0, words: 0, hasSpaMount: false, hasLoading: false, emptyShell: false, mutAgoMs: 9999, readyState: "complete" };
+  const fallbackSnap: ProbeSnap = {
+    len: 0,
+    words: 0,
+    hasMain: false,
+    mainWords: 0,
+    mainThin: false,
+    hasSpaMount: false,
+    hasLoading: false,
+    emptyShell: false,
+    mutAgoMs: 9999,
+    readyState: "complete",
+  };
 
-  // Fast exit: populated page with no loading skeleton and zero in-flight scripts/XHR
+  // Fast exit: populated page (and populated primary content area if present) with no loading skeleton and zero in-flight scripts/XHR
   const initial = (await page.evaluate(PROBE_EXPR).catch(() => fallbackSnap)) as ProbeSnap;
-  if (initial.words >= 35 && !initial.hasLoading && !initial.emptyShell && tracker.pending() === 0 && opts.mode !== "capture_api") {
+  if (initial.words >= 35 && !initial.mainThin && !initial.hasLoading && !initial.emptyShell && tracker.pending() === 0 && opts.mode !== "capture_api") {
     await new Promise((r) => setTimeout(r, 12));
     if (tracker.pending() === 0) return;
   }
@@ -627,7 +650,8 @@ async function waitForPageReady(
     .catch(() => {});
 
   try {
-    let sawContent = initial.words >= 30 && !initial.hasLoading;
+    const isPopulated = (s: ProbeSnap) => s.words >= 30 && !s.hasLoading && !s.mainThin;
+    let sawContent = isPopulated(initial);
     let emptyQuietSince = !sawContent && tracker.pending() === 0 ? Date.now() : 0;
     let payloadReadySince = 0;
 
@@ -639,11 +663,11 @@ async function waitForPageReady(
       const netPending = tracker.pending();
       const netQuietMs = Date.now() - tracker.lastActivityAt();
 
-      if (snap.words >= 30 && !snap.hasLoading) sawContent = true;
+      if (isPopulated(snap)) sawContent = true;
 
       // H_11 structural early-exit: authoritative structured XHR/fetch payload already captured while DOM stays thin/loading.
-      // Give fast DOM renderers a 120ms grace window; if DOM is still thin/loading (< 80 words), exit immediately and synthesize Markdown from payload!
-      if ((snap.words < 80 || snap.hasLoading) && opts.hasAuthoritativePayload?.()) {
+      // Give fast DOM renderers a 120ms grace window; if DOM is still thin/loading (< 80 words or thin <main>), exit immediately and synthesize Markdown from payload!
+      if ((snap.words < 80 || snap.hasLoading || snap.mainThin) && opts.hasAuthoritativePayload?.()) {
         if (!payloadReadySince) payloadReadySince = Date.now();
         if (Date.now() - payloadReadySince >= 120) return;
       } else {
@@ -651,15 +675,16 @@ async function waitForPageReady(
       }
 
       // Populated content settled and no active XHR/fetch/script
-      if (sawContent && !snap.hasLoading && netPending === 0 && snap.mutAgoMs >= quietMs && netQuietMs >= quietMs && snap.readyState !== "loading") {
+      if (sawContent && !snap.hasLoading && !snap.mainThin && netPending === 0 && snap.mutAgoMs >= quietMs && netQuietMs >= quietMs && snap.readyState !== "loading") {
         // If SPA mount is present and readyState hasn't reached "complete" yet (e.g. window.onload bootstraps async XHR), wait briefly for load
-        if (!snap.hasSpaMount || snap.readyState === "complete" || snap.words >= 50) return;
+        const contentWords = snap.hasMain ? snap.mainWords : snap.words;
+        if (!snap.hasSpaMount || snap.readyState === "complete" || contentWords >= 50) return;
       }
 
-      // If page stays thin/empty with no active network requests after document finished loading, avoid stalling the full budget
-      if (!sawContent && netPending === 0 && snap.readyState === "complete") {
+      // If page (or primary <main> container) stays thin/empty with no active network requests after document finished loading, avoid stalling the full budget
+      if ((!sawContent || snap.mainThin) && netPending === 0 && snap.readyState === "complete") {
         if (!emptyQuietSince) emptyQuietSince = Date.now();
-        // Give SPA shells / loading indicators longer to trigger post-onload XHR (1200ms); genuinely empty pages exit at 350ms
+        // Give SPA shells / loading indicators longer to trigger post-onload XHR (1200ms); genuinely short static pages exit at 350ms
         const emptyCapMs = snap.hasSpaMount || snap.hasLoading ? 1200 : 350;
         if (Date.now() - emptyQuietSince >= emptyCapMs && snap.mutAgoMs >= 250) return;
       } else {
@@ -923,8 +948,20 @@ const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
   const mainRoot = pickMain(body);
 
   function serializeTable(table) {
-    const rows = [...table.querySelectorAll("tr")].filter((tr) => !isHiddenElement(tr));
+    const rows = [...table.querySelectorAll("tr")].filter((tr) => tr.closest("table") === table && !isHiddenElement(tr));
     if (!rows.length) return "";
+    // Preserve syntax-highlighted code tables (1-row gutter + <pre> layout wrappers used by Rouge/Pygments/etc.)
+    if (rows.length === 1) {
+      const cells = [...rows[0].children].filter((c) => {
+        const ct = c.tagName.toLowerCase();
+        return (ct === "th" || ct === "td") && !isHiddenElement(c);
+      });
+      if (cells.length <= 2) {
+        const codeCell = cells.find((c) => c.querySelector("pre"));
+        const pre = codeCell && codeCell.querySelector("pre");
+        if (pre && !isHiddenElement(pre)) return serializePre(pre);
+      }
+    }
     const matrix = rows
       .map((tr) =>
         [...tr.children]
@@ -945,31 +982,64 @@ const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
     return "\n\n" + [header, sep, ...bodyRows].join("\n") + "\n\n";
   }
 
-  function iterativeRawText(rootEl) {
+  function iterativeRawText(rootEl, preserveLineBlocks) {
     const parts = [];
-    const stack = [rootEl];
+    const stack = [{ kind: "node", node: rootEl }];
+    const LINE_TAGS = new Set(["div", "p", "li", "tr"]);
     while (stack.length) {
-      const node = stack.pop();
+      const frame = stack.pop();
+      if (frame.kind === "nl") {
+        const last = parts.length ? parts[parts.length - 1] : "";
+        if (last && !last.endsWith("\n")) parts.push("\n");
+        continue;
+      }
+      const node = frame.node;
       if (node.nodeType === 3) {
         const t = node.textContent || "";
         if (t) parts.push(t);
       } else if (node.nodeType === 1) {
-        if (NOISE_TAGS.has(node.tagName.toLowerCase()) || isHiddenElement(node)) continue;
+        const tl = node.tagName.toLowerCase();
+        if (NOISE_TAGS.has(tl) || isHiddenElement(node)) continue;
+        if (preserveLineBlocks && tl === "br") {
+          parts.push("\n");
+          continue;
+        }
+        if (preserveLineBlocks && node !== rootEl && LINE_TAGS.has(tl)) {
+          stack.push({ kind: "nl" });
+        }
         const kids = node.childNodes;
-        for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+        for (let i = kids.length - 1; i >= 0; i--) stack.push({ kind: "node", node: kids[i] });
       }
     }
     return parts.join("");
   }
 
   function serializePre(pre) {
-    const codeEl = pre.querySelector("code");
-    const cls = ((codeEl && codeEl.getAttribute("class")) || "") + " " + (pre.getAttribute("class") || "");
+    const codes = [...pre.querySelectorAll("code")].filter((c) => !isHiddenElement(c));
+    const singleCode = codes.length === 1 ? codes[0] : null;
+    const parent = pre.parentElement;
+    const dataLang =
+      (singleCode && (singleCode.getAttribute("data-language") || singleCode.getAttribute("data-lang"))) ||
+      pre.getAttribute("data-language") ||
+      pre.getAttribute("data-lang") ||
+      (parent && (parent.getAttribute("data-language") || parent.getAttribute("data-lang"))) ||
+      "";
+    const cls =
+      ((singleCode && singleCode.getAttribute("class")) || "") +
+      " " +
+      (pre.getAttribute("class") || "") +
+      " " +
+      ((parent && parent.getAttribute("class")) || "");
     const langMatch = /(?:language-|lang-)([a-z0-9_+#.-]+)/i.exec(cls);
-    const lang = langMatch ? langMatch[1] : "";
-    const rawCode = iterativeRawText(codeEl || pre);
+    const lang = (dataLang.trim() || (langMatch ? langMatch[1] : "")).replace(/[^a-z0-9_+#.-]/gi, "");
+    const useCodeRoot = singleCode && iterativeRawText(singleCode, true).trim().length >= iterativeRawText(pre, true).trim().length * 0.9;
+    const rawCode = iterativeRawText(useCodeRoot ? singleCode : pre, true);
     const cleaned = rawCode.replace(/^\n/, "").replace(/\n$/, "");
-    const fence = String.fromCharCode(96, 96, 96);
+    if (!cleaned.trim()) return "";
+    const bt = String.fromCharCode(96);
+    const runs = cleaned.match(new RegExp(bt + "+", "g"));
+    const fenceLen = Math.max(3, (runs ? Math.max(...runs.map((r) => r.length)) : 0) + 1);
+    const fence = bt.repeat(fenceLen);
     return "\n\n" + fence + lang + "\n" + cleaned + "\n" + fence + "\n\n";
   }
 
@@ -1107,17 +1177,18 @@ const IN_PAGE_MARKDOWN_EXTRACTOR = String.raw`((opts) => {
   const joined = out.join("");
   const lines = joined.split("\n");
   const normLines = [];
-  let inFence = false;
+  let fenceLen = 0;
   let blankRun = 0;
-  const fencePrefix = String.fromCharCode(96, 96, 96);
+  const fenceRe = new RegExp("^(" + String.fromCharCode(96) + "{3,})");
   for (const line of lines) {
-    if (line.trimStart().startsWith(fencePrefix)) {
-      inFence = !inFence;
+    const fm = fenceRe.exec(line.trimStart());
+    if (fm && (!fenceLen || (fm[1].length >= fenceLen && line.trim() === fm[1]))) {
+      fenceLen = fenceLen ? 0 : fm[1].length;
       blankRun = 0;
       normLines.push(line.trimEnd());
       continue;
     }
-    if (inFence) {
+    if (fenceLen) {
       normLines.push(line);
       continue;
     }
@@ -2749,7 +2820,7 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
               on({ type: "rows", startIdx: totalEmitted, rows: out });
               totalEmitted += out.length;
             },
-            (done, msg) => on({ type: "progress", done: totalEmitted + done, message: multiUrl ? `URL ${uIdx + 1} of ${urls.length}${msg ? ` · ${msg}` : ""}` : msg }),
+            (_done, msg) => on({ type: "progress", done: totalEmitted, message: multiUrl ? `URL ${uIdx + 1} of ${urls.length}${msg ? ` · ${msg}` : ""}` : msg }),
             linkedRowCheck(currentList.fields),
             rowKey,
             runOpts.signal,

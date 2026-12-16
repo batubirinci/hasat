@@ -155,18 +155,75 @@ function resolveHref(href: string, baseUrl?: string, resolveRelative?: boolean):
   }
 }
 
-function extractCodeLang(el: ElNode): string {
-  const check = (a: Record<string, string>) => {
-    const direct = a["data-lang"] ?? a["data-language"];
-    if (direct) return direct.trim().toLowerCase();
-    const cls = a.class ?? "";
-    const m = /(?:^|\s)(?:language|lang|highlight-source)-([a-z0-9_+#.-]+)/i.exec(cls);
-    return m ? m[1].toLowerCase() : "";
-  };
-  const self = check(el.attribs);
-  if (self) return self;
-  if (el.parent) return check(el.parent.attribs);
+const CODE_GUTTER_RE =
+  /(?:^|\s)(?:gutter|lineno|linenos|line-numbers?-rows|hljs-ln-numbers|rouge-gutter|code-line-number|ln-num)(?:$|\s)/i;
+const CODE_TABLE_RE = /(?:^|\s)(?:highlighttable|rouge-table|hljs-ln|code-table|linetable)(?:$|\s)/i;
+const CODE_CELL_RE = /(?:^|\s)(?:code|rouge-code|hljs-ln-code)(?:$|\s)/i;
+const STOP_LANG_WALK_TAGS = new Set(["body", "main", "article", "section", "document", "html"]);
+
+function extractLangFromAttribs(a: Record<string, string>): string {
+  const direct = a["data-lang"] ?? a["data-language"] ?? a["data-code-language"];
+  if (direct) return direct.trim().toLowerCase();
+  const cls = a.class ?? "";
+  if (!cls) return "";
+  const m = /(?:^|\s)(?:language|lang|highlight-source)-([a-z0-9_+#.-]+)/i.exec(cls);
+  if (m) return m[1].toLowerCase();
+  const brush = /(?:^|\s)brush:\s*([a-z0-9_+#.-]+)/i.exec(cls);
+  if (brush) return brush[1].toLowerCase();
+  const pandoc = /(?:^|\s)sourceCode\s+([a-z][a-z0-9_+#.-]*)/i.exec(cls);
+  if (pandoc && pandoc[1].toLowerCase() !== "numberlines") return pandoc[1].toLowerCase();
   return "";
+}
+
+function extractCodeLang(el: ElNode, extraStart?: ElNode): string {
+  const self = extractLangFromAttribs(el.attribs);
+  if (self) return self;
+  let cur: ElNode | null = extraStart && extraStart !== el ? extraStart : el.parent;
+  for (let depth = 0; cur && depth < 4; depth++) {
+    if (STOP_LANG_WALK_TAGS.has(cur.tag)) break;
+    const hit = extractLangFromAttribs(cur.attribs);
+    if (hit) return hit;
+    cur = cur.parent;
+  }
+  return "";
+}
+
+/** Iterative code-block text extractor preserving line-wrapper <div>/<br> boundaries and skipping line-number gutters. */
+function extractCodeText(node: ElNode): string {
+  const out: string[] = [];
+  let endsWithNewline = true;
+  type Frame = { node: DomNode; leave?: boolean };
+  const stack: Frame[] = [];
+  for (let i = node.children.length - 1; i >= 0; i--) stack.push({ node: node.children[i] });
+
+  while (stack.length) {
+    const frame = stack.pop()!;
+    if (frame.leave) {
+      if (out.length > 0 && !endsWithNewline) {
+        out.push("\n");
+        endsWithNewline = true;
+      }
+      continue;
+    }
+    const cur = frame.node;
+    if (cur.kind === "text") {
+      if (cur.text) {
+        out.push(cur.text);
+        endsWithNewline = cur.text.endsWith("\n");
+      }
+      continue;
+    }
+    if (cur.attribs.class && CODE_GUTTER_RE.test(cur.attribs.class)) continue;
+    if (cur.tag === "br") {
+      out.push("\n");
+      endsWithNewline = true;
+      continue;
+    }
+    const isLineWrap = cur.tag === "div" || cur.tag === "tr" || cur.tag === "li";
+    if (isLineWrap) stack.push({ node: cur, leave: true });
+    for (let i = cur.children.length - 1; i >= 0; i--) stack.push({ node: cur.children[i] });
+  }
+  return out.join("");
 }
 
 /** Iterative subtree text length calculation (safe at arbitrary depth). */
@@ -335,32 +392,155 @@ function renderInline(el: ElNode, opts: { url?: string; resolveRelative?: boolea
       if (inner) parts.push(`*${inner}*`);
       continue;
     }
+    if (tag === "p" || tag === "div" || tag === "li") {
+      if (parts.length && !/\s$/.test(parts[parts.length - 1])) parts.push(" ");
+      stack.push({ node: n, after: " " });
+    }
     for (let i = n.children.length - 1; i >= 0; i--) stack.push({ node: n.children[i] });
   }
   return parts.join("");
 }
 
-function renderTable(table: ElNode, opts: { url?: string; resolveRelative?: boolean; stats: { linkCount: number } }): string {
-  const rows: string[][] = [];
-  // Iterative traversal collecting direct rows of this table (ignoring nested tables)
+function collectDirectTableRows(table: ElNode): ElNode[] {
+  const trs: ElNode[] = [];
   const stack: ElNode[] = [table];
   while (stack.length) {
     const cur = stack.pop()!;
     if (cur !== table && cur.tag === "table") continue;
     if (cur.tag === "tr") {
-      const cells: string[] = [];
-      for (const ch of cur.children) {
-        if (ch.kind === "el" && (ch.tag === "th" || ch.tag === "td")) {
-          cells.push(escapeTableCell(renderInline(ch, opts)));
-        }
-      }
-      if (cells.length) rows.push(cells);
+      trs.push(cur);
       continue;
     }
     for (let i = cur.children.length - 1; i >= 0; i--) {
       const ch = cur.children[i];
       if (ch.kind === "el") stack.push(ch);
     }
+  }
+  return trs;
+}
+
+function findFirstDescendant(el: ElNode, tag: string): ElNode | undefined {
+  const stack: ElNode[] = [];
+  for (let i = el.children.length - 1; i >= 0; i--) {
+    const ch = el.children[i];
+    if (ch.kind === "el") stack.push(ch);
+  }
+  while (stack.length) {
+    const cur = stack.pop()!;
+    if (cur.tag === tag) return cur;
+    for (let i = cur.children.length - 1; i >= 0; i--) {
+      const ch = cur.children[i];
+      if (ch.kind === "el") stack.push(ch);
+    }
+  }
+  return undefined;
+}
+
+/** Detect table-wrapped line-numbered syntax-highlighted code blocks (Pygments highlighttable, Rouge rouge-table, hljs-ln, gutter+pre). */
+function extractCodeTable(table: ElNode): { code: string; lang: string } | null {
+  const cls = table.attribs.class ?? "";
+  const trs = collectDirectTableRows(table);
+  if (!trs.length) return null;
+
+  const isKnownCodeTable = CODE_TABLE_RE.test(cls);
+  let hasGutterAndCode = false;
+  const lineByLineCode: string[] = [];
+  let singlePre: ElNode | undefined;
+  let singleCodeCell: ElNode | undefined;
+
+  for (const tr of trs) {
+    const cells = tr.children.filter((c): c is ElNode => c.kind === "el" && (c.tag === "td" || c.tag === "th"));
+    if (cells.length === 2) {
+      const c0Cls = cells[0].attribs.class ?? "";
+      const c1Cls = cells[1].attribs.class ?? "";
+      const c0Gutter = CODE_GUTTER_RE.test(c0Cls) || /^[\d\s]+$/.test(rawTextOf(cells[0]).trim());
+      const c1Pre = findFirstDescendant(cells[1], "pre");
+      const c1Code = CODE_CELL_RE.test(c1Cls) || Boolean(c1Pre);
+      if (c0Gutter && c1Code) {
+        hasGutterAndCode = true;
+        if (c1Pre && !singlePre) singlePre = c1Pre;
+        if (!singleCodeCell) singleCodeCell = cells[1];
+        if (!c1Pre) lineByLineCode.push(extractCodeText(cells[1]).replace(/\r\n/g, "\n").replace(/\n+$/, ""));
+      }
+    }
+  }
+
+  if (!isKnownCodeTable && !hasGutterAndCode) return null;
+
+  if (singlePre) {
+    const codeEl = findFirstChild(singlePre, "code") ?? singlePre;
+    const raw = extractCodeText(codeEl).replace(/\r\n/g, "\n").replace(/^\n+|\n+$/g, "");
+    if (!raw) return null;
+    const lang = extractCodeLang(codeEl, singlePre) || extractCodeLang(table);
+    return { code: raw, lang };
+  }
+
+  if (lineByLineCode.length) {
+    const raw = lineByLineCode.join("\n").replace(/^\n+|\n+$/g, "");
+    if (!raw) return null;
+    const lang = (singleCodeCell ? extractCodeLang(singleCodeCell, table) : "") || extractCodeLang(table);
+    return { code: raw, lang };
+  }
+
+  if (isKnownCodeTable) {
+    const pre = findFirstDescendant(table, "pre");
+    if (pre) {
+      const codeEl = findFirstChild(pre, "code") ?? pre;
+      const raw = extractCodeText(codeEl).replace(/\r\n/g, "\n").replace(/^\n+|\n+$/g, "");
+      if (raw) return { code: raw, lang: extractCodeLang(codeEl, pre) || extractCodeLang(table) };
+    }
+  }
+
+  return null;
+}
+
+const LAYOUT_TABLE_BLOCK_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "main", "pre", "table"]);
+
+function isLayoutTable(table: ElNode, trs: ElNode[]): boolean {
+  const role = (table.attribs.role ?? "").toLowerCase();
+  if (role === "presentation" || role === "none") return true;
+  // Single-column layout table wrapping page sections/headings/code blocks/nested tables
+  let maxCols = 0;
+  let hasLayoutBlocks = false;
+  for (const tr of trs) {
+    let cols = 0;
+    for (const ch of tr.children) {
+      if (ch.kind === "el" && (ch.tag === "td" || ch.tag === "th")) {
+        cols++;
+        if (!hasLayoutBlocks) {
+          const stack: ElNode[] = [ch];
+          while (stack.length) {
+            const cur = stack.pop()!;
+            if (cur !== ch && LAYOUT_TABLE_BLOCK_TAGS.has(cur.tag)) {
+              hasLayoutBlocks = true;
+              break;
+            }
+            for (const sub of cur.children) if (sub.kind === "el") stack.push(sub);
+          }
+        }
+      }
+    }
+    if (cols > maxCols) maxCols = cols;
+  }
+  return maxCols <= 1 && hasLayoutBlocks;
+}
+
+function renderTable(table: ElNode, opts: { url?: string; resolveRelative?: boolean; stats: { linkCount: number } }): string | null {
+  const trs = collectDirectTableRows(table);
+  if (!trs.length) return "";
+  if (isLayoutTable(table, trs)) return null;
+
+  const rows: string[][] = [];
+  for (const tr of trs) {
+    const cells: string[] = [];
+    for (const ch of tr.children) {
+      if (ch.kind === "el" && (ch.tag === "th" || ch.tag === "td")) {
+        cells.push(escapeTableCell(renderInline(ch, opts)));
+        const span = Math.min(20, Math.max(1, parseInt(ch.attribs.colspan ?? "1", 10) || 1));
+        for (let k = 1; k < span; k++) cells.push("");
+      }
+    }
+    if (cells.length && cells.some((c) => c.length > 0)) rows.push(cells);
   }
   if (!rows.length) return "";
   const cols = Math.max(...rows.map((r) => r.length));
@@ -378,7 +558,11 @@ function findFirstChild(el: ElNode, tag: string): ElNode | undefined {
   return undefined;
 }
 
-const BLOCK_IN_PRE = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "section", "article", "main", "table", "ul", "ol", "pre"]);
+// Guard against unclosed literal `<pre>` inside prose swallowing subsequent headings/paragraphs/sections/tables/lists,
+// while ALLOWING line-wrapper `<div>` elements used by syntax highlighters (Prism token-line, Expressive Code ec-line, Shiki).
+const BLOCK_IN_PRE = new Set([
+  "h1", "h2", "h3", "h4", "h5", "h6", "p", "section", "article", "main", "table", "ul", "ol", "dl", "blockquote", "pre", "hr", "nav", "header", "footer", "form",
+]);
 
 function hasBlockDescendants(el: ElNode): boolean {
   const stack: ElNode[] = [];
@@ -386,6 +570,21 @@ function hasBlockDescendants(el: ElNode): boolean {
   while (stack.length) {
     const cur = stack.pop()!;
     if (BLOCK_IN_PRE.has(cur.tag)) return true;
+    for (const ch of cur.children) if (ch.kind === "el") stack.push(ch);
+  }
+  return false;
+}
+
+const STRUCTURED_BLOCK_TAGS = new Set(["pre", "table", "ul", "ol", "dl", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"]);
+
+function containsStructuredBlock(el: ElNode): boolean {
+  let pCount = 0;
+  const stack: ElNode[] = [];
+  for (const ch of el.children) if (ch.kind === "el") stack.push(ch);
+  while (stack.length) {
+    const cur = stack.pop()!;
+    if (STRUCTURED_BLOCK_TAGS.has(cur.tag)) return true;
+    if (cur.tag === "p" && ++pCount >= 2) return true;
     for (const ch of cur.children) if (ch.kind === "el") stack.push(ch);
   }
   return false;
@@ -453,8 +652,8 @@ function serializeMarkdown(
         continue;
       }
       const codeEl = findFirstChild(n, "code") ?? n;
-      const lang = extractCodeLang(codeEl);
-      const raw = rawTextOf(codeEl).replace(/\r\n/g, "\n").replace(/^\n+|\n+$/g, "");
+      const lang = extractCodeLang(codeEl, n);
+      const raw = extractCodeText(codeEl).replace(/\r\n/g, "\n").replace(/^\n+|\n+$/g, "");
       if (raw) {
         codeBlockCount++;
         if (lang) codeLangSet.add(lang);
@@ -465,7 +664,22 @@ function serializeMarkdown(
     }
 
     if (tag === "table") {
+      const codeTbl = extractCodeTable(n);
+      if (codeTbl) {
+        codeBlockCount++;
+        if (codeTbl.lang) codeLangSet.add(codeTbl.lang);
+        const fence = codeTbl.code.includes("```") ? "````" : "```";
+        pushBlock(`${fence}${codeTbl.lang}\n${codeTbl.code}\n${fence}`);
+        continue;
+      }
       const tbl = renderTable(n, { ...opts, stats });
+      if (tbl === null) {
+        // Pure layout table (role="presentation" or 1-col structural wrapper): unwrap children cleanly
+        for (let i = n.children.length - 1; i >= 0; i--) {
+          stack.push({ node: n.children[i], listDepth: work.listDepth });
+        }
+        continue;
+      }
       if (tbl) {
         tableCount++;
         pushBlock(tbl);
@@ -480,6 +694,12 @@ function serializeMarkdown(
     }
 
     if (tag === "blockquote") {
+      if (containsStructuredBlock(n)) {
+        for (let i = n.children.length - 1; i >= 0; i--) {
+          stack.push({ node: n.children[i], listDepth: work.listDepth });
+        }
+        continue;
+      }
       const txt = renderInline(n, { ...opts, stats }).replace(/[ \t]+/g, " ").trim();
       if (txt) pushBlock(txt.split("\n").map((l) => `> ${l.trim()}`).join("\n"));
       continue;
@@ -494,18 +714,73 @@ function serializeMarkdown(
       const items: ElNode[] = [];
       for (const ch of n.children) if (ch.kind === "el" && ch.tag === "li") items.push(ch);
       const indent = "  ".repeat(work.listDepth);
-      const listLines: string[] = [];
-      for (let idx = 0; idx < items.length; idx++) {
-        const li = items[idx];
-        const prefix = tag === "ol" ? `${idx + 1}. ` : "- ";
-        const txt = renderInline(li, { ...opts, stats }).replace(/\s+/g, " ").trim();
-        if (txt) listLines.push(`${indent}${prefix}${txt}`);
+      const hasComplexItem = items.some((li) => containsStructuredBlock(li));
+      if (!hasComplexItem) {
+        const listLines: string[] = [];
+        for (let idx = 0; idx < items.length; idx++) {
+          const li = items[idx];
+          const prefix = tag === "ol" ? `${idx + 1}. ` : "- ";
+          const txt = renderInline(li, { ...opts, stats }).replace(/\s+/g, " ").trim();
+          if (txt) listLines.push(`${indent}${prefix}${txt}`);
+        }
+        if (listLines.length) pushBlock(listLines.join("\n"));
+        continue;
       }
-      if (listLines.length) pushBlock(listLines.join("\n"));
+      // List containing structured blocks (<pre>, <table>, nested lists): push each <li> in order onto work stack
+      for (let idx = items.length - 1; idx >= 0; idx--) {
+        stack.push({ node: items[idx], listDepth: work.listDepth, orderedIndex: tag === "ol" ? idx + 1 : undefined });
+      }
+      continue;
+    }
+
+    if (tag === "li") {
+      const indent = "  ".repeat(work.listDepth);
+      const prefix = work.orderedIndex !== undefined ? `${work.orderedIndex}. ` : "- ";
+      if (!containsStructuredBlock(n)) {
+        const txt = renderInline(n, { ...opts, stats }).replace(/\s+/g, " ").trim();
+        if (txt) pushBlock(`${indent}${prefix}${txt}`);
+        continue;
+      }
+      // Split leading inline children from block children so <pre>/<table>/nested lists stay intact
+      const leadChildren: DomNode[] = [];
+      const restChildren: DomNode[] = [];
+      let seenBlock = false;
+      for (const ch of n.children) {
+        if (!seenBlock && ch.kind === "el" && (STRUCTURED_BLOCK_TAGS.has(ch.tag) || ch.tag === "p" || ch.tag === "div")) {
+          if (!leadChildren.length && ch.tag === "p" && !containsStructuredBlock(ch)) {
+            leadChildren.push(ch);
+            seenBlock = true;
+            continue;
+          }
+          seenBlock = true;
+        }
+        if (seenBlock) restChildren.push(ch);
+        else leadChildren.push(ch);
+      }
+      if (leadChildren.length) {
+        const leadTxt = renderInline(
+          { kind: "el", tag: "_li", attribs: {}, children: leadChildren, parent: null, textLen: 0 },
+          { ...opts, stats },
+        )
+          .replace(/\s+/g, " ")
+          .trim();
+        if (leadTxt) pushBlock(`${indent}${prefix}${leadTxt}`);
+      }
+      for (let i = restChildren.length - 1; i >= 0; i--) {
+        const ch = restChildren[i];
+        const nextDepth = ch.kind === "el" && (ch.tag === "ul" || ch.tag === "ol") ? work.listDepth + 1 : work.listDepth;
+        stack.push({ node: ch, listDepth: nextDepth });
+      }
       continue;
     }
 
     if (tag === "dl") {
+      if (containsStructuredBlock(n)) {
+        for (let i = n.children.length - 1; i >= 0; i--) {
+          stack.push({ node: n.children[i], listDepth: work.listDepth });
+        }
+        continue;
+      }
       const dlLines: string[] = [];
       for (const ch of n.children) {
         if (ch.kind !== "el") continue;
@@ -524,6 +799,12 @@ function serializeMarkdown(
         }
       }
       if (dlLines.length) pushBlock(dlLines.join("\n"));
+      continue;
+    }
+
+    if (tag === "dt") {
+      const t = renderInline(n, { ...opts, stats }).replace(/\s+/g, " ").trim();
+      if (t) pushBlock(`**${t}**`);
       continue;
     }
 
@@ -821,14 +1102,21 @@ export function extractFromHtml(html: string, opts: FastExtractOptions = {}): Fa
   }
 
   const hasSsrPayload = ssr.nextData !== undefined || ssr.jsonLd.length > 0 || ssr.rscChunks.length > 0;
-  const needsBrowser =
+  // Even when a Next.js/RSC/SSR shell ships hydration scripts (`__NEXT_DATA__` / `__next_f.push`),
+  // an explicit loading placeholder with < 25 visible words or an empty mount with < 5 visible words
+  // still requires browser JS hydration to populate the actual content.
+  const isHydrationLoadingShell =
     wordCount < 25 &&
-    !hasSsrPayload &&
-    (spaSignals.includes("empty_spa_mount") ||
-      spaSignals.includes("noscript_js_required") ||
-      spaSignals.includes("zero_text_with_scripts") ||
-      spaSignals.includes("spa_loading_stub") ||
-      spaSignals.includes("external_js_empty_mount"));
+    (spaSignals.includes("spa_loading_stub") ||
+      (wordCount < 5 && (spaSignals.includes("empty_spa_mount") || spaSignals.includes("zero_text_with_scripts"))));
+  const needsBrowser =
+    isHydrationLoadingShell ||
+    (wordCount < 25 &&
+      !hasSsrPayload &&
+      (spaSignals.includes("empty_spa_mount") ||
+        spaSignals.includes("noscript_js_required") ||
+        spaSignals.includes("zero_text_with_scripts") ||
+        spaSignals.includes("external_js_empty_mount")));
 
   return {
     title: cleanTitle,
