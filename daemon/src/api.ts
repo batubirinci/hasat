@@ -558,6 +558,7 @@ async function startJob(
   spec: object,
   o: RunOpts,
   robotsReason?: string,
+  fastOpts?: { pageCursor?: number },
 ): Promise<Started> {
   const chromeConnected = browser !== "headless" && Boolean(d.hub?.pick?.("chrome"));
   const chromeOnly = browser === "chrome" || chromeConnected;
@@ -574,7 +575,11 @@ async function startJob(
       (runId, on) => {
         const ac = new AbortController();
         stops.set(runId, () => ac.abort());
-        void runFastTextJob(job, d.fastEngine!, directAllowed ? d.directBrowser : undefined, on, { robotsReason, signal: ac.signal }).finally(() => stops.delete(runId));
+        void runFastTextJob(job, d.fastEngine!, directAllowed ? d.directBrowser : undefined, on, {
+          robotsReason,
+          signal: ac.signal,
+          ...(fastOpts?.pageCursor !== undefined ? { pageCursor: fastOpts.pageCursor } : {}),
+        }).finally(() => stops.delete(runId));
       },
       spec,
       o,
@@ -973,6 +978,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
     const docRow: Row = { _status: rows[0]._status, text: rows[0].text };
     if (docMeta) {
       const compactSections = docMeta.sections.slice(0, 12).map((sec) => `${sec.start}:${sec.heading}`);
+      const nextPageCursor = typeof raws[0]?.next_page_cursor === "number" ? raws[0].next_page_cursor : undefined;
+      const rowWarning = typeof raws[0]?._warning === "string" && raws[0]._warning ? raws[0]._warning : undefined;
       return {
         ...({} as typeof v),
         run_id: s.run_id,
@@ -981,6 +988,8 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
         total_chars: docMeta.total_chars,
         returned_range: docMeta.returned_range,
         next_cursor: docMeta.next_cursor,
+        ...(nextPageCursor !== undefined ? { next_page_cursor: nextPageCursor } : {}),
+        ...(rowWarning ? { _warning: rowWarning } : {}),
         ...(compactSections.length ? { sections: compactSections } : {}),
         ...(docMeta.matched_section ? { matched_section: docMeta.matched_section } : {}),
         ...(docMeta.section_not_found ? { section_not_found: true as const } : {}),
@@ -1202,7 +1211,16 @@ export async function scrape(d: Deps, given: unknown) {
   const { job, skipped } = firstUrls(toRemoteJob(a, a.urls_from ? sourceRows(d, a.urls_from) : undefined));
   const combine = combineOf(d, a.aggregate, a.join);
   const spec = { ...withoutView(a), ...(skipped ? { urls_skipped: skipped } : {}), ...pagesSpec(job) };
-  const started = await startJob(d, a.browser ?? "auto", a.use_session, job, spec, { cleaning: cleaningOf(a), combine, keepColumns: namedColumns(a) }, a.robots_reason);
+  const started = await startJob(
+    d,
+    a.browser ?? "auto",
+    a.use_session,
+    job,
+    spec,
+    { cleaning: cleaningOf(a), combine, keepColumns: namedColumns(a) },
+    a.robots_reason,
+    a.page_cursor !== undefined ? { pageCursor: a.page_cursor } : undefined,
+  );
   const chunkOpts = a.cursor !== undefined || a.section !== undefined ? { cursor: a.cursor, section: a.section } : undefined;
   const v = await waitView(d, started, a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a), chunkOpts);
   const dropped = job.mode === "list" && a.urls ? a.urls.length - new Set(a.urls).size : 0;
@@ -1843,6 +1861,7 @@ export async function readPage(d: Deps, raw: unknown) {
       respectRobots: a.respect_robots !== false,
       robotsReason: a.robots_reason,
       timeoutMs: loadMs(a),
+      ...(a.page_cursor !== undefined ? { pageCursor: a.page_cursor } : {}),
     });
 
     let content = res.markdown;
@@ -1873,7 +1892,7 @@ export async function readPage(d: Deps, raw: unknown) {
       lane = "direct_browser";
     }
 
-    if (status === "blocked" || status === "robots_disallowed" || status === "http_error" || status === "error") {
+    if (status === "blocked" || status === "robots_disallowed" || status === "http_error" || status === "unsupported_format" || status === "error") {
       return {
         status,
         url: a.url,
@@ -1951,13 +1970,16 @@ export async function readPage(d: Deps, raw: unknown) {
             next_cursor: chunk.next_cursor,
           }
         : {}),
-      ...(res.pdf?.truncatedByPageCap
+      ...(res.pdf && (res.pdf.truncatedByPageCap || a.page_cursor !== undefined || res.pdf.ocrUsed)
         ? {
-            pdf_pages: res.pdf.pages,
+            pdf_pages: res.pdf.totalPages,
             pdf_extracted_pages: res.pdf.extractedPages,
+            ...(res.pdf.pageRange ? { pdf_page_range: res.pdf.pageRange } : {}),
             next_page_cursor: res.pdf.nextPageCursor ?? null,
+            ...(res.pdf.ocrUsed ? { ocr_used: true, ocr_backend: res.pdf.ocrBackend } : {}),
           }
         : {}),
+      ...(res.officeFormat ? { office_format: res.officeFormat } : {}),
       ...(compactSections.length ? { sections: compactSections } : {}),
       ...(chunk.matched_section ? { matched_section: chunk.matched_section } : {}),
       ...(chunk.section_not_found ? { section_not_found: true } : {}),

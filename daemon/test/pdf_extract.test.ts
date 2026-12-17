@@ -240,4 +240,94 @@ describe("Local $0 Multi-Column Technical PDF Extractor (H_6 / S6)", () => {
     expect(idxRightStart).toBeGreaterThan(idxLeftEnd);
     expect(idxRightEnd).toBeGreaterThan(idxRightStart);
   });
+
+  it("paginates a 270-page PDF losslessly in 2 calls via page_cursor (1..250 -> 251..270) and rejects out-of-range cursor honestly", async () => {
+    const build270PagePdf = (numPages: number): Buffer => {
+      const objects: string[] = ["", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
+      const addObj = (body: string) => {
+        objects.push(body);
+        return objects.length;
+      };
+      const pageIds: number[] = [];
+      for (let p = 1; p <= numPages; p++) {
+        const marker =
+          p === 1
+            ? " PDF_HEAD_CANARY_001"
+            : p === 250
+              ? " PDF_BOUNDARY_CANARY_250"
+              : p === 251
+                ? " PDF_RESUME_CANARY_251"
+                : p === 265
+                  ? " PDF_TAIL_CANARY_265"
+                  : "";
+        const stream = `BT\n/F1 12 Tf\n72 720 Td\n(Long Technical Specification Page ${p} of ${numPages}${marker}) Tj\nET\n`;
+        const contentId = addObj(`<< /Length ${Buffer.byteLength(stream, "ascii")} >>\nstream\n${stream}endstream`);
+        const pageId = addObj(
+          `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`,
+        );
+        pageIds.push(pageId);
+      }
+      objects[0] = "<< /Type /Catalog /Pages 2 0 R >>";
+      objects[1] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${numPages} >>`;
+      const chunks: Buffer[] = [Buffer.from("%PDF-1.4\n", "ascii")];
+      const offsets: number[] = [0];
+      let pos = chunks[0].length;
+      for (let i = 0; i < objects.length; i++) {
+        offsets.push(pos);
+        const b = Buffer.from(`${i + 1} 0 obj\n${objects[i]}\nendobj\n`, "ascii");
+        chunks.push(b);
+        pos += b.length;
+      }
+      const xrefOffset = pos;
+      let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+      for (let i = 1; i <= objects.length; i++) xref += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+      chunks.push(
+        Buffer.from(`${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`, "ascii"),
+      );
+      return Buffer.concat(chunks);
+    };
+
+    const pdf270 = build270PagePdf(270);
+
+    // Call 1: default window 1..250 -> truncated=true, nextPageCursor=251
+    const part1 = await extractPdfBuffer(pdf270);
+    expect(part1.ok).toBe(true);
+    expect(part1.status).toBe("partial");
+    expect(part1.totalPages).toBe(270);
+    expect(part1.pages).toBe(270);
+    expect(part1.pageStart).toBe(1);
+    expect(part1.pageRange).toEqual([1, 250]);
+    expect(part1.extractedPages).toBe(250);
+    expect(part1.truncated).toBe(true);
+    expect(part1.truncatedByPageCap).toBe(true);
+    expect(part1.nextPageCursor).toBe(251);
+    expect(part1.warning).toContain("next_page_cursor=251");
+    expect(part1.markdown).toContain("PDF_HEAD_CANARY_001");
+    expect(part1.markdown).toContain("PDF_BOUNDARY_CANARY_250");
+    expect(part1.markdown).not.toContain("PDF_TAIL_CANARY_265");
+
+    // Call 2: resume from nextPageCursor=251 -> pages 251..270, truncated=false, nextPageCursor=null
+    const part2 = await extractPdfBuffer(pdf270, { pageStart: part1.nextPageCursor! });
+    expect(part2.ok).toBe(true);
+    expect(part2.status).toBe("ok");
+    expect(part2.totalPages).toBe(270);
+    expect(part2.pageStart).toBe(251);
+    expect(part2.pageRange).toEqual([251, 270]);
+    expect(part2.extractedPages).toBe(20);
+    expect(part2.truncated).toBe(false);
+    expect(part2.truncatedByPageCap).toBe(false);
+    expect(part2.nextPageCursor).toBeNull();
+    expect(part2.warning).toBeUndefined();
+    expect(part2.markdown).toContain("PDF_RESUME_CANARY_251");
+    expect(part2.markdown).toContain("PDF_TAIL_CANARY_265");
+
+    // Out-of-range page_cursor -> honest empty, 0% fake-ok
+    const pastEnd = await extractPdfBuffer(pdf270, { pageStart: 300 });
+    expect(pastEnd.ok).toBe(false);
+    expect(pastEnd.status).toBe("empty");
+    expect(pastEnd.extractedPages).toBe(0);
+    expect(pastEnd.pageRange).toBeNull();
+    expect(pastEnd.nextPageCursor).toBeNull();
+    expect(pastEnd.warning).toMatch(/exceeds total pages/i);
+  });
 });

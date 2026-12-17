@@ -76,6 +76,111 @@ export function isMarkdownContentType(contentType = ""): boolean {
   return t === "text/markdown" || t === "text/x-markdown";
 }
 
+/** Supported OOXML binary Office document formats. */
+export type OfficeFormat = "docx" | "pptx" | "xlsx";
+
+const OFFICE_MIME_TO_FORMAT: Record<string, OfficeFormat> = {
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.template": "docx",
+  "application/vnd.ms-word.document.macroenabled.12": "docx",
+  "application/vnd.ms-word.template.macroenabled.12": "docx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+  "application/vnd.openxmlformats-officedocument.presentationml.slideshow": "pptx",
+  "application/vnd.openxmlformats-officedocument.presentationml.template": "pptx",
+  "application/vnd.ms-powerpoint.presentation.macroenabled.12": "pptx",
+  "application/vnd.ms-powerpoint.slideshow.macroenabled.12": "pptx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.template": "xlsx",
+  "application/vnd.ms-excel.sheet.macroenabled.12": "xlsx",
+  "application/vnd.ms-excel.template.macroenabled.12": "xlsx",
+};
+
+/** Whether raw bytes begin with a ZIP archive local-file / empty-archive / spanned signature (PK\x03\x04, PK\x05\x06, PK\x07\x08). */
+export function isZipBytes(bytes: Uint8Array): boolean {
+  if (bytes.length < 4) return false;
+  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return false;
+  return (
+    (bytes[2] === 0x03 && bytes[3] === 0x04) ||
+    (bytes[2] === 0x05 && bytes[3] === 0x06) ||
+    (bytes[2] === 0x07 && bytes[3] === 0x08)
+  );
+}
+
+/** Map an OOXML Content-Type header to "docx" | "pptx" | "xlsx", else undefined. Does not match legacy application/vnd.ms-excel (used for CSV). */
+export function officeFormatFromContentType(contentType = ""): OfficeFormat | undefined {
+  const t = contentType.split(";")[0].trim().toLowerCase();
+  return OFFICE_MIME_TO_FORMAT[t];
+}
+
+/** Whether a Content-Type header designates an OOXML Office document (.docx, .pptx, .xlsx). */
+export function isOfficeContentType(contentType = ""): boolean {
+  return officeFormatFromContentType(contentType) !== undefined;
+}
+
+/** Infer an OOXML Office format from a URL or file path extension, else undefined. */
+export function officeFormatFromUrl(url = ""): OfficeFormat | undefined {
+  if (!url) return undefined;
+  let pathname = url;
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    pathname = url.split(/[?#]/, 1)[0] ?? "";
+  }
+  const lower = pathname.toLowerCase();
+  if (/\.(?:docx|docm|dotx|dotm)$/.test(lower)) return "docx";
+  if (/\.(?:pptx|pptm|ppsx|ppsm|potx|potm)$/.test(lower)) return "pptx";
+  if (/\.(?:xlsx|xlsm|xltx|xltm)$/.test(lower)) return "xlsx";
+  return undefined;
+}
+
+function asciiBytesIndexOf(haystack: Uint8Array, needle: string, start = 0, end = haystack.length): boolean {
+  const nLen = needle.length;
+  const hi = Math.min(end, haystack.length) - nLen;
+  if (hi < start || nLen === 0) return false;
+  const first = needle.charCodeAt(0);
+  outer: for (let i = start; i <= hi; i++) {
+    if (haystack[i] !== first) continue;
+    for (let j = 1; j < nLen; j++) {
+      if (haystack[i + j] !== needle.charCodeAt(j)) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Lightweight, bounded sniff of uncompressed ZIP filename headers (first 64 KiB + last 64 KiB)
+ * to identify OOXML container entries without decompressing anything.
+ */
+export function sniffOfficeFormatFromZipBytes(bytes: Uint8Array): OfficeFormat | undefined {
+  if (!isZipBytes(bytes)) return undefined;
+  const windowSize = 65536;
+  const headEnd = Math.min(bytes.length, windowSize);
+  const tailStart = Math.max(0, bytes.length - windowSize);
+  const hasMarker = (marker: string) =>
+    asciiBytesIndexOf(bytes, marker, 0, headEnd) ||
+    (tailStart > 0 && asciiBytesIndexOf(bytes, marker, tailStart, bytes.length));
+  if (hasMarker("word/document.xml")) return "docx";
+  if (hasMarker("ppt/presentation.xml") || hasMarker("ppt/slides/slide")) return "pptx";
+  if (hasMarker("xl/workbook.xml") || hasMarker("xl/worksheets/sheet")) return "xlsx";
+  return undefined;
+}
+
+/**
+ * Detect an OOXML Office document format from Content-Type, URL extension, and/or raw bytes.
+ * When raw bytes are provided without an OOXML Content-Type, requires ZIP magic bytes so HTML
+ * error/login pages served at a `.docx`/`.pptx`/`.xlsx` URL are never misclassified as Office docs.
+ */
+export function detectOfficeFormat(opts: { contentType?: string; url?: string; bytes?: Uint8Array } = {}): OfficeFormat | undefined {
+  const byCt = officeFormatFromContentType(opts.contentType);
+  if (byCt) return byCt;
+  if (opts.bytes !== undefined) {
+    if (!isZipBytes(opts.bytes)) return undefined;
+    return sniffOfficeFormatFromZipBytes(opts.bytes) ?? officeFormatFromUrl(opts.url);
+  }
+  return officeFormatFromUrl(opts.url);
+}
+
 /**
  * What to say of a document that is JSON, CSV or XML instead of a page ("this URL returns XML (…) — use scrape mode json"); undefined for anything else.
  * sniffed: the page's text says XML while the browser shows it as plain text (its content type is then text/plain): named as that, not as an XML type.
@@ -105,7 +210,7 @@ export function assessRow(row: Row, kind: PageKind, page: PageInfo = {}): { _sta
     const text = cellText(row.text);
     const shown = page.pageWords ?? words;
     const structuredDoc = words >= 50 && !muchMore(words, shown) && (/(?:^|\n)```/.test(text) || /(?:^|\n)\|.+\|\n\|[\s:-]+\|/.test(text));
-    if (words >= THIN_WORDS || structuredDoc || /^(?:text\/(?:plain|markdown|x-markdown)|application\/(?:x-)?pdf)\b/i.test(page.contentType ?? "")) return { _status: "ok" };
+    if (words >= THIN_WORDS || structuredDoc || isOfficeContentType(page.contentType) || /^(?:text\/(?:plain|markdown|x-markdown)|application\/(?:x-)?pdf)\b/i.test(page.contentType ?? "")) return { _status: "ok" };
     return {
       _status: "partial",
       _warning: muchMore(words, shown)

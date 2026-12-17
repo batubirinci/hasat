@@ -7,6 +7,14 @@ import { Transform } from "node:stream";
 import type { TLSSocket } from "node:tls";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { privateAddress, startAllowsPrivate } from "./sitemap";
+import {
+  BrowserTlsError,
+  getDefaultBrowserTlsTransport,
+  isBrowserTlsDisabled,
+  resetBrowserTlsTransport,
+  type BrowserTlsResponse,
+  type BrowserTlsTransport,
+} from "./tls_transport";
 
 export const DEFAULT_MAX_BYTES = 5 * 1024 * 1024; // 5 MiB for HTML/Markdown/text
 export const DEFAULT_MAX_DECOMPRESSED_RATIO = 100;
@@ -35,6 +43,17 @@ export type FastHttpOptions = {
   userAgent?: string;
   /** Optional per-hop URL validator (e.g. same-site check). */
   checkUrl?: (u: URL) => Promise<void> | void;
+  /**
+   * Browser-compatible TLS (JA3/JA4) + HTTP/2 mode:
+   * - "auto" (default): use impit Chrome TLS + HTTP/2 on public https:// hops with graceful Node fast_http fallback.
+   * - "force": use browser TLS on https:// hops (including validated allowPrivate targets).
+   * - "off": always use Node pinned-IP keep-alive fast_http.
+   */
+  browserTls?: "auto" | "force" | "off";
+  /** Convenience flag equivalent to browserTls: "off". */
+  disableBrowserTls?: boolean;
+  /** Optional injected BrowserTlsTransport instance (for custom profiles or deterministic tests). */
+  browserTlsTransport?: BrowserTlsTransport;
 };
 
 export type FastHttpResponse = {
@@ -56,6 +75,8 @@ export type FastHttpResponse = {
   elapsedMs: number;
   /** Whether this response reused an existing pinned-IP keep-alive socket. */
   reusedSocket?: boolean;
+  /** Which transport served the final response ("browser_tls" for impit Chrome TLS/HTTP2, "node_http" for pinned-IP Node HTTP). */
+  transport?: "browser_tls" | "node_http";
 };
 
 export class FastHttpError extends Error {
@@ -327,6 +348,7 @@ export function closeFastHttpPool(): void {
   }
   pinnedAgentPool.clear();
   tlsSessionCache.clear();
+  resetBrowserTlsTransport();
 }
 
 /** Current count of pinned-IP keep-alive agents (diagnostic/test helper). */
@@ -699,10 +721,45 @@ export function decodeBufferSafe(buf: Buffer, contentType = ""): string {
 
 const LOOKS_LIKE_HTML_RE = /^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b|<main\b|<div\b)/i;
 
+function toFastHttpError(err: BrowserTlsError): FastHttpError {
+  const code: FastHttpError["code"] = err.code === "unavailable" ? "network" : err.code;
+  return new FastHttpError(code, err.url, err.message);
+}
+
+function shouldUseBrowserTlsForHop(u: URL, allowPriv: boolean, opts: FastHttpOptions): boolean {
+  if (u.protocol !== "https:") return false;
+  const mode = opts.disableBrowserTls ? "off" : (opts.browserTls ?? "auto");
+  if (mode === "off") return false;
+  if (isBrowserTlsDisabled()) return false;
+  if (mode === "force") return true;
+  // In "auto" mode, route public https:// hops to Chrome TLS/HTTP2; keep Node pinned-IP fast_http for local/private dev targets.
+  if (allowPriv) return false;
+  const bare = u.hostname.replace(/^\[|\]$/g, "").split("%")[0];
+  if (isIP(bare)) return !privateAddress(bare);
+  return !startAllowsPrivate(bare);
+}
+
+function buildBrowserTlsHeaders(acceptHeader: string, opts: FastHttpOptions): Record<string, string> {
+  const out: Record<string, string> = {};
+  let hasExplicitAccept = false;
+  if (opts.headers) {
+    for (const [k, v] of Object.entries(opts.headers)) {
+      if (v === undefined) continue;
+      if (k.toLowerCase() === "accept") hasExplicitAccept = true;
+      out[k] = v;
+    }
+  }
+  if (!hasExplicitAccept) {
+    out["accept"] = acceptHeader;
+  }
+  return out;
+}
+
 /**
  * Streaming HTTP/HTTPS fetch with:
+ * - Browser-compatible TLS (JA3/JA4) + HTTP/2 on public https:// hops via local impit (with graceful Node fast_http fallback)
  * - DNS-time SSRF BlockList guard + SSRF-safe pinned-IP keep-alive connection pooling
- * - Redirect-loop detection + max redirect hop cap
+ * - Redirect-loop detection + max redirect hop cap (per-hop SSRF validation on every redirect)
  * - Streaming byte-budget cutoff without relying on Content-Length
  * - Decompression-bomb-safe gzip/deflate/br handling
  * - Malformed UTF-8 recovery
@@ -717,6 +774,10 @@ export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Pr
   const maxCompressionRatio = opts.maxCompressionRatio ?? DEFAULT_MAX_DECOMPRESSED_RATIO;
   const disableProtocolNative = opts.disableProtocolNative ?? process.env.HASAT_DISABLE_PROTOCOL_NATIVE === "1";
 
+  type HopResult =
+    | { kind: "node"; res: IncomingMessage; reusedSocket: boolean }
+    | { kind: "browser_tls"; res: BrowserTlsResponse };
+
   const runAttempt = async (acceptHeader: string): Promise<Omit<FastHttpResponse, "retriedFrom406" | "elapsedMs">> => {
     const signal = AbortSignal.timeout(timeoutMs);
     if (!/^https?:\/\//i.test(url)) {
@@ -726,8 +787,7 @@ export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Pr
     const visited = new Set<string>();
     const redirectChain: string[] = [];
     let currentUrl = initialUrl;
-    let res: IncomingMessage | undefined;
-    let reusedSocket = false;
+    let lastHop: HopResult | undefined;
 
     for (let hop = 0; ; hop++) {
       const href = currentUrl.href;
@@ -738,36 +798,74 @@ export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Pr
       if (opts.checkUrl) await opts.checkUrl(currentUrl);
 
       const allowPriv = isLocalDevAllowedForHop(initialUrl.hostname, currentUrl.hostname, opts.allowPrivate);
-      const reqHeaders: Record<string, string> = {
-        "user-agent": opts.userAgent ?? "Hasat/2.0 (+https://github.com/hasat)",
-        accept: acceptHeader,
-        "accept-encoding": "gzip, deflate, br",
-        ...(opts.headers ?? {}),
-      };
-      // Respect caller's explicit Accept header if provided (case-insensitive)
-      if (opts.headers) {
-        for (const k of Object.keys(opts.headers)) {
-          if (k.toLowerCase() === "accept") {
-            delete reqHeaders.accept;
-            reqHeaders[k] = opts.headers[k];
+      let hopResult: HopResult | undefined;
+
+      if (shouldUseBrowserTlsForHop(currentUrl, allowPriv, opts)) {
+        const transport = opts.browserTlsTransport ?? getDefaultBrowserTlsTransport();
+        const tlsHeaders = buildBrowserTlsHeaders(acceptHeader, opts);
+        try {
+          const tlsRes = await transport.fetch(currentUrl, {
+            headers: tlsHeaders,
+            userAgent: opts.userAgent,
+            timeoutMs,
+            signal,
+            maxBytes,
+            overflowPolicy,
+            maxCompressionRatio,
+            allowLoopback: allowPriv,
+          });
+          hopResult = { kind: "browser_tls", res: tlsRes };
+        } catch (err) {
+          if (err instanceof BrowserTlsError) {
+            const canFallback =
+              (opts.browserTls ?? "auto") !== "force" &&
+              (err.code === "unavailable" || err.fallbackRecommended);
+            if (!canFallback) {
+              throw toFastHttpError(err);
+            }
+          } else {
+            throw err;
           }
         }
       }
 
-      const got = await requestOnce(currentUrl, reqHeaders, allowPriv, signal, opts.disableKeepAlive);
-      res = got.res;
-      reusedSocket = got.reusedSocket;
-      const status = res.statusCode ?? 0;
-      if (status >= 300 && status <= 399 && res.headers.location) {
-        const loc = res.headers.location;
-        // Drain small redirect bodies so the keep-alive socket can be cleanly reused on same-origin redirects
-        const cl = Number(res.headers["content-length"] ?? -1);
-        if (cl >= 0 && cl <= 16_384) res.resume();
-        else res.destroy();
+      if (!hopResult) {
+        const reqHeaders: Record<string, string> = {
+          "user-agent": opts.userAgent ?? "Hasat/2.0 (+https://github.com/hasat)",
+          accept: acceptHeader,
+          "accept-encoding": "gzip, deflate, br",
+          ...(opts.headers ?? {}),
+        };
+        // Respect caller's explicit Accept header if provided (case-insensitive)
+        if (opts.headers) {
+          for (const k of Object.keys(opts.headers)) {
+            if (k.toLowerCase() === "accept") {
+              delete reqHeaders.accept;
+              reqHeaders[k] = opts.headers[k];
+            }
+          }
+        }
+
+        const got = await requestOnce(currentUrl, reqHeaders, allowPriv, signal, opts.disableKeepAlive);
+        hopResult = { kind: "node", res: got.res, reusedSocket: got.reusedSocket };
+      }
+
+      lastHop = hopResult;
+      const status = hopResult.kind === "browser_tls" ? hopResult.res.status : (hopResult.res.statusCode ?? 0);
+      const location =
+        hopResult.kind === "browser_tls" ? hopResult.res.headers["location"] : hopResult.res.headers.location;
+
+      if (status >= 300 && status <= 399 && location) {
+        if (hopResult.kind === "node") {
+          // Drain small redirect bodies so the keep-alive socket can be cleanly reused on same-origin redirects
+          const cl = Number(hopResult.res.headers["content-length"] ?? -1);
+          if (cl >= 0 && cl <= 16_384) hopResult.res.resume();
+          else hopResult.res.destroy();
+        }
         if (hop >= maxRedirects) {
           throw new FastHttpError("too_many_redirects", href, `${url}: too many redirects (>${maxRedirects})`);
         }
-        const nextUrl = new URL(loc, currentUrl);
+        const nextUrl = new URL(location, currentUrl);
         if (!/^https?:$/i.test(nextUrl.protocol)) {
           throw new FastHttpError("invalid_protocol", nextUrl.href, `${nextUrl.href}: redirect to non-http(s)`);
         }
@@ -778,19 +876,47 @@ export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Pr
       break;
     }
 
-    const finalRes = res!;
-    const status = finalRes.statusCode ?? 0;
-    const headers = normalizeHeaders(finalRes.headers);
-    const contentType = headers["content-type"] ?? "";
-    const encoding = headers["content-encoding"] ?? "";
+    const finalHop = lastHop!;
+    let status: number;
+    let headers: Record<string, string>;
+    let contentType: string;
+    let body: Buffer;
+    let bytesRead: number;
+    let rawBytesRead: number;
+    let truncated: boolean;
+    let reusedSocket: boolean;
+    let transport: "browser_tls" | "node_http";
 
-    const { body, bytesRead, rawBytesRead, truncated } = await readBoundedStream(finalRes, {
-      url: currentUrl.href,
-      encoding,
-      maxBytes,
-      overflowPolicy,
-      maxCompressionRatio,
-    });
+    if (finalHop.kind === "browser_tls") {
+      status = finalHop.res.status;
+      headers = finalHop.res.headers;
+      contentType = finalHop.res.contentType;
+      body = finalHop.res.body;
+      bytesRead = finalHop.res.bytesRead;
+      rawBytesRead = finalHop.res.rawBytesRead;
+      truncated = finalHop.res.truncated;
+      reusedSocket = false;
+      transport = "browser_tls";
+    } else {
+      const finalRes = finalHop.res;
+      status = finalRes.statusCode ?? 0;
+      headers = normalizeHeaders(finalRes.headers);
+      contentType = headers["content-type"] ?? "";
+      const encoding = headers["content-encoding"] ?? "";
+      const streamed = await readBoundedStream(finalRes, {
+        url: currentUrl.href,
+        encoding,
+        maxBytes,
+        overflowPolicy,
+        maxCompressionRatio,
+      });
+      body = streamed.body;
+      bytesRead = streamed.bytesRead;
+      rawBytesRead = streamed.rawBytesRead;
+      truncated = streamed.truncated;
+      reusedSocket = finalHop.reusedSocket;
+      transport = "node_http";
+    }
 
     const binary = isBinaryContentType(contentType);
     const text = binary ? undefined : decodeBufferSafe(body, contentType);
@@ -813,6 +939,7 @@ export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Pr
       mislabeledMarkdown,
       redirectChain,
       reusedSocket,
+      transport,
     };
   };
 

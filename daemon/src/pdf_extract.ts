@@ -1,6 +1,7 @@
 import { isPdfBytes } from "@hasat/shared";
 import { getDocumentProxy } from "unpdf";
 import { sanitizeTextPlane } from "./ipi_sanitize";
+import { DEFAULT_OCR_MAX_PAGES, ocrPdfBuffer, type OcrBackend, type OcrPdfOptions } from "./pdf_ocr";
 
 export const DEFAULT_PDF_MAX_PAGES = 250;
 
@@ -9,6 +10,17 @@ export type PdfExtractOptions = {
   pageStart?: number;
   /** Maximum number of pages to extract starting at `pageStart` (default: 250). */
   maxPages?: number;
+  /** Automatically run $0 local OCR when PDF has no/sparse text layer (default: true). */
+  ocr?: boolean;
+  /** Maximum pages to OCR in a single call when OCR triggers (default: 25). */
+  ocrMaxPages?: number;
+  /** Preferred OCR backend ("auto" | "apple_vision" | "tesseract"). */
+  ocrBackend?: "auto" | "apple_vision" | "tesseract";
+  /** Optional low-level OCR options (timeout, languages, signal, or test DI hooks). */
+  ocrOptions?: Pick<
+    OcrPdfOptions,
+    "timeoutMs" | "signal" | "languages" | "cacheDir" | "platform" | "env" | "which" | "runCommand"
+  >;
   disableIpiSanitize?: boolean;
 };
 
@@ -17,11 +29,24 @@ export type PdfExtractResult = {
   isPdf: boolean;
   isScanned: boolean;
   pages: number;
+  totalPages: number;
   pageStart: number;
+  /** 1-based inclusive [startPage, endPage] extracted in this call, or null if 0 pages extracted. */
+  pageRange: [number, number] | null;
   extractedPages: number;
+  /** True when more pages remain after `pageRange[1]` (use `nextPageCursor` to continue). */
+  truncated: boolean;
   truncatedByPageCap: boolean;
   /** 1-based page number to pass as `pageStart` to continue reading if truncated, else null. */
   nextPageCursor: number | null;
+  /** Whether $0 local OCR produced the returned text. */
+  ocrUsed: boolean;
+  /** OCR backend used ("apple_vision" | "tesseract" | "none"). */
+  ocrBackend: OcrBackend;
+  /** Average OCR confidence in [0..1] when `ocrUsed === true`. */
+  ocrConfidence?: number;
+  status: "ok" | "partial" | "empty" | "error";
+  reason?: "unsupported_format" | "error";
   title: string;
   markdown: string;
   wordCount: number;
@@ -577,10 +602,17 @@ export async function extractPdfBuffer(bytes: Uint8Array | Buffer, opts: PdfExtr
       isPdf: false,
       isScanned: false,
       pages: 0,
+      totalPages: 0,
       pageStart: requestedStart,
+      pageRange: null,
       extractedPages: 0,
+      truncated: false,
       truncatedByPageCap: false,
       nextPageCursor: null,
+      ocrUsed: false,
+      ocrBackend: "none",
+      status: "error",
+      reason: "unsupported_format",
       title: "",
       markdown: "",
       wordCount: 0,
@@ -597,6 +629,7 @@ export async function extractPdfBuffer(bytes: Uint8Array | Buffer, opts: PdfExtr
     const startPage = Math.min(requestedStart, Math.max(1, totalPages));
     const endPage = totalPages > 0 && requestedStart <= totalPages ? Math.min(totalPages, startPage + maxPages - 1) : startPage - 1;
     const extractedPages = endPage >= startPage ? endPage - startPage + 1 : 0;
+    const pageRange: [number, number] | null = extractedPages > 0 ? [startPage, endPage] : null;
     const pageMarkdowns: string[] = [];
     let totalTables = 0;
     let totalCodeBlocks = 0;
@@ -648,26 +681,118 @@ export async function extractPdfBuffer(bytes: Uint8Array | Buffer, opts: PdfExtr
     const joined = pageMarkdowns.join("\n\n").trim();
     const markdown = disableIpi ? joined : sanitizeTextPlane(joined);
     const wordCount = (markdown.match(/\S+/g) ?? []).length;
-    const isScanned = totalPages > 0 && extractedPages > 0 && markdown.replace(/\s+/g, "").length < 20;
-    const truncatedByPageCap = endPage < totalPages || requestedStart > 1;
-    const nextPageCursor = endPage < totalPages ? endPage + 1 : null;
+    const nonWsChars = markdown.replace(/\s+/g, "").length;
+    const textLayerMissing = totalPages > 0 && extractedPages > 0 && nonWsChars < 20;
+    const scannedOrSparse = totalPages > 0 && extractedPages > 0 && (textLayerMissing || wordCount < 15);
+    const ocrEnabled = opts.ocr !== false;
 
-    let warning: string | undefined;
-    if (isScanned) {
-      warning = "PDF appears to be image-only/scanned (no selectable text layer)";
-    } else if (truncatedByPageCap) {
-      warning = `PDF truncated at page cap: extracted pages ${startPage}..${endPage} of ${totalPages}${nextPageCursor !== null ? ` (next_page_cursor=${nextPageCursor})` : ""}`;
+    // Automatic $0 local OCR when PDF appears scanned / image-only (zero or sparse selectable text)
+    let ocrAttemptedBackend: OcrBackend = "none";
+    let ocrDetailWarning: string | undefined;
+
+    if (scannedOrSparse && ocrEnabled) {
+      const ocrMaxPages = Math.max(1, Math.floor(opts.ocrMaxPages ?? DEFAULT_OCR_MAX_PAGES));
+      const ocrEndPage = Math.min(endPage, startPage + ocrMaxPages - 1);
+      const ocrRes = await ocrPdfBuffer(bytes, {
+        pageStart: startPage,
+        pageEnd: ocrEndPage,
+        maxPages: ocrMaxPages,
+        totalPagesHint: totalPages,
+        backend: opts.ocrBackend,
+        ...opts.ocrOptions,
+      });
+      ocrAttemptedBackend = ocrRes.backend;
+
+      if (ocrRes.ok && ocrRes.markdown) {
+        const sanitizedOcrMd = disableIpi ? ocrRes.markdown : sanitizeTextPlane(ocrRes.markdown);
+        const ocrWordCount = (sanitizedOcrMd.match(/\S+/g) ?? []).length;
+        if (ocrWordCount > 0 && (textLayerMissing || ocrWordCount > wordCount)) {
+          const actualEndPage = ocrRes.pageRange ? Math.min(totalPages, ocrRes.pageRange[1]) : ocrEndPage;
+          const ocrExtractedPages = actualEndPage >= startPage ? actualEndPage - startPage + 1 : ocrRes.pages.length;
+          const ocrPageRange: [number, number] | null = ocrExtractedPages > 0 ? [startPage, actualEndPage] : null;
+          const ocrTruncated = actualEndPage < totalPages;
+          const ocrNextCursor = ocrTruncated ? actualEndPage + 1 : null;
+          const headingMatch = /^#{1,2}\s+(.+)$/m.exec(sanitizedOcrMd);
+          const ocrTitle = detectedTitle || headingMatch?.[1]?.trim() || "";
+          const ocrWarning = ocrTruncated
+            ? `PDF truncated at page cap: OCR extracted pages ${startPage}..${actualEndPage} of ${totalPages} via ${ocrRes.backend} (next_page_cursor=${ocrNextCursor})`
+            : undefined;
+
+          return {
+            ok: true,
+            isPdf: true,
+            isScanned: true,
+            pages: totalPages,
+            totalPages,
+            pageStart: startPage,
+            pageRange: ocrPageRange,
+            extractedPages: ocrExtractedPages,
+            truncated: ocrTruncated,
+            truncatedByPageCap: ocrTruncated,
+            nextPageCursor: ocrNextCursor,
+            ocrUsed: true,
+            ocrBackend: ocrRes.backend,
+            ocrConfidence: ocrRes.avgConfidence,
+            status: ocrTruncated ? "partial" : "ok",
+            title: disableIpi ? ocrTitle : sanitizeTextPlane(ocrTitle),
+            markdown: sanitizedOcrMd,
+            wordCount: ocrWordCount,
+            tableCount: 0,
+            codeBlockCount: 0,
+            elapsedMs: performance.now() - t0,
+            ...(ocrWarning ? { warning: ocrWarning } : {}),
+          };
+        }
+      }
+
+      if (!ocrRes.available) {
+        ocrDetailWarning = ocrRes.warning ?? "local OCR unavailable";
+      } else if (ocrRes.error) {
+        ocrDetailWarning = ocrRes.error;
+      } else {
+        ocrDetailWarning = `local OCR via ${ocrRes.backend} found no readable text`;
+      }
     }
 
+    const isScanned = textLayerMissing;
+    const truncated = extractedPages > 0 && endPage < totalPages;
+    const truncatedByPageCap = truncated;
+    const nextPageCursor = truncated ? endPage + 1 : null;
+
+    let warning: string | undefined;
+    if (extractedPages === 0 && totalPages > 0 && requestedStart > totalPages) {
+      warning = `Requested page_cursor=${requestedStart} exceeds total pages (${totalPages})`;
+    } else if (isScanned) {
+      const suffix = !ocrEnabled
+        ? "OCR disabled"
+        : ocrDetailWarning
+          ? ocrDetailWarning
+          : "local OCR unavailable";
+      warning = `PDF appears to be image-only/scanned (no selectable text layer; ${suffix})`;
+    } else if (truncated) {
+      warning = `PDF truncated at page cap: extracted pages ${startPage}..${endPage} of ${totalPages} (next_page_cursor=${nextPageCursor})`;
+    }
+
+    const ok = !isScanned && extractedPages > 0;
+    const status: PdfExtractResult["status"] = ok ? (truncated ? "partial" : "ok") : "empty";
+    const reason: PdfExtractResult["reason"] = ok ? undefined : isScanned ? "unsupported_format" : undefined;
+
     return {
-      ok: !isScanned && extractedPages > 0,
+      ok,
       isPdf: true,
       isScanned,
       pages: totalPages,
+      totalPages,
       pageStart: startPage,
+      pageRange,
       extractedPages,
+      truncated,
       truncatedByPageCap,
       nextPageCursor,
+      ocrUsed: false,
+      ocrBackend: ocrAttemptedBackend,
+      status,
+      ...(reason ? { reason } : {}),
       title: disableIpi ? detectedTitle : sanitizeTextPlane(detectedTitle),
       markdown,
       wordCount,
@@ -682,10 +807,17 @@ export async function extractPdfBuffer(bytes: Uint8Array | Buffer, opts: PdfExtr
       isPdf: true,
       isScanned: false,
       pages: 0,
+      totalPages: 0,
       pageStart: requestedStart,
+      pageRange: null,
       extractedPages: 0,
+      truncated: false,
       truncatedByPageCap: false,
       nextPageCursor: null,
+      ocrUsed: false,
+      ocrBackend: "none",
+      status: "error",
+      reason: "error",
       title: "",
       markdown: "",
       wordCount: 0,

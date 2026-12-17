@@ -35,7 +35,8 @@ Flags:
   --max-items <n>         --max-pages <n>  --where <expr>   --columns <a,b>
   --items-path <p>        --filter <expr>  --detail         --endpoint <pat>
   --pattern <re>          --max <n>        --persist        --no-browser
-  --out <file>            --target <name>  --dry-run        --json`;
+  --page-cursor <n>       --no-ocr         --out <file>     --target <name>
+  --dry-run               --json`;
 
 export function formatHelp(): string {
   return HELP_TEXT;
@@ -47,7 +48,7 @@ export type ParsedArgs = {
   flags: Record<string, string | boolean>;
 };
 
-const BOOL_FLAGS = new Set(["persist", "no-browser", "detail", "dry-run", "json", "help", "h"]);
+const BOOL_FLAGS = new Set(["persist", "no-browser", "no-ocr", "detail", "dry-run", "json", "help", "h"]);
 
 export function parseCliArgs(argv: string[]): ParsedArgs {
   const cmd = argv[0] ?? "";
@@ -104,6 +105,12 @@ export type FastReadResult = {
   data?: unknown;
   needs_browser?: boolean;
   truncated?: boolean;
+  pdf_pages?: number;
+  pdf_page_range?: [number, number] | null;
+  next_page_cursor?: number | null;
+  ocr_used?: boolean;
+  ocr_backend?: string;
+  office_format?: string;
   _warning?: string;
   _reason?: string;
   _next?: string;
@@ -117,7 +124,10 @@ export type CliDeps = {
   stdout?: (s: string) => void;
   stderr?: (s: string) => void;
   /** Optional direct fast-engine hook (Wave 2 connects eng-core's fast_engine.ts for sub-50ms reads). */
-  fastRead?: (url: string, opts: { format?: "md" | "json" | "text"; noBrowser?: boolean; itemsPath?: string; filter?: string }) => Promise<FastReadResult>;
+  fastRead?: (
+    url: string,
+    opts: { format?: "md" | "json" | "text"; noBrowser?: boolean; itemsPath?: string; filter?: string; pageCursor?: number; ocr?: boolean },
+  ) => Promise<FastReadResult>;
   /** Optional daemon API caller (defaults to ensureDaemon + HTTP POST /api/<tool>). */
   callDaemon?: (tool: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
   /** Command runner for doctor/setup checks. */
@@ -179,7 +189,7 @@ async function defaultCallDaemon(cfg: Config, tool: string, args: Record<string,
 async function directFastEngineRead(
   cfg: Config,
   url: string,
-  opts: { format: "md" | "json" | "text"; noBrowser: boolean; mode: "read" | "json" },
+  opts: { format: "md" | "json" | "text"; noBrowser: boolean; mode: "read" | "json"; pageCursor?: number; ocr?: boolean },
 ): Promise<FastReadResult> {
   const parsedUrl = new URL(url);
   if (!/^https?:$/.test(parsedUrl.protocol)) throw new Error("must be an http(s) URL");
@@ -190,6 +200,8 @@ async function directFastEngineRead(
       mode: opts.mode,
       noBrowser: opts.noBrowser,
       respectRobots: true,
+      ...(opts.pageCursor !== undefined ? { pageCursor: opts.pageCursor } : {}),
+      ...(opts.ocr !== undefined ? { ocr: opts.ocr } : {}),
     });
     if (res.needsBrowser) {
       return {
@@ -202,7 +214,13 @@ async function directFastEngineRead(
         _next: res.next,
       };
     }
-    if (res.status === "blocked" || res.status === "robots_disallowed" || res.status === "http_error" || res.status === "error") {
+    if (
+      res.status === "blocked" ||
+      res.status === "robots_disallowed" ||
+      res.status === "http_error" ||
+      res.status === "unsupported_format" ||
+      res.status === "error"
+    ) {
       return {
         status: res.status === "blocked" || res.status === "robots_disallowed" ? "blocked" : "error",
         url,
@@ -229,6 +247,15 @@ async function directFastEngineRead(
       markdown: res.markdown,
       text: res.markdown,
       ...(res.truncatedByByteCap || res.pdf?.truncatedByPageCap ? { truncated: true } : {}),
+      ...(res.pdf && (res.pdf.truncatedByPageCap || opts.pageCursor !== undefined || res.pdf.ocrUsed)
+        ? {
+            pdf_pages: res.pdf.totalPages,
+            pdf_page_range: res.pdf.pageRange,
+            next_page_cursor: res.pdf.nextPageCursor,
+            ...(res.pdf.ocrUsed ? { ocr_used: true, ocr_backend: res.pdf.ocrBackend } : {}),
+          }
+        : {}),
+      ...(res.officeFormat ? { office_format: res.officeFormat } : {}),
       ...(res.warning ? { _warning: res.warning } : {}),
       ...(data !== undefined ? { data } : {}),
     };
@@ -417,6 +444,9 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       if (fmtRaw !== "md" && fmtRaw !== "json" && fmtRaw !== "text") throw new Error(`invalid --format "${fmtRaw}" (expected md, json, or text)`);
       const format = fmtRaw as "md" | "json" | "text";
       const cursor = numFlag(flags, "cursor");
+      const pageCursor = numFlag(flags, "page-cursor");
+      if (pageCursor !== undefined && pageCursor < 1) throw new Error(`invalid --page-cursor: ${flags["page-cursor"]} (must be >= 1)`);
+      const noOcr = Boolean(flags["no-ocr"]);
       const maxChars = numFlag(flags, "max-chars") ?? DOC_DEFAULT_MAX_CHARS;
       const section = strFlag(flags, "section");
       const persist = Boolean(flags.persist);
@@ -430,6 +460,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
         r.status === "blocked" ||
         r.status === "http_error" ||
         r.status === "robots_disallowed" ||
+        r.status === "unsupported_format" ||
         r._reason === "browser_unavailable";
 
       if (persist && !explicitNoBrowser) {
@@ -439,6 +470,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
           format,
           ...(section ? { section } : {}),
           ...(cursor !== undefined ? { cursor } : {}),
+          ...(pageCursor !== undefined ? { page_cursor: pageCursor } : {}),
           max_chars: maxChars,
           persist: true,
         });
@@ -447,8 +479,14 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       }
 
       const fast = deps.fastRead
-        ? await deps.fastRead(url, { format, noBrowser, itemsPath, filter })
-        : await directFastEngineRead(cfg, url, { format, noBrowser, mode: cmd === "fetch" ? "json" : "read" });
+        ? await deps.fastRead(url, { format, noBrowser, itemsPath, filter, ...(pageCursor !== undefined ? { pageCursor } : {}), ...(noOcr ? { ocr: false } : {}) })
+        : await directFastEngineRead(cfg, url, {
+            format,
+            noBrowser,
+            mode: cmd === "fetch" ? "json" : "read",
+            ...(pageCursor !== undefined ? { pageCursor } : {}),
+            ...(noOcr ? { ocr: false } : {}),
+          });
 
       // Auto-escalate zero-SSR SPAs / browser-needed targets to daemon DirectBrowser unless --no-browser was set
       if (fast.needs_browser && !noBrowser) {
@@ -458,6 +496,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
           format,
           ...(section ? { section } : {}),
           ...(cursor !== undefined ? { cursor } : {}),
+          ...(pageCursor !== undefined ? { page_cursor: pageCursor } : {}),
           max_chars: maxChars,
           persist,
         });
@@ -498,6 +537,11 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
           total_chars: chunk.total_chars,
           returned_range: chunk.returned_range,
           next_cursor: chunk.next_cursor,
+          ...(fast.pdf_pages !== undefined ? { pdf_pages: fast.pdf_pages } : {}),
+          ...(fast.pdf_page_range !== undefined ? { pdf_page_range: fast.pdf_page_range } : {}),
+          ...(fast.next_page_cursor !== undefined ? { next_page_cursor: fast.next_page_cursor } : {}),
+          ...(fast.ocr_used ? { ocr_used: true, ocr_backend: fast.ocr_backend } : {}),
+          ...(fast.office_format ? { office_format: fast.office_format } : {}),
           sections: chunk.sections,
           ...(chunk.matched_section ? { matched_section: chunk.matched_section } : {}),
           ...(chunk.section_not_found ? { section_not_found: true } : {}),

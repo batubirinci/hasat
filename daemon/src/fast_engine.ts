@@ -1,10 +1,14 @@
 import {
   classifyHttpResponse,
+  detectOfficeFormat,
+  isOfficeContentType,
   isPdfBytes,
   isPdfContentType,
   nextStep,
+  officeFormatFromUrl,
   structuredKind,
   XML_START,
+  type OfficeFormat,
   type Reason,
   type RowStatus,
 } from "@hasat/shared";
@@ -19,7 +23,9 @@ import {
   wrapUntrustedContent,
   type HiddenCssRuleSet,
 } from "./ipi_sanitize";
+import { extractOfficeBuffer, type OfficeSheetMeta } from "./office_extract";
 import { extractPdfBuffer } from "./pdf_extract";
+import { detectOcrBackend, ocrPdfBuffer, type OcrBackend } from "./pdf_ocr";
 import { RobotsCache, type RobotsCacheOptions } from "./robots_cache";
 
 export type AblationFlags = {
@@ -47,6 +53,12 @@ export type FastReadOptions = {
   maxBytes?: number;
   maxPdfPages?: number;
   pdfPageStart?: number;
+  /** 1-based starting page cursor for multi-call PDF continuation (alias for pdfPageStart). */
+  pageCursor?: number;
+  /** Enable/disable automatic $0 local OCR on scanned/image-only PDFs (default: true). */
+  ocr?: boolean;
+  /** Maximum pages to OCR in a single call when OCR triggers (default: 25). */
+  ocrMaxPages?: number;
   removeNavigation?: boolean;
   removeAds?: boolean;
   resolveRelativeUrls?: boolean;
@@ -85,18 +97,33 @@ export type FastReadResult = {
   ssr?: SsrPayloads;
   spaSignals?: string[];
   retryAfterSeconds?: number;
-  /** Structured payload kind when the URL returned JSON, CSV, XML, PDF, SVG, or binary image. */
-  mediaKind: "markdown" | "html" | "pdf" | "svg" | "image" | "json" | "csv" | "xml" | "text" | "error";
+  /** Structured payload kind when the URL returned JSON, CSV, XML, PDF, Office, SVG, or binary image. */
+  mediaKind: "markdown" | "html" | "pdf" | "office" | "svg" | "image" | "json" | "csv" | "xml" | "text" | "error";
   protocolNativeMarkdown?: boolean;
   truncatedByByteCap?: boolean;
   /** For PDF responses */
   pdf?: {
     pages: number;
+    totalPages: number;
     extractedPages: number;
-    pageStart?: number;
-    nextPageCursor?: number | null;
+    pageStart: number;
+    pageRange: [number, number] | null;
+    nextPageCursor: number | null;
     isScanned: boolean;
+    truncated: boolean;
     truncatedByPageCap: boolean;
+    ocrUsed: boolean;
+    ocrBackend: OcrBackend;
+    ocrConfidence?: number;
+  };
+  /** For Office (.docx / .pptx / .xlsx) responses */
+  officeFormat?: OfficeFormat;
+  office?: {
+    format: OfficeFormat;
+    sheetCount?: number;
+    slideCount?: number;
+    sheets?: OfficeSheetMeta[];
+    truncated: boolean;
   };
   /** For SVG responses */
   svg?: { sanitized: string; strippedActiveContent: boolean };
@@ -340,22 +367,24 @@ export class FastEngine {
 
     // 3. Streaming HTTP fetch with DNS-time SSRF guard, redirect-loop termination, and byte-cap
     const isPdfRoute = route.lane === "pdf_direct";
+    const isOfficeUrl = Boolean(officeFormatFromUrl(url));
+    const isBinaryDocRoute = isPdfRoute || isOfficeUrl;
     let pathnameLower = "";
     try {
       pathnameLower = new URL(url).pathname.toLowerCase();
     } catch {
       // ignore malformed URL here; fastHttpFetch validates protocol/URL
     }
-    // Direct plain-text resources (*.txt, e.g. llms.txt, llms-full.txt) MUST NOT advertise
-    // `Accept: text/markdown`, because content-negotiation middleware on doc sites can rewrite
-    // `.txt` requests with `Accept: text/markdown` to a short HTML-to-Markdown landing page.
+    // Direct plain-text resources (*.txt, e.g. llms.txt, llms-full.txt) and binary documents (*.pdf/.docx/.pptx/.xlsx)
+    // MUST NOT advertise `Accept: text/markdown`, because content-negotiation middleware on doc sites can rewrite
+    // requests with `Accept: text/markdown` to a short HTML-to-Markdown landing page.
     const isExplicitTxtResource = pathnameLower.endsWith(".txt");
     const fetchOpts: FastHttpOptions = {
       headers: opts.headers,
       timeoutMs: opts.timeoutMs,
-      maxBytes: opts.maxBytes ?? (isPdfRoute ? 25 * 1024 * 1024 : 5 * 1024 * 1024),
-      overflowPolicy: isPdfRoute ? "error" : "truncate",
-      disableProtocolNative: ab.disableProtocolNative || route.lane === "structured_direct" || isExplicitTxtResource,
+      maxBytes: opts.maxBytes ?? (isBinaryDocRoute ? 25 * 1024 * 1024 : 5 * 1024 * 1024),
+      overflowPolicy: isBinaryDocRoute ? "error" : "truncate",
+      disableProtocolNative: ab.disableProtocolNative || route.lane === "structured_direct" || isExplicitTxtResource || isBinaryDocRoute,
       allowPrivate: opts.allowPrivate,
     };
 
@@ -463,20 +492,24 @@ export class FastEngine {
       );
     }
 
-    // 5a. PDF binary extraction (Content-Type or %PDF- magic bytes)
+    // 5a. PDF binary extraction (Content-Type or %PDF- magic bytes) with $0 local OCR + lossless page_cursor
     if (isPdfContentType(ct) || isPdfBytes(res.body)) {
       const pdfRes = await extractPdfBuffer(res.body, {
-        pageStart: opts.pdfPageStart,
+        pageStart: opts.pageCursor ?? opts.pdfPageStart,
         maxPages: opts.maxPdfPages,
+        ocr: opts.ocr,
+        ocrMaxPages: opts.ocrMaxPages,
         disableIpiSanitize: ab.disableIpiSanitize,
       });
       this.router.recordOutcome(url, "pdf_direct", "pdf_extracted", ab.disableAdaptiveCache);
       const md = opts.wrapUntrusted && pdfRes.markdown ? wrapUntrustedContent(pdfRes.markdown, { url: res.finalUrl, contentType: ct }) : pdfRes.markdown;
       const pdfWarning =
         pdfRes.warning ??
-        (pdfRes.truncatedByPageCap
-          ? `PDF truncated at page cap: extracted ${pdfRes.extractedPages} of ${pdfRes.pages} pages${pdfRes.nextPageCursor !== null ? ` (next_page_cursor=${pdfRes.nextPageCursor})` : ""}`
+        (pdfRes.truncated
+          ? `PDF truncated at page cap: extracted ${pdfRes.extractedPages} of ${pdfRes.totalPages} pages${pdfRes.nextPageCursor !== null ? ` (next_page_cursor=${pdfRes.nextPageCursor})` : ""}`
           : undefined);
+      const pdfStatus: RowStatus = pdfRes.ok ? (pdfRes.truncated ? "partial" : "ok") : "empty";
+      const pdfReason: Reason | undefined = pdfRes.ok ? undefined : pdfRes.reason ?? (pdfRes.isScanned ? "unsupported_format" : "empty");
       return {
         handled: true,
         needsBrowser: false,
@@ -485,9 +518,9 @@ export class FastEngine {
         finalUrl: res.finalUrl,
         httpStatus: res.status,
         contentType: ct || "application/pdf",
-        status: pdfRes.ok ? (pdfRes.truncatedByPageCap ? "partial" : "ok") : "empty",
-        reason: pdfRes.ok ? undefined : pdfRes.isScanned ? "empty" : "error",
-        next: pdfRes.ok ? undefined : nextStep(pdfRes.isScanned ? "empty" : "error", { mode }),
+        status: pdfStatus,
+        reason: pdfReason,
+        next: pdfReason ? nextStep(pdfReason, { mode, text: pdfWarning ?? pdfRes.error }) : undefined,
         warning: pdfWarning,
         error: pdfRes.error,
         title: pdfRes.title,
@@ -498,12 +531,82 @@ export class FastEngine {
         mediaKind: "pdf",
         pdf: {
           pages: pdfRes.pages,
+          totalPages: pdfRes.totalPages,
           extractedPages: pdfRes.extractedPages,
           pageStart: pdfRes.pageStart,
+          pageRange: pdfRes.pageRange,
           nextPageCursor: pdfRes.nextPageCursor,
           isScanned: pdfRes.isScanned,
+          truncated: pdfRes.truncated,
           truncatedByPageCap: pdfRes.truncatedByPageCap,
+          ocrUsed: pdfRes.ocrUsed,
+          ocrBackend: pdfRes.ocrBackend,
+          ...(pdfRes.ocrConfidence !== undefined ? { ocrConfidence: pdfRes.ocrConfidence } : {}),
         },
+        bytesRead: res.bytesRead,
+        elapsedMs: performance.now() - t0,
+      };
+    }
+
+    // 5a-bis. Office OOXML binary extraction (.docx / .pptx / .xlsx) with zip-bomb hardening & IPI sanitization
+    const detectedOffice = detectOfficeFormat({ contentType: ct, url: res.finalUrl || url, bytes: res.body });
+    if (detectedOffice || isOfficeContentType(ct)) {
+      const officeRes = extractOfficeBuffer(res.body, {
+        format: detectedOffice,
+        contentType: ct,
+        url: res.finalUrl || url,
+        disableIpiSanitize: ab.disableIpiSanitize,
+      });
+      this.router.recordOutcome(url, "fast_http", `office:${officeRes.format ?? "unknown"}`, ab.disableAdaptiveCache);
+      const md = opts.wrapUntrusted && officeRes.markdown ? wrapUntrustedContent(officeRes.markdown, { url: res.finalUrl, contentType: ct }) : officeRes.markdown;
+      const officeStatus: RowStatus = officeRes.ok
+        ? officeRes.truncated
+          ? "partial"
+          : "ok"
+        : officeRes.reason === "unsupported_format"
+          ? "unsupported_format"
+          : officeRes.reason === "empty"
+            ? "empty"
+            : "error";
+      const officeReason: Reason | undefined = officeRes.ok ? undefined : (officeRes.reason ?? "unsupported_format");
+      return {
+        handled: true,
+        needsBrowser: false,
+        lane: "fast_http",
+        url,
+        finalUrl: res.finalUrl,
+        httpStatus: res.status,
+        contentType: ct || (officeRes.format === "docx"
+          ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          : officeRes.format === "pptx"
+            ? "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            : officeRes.format === "xlsx"
+              ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              : "application/octet-stream"),
+        status: officeStatus,
+        reason: officeReason,
+        next: officeReason ? nextStep(officeReason, { mode, text: officeRes.error ?? officeRes.warning }) : undefined,
+        warning: officeRes.warning,
+        error: officeRes.error,
+        title: officeRes.title,
+        author: officeRes.author || undefined,
+        markdown: md,
+        wordCount: officeRes.wordCount,
+        tableCount: officeRes.tableCount,
+        linkCount: officeRes.linkCount,
+        mediaKind: "office",
+        ...(officeRes.format
+          ? {
+              officeFormat: officeRes.format,
+              office: {
+                format: officeRes.format,
+                ...(officeRes.sheetCount !== undefined ? { sheetCount: officeRes.sheetCount } : {}),
+                ...(officeRes.slideCount !== undefined ? { slideCount: officeRes.slideCount } : {}),
+                ...(officeRes.sheets ? { sheets: officeRes.sheets } : {}),
+                truncated: officeRes.truncated,
+              },
+            }
+          : {}),
         bytesRead: res.bytesRead,
         elapsedMs: performance.now() - t0,
       };
@@ -722,5 +825,7 @@ export {
   sanitizeTextPlane,
   wrapUntrustedContent,
 } from "./ipi_sanitize";
+export { extractOfficeBuffer } from "./office_extract";
 export { extractPdfBuffer } from "./pdf_extract";
+export { detectOcrBackend, ocrPdfBuffer } from "./pdf_ocr";
 export { RobotsCache } from "./robots_cache";

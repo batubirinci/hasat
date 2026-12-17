@@ -144,7 +144,7 @@ export async function runFastTextJob(
   fastEngine: FastEngine,
   directBrowser: DirectBrowser | undefined,
   on: (e: RunEvent) => void,
-  opts: { robotsReason?: string; signal?: AbortSignal } = {},
+  opts: { robotsReason?: string; signal?: AbortSignal; pageCursor?: number; ocr?: boolean } = {},
 ): Promise<void> {
   const signal = opts.signal;
   const respect = job.respectRobots !== false;
@@ -184,6 +184,8 @@ export async function runFastTextJob(
             respectRobots: respect,
             robotsReason: opts.robotsReason ?? (respect ? undefined : "legacy respect_robots: false override (warned by api.ts)"),
             timeoutMs,
+            pageCursor: opts.pageCursor,
+            ocr: opts.ocr,
             removeNavigation: textOpts.removeNavigation,
             removeAds: textOpts.removeAds,
             headers: { "user-agent": CHROME_UA, "accept-language": acceptLanguageHeader() },
@@ -211,11 +213,18 @@ export async function runFastTextJob(
                 signal,
               });
               row = enforceHonestTextRow(url, direct.row);
-            } else if (res.status === "blocked" || res.status === "http_error" || res.status === "robots_disallowed" || res.status === "error" || (res.httpStatus ?? 0) >= 400) {
+            } else if (
+              res.status === "blocked" ||
+              res.status === "http_error" ||
+              res.status === "robots_disallowed" ||
+              res.status === "unsupported_format" ||
+              res.status === "error" ||
+              (res.httpStatus ?? 0) >= 400
+            ) {
               const info: PageInfo = { finalUrl: res.finalUrl, httpStatus: res.httpStatus, contentType: res.contentType };
-              const errMsg = res.error ?? (res.httpStatus ? `HTTP ${res.httpStatus}` : "request failed");
+              const errMsg = res.error ?? res.warning ?? (res.httpStatus ? `HTTP ${res.httpStatus}` : "request failed");
               row = pageRow({ _url: url, _error: errMsg }, "text", info, new Date().toISOString());
-              if (res.status === "blocked" || res.status === "http_error") row._status = res.status;
+              if (res.status === "blocked" || res.status === "http_error" || res.status === "unsupported_format") row._status = res.status;
               if (res.reason) row._reason = res.reason;
               if (res.next) row._next = res.next;
             } else {
@@ -233,6 +242,9 @@ export async function runFastTextJob(
                 ...(textOpts.includeMetadata && res.language ? { language: res.language } : {}),
                 text: res.markdown,
                 word_count: res.wordCount,
+                ...(res.officeFormat ? { office_format: res.officeFormat } : {}),
+                ...(res.pdf?.ocrUsed ? { ocr_used: true, ocr_backend: res.pdf.ocrBackend } : {}),
+                ...(res.pdf?.truncatedByPageCap && res.pdf.nextPageCursor != null ? { next_page_cursor: res.pdf.nextPageCursor } : {}),
               };
               row = pageRow(data, "text", info, new Date().toISOString());
               if (res.truncatedByByteCap) {
