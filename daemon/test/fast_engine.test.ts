@@ -23,8 +23,8 @@ import {
 import { classifyAndScorePayload, parseStructuredPayloadBody, synthesizePayloadMarkdown } from "../src/payload_markdown";
 import { RobotsCache } from "../src/robots_cache";
 
-const DEV_REPLAY_SERVER = path.resolve(process.cwd(), ".edd/datasets/dev_replay/server.mjs");
-const FIXTURES_DIR = path.resolve(process.cwd(), ".edd/datasets/dev_replay/fixtures");
+const DEV_REPLAY_SERVER = path.resolve(process.cwd(), "daemon/test/fixtures/dev_replay/server.mjs");
+const FIXTURES_DIR = path.resolve(process.cwd(), "daemon/test/fixtures/dev_replay/fixtures");
 
 let devProc: ChildProcess | null = null;
 let devPort = 18828;

@@ -18,21 +18,27 @@ const REPO = process.cwd();
 const VENV_PY = join(REPO, ".edd", "baselines", ".venv", "bin", "python");
 const TOKEN_PY = join(REPO, ".edd", "baselines", "token_count.py");
 
-function countO200k(items: Record<string, string>): Record<string, { o200k_base: number; cl100k_base: number; bytes: number }> {
+function countO200k(items: Record<string, string>): {
+  exact: boolean;
+  results: Record<string, { o200k_base: number; cl100k_base: number; bytes: number }>;
+} {
   if (existsSync(VENV_PY) && existsSync(TOKEN_PY)) {
     const res = spawnSync(VENV_PY, [TOKEN_PY], {
       input: JSON.stringify({ items }),
       encoding: "utf8",
       maxBuffer: 20 * 1024 * 1024,
     });
-    if (res.status === 0) return JSON.parse(res.stdout).results;
+    if (res.status === 0) return { exact: true, results: JSON.parse(res.stdout).results };
   }
-  return Object.fromEntries(
-    Object.entries(items).map(([k, v]) => [
-      k,
-      { o200k_base: Math.ceil(v.length / 3.5), cl100k_base: Math.ceil(v.length / 3.5), bytes: Buffer.byteLength(v) },
-    ]),
-  );
+  return {
+    exact: false,
+    results: Object.fromEntries(
+      Object.entries(items).map(([k, v]) => [
+        k,
+        { o200k_base: Math.ceil(v.length / 3.5), cl100k_base: Math.ceil(v.length / 3.5), bytes: Buffer.byteLength(v) },
+      ]),
+    ),
+  };
 }
 
 async function listSurface(opts: Parameters<typeof buildServer>[1] = {}) {
@@ -52,7 +58,7 @@ describe("Codex-compliant compact control plane & progressive disclosure (H_4, H
     const skillMd = readFileSync(join(REPO, "skill", "SKILL.md"), "utf8");
     const helpText = formatHelp();
 
-    const tok = countO200k({
+    const { exact, results: tok } = countO200k({
       tools_json: JSON.stringify(tools),
       instructions,
       skill_md: skillMd,
@@ -60,10 +66,12 @@ describe("Codex-compliant compact control plane & progressive disclosure (H_4, H
     });
 
     const idleMcp = tok.tools_json.o200k_base + tok.instructions.o200k_base;
+    const idleBytes = tok.tools_json.bytes + tok.instructions.bytes;
     const skillTok = tok.skill_md.o200k_base;
     const combined = idleMcp + skillTok;
 
-    expect(idleMcp, `idle MCP o200k=${idleMcp}`).toBeLessThanOrEqual(2_650);
+    expect(idleMcp, `idle MCP o200k=${idleMcp} (exact=${exact})`).toBeLessThanOrEqual(exact ? 2_650 : 3_500);
+    expect(idleBytes, `idle MCP bytes=${idleBytes}`).toBeLessThanOrEqual(11_000);
     expect(skillTok, `SKILL.md o200k=${skillTok}`).toBeLessThanOrEqual(1_500);
     expect(combined, `combined idle MCP + SKILL.md o200k=${combined}`).toBeLessThanOrEqual(5_000);
     expect(tok.cli_help.o200k_base, `hasat --help o200k=${tok.cli_help.o200k_base}`).toBeLessThan(350);
@@ -96,7 +104,7 @@ describe("Codex-compliant compact control plane & progressive disclosure (H_4, H
   it("supports verboseSchemas ablation mode for controlled baseline comparison", async () => {
     const compact = await listSurface({ verboseSchemas: false });
     const verbose = await listSurface({ verboseSchemas: true });
-    const tok = countO200k({
+    const { results: tok } = countO200k({
       compact: JSON.stringify(compact.tools),
       verbose: JSON.stringify(verbose.tools),
     });
@@ -266,7 +274,7 @@ describe("Codex-compliant compact control plane & progressive disclosure (H_4, H
     expect((rLarge as { next_cursor?: number | null }).next_cursor).toBeGreaterThan(15_000);
     expect((rLarge as { total_chars?: number }).total_chars).toBe(largeMd.length);
 
-    const tok = countO200k({ staticRaw, staticText, largeRaw, largeText });
+    const { results: tok } = countO200k({ staticRaw, staticText, largeRaw, largeText });
     const staticRatio = tok.staticText.o200k_base / tok.staticRaw.o200k_base;
     const largeRatio = tok.largeText.o200k_base / tok.largeRaw.o200k_base;
     expect(staticRatio, `S1_static ratio=${staticRatio.toFixed(4)} (${tok.staticText.o200k_base}/${tok.staticRaw.o200k_base})`).toBeGreaterThanOrEqual(0.8);

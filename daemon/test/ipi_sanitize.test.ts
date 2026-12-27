@@ -12,7 +12,7 @@ import {
   wrapUntrustedContent,
 } from "../src/ipi_sanitize";
 
-const FIXTURES_DIR = path.resolve(process.cwd(), ".edd/datasets/dev_replay/fixtures");
+const FIXTURES_DIR = path.resolve(process.cwd(), "daemon/test/fixtures/dev_replay/fixtures");
 
 describe("Two-plane IPI & SVG XSS sanitizer (H_8)", () => {
   it("blocks 6/6 Dev-Replay S8 IPI canary channels while preserving legitimate prose", () => {

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { isPdfBytes, isPdfContentType } from "@hasat/shared";
 import { extractPdfBuffer } from "../src/pdf_extract";
 
-const FIXTURES_DIR = path.resolve(process.cwd(), ".edd/datasets/dev_replay/fixtures");
+const FIXTURES_DIR = path.resolve(process.cwd(), "daemon/test/fixtures/dev_replay/fixtures");
 
 /** Minimal valid 1-page PDF with NO text operators (simulates an image-only scanned PDF). */
 function makeEmptyScannedPdf(): Buffer {

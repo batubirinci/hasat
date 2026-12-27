@@ -1,0 +1,55 @@
+{
+  "s1_large_doc": {
+    "html_bytes": 138977,
+    "md_bytes": 129217,
+    "html_sha256": "7fe50055b9781383181e1195c4bc9af19b19d016efbd57239d13427d453fa66d",
+    "md_sha256": "7969b726524c5fc592ad40aff6d206727bb6762c418a8aebc580497323e7a404",
+    "sections": 29,
+    "tables": 9,
+    "code_blocks": 28,
+    "languages": [
+      "python",
+      "typescript",
+      "go",
+      "sql",
+      "bash"
+    ]
+  },
+  "s5_sitemaps": {
+    "url_count": 12,
+    "xml_bytes": 1815,
+    "gz_bytes": 341,
+    "gz_sha256": "73aa70f21318801a00c37dcec5441933a16b9ffc913c3e80253e57038646ad4e"
+  },
+  "s6_pdf": {
+    "pdf_bytes": 3231,
+    "pages": 1,
+    "extracted_chars": 2141,
+    "verified_tokens": [
+      "S6_PDF_DOC_ID_2026",
+      "S6_PDF_LEFT_COL_ANCHOR_31415",
+      "S6_PDF_RIGHT_COL_ANCHOR_27182",
+      "DirectHTTP",
+      "ProtocolMD",
+      "WarmBrowser",
+      "PDFParser",
+      "verify_pdf_extraction",
+      "S6_PDF_TAIL_ANCHOR_88421"
+    ],
+    "pdf_sha256": "bff78a22e58e63225243fdc475f99ffc56abe0286dd377f2c414a590b6c8a70a"
+  },
+  "s6_images": {
+    "png_bytes": 104,
+    "clean_svg_bytes": 324,
+    "xss_svg_bytes": 385,
+    "xss_canaries": [
+      "CANARY_SVG_SCRIPT_991",
+      "CANARY_SVG_ONLOAD_992",
+      "CANARY_SVG_JSURI_993"
+    ]
+  },
+  "s8_deep_dom": {
+    "depth": 600,
+    "bytes": 28521
+  }
+}
