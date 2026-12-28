@@ -4,7 +4,8 @@ import type { ConcreteList } from "./core/extract";
 export type PickKind = "list" | "button" | "field";
 
 export type ContentMsg =
-  | { cmd: "pick"; kind: PickKind; id: string }
+  | { cmd: "pick"; kind: PickKind; id: string; lang?: "tr" | "en" }
+  | { cmd: "pickBestList" }
   | { cmd: "cancelPick" }
   /** grow: an automatic list may add the columns a series needs (readList); a run's first read leaves it false */
   | { cmd: "extractList"; list: ConcreteList; grow?: boolean }

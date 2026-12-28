@@ -3,20 +3,44 @@ import type { PickKind } from "../messages";
 
 export const clickableOf = (el: Element): Element => el.closest("a,button,[role=button],input[type=button],input[type=submit]") ?? el;
 
-const LABEL: Record<PickKind, string> = {
-  list: "Hasat · click one item of the list · Esc to cancel",
-  button: "Hasat · click the Next / Load more button · Esc to cancel",
-  field: "Hasat · click a field to extract · Esc to cancel",
+type PickerLang = "tr" | "en";
+
+const LABELS: Record<PickerLang, Record<PickKind, string>> = {
+  en: {
+    list: "Hasat · click one item of the list · Esc to cancel",
+    button: "Hasat · click the Next / Load more button · Esc to cancel",
+    field: "Hasat · click a field to extract · Esc to cancel",
+  },
+  tr: {
+    list: "Hasat · listeden bir öğeye tıklayın · Esc iptal",
+    button: "Hasat · Sonraki / Daha fazla düğmesine tıklayın · Esc iptal",
+    field: "Hasat · çıkarılacak alana tıklayın · Esc iptal",
+  },
 };
 
+function defaultPickerLang(): PickerLang {
+  try {
+    const ui = typeof chrome !== "undefined" ? chrome.i18n?.getUILanguage?.() : undefined;
+    if (ui?.toLowerCase().startsWith("tr")) return "tr";
+  } catch {
+    // ignore outside extension context
+  }
+  return "en";
+}
+
+function listHoverLabel(lang: PickerLang, count: number): string {
+  if (count < 2) return LABELS[lang].list;
+  return lang === "tr" ? `Hasat · ${count} öğe bulundu · seçmek için tıklayın · Esc iptal` : `Hasat · ${count} items found · click to select · Esc to cancel`;
+}
+
 /** Highlights what a click would select; returns a stop() that removes all listeners and the overlay. */
-export function startPick(kind: PickKind, onPick: (el: Element) => void, onCancel: () => void): () => void {
+export function startPick(kind: PickKind, onPick: (el: Element) => void, onCancel: () => void, lang: PickerLang = defaultPickerLang()): () => void {
   const host = document.createElement("div");
   host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647";
   const shadow = host.attachShadow({ mode: "open" });
   const label = document.createElement("div");
-  label.style.cssText = "position:fixed;left:12px;bottom:12px;background:#0b0f14;color:#22d3a6;font:600 13px system-ui;padding:8px 12px;border-radius:8px";
-  label.textContent = LABEL[kind];
+  label.style.cssText = "position:fixed;left:12px;bottom:12px;z-index:2;background:#0b0f14;color:#22d3a6;font:600 13px system-ui;padding:8px 12px;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.35)";
+  label.textContent = LABELS[lang][kind];
   shadow.append(label);
   document.documentElement.append(host);
 
@@ -25,7 +49,7 @@ export function startPick(kind: PickKind, onPick: (el: Element) => void, onCance
     const list = els.slice(0, 300);
     while (boxes.length < list.length) {
       const b = document.createElement("div");
-      b.style.cssText = "position:fixed;border:2px solid #22d3a6;background:rgba(34,211,166,.12);border-radius:4px;pointer-events:none";
+      b.style.cssText = "position:fixed;z-index:1;border:2px solid #22d3a6;background:rgba(34,211,166,.12);border-radius:4px;pointer-events:none";
       shadow.append(b);
       boxes.push(b);
     }
@@ -35,6 +59,7 @@ export function startPick(kind: PickKind, onPick: (el: Element) => void, onCance
       const r = el.getBoundingClientRect();
       Object.assign(b.style, { display: "block", left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
     });
+    if (kind === "list") label.textContent = listHoverLabel(lang, els.length);
   };
   // the inner node is only used to draw the highlight
   const targets = (inner: Element): Element[] => (kind === "list" ? findList(outerOf(inner))?.items ?? [inner] : kind === "button" ? [clickableOf(inner)] : [inner]);

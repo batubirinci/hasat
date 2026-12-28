@@ -1,3 +1,5 @@
+import { PRICE } from "@hasat/shared";
+
 /** Words of links and controls never opened or clicked in the user's logged-in Chrome (crawl links, unblocker controls). */
 export const DESTRUCTIVE = /log-?out|sign-?out|log-?off|sign-?off|delete|remove|unsub|opt-?out|deactivate|revoke|disconnect|cancel|destroy/i;
 export const norm = (s: string | null | undefined): string => (s ?? "").replace(/\s+/g, " ").trim();
@@ -11,7 +13,12 @@ export function abs(doc: Document, href: string): string {
 }
 
 export function readValue(el: Element, attr: string): string {
-  if (attr === "text") return norm(el.textContent);
+  if (attr === "text") {
+    const s = norm(el.textContent);
+    // Split-node prices (<span>36.</span><span>46</span><div>€</div>) join with whitespace around the decimal point.
+    if (s.length <= 32 && PRICE.test(s)) return s.replace(/(\d[.,])\s+(\d{1,2})(?!\d)/g, "$1$2");
+    return s;
+  }
   if (attr === "href") {
     const h = el.getAttribute("href");
     return h ? abs(el.ownerDocument, h) : "";

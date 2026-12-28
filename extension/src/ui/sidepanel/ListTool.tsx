@@ -4,7 +4,7 @@ import type { PickedButton, PickedList } from "../../messages";
 import { t } from "../i18n";
 import { Button, Card, Field as FieldRow, Toggle } from "../kit";
 import { Stepper, useStepper } from "../kit/Stepper";
-import { activeTab, cancelPick, errMsg, pick, type ActiveTab } from "../shared";
+import { activeTab, cancelPick, errMsg, pick, toContent, type ActiveTab } from "../shared";
 import { PreviewGrid } from "./PreviewGrid";
 import { RunStep, type ToolProps } from "./RunStep";
 import type { RecipeDraft } from "../SaveRecipe";
@@ -14,7 +14,7 @@ type Edited = Field & { from: string };
 
 const METHODS: PaginationMethod[] = ["none", "scroll", "navigate", "click_button"];
 
-export function ListTool({ run, onRun, onStop, onHome }: ToolProps) {
+export function ListTool({ run, onRun, onStop, onHome, autoSelect }: ToolProps) {
   const running = !!run?.running;
   const [step, setStep, back] = useStepper(onHome, running);
   const [tab, setTab] = useState<ActiveTab | null>(null);
@@ -30,6 +30,27 @@ export function ListTool({ run, onRun, onStop, onHome }: ToolProps) {
   const pendingRef = useRef<number | null>(null);
   pendingRef.current = pending;
   useEffect(() => () => void (pendingRef.current !== null && cancelPick(pendingRef.current)), []); // leaving the tool must not leave the overlay on the page
+  useEffect(() => {
+    if (!autoSelect) return;
+    let alive = true;
+    (async () => {
+      try {
+        const at = await activeTab();
+        const p = await toContent<PickedList | { error: string }>(at.id, { cmd: "pickBestList" });
+        if (!alive || !p || "error" in p) return;
+        setTab(at);
+        setList(p);
+        setFields(p.list.fields.map((f) => ({ ...f, from: f.name })));
+        setNext(null);
+        setStep(2);
+      } catch {
+        // Fall back quietly to manual Step 1 selection
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [autoSelect]);
 
   async function selectList() {
     setErr("");
