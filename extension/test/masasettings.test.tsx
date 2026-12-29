@@ -56,7 +56,10 @@ describe("connections", () => {
     await flush();
     expect(el.textContent).toContain("Yerel daemon'a bağlı");
     expect(el.textContent).toContain("127.0.0.1:7999");
-    expect([...el.querySelectorAll(".sinks li")].map((li) => li.textContent)).toEqual(["hookwebhook", "dbpostgres"]);
+    expect([...el.querySelectorAll(".sinks li")].map((li) => [...li.querySelectorAll("span")].map((s) => s.textContent).join(""))).toEqual([
+      "hookwebhook",
+      "dbpostgres",
+    ]);
     expect(el.textContent).toContain("Ayarlı");
     expect(String(fetchMock.mock.calls[0][0])).toBe("http://127.0.0.1:7999/api/daemon_info");
     click(byText(el, "button", "Otomatik eşleştir"));

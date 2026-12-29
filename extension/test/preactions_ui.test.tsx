@@ -61,7 +61,7 @@ describe("WP1: PreActionsCard Side Panel UI", () => {
       type: "picked" as const,
       id: "p1",
       kind: "button" as const,
-      selector: { css: "button.tab-reviews", xpath: "//button", text: "Yorumlar" },
+      selector: { candidates: [{ type: "css" as const, value: "button.tab-reviews" }], text: "Yorumlar" },
       text: "Yorumlar",
       destructive: false,
     }));
@@ -89,7 +89,7 @@ describe("WP1: PreActionsCard Side Panel UI", () => {
       type: "picked" as const,
       id: "p2",
       kind: "button" as const,
-      selector: { css: "a.sign-out-link", xpath: "//a", text: "Sign out" },
+      selector: { candidates: [{ type: "css" as const, value: "a.sign-out-link" }], text: "Sign out" },
       text: "Sign out",
       destructive: true,
     }));
@@ -111,7 +111,7 @@ describe("WP1: PreActionsCard Side Panel UI", () => {
       type: "picked" as const,
       id: "p3",
       kind: "button" as const,
-      selector: { css: "button.menu-item", xpath: "//button", text: "Log out" },
+      selector: { candidates: [{ type: "css" as const, value: "button.menu-item" }], text: "Log out" },
       text: "Log out",
     }));
     const enView = render(<PreActionsCard actions={[]} onChange={onChange} pickElement={pickLogoutText} />);

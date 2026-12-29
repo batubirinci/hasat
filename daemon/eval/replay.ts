@@ -94,6 +94,13 @@ export async function runReplayBenchmark(): Promise<ReplayReport> {
     (_, i) => `  <url><loc>BASE_URL/p/item-${i + 1}</loc><lastmod>2026-12-28</lastmod><changefreq>daily</changefreq><priority>0.8</priority></url>`,
   ).join("\n")}\n</urlset>`;
 
+  // 7. Turkish / European multi-currency product page
+  const productTrHtml = `<!doctype html><html><head><title>Merinos Yün Kaban</title>
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","name":"Merinos Yün Kaban","brand":{"@type":"Brand","name":"Anatolia Atelier"},"sku":"AA-774","offers":{"@type":"Offer","price":"1.299,90 TL","availability":"https://schema.org/InStock"}}</script>
+  </head><body>${navChrome}<main><h1>Merinos Yün Kaban</h1><p>Fiyat: 1.299,90 TL · Stokta var.</p>${"<p>Teslimat ve iade koşulları şablon metni. </p>".repeat(35)}</main>${footerChrome}</body></html>`;
+
+  const docsEtag = '"docs-v6"';
+
   let baseUrl = "";
   const server = createServer((req, res) => {
     if (req.url === "/catalog") {
@@ -105,8 +112,17 @@ export async function runReplayBenchmark(): Promise<ReplayReport> {
     } else if (req.url === "/product") {
       res.setHeader("content-type", "text/html; charset=utf-8");
       res.end(productDetailHtml);
-    } else if (req.url === "/docs") {
+    } else if (req.url === "/product-tr") {
       res.setHeader("content-type", "text/html; charset=utf-8");
+      res.end(productTrHtml);
+    } else if (req.url === "/docs") {
+      if (req.headers["if-none-match"] === docsEtag) {
+        res.writeHead(304, { etag: docsEtag });
+        res.end();
+        return;
+      }
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.setHeader("etag", docsEtag);
       res.end(techDocsHtml);
     } else if (req.url === "/spa") {
       res.setHeader("content-type", "text/html; charset=utf-8");
@@ -280,6 +296,53 @@ export async function runReplayBenchmark(): Promise<ReplayReport> {
         accuracyPct: ok ? 100 : 0,
         passed: ok && pctSavings(rawChars, hasatChars) >= 85,
         detail: `urls=${res.urls.length}/20 parsed cleanly`,
+      });
+    }
+
+    // Case 7: Conditional HTTP 304 Cache Hit (ETag -> If-None-Match -> 0-byte transfer)
+    {
+      const t0 = performance.now();
+      const res = await engine.read(`${baseUrl}/docs`, { respectRobots: false, robotsReason: "replay benchmark" });
+      const latencyMs = Math.round(performance.now() - t0);
+      const rawChars = techDocsHtml.length;
+      const hasatChars = res.bytesRead; // 0 wire bytes on 304!
+      const ok = res.status === "ok" && res.httpStatus === 304 && res.cacheHit === true && res.bytesRead === 0 && res.markdown.includes("Idempotency-Key");
+      cases.push({
+        id: "conditional_304_cache",
+        name: "Conditional ETag 304 Cache Hit",
+        rawChars,
+        hasatChars,
+        tokenSavingsPct: pctSavings(rawChars, hasatChars),
+        latencyMs,
+        accuracyPct: ok ? 100 : 0,
+        passed: ok,
+        detail: `http=${res.httpStatus}, bytesRead=${res.bytesRead}, cache_hit=${res.cacheHit}`,
+      });
+    }
+
+    // Case 8: European / Turkish TL Multi-Currency & Stock Normalization v2
+    {
+      const t0 = performance.now();
+      const res = await readPage(deps, { url: `${baseUrl}/product-tr`, max_chars: 600, respect_robots: false, robots_reason: "replay benchmark" });
+      const latencyMs = Math.round(performance.now() - t0);
+      const s = res.structured as Record<string, unknown> | undefined;
+      const rawChars = productTrHtml.length;
+      const hasatChars = JSON.stringify({ structured: s, content: res.content }).length;
+      const ok =
+        s?.type === "Product" &&
+        s?.price_amount === 1299.9 &&
+        s?.price_currency === "TRY" &&
+        s?.in_stock === true;
+      cases.push({
+        id: "eu_tl_normalization",
+        name: "EU/TR Price & Stock Normalization",
+        rawChars,
+        hasatChars,
+        tokenSavingsPct: pctSavings(rawChars, hasatChars),
+        latencyMs,
+        accuracyPct: ok ? 100 : 0,
+        passed: ok && pctSavings(rawChars, hasatChars) >= 80,
+        detail: `price_amount=${s?.price_amount}, price_currency=${s?.price_currency}, in_stock=${s?.in_stock}`,
       });
     }
   } finally {

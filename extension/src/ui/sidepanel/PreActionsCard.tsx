@@ -64,13 +64,18 @@ export function PreActionsCard({
         setPendingTab(tab.id);
         picked = await pick<PickedButton>(tab.id, "button");
       }
-      const blocked = picked.destructive || isDestructiveLabel(`${picked.text} ${picked.selector.css}`);
+      const pickedCss = picked.selector.candidates.find((c) => c.type === "css")?.value ?? "";
+      const blocked = picked.destructive || isDestructiveLabel(`${picked.text} ${pickedCss}`);
       if (blocked) {
         setErr(t("preActions.destructiveBlocked"));
         return;
       }
-      setCss(picked.selector.css);
-      setNote(t("preActions.picked", { css: picked.selector.css }));
+      if (!pickedCss) {
+        setErr(t("err.pickCancelled"));
+        return;
+      }
+      setCss(pickedCss);
+      setNote(t("preActions.picked", { css: pickedCss }));
     } catch (e) {
       setErr(errMsg(e));
     } finally {
