@@ -62,8 +62,11 @@ describe("Faz 1: summarizeJsonLd", () => {
       brand: "Trendyol Collection",
       sku: "TWOAW23",
       price: 36.46,
+      price_amount: 36.46,
       currency: "EUR",
+      price_currency: "EUR",
       availability: "InStock",
+      in_stock: true,
       rating: 4.4,
       review_count: 7542,
     });

@@ -11,6 +11,7 @@ import { Stepper, useStepper } from "../kit/Stepper";
 import { activeTab, cancelPick, errMsg, pick } from "../shared";
 import { PreActionsCard } from "./PreActionsCard";
 import { RunStep, type ToolProps } from "./RunStep";
+import { fetchSitemapUrls, parseSitemapXml, SitemapTree, type FetchSitemapResult } from "./SitemapTree";
 import type { RecipeDraft } from "../SaveRecipe";
 
 const URL_RE = /https?:\/\/[^\s"'<>,]+/g;
@@ -18,34 +19,27 @@ export const parseUrls = (s: string) => [...new Set((s.match(URL_RE) ?? []).map(
 
 /** Extracts up to `max` HTTP(S) URLs from a sitemap XML body (`<loc>...</loc>`). */
 export function parseSitemapLocs(xml: string, max = 200): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const m of xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) {
-    const u = m[1].trim();
-    if (/^https?:\/\//i.test(u) && !seen.has(u)) {
-      seen.add(u);
-      out.push(u);
-      if (out.length >= max) break;
-    }
-  }
-  return out;
+  return parseSitemapXml(xml, max).locs;
 }
 
 /** The URL list of a tool's Seç step: one per line, from a CSV / text file, or from /sitemap.xml. */
 export function UrlsCard({ text, setText, count, children }: { text: string; setText: (s: string) => void; count: number; children?: ReactNode }) {
   const [smBusy, setSmBusy] = useState(false);
   const [smErr, setSmErr] = useState("");
+  const [smData, setSmData] = useState<FetchSitemapResult | null>(null);
   async function fromSitemap() {
     setSmErr("");
     setSmBusy(true);
     try {
       const at = await activeTab();
       const origin = new URL(at.url!).origin;
-      const res = await fetch(`${origin}/sitemap.xml`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const locs = parseSitemapLocs(await res.text());
-      if (!locs.length) setSmErr(t("urls.sitemapEmpty"));
-      else setText(locs.join("\n"));
+      const res = await fetchSitemapUrls(origin);
+      if (!res.urls.length) {
+        setSmData(null);
+        setSmErr(t("urls.sitemapEmpty"));
+      } else {
+        setSmData(res);
+      }
     } catch (e) {
       setSmErr(errMsg(e));
     } finally {
@@ -67,6 +61,18 @@ export function UrlsCard({ text, setText, count, children }: { text: string; set
         <p className="error" role="alert">
           {smErr}
         </p>
+      )}
+      {smData && (
+        <SitemapTree
+          urls={smData.urls}
+          subSitemaps={smData.subSitemaps}
+          truncated={smData.truncated}
+          onImport={(picked) => {
+            setText(picked.join("\n"));
+            setSmData(null);
+          }}
+          onClose={() => setSmData(null)}
+        />
       )}
       {children}
     </Card>

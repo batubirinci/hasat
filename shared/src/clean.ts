@@ -1,4 +1,4 @@
-import { parseAmount, PRICE } from "./amount";
+import { parseAmount, parseCurrency, parseInStock, PRICE } from "./amount";
 import { cellText, type Cell } from "./cell";
 import type { Row } from "./index";
 import { redirectColumns } from "./redirects";
@@ -14,6 +14,10 @@ export type CleanOptions = {
   sortColumnsByDensity: boolean;
   /** next to each price column (≥80% of its filled values look like "$1,299.99"), add <column>_amount holding the number ("1299.99") */
   addAmountColumns: boolean;
+  /** opt-in: next to each price column, also add <column>_currency holding normalized ISO code ("TRY", "EUR", "USD") */
+  addCurrencyColumns?: boolean;
+  /** opt-in: normalize stock/availability columns into a boolean `in_stock` column */
+  addStockColumns?: boolean;
   /** next to a column of tracking / redirect links, add where they lead: <column>_destination, _destination_host, _provider, _country (redirects.ts) */
   addDestinationColumns: boolean;
   /** drop a column when this share of rows is empty */
@@ -110,6 +114,26 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
         return a === "" ? "" : Number(a); // a number cell: sums and sorts as one
       });
       columns.splice(columns.indexOf(c) + 1, 0, name);
+      if (o.addCurrencyColumns) {
+        const curName = `${c}_currency`;
+        if (!columns.includes(curName) && vs.filter((v) => parseCurrency(v) !== "").length / vs.length >= 0.8) {
+          derived.set(curName, (r) => parseCurrency(cellText(r[c])));
+          columns.splice(columns.indexOf(name) + 1, 0, curName);
+        }
+      }
+    }
+  }
+  if (o.addStockColumns && !columns.includes("in_stock")) {
+    for (const c of [...columns]) {
+      if (c.startsWith("_")) continue;
+      const vs = rows.map((r) => cellText(r[c])).filter((v) => v.trim());
+      if (!vs.length || vs.filter((v) => parseInStock(v) !== undefined).length / vs.length < 0.8) continue;
+      derived.set("in_stock", (r) => {
+        const b = parseInStock(cellText(r[c]));
+        return b === undefined ? missing : b;
+      });
+      columns.splice(columns.indexOf(c) + 1, 0, "in_stock");
+      break;
     }
   }
   if (o.addDestinationColumns) {

@@ -1,4 +1,4 @@
-import type { Row } from "@hasat/shared";
+import { parseCurrency, parseInStock, parsePrice, type Row } from "@hasat/shared";
 
 /** An answer to an agent: ~8k tokens, string cells cut at 200 characters. 0 turns either off (the masa reads whole runs). */
 export const BUDGET = { responseChars: 24_000, cellChars: 200 };
@@ -502,6 +502,9 @@ export type StructuredSummary = {
   availability?: string;
   rating?: number;
   review_count?: number;
+  price_amount?: number;
+  price_currency?: string;
+  in_stock?: boolean;
   author?: string;
   date_published?: string;
   date_modified?: string;
@@ -555,17 +558,23 @@ export function summarizeJsonLd(jsonLd: unknown[] | undefined): StructuredSummar
     const offersRaw = Array.isArray(product.offers) ? product.offers[0] : product.offers;
     const offers = offersRaw && typeof offersRaw === "object" ? (offersRaw as Record<string, unknown>) : undefined;
     const agg = product.aggregateRating && typeof product.aggregateRating === "object" ? (product.aggregateRating as Record<string, unknown>) : undefined;
-    const price = numOf(offers?.price ?? offers?.lowPrice) ?? strOf(offers?.price ?? offers?.lowPrice);
-    const currency = strOf(offers?.priceCurrency);
+    const rawPriceVal = offers?.price ?? offers?.lowPrice;
+    const parsedPrice = typeof rawPriceVal === "number" || typeof rawPriceVal === "string" ? parsePrice(rawPriceVal) : undefined;
+    const price = parsedPrice?.amount ?? numOf(rawPriceVal) ?? strOf(rawPriceVal);
+    const rawCurrency = strOf(offers?.priceCurrency);
+    const normalizedCurrency = (rawCurrency ? parseCurrency(rawCurrency) || rawCurrency.toUpperCase() : undefined) ?? parsedPrice?.currency;
     const avail = strOf(offers?.availability)?.replace(/^https?:\/\/schema\.org\//i, "");
+    const inStock = parseInStock(offers?.availability);
     return {
       type: "Product",
       ...(strOf(product.name) ? { name: strOf(product.name) } : {}),
       ...(strOf(product.brand) ? { brand: strOf(product.brand) } : {}),
       ...(strOf(product.sku) ? { sku: strOf(product.sku) } : {}),
       ...(price !== undefined ? { price } : {}),
-      ...(currency ? { currency } : {}),
+      ...(parsedPrice !== undefined ? { price_amount: parsedPrice.amount } : {}),
+      ...(normalizedCurrency ? { currency: normalizedCurrency, price_currency: normalizedCurrency } : {}),
       ...(avail ? { availability: avail } : {}),
+      ...(inStock !== undefined ? { in_stock: inStock } : {}),
       ...(numOf(agg?.ratingValue) !== undefined ? { rating: numOf(agg?.ratingValue) } : {}),
       ...(numOf(agg?.reviewCount ?? agg?.ratingCount) !== undefined ? { review_count: numOf(agg?.reviewCount ?? agg?.ratingCount) } : {}),
     };

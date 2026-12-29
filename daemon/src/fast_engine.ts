@@ -39,6 +39,10 @@ export type FastEngineOptions = {
   robots?: RobotsCacheOptions;
   routerTtlMs?: number;
   ablations?: AblationFlags;
+  /** Enable in-memory HTTP conditional validation cache (ETag / Last-Modified -> 304 Not Modified). Default: true. */
+  conditionalCache?: boolean;
+  /** Maximum entries in the conditional validation cache (default: 128). */
+  conditionalCacheMaxEntries?: number;
 };
 
 export type FastReadOptions = {
@@ -64,6 +68,8 @@ export type FastReadOptions = {
   resolveRelativeUrls?: boolean;
   wrapUntrusted?: boolean;
   allowPrivate?: boolean;
+  /** Enable/disable conditional HTTP cache (ETag / If-Modified-Since -> 304) for this call. Defaults to engine setting. */
+  useCache?: boolean;
   ablations?: AblationFlags;
 };
 
@@ -76,6 +82,8 @@ export type FastReadResult = {
   url: string;
   finalUrl: string;
   httpStatus?: number;
+  /** True when served from in-memory conditional validation cache via HTTP 304 Not Modified (0-byte body transfer). */
+  cacheHit?: boolean;
   contentType: string;
   status: RowStatus;
   reason?: Reason;
@@ -184,16 +192,44 @@ const CSS_NEGATIVE_CACHE_TTL_MS = 5 * 60_000;
 const MAX_CSS_CACHE_ENTRIES = 128;
 const EMPTY_CSS_RULES: HiddenCssRuleSet = createEmptyCssRuleSet();
 
+type ConditionalCacheEntry = {
+  etag?: string;
+  lastModified?: string;
+  result: FastReadResult;
+};
+
 export class FastEngine {
   readonly robots: RobotsCache;
   readonly router: AdaptiveRouter;
   private readonly defaultAblations?: AblationFlags;
+  private readonly conditionalCacheEnabled: boolean;
+  private readonly conditionalCacheMax: number;
+  private readonly httpCache = new Map<string, ConditionalCacheEntry>();
   private readonly cssRuleCache = new Map<string, { rules: HiddenCssRuleSet; expiresAt: number; ok: boolean }>();
 
   constructor(opts: FastEngineOptions = {}) {
     this.robots = new RobotsCache(opts.robots);
     this.router = new AdaptiveRouter({ ttlMs: opts.routerTtlMs });
     this.defaultAblations = opts.ablations;
+    this.conditionalCacheEnabled = opts.conditionalCache ?? true;
+    this.conditionalCacheMax = Math.max(1, opts.conditionalCacheMaxEntries ?? 128);
+  }
+
+  private cacheKeyFor(url: string, opts: FastReadOptions): string {
+    return `${url}\0${opts.removeNavigation ?? true}\0${opts.removeAds ?? true}\0${opts.resolveRelativeUrls ?? true}\0${opts.wrapUntrusted ?? false}`;
+  }
+
+  private putHttpCache(key: string, entry: ConditionalCacheEntry): void {
+    if (this.httpCache.has(key)) this.httpCache.delete(key);
+    else if (this.httpCache.size >= this.conditionalCacheMax) {
+      const oldest = this.httpCache.keys().next().value;
+      if (oldest) this.httpCache.delete(oldest);
+    }
+    this.httpCache.set(key, entry);
+  }
+
+  clearCache(): void {
+    this.httpCache.clear();
   }
 
   private putCssCache(sheetUrl: string, rules: HiddenCssRuleSet, ok: boolean): void {
@@ -379,8 +415,17 @@ export class FastEngine {
     // MUST NOT advertise `Accept: text/markdown`, because content-negotiation middleware on doc sites can rewrite
     // requests with `Accept: text/markdown` to a short HTML-to-Markdown landing page.
     const isExplicitTxtResource = pathnameLower.endsWith(".txt");
+    const cacheEnabled = opts.useCache ?? this.conditionalCacheEnabled;
+    const cacheKey = cacheEnabled ? this.cacheKeyFor(url, opts) : undefined;
+    const cachedEntry = cacheKey ? this.httpCache.get(cacheKey) : undefined;
+    const reqHeaders: Record<string, string> = { ...(opts.headers ?? {}) };
+    if (cachedEntry) {
+      const lowerKeys = new Set(Object.keys(reqHeaders).map((k) => k.toLowerCase()));
+      if (cachedEntry.etag && !lowerKeys.has("if-none-match")) reqHeaders["if-none-match"] = cachedEntry.etag;
+      if (cachedEntry.lastModified && !lowerKeys.has("if-modified-since")) reqHeaders["if-modified-since"] = cachedEntry.lastModified;
+    }
     const fetchOpts: FastHttpOptions = {
-      headers: opts.headers,
+      headers: Object.keys(reqHeaders).length ? reqHeaders : opts.headers,
       timeoutMs: opts.timeoutMs,
       maxBytes: opts.maxBytes ?? (isBinaryDocRoute ? 25 * 1024 * 1024 : 5 * 1024 * 1024),
       overflowPolicy: isBinaryDocRoute ? "error" : "truncate",
@@ -419,6 +464,35 @@ export class FastEngine {
         elapsedMs: performance.now() - t0,
       };
     }
+
+    // 3b. HTTP 304 Not Modified conditional cache hit — zero body transfer
+    if (res.status === 304 && cachedEntry && cacheKey) {
+      const refreshedEtag = res.headers["etag"] ?? cachedEntry.etag;
+      const refreshedLastMod = res.headers["last-modified"] ?? cachedEntry.lastModified;
+      this.putHttpCache(cacheKey, {
+        etag: refreshedEtag,
+        lastModified: refreshedLastMod,
+        result: cachedEntry.result,
+      });
+      return {
+        ...cachedEntry.result,
+        httpStatus: 304,
+        bytesRead: 0,
+        cacheHit: true,
+        elapsedMs: performance.now() - t0,
+      };
+    }
+
+    const remember = (out: FastReadResult): FastReadResult => {
+      if (cacheKey && res.status === 200 && out.handled && !out.needsBrowser && out.status === "ok") {
+        const etag = res.headers["etag"];
+        const lastModified = res.headers["last-modified"];
+        if (etag || lastModified) {
+          this.putHttpCache(cacheKey, { etag, lastModified, result: out });
+        }
+      }
+      return out;
+    };
 
     const ct = res.contentType;
     const ctBase = ct.split(";")[0].trim().toLowerCase();
@@ -660,7 +734,7 @@ export class FastEngine {
     if (sk) {
       this.router.recordOutcome(url, "structured_direct", `structured:${sk.toLowerCase()}`, ab.disableAdaptiveCache);
       const raw = ab.disableIpiSanitize ? (res.text ?? "") : sanitizeTextPlane(res.text ?? "");
-      return {
+      return remember({
         handled: true,
         needsBrowser: false,
         lane: "structured_direct",
@@ -678,7 +752,7 @@ export class FastEngine {
         truncatedByByteCap: res.truncatedByByteCap,
         bytesRead: res.bytesRead,
         elapsedMs: performance.now() - t0,
-      };
+      });
     }
 
     // 5e. Protocol-native Markdown or plain text (llms.txt, .md, Accept: text/markdown)
@@ -689,7 +763,7 @@ export class FastEngine {
       const raw = ab.disableIpiSanitize ? (res.text ?? "") : sanitizeTextPlane(res.text ?? "");
       const headingMatch = /^#\s+(.+)$/m.exec(raw);
       const md = opts.wrapUntrusted ? wrapUntrustedContent(raw, { url: res.finalUrl, contentType: ct }) : raw;
-      return {
+      return remember({
         handled: true,
         needsBrowser: false,
         lane: laneUsed,
@@ -707,7 +781,7 @@ export class FastEngine {
         truncatedByByteCap: res.truncatedByByteCap,
         bytesRead: res.bytesRead,
         elapsedMs: performance.now() - t0,
-      };
+      });
     }
 
     // 5f. HTML semantic extraction + CSS-cascade IPI defense + zero-SSR SPA shell detection
@@ -774,7 +848,7 @@ export class FastEngine {
     const md = opts.wrapUntrusted ? wrapUntrustedContent(extracted.markdown, { url: res.finalUrl, contentType: ct }) : extracted.markdown;
     const status: RowStatus = res.truncatedByByteCap ? "partial" : extracted.wordCount > 0 ? "ok" : "empty";
 
-    return {
+    return remember({
       handled: true,
       needsBrowser: false,
       lane: "fast_http",
@@ -803,10 +877,11 @@ export class FastEngine {
       truncatedByByteCap: res.truncatedByByteCap,
       bytesRead: res.bytesRead,
       elapsedMs: performance.now() - t0,
-    };
+    });
   }
 
   close(): void {
+    this.httpCache.clear();
     this.robots.close();
   }
 }
