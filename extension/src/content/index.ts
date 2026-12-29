@@ -90,7 +90,7 @@ function pageInfo(): PageInfo {
 async function handle(m: ContentMsg): Promise<unknown> {
   switch (m.cmd) {
     case "pick": {
-      const { kind, id } = m;
+      const { kind, id, lang } = m;
       cancelCurrent();
       current = {
         kind,
@@ -109,9 +109,15 @@ async function handle(m: ContentMsg): Promise<unknown> {
             current = null;
             notify({ type: "picked", id, kind, cancelled: true });
           },
+          lang,
         ),
       };
       return { ok: true };
+    }
+    case "pickBestList": {
+      const best = pageLists(document).lists[0];
+      if (!best) return { error: "No repeating list found on this page." };
+      return { type: "picked", id: "best", kind: "list", list: best.list, count: best.count, sample: best.sample };
     }
     case "cancelPick":
       cancelCurrent();
@@ -121,12 +127,23 @@ async function handle(m: ContentMsg): Promise<unknown> {
       return readList(document, m.list, m.grow);
     case "listKinds":
       return { kinds: columnKinds(document, m.list) };
-    case "scrollBottom":
+    case "scrollBottom": {
+      // Incremental scroll triggers IntersectionObserver sentinels near the end of product grids (e.g. Trendyol)
+      // that jumping straight to the footer can skip past.
+      const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const midY = Math.min(maxY, Math.max(window.scrollY + Math.round(window.innerHeight * 0.85), Math.round(maxY * 0.72)));
+      if (midY > window.scrollY && midY < maxY) {
+        window.scrollTo(0, midY);
+        window.dispatchEvent(new Event("scroll"));
+        document.dispatchEvent(new Event("scroll"));
+        await new Promise((r) => setTimeout(r, 180));
+      }
       window.scrollTo(0, document.documentElement.scrollHeight);
       // background tabs don't render, so the browser never fires "scroll"; sites that listen for it need a nudge
       window.dispatchEvent(new Event("scroll"));
       document.dispatchEvent(new Event("scroll"));
       return { ok: true };
+    }
     case "netIdle":
       return { pending, idleMs: Date.now() - pendingAt };
     case "click": {

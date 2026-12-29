@@ -1,4 +1,4 @@
-import type { CssField, Field, FieldType, RareField } from "@hasat/shared";
+import { PRICE, type CssField, type Field, type FieldType, type RareField } from "@hasat/shared";
 import { norm, readValue } from "./dom";
 import { groupRows, rowGroupSpan } from "./detect";
 import { hopOf, nthCss, relSelector, resolve, selectorSetFor, signature, stableClasses } from "./selectors";
@@ -11,13 +11,19 @@ const SKIP = "script,style,noscript,template,svg";
 export const snake = (s: string) => s.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase();
 const tokens = (s: string) => s.toLowerCase().split(/[-_]/);
 
+const LAYOUT_SUFFIX = new Set(["container", "wrapper", "wrap", "box", "section", "inner", "holder"]);
+
 function baseName(el: Element): string | null {
   const prop = el.getAttribute("itemprop");
   if (prop && !el.hasAttribute("itemscope")) return snake(prop); // itemprop + itemscope names a nested object (offers), not this value
   for (const c of stableClasses(el)) {
     const t = tokens(c);
     const i = t.findIndex((x) => VOCAB.includes(x));
-    if (i >= 0) return t.slice(i).join("_");
+    if (i >= 0) {
+      const rest = t.slice(i);
+      while (rest.length > 1 && LAYOUT_SUFFIX.has(rest[rest.length - 1])) rest.pop();
+      return rest.join("_");
+    }
   }
   return null;
 }
@@ -245,6 +251,33 @@ function untruncated(ls: Leaf[]): string {
 /** Whether a column already reads this leaf (growLeaves): those are no candidates, and their css is never built. */
 type Skip = (el: Element, attr: string) => boolean;
 
+const INLINE_TEXT_TAG = /^(?:span|b|strong|i|em|mark|small|sub|sup|u|s|code|time|abbr)$/i;
+
+/** Innermost multi-node price container (e.g. <div><span>36.</span><span>46</span><span>€</span></div>) whose whole text is a single PRICE. */
+function isSplitPrice(el: Element, item: Element): boolean {
+  if (el === item || el.tagName === "A" || el.tagName === "IMG" || el.children.length < 2) return false;
+  const text = norm(el.textContent);
+  if (text.length < 2 || text.length > 28 || !PRICE.test(text)) return false;
+  if (el.querySelector("a[href],img,table,ul,ol")) return false;
+  // Pick the innermost container: if any descendant already holds a complete price, let that descendant match instead.
+  for (const d of el.querySelectorAll("*")) {
+    const dt = norm(d.textContent);
+    if (dt.length >= 2 && dt.length <= 28 && PRICE.test(dt)) return false;
+  }
+  return true;
+}
+
+/** True when all descendants of an ownText element are purely inline formatting/text spans with no links, images, or vocab data-* attrs. */
+function pureInlineChildren(el: Element): Element[] | null {
+  if (!el.children.length) return null;
+  const desc = [...el.querySelectorAll("*")];
+  if (desc.length > 12) return null;
+  for (const d of desc) {
+    if (!INLINE_TEXT_TAG.test(d.localName) || dataAttr(d) !== null || d.hasAttribute("itemprop")) return null;
+  }
+  return desc;
+}
+
 /** The leaves of a row; those of the rows after a group's head are keyed `+N(sig) css` (hopOf), the row itself `+N(sig) :scope`. */
 function leaves(item: Element, hop = 0, skip?: Skip): Leaf[] {
   const out: Leaf[] = [];
@@ -252,8 +285,20 @@ function leaves(item: Element, hop = 0, skip?: Skip): Leaf[] {
   // a row after a head (a big detail table in an accordion) is read for its first MAX_HOP_ELEMENTS elements only: finding the css of
   // every one of them was most of the cost of detecting a page of 20 orders
   const els = hop ? [item, ...item.querySelectorAll("*")].slice(0, MAX_HOP_ELEMENTS) : [item, ...item.querySelectorAll("*")];
+  const coveredAll = new Set<Element>();
+  const coveredText = new Set<Element>();
   for (const el of els) {
-    const attrs = [dataAttr(el), ownText(el) ? "text" : null, el.tagName === "A" && el.getAttribute("href") ? "href" : null, el.tagName === "IMG" ? "src" : null].filter((a): a is string => a !== null && !skip?.(el, a));
+    if (coveredAll.has(el)) continue;
+    const splitPrice = isSplitPrice(el, item);
+    if (splitPrice) {
+      for (const d of el.querySelectorAll("*")) coveredAll.add(d);
+    }
+    const wantText = splitPrice || (!coveredText.has(el) && ownText(el));
+    if (wantText && !splitPrice && el !== item) {
+      const inlines = pureInlineChildren(el);
+      if (inlines) for (const d of inlines) coveredText.add(d);
+    }
+    const attrs = [dataAttr(el), wantText ? "text" : null, el.tagName === "A" && el.getAttribute("href") ? "href" : null, el.tagName === "IMG" ? "src" : null].filter((a): a is string => a !== null && !skip?.(el, a));
     if (!attrs.length || el.closest(SKIP)) continue; // closest last: it is the slow test, and most elements are no leaf
     const rel = el === item ? (hop ? ":scope" : "") : relSelector(el, item);
     for (const attr of attrs) out.push({ key: `${at}${rel}|${attr}`, el, attr, item, hop });
@@ -453,10 +498,23 @@ function report(items: Element[], span: number, opts: { skip?: Skip; used?: Iter
     const base = nameFor(ls[0].el, attr, type, agreedHeader(ls, grids));
     return { name: unique(base, used), base, rel, attr, type };
   };
+  const isConstantSvgIcon = (ls: Leaf[]): boolean => {
+    if (ls.length < 5 || ls[0].attr !== "src") return false;
+    let first: string | null = null;
+    for (const l of ls) {
+      const v = readValue(l.el, "src").trim();
+      if (!v) continue;
+      if (!/\.svg(?:[?#].*)?$/i.test(v)) return false;
+      if (first === null) first = v;
+      else if (v !== first) return false;
+    }
+    return first !== null;
+  };
   const fields: Field[] = [];
   const keptOut: Kept[] = [];
   for (const key of order) {
     if (!kept.has(key)) continue;
+    if (isConstantSvgIcon(hits.get(key)!)) continue;
     const { name, base, rel, attr, type } = describe(key);
     const css = kept.get(key)! > 0 ? seriesCss(key) : rel;
     fields.push({ name, selector: css ? { candidates: [{ type: "css", value: css }] } : null, attr, type });

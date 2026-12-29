@@ -87,7 +87,7 @@ function describe(s: Exclude<Suggestion, { kind: "unsupported" | "none" }>): [st
   return [t("page.text"), t("page.words", { count: s.words })];
 }
 
-export function ThisPage({ suggestion, onOpen }: { suggestion: Suggestion | "loading"; onOpen: (tool: ToolId) => void }) {
+export function ThisPage({ suggestion, onOpen, onQuickOpen }: { suggestion: Suggestion | "loading"; onOpen: (tool: ToolId) => void; onQuickOpen?: (tool: ToolId) => void }) {
   if (suggestion === "loading")
     return (
       <Card title={t("page.title")} className="this-page">
@@ -115,7 +115,7 @@ export function ThisPage({ suggestion, onOpen }: { suggestion: Suggestion | "loa
           <strong>{what}</strong>
           <span className="muted">{detail}</span>
         </span>
-        <Button variant="primary" onClick={() => onOpen(offer.tool)}>
+        <Button variant="primary" onClick={() => (onQuickOpen && suggestion.kind === "list" ? onQuickOpen(offer.tool) : onOpen(offer.tool))}>
           {t(`page.go.${suggestion.kind}` as const)}
         </Button>
       </div>
@@ -168,7 +168,7 @@ export function RecentRuns({ runs }: { runs: TableMeta[] | null }) {
 }
 
 /** The panel's home: what this page offers, the seven tools, the last three runs. */
-export function Home({ onOpen }: { onOpen: (tool: ToolId) => void }) {
+export function Home({ onOpen, onQuickOpen }: { onOpen: (tool: ToolId) => void; onQuickOpen?: (tool: ToolId) => void }) {
   const suggestion = useSuggestion();
   const [runs, setRuns] = useState<TableMeta[] | null>(null);
   useEffect(() => {
@@ -178,7 +178,7 @@ export function Home({ onOpen }: { onOpen: (tool: ToolId) => void }) {
   }, []);
   return (
     <>
-      <ThisPage suggestion={suggestion} onOpen={onOpen} />
+      <ThisPage suggestion={suggestion} onOpen={onOpen} onQuickOpen={onQuickOpen} />
       <ToolGrid onOpen={onOpen} />
       <RecentRuns runs={runs} />
     </>

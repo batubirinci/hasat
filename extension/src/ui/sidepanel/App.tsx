@@ -8,7 +8,7 @@ import { ContactsTool, ImagesTool, MapsTool, ShopifyTool, TextTool } from "./Mod
 import { PageTool } from "./PageTool";
 import type { RunState, ToolProps } from "./RunStep";
 
-type View = { home: true } | { tool: ToolId };
+type View = { home: true } | { tool: ToolId; autoSelect?: boolean };
 
 const TOOL_VIEWS: Record<ToolId, (p: ToolProps) => JSX.Element> = { list: ListTool, pages: PageTool, contacts: ContactsTool, text: TextTool, images: ImagesTool, shopify: ShopifyTool, maps: MapsTool };
 
@@ -36,8 +36,8 @@ export function App() {
     <div className="panel">
       <Header />
       <main className="panel-body">
-        {"home" in view && <Home onOpen={(tool) => go({ tool })} />}
-        {Tool && <Tool run={run} onRun={onRun} onStop={() => cancel.current()} onHome={home} />}
+        {"home" in view && <Home onOpen={(tool) => go({ tool })} onQuickOpen={(tool) => go({ tool, autoSelect: true })} />}
+        {Tool && <Tool run={run} onRun={onRun} onStop={() => cancel.current()} onHome={home} autoSelect={"tool" in view ? view.autoSelect : undefined} />}
       </main>
     </div>
   );

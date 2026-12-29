@@ -42,7 +42,8 @@ export async function pick<T extends Picked>(tabId: number, kind: PickKind): Pro
   });
   chrome.runtime.onMessage.addListener(listener);
   try {
-    await toContent(tabId, { cmd: "pick", kind, id });
+    const lang = document.documentElement.lang.toLowerCase().startsWith("tr") ? ("tr" as const) : ("en" as const);
+    await toContent(tabId, { cmd: "pick", kind, id, lang });
   } catch (e) {
     chrome.runtime.onMessage.removeListener(listener);
     throw e;

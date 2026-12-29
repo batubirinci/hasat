@@ -14,7 +14,7 @@ import { SaveRecipe, type RecipeDraft } from "../SaveRecipe";
 /** The panel's one run: live progress until the result arrives. */
 export type RunState = { running: true; progress: JobProgress; t0: number } | { running: false; result: JobResult };
 /** What every tool flow gets from the panel. */
-export type ToolProps = { run: RunState | null; onRun: (job: Job) => void; onStop: () => void; onHome: () => void };
+export type ToolProps = { run: RunState | null; onRun: (job: Job) => void; onStop: () => void; onHome: () => void; autoSelect?: boolean };
 export type RecipeOffer = { draft: () => RecipeDraft | null; columns: string[]; defaultName: string };
 
 const STATUS_ICON: Record<TableStatus, IconName> = { completed: "ok", partial: "warn", running: "spinner", failed: "fail", cancelled: "stop" };
