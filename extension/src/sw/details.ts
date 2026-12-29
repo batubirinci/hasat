@@ -34,6 +34,7 @@ export async function runDetails(job: DetailsJob, emit: Emit, signal: AbortSigna
           await clearBlockers(tabId, policy, signal); // first: a Cloudflare challenge answers 403 until it passes
           page = await pageInfo(tabId);
           assertOk(page);
+          if (job.preActions?.length) await send(tabId, { cmd: "preActions", actions: job.preActions });
           const r = await send<{ row: Row; pageWords?: number }>(tabId, { cmd: "extractPage", steps: job.steps });
           row = { _url: url, ...r.row };
           pageWords = r.pageWords;

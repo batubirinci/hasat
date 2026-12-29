@@ -244,6 +244,12 @@ export const unblockerOptions = z
   .strict()
   .describe("per blocker category: handle, warn or error, over the extension's settings");
 
+export const preAction = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("click"), css: z.string().min(1).max(300) }).strict(),
+  z.object({ kind: z.literal("wait_for"), css: z.string().min(1).max(300), timeoutMs: z.number().int().min(100).max(10_000).optional() }).strict(),
+  z.object({ kind: z.literal("scroll_to"), css: z.string().min(1).max(300) }).strict(),
+]);
+
 export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots, robots_reason: robotsReason, timeout_seconds: timeoutSeconds.describe("how long the page may take to load, in seconds (5–120, default 30)") };
 export const scrapeShape = {
   mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]).default("list"),
@@ -336,6 +342,7 @@ export const scrapeShape = {
     .optional()
     .describe("images mode options, all off by default"),
   unblocker: unblockerOptions.optional(),
+  pre_actions: z.array(preAction).min(1).max(3).optional().describe("list/details/text: up to 3 safe pre-extraction actions (click/wait_for/scroll_to)"),
   max_items: z.number().int().positive().optional().describe("stop after about this many rows; details, text, contacts: the first N URLs; shopify: N products; maps: N places (default 500)"),
   max_urls: z.number().int().positive().optional().describe("json: GET only the first N URLs (try a url_template on 3 first); list: read only the first N urls; other modes ignore it"),
   retry_failed_from: z.string().uuid().optional().describe("re-run only the rows of this run that are not ok, as a new run merged back in order"),
@@ -355,6 +362,7 @@ export const scrapeShape = {
   cursor: z.number().int().min(0).optional(),
   page_cursor: z.number().int().min(1).optional().describe("1-based PDF page cursor"),
   section: z.string().min(1).max(300).optional(),
+  compact: z.boolean().optional().describe("strip empty/constant/noisy columns and add numeric_summary for agent token savings"),
   ...viewShape,
 };
 export const getRunShape = {
@@ -365,6 +373,7 @@ export const getRunShape = {
   max_response_chars: maxResponseChars,
   cursor: z.number().int().min(0).optional(),
   section: z.string().min(1).max(300).optional(),
+  compact: z.boolean().optional().describe("strip empty/constant/noisy columns and add numeric_summary for agent token savings"),
   wait_seconds: waitSeconds.describe("first wait up to this many seconds (max 240) for a running run to end (default 0)"),
   ...viewShape,
 };
@@ -458,12 +467,6 @@ export type ScrapeArgs = z.infer<typeof scrapeArgs>;
 export const HELP_TOPICS = ["modes", "recipes", "sinks", "filters", "join", "blockers", "pagination", "cli", "all"] as const;
 export type HelpTopic = (typeof HELP_TOPICS)[number];
 
-export const preAction = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("click"), css: z.string().min(1).max(300) }).strict(),
-  z.object({ kind: z.literal("wait_for"), css: z.string().min(1).max(300), timeoutMs: z.number().int().min(100).max(10_000).optional() }).strict(),
-  z.object({ kind: z.literal("scroll_to"), css: z.string().min(1).max(300) }).strict(),
-]);
-
 export const readShape = {
   url: httpUrl.optional(),
   urls: z.array(httpUrl).min(1).max(15).optional().describe("batch read 1-15 URLs sharing max_chars budget"),
@@ -479,6 +482,7 @@ export const readShape = {
   use: listUse.optional().describe("override auto list {item, candidate}"),
   where: z.string().min(1).max(1000).superRefine(parses(parseWhere)).optional(),
   columns: z.array(column).min(1).max(200).optional(),
+  compact: z.boolean().optional().describe("list intent: strip empty/constant columns and add numeric_summary"),
   pre_actions: z.array(preAction).min(1).max(3).optional().describe("up to 3 safe pre-extraction actions (click/wait_for/scroll_to)"),
   persist: z.boolean().optional().describe("persist run_id to SQLite (default false)"),
   browser: z.enum(["auto", "chrome", "headless"]).optional(),
@@ -571,6 +575,7 @@ export const mcpScrapeShape = {
     .passthrough()
     .optional(),
   unblocker: cAny(),
+  pre_actions: cAny(),
   max_items: cAny().describe("cap (URLs/products/places)"),
   max_urls: cAny().describe("json/list; other modes ignore it"),
   retry_failed_from: cAny().describe("merged in order"),
@@ -590,6 +595,7 @@ export const mcpScrapeShape = {
   cursor: cAny(),
   page_cursor: cAny(),
   section: cAny(),
+  compact: cAny(),
   where: cAny(),
   columns: cAny(),
   sort: cAny().describe("plain numerals as numbers, then text, empty cells last"),
@@ -603,6 +609,7 @@ export const mcpGetRunShape = {
   max_response_chars: cMaxResponseChars,
   cursor: cAny(),
   section: cAny(),
+  compact: cAny(),
   wait_seconds: cAny(),
   ...cView,
 };
@@ -713,6 +720,7 @@ export const mcpSaveRecipeShape = {
   options: cAny(),
   cleaning: cAny().describe("an object cleans as clean: true"),
   unblocker: cAny(),
+  preActions: cAny(),
   key: cAny(),
   requiresSession: cAny(),
   respectRobots: cAny(),
@@ -737,6 +745,7 @@ export const mcpReadShape = {
   use: cAny(),
   where: cAny(),
   columns: cAny(),
+  compact: cAny(),
   pre_actions: cAny(),
   persist: cAny(),
   browser: cAny(),

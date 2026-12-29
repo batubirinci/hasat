@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { DEFAULT_OPTIONS, type Field, type PaginationMethod, type SelectorSet } from "@hasat/shared";
+import { DEFAULT_OPTIONS, type Field, type PaginationMethod, type PreAction, type SelectorSet } from "@hasat/shared";
 import type { PickedButton, PickedList } from "../../messages";
 import { t } from "../i18n";
 import { Button, Card, Field as FieldRow, Toggle } from "../kit";
 import { Stepper, useStepper } from "../kit/Stepper";
 import { activeTab, cancelPick, errMsg, pick, toContent, type ActiveTab } from "../shared";
+import { PreActionsCard } from "./PreActionsCard";
 import { PreviewGrid } from "./PreviewGrid";
 import { RunStep, type ToolProps } from "./RunStep";
 import type { RecipeDraft } from "../SaveRecipe";
@@ -24,6 +25,7 @@ export function ListTool({ run, onRun, onStop, onHome, autoSelect }: ToolProps) 
   const [next, setNext] = useState<PickedButton | null>(null);
   const [maxItems, setMaxItems] = useState("");
   const [clean, setClean] = useState(true);
+  const [preActions, setPreActions] = useState<PreAction[]>([]);
   const [hint, setHint] = useState("");
   const [pending, setPending] = useState<number | null>(null); // tab id of a pick in progress
   const [err, setErr] = useState("");
@@ -98,14 +100,14 @@ export function ListTool({ run, onRun, onStop, onHome, autoSelect }: ToolProps) 
     const l = picked();
     if (!l || !tab) return;
     setStep(3);
-    onRun({ kind: "list", title: tab.title || t("tool.list"), url: tab.url ?? "", tabId: tab.id, list: l, pagination: { method, next: nextSel }, options, clean });
+    onRun({ kind: "list", title: tab.title || t("tool.list"), url: tab.url ?? "", tabId: tab.id, list: l, pagination: { method, next: nextSel }, options, clean, ...(preActions.length ? { preActions } : {}) });
   }
 
   /** The same extraction as a recipe: the picked list and next button as is. */
   function draft(): RecipeDraft | null {
     const l = picked();
     if (!l || !tab?.url) return null;
-    return { mode: "list", start: { urls: [tab.url] }, list: l, pagination: { method, next: nextSel }, options, ...(clean ? {} : { cleaning: false as const }) };
+    return { mode: "list", start: { urls: [tab.url] }, list: l, pagination: { method, next: nextSel }, options, ...(clean ? {} : { cleaning: false as const }), ...(preActions.length ? { preActions } : {}) };
   }
 
   const picking = (
@@ -168,6 +170,7 @@ export function ListTool({ run, onRun, onStop, onHome, autoSelect }: ToolProps) 
               </Button>
             )}
           </Card>
+          <PreActionsCard actions={preActions} onChange={setPreActions} />
           <Card title={t("card.options")}>
             <FieldRow label={t("opt.maxItems")}>
               <input className="input" type="number" min={1} placeholder={t("opt.noLimit")} value={maxItems} onChange={(e) => setMaxItems(e.target.value)} />

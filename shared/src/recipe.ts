@@ -1,6 +1,6 @@
 import type { CleanOptions } from "./clean";
 import type { PathField } from "./jsonpath";
-import type { DetailsStep, Field, RunOptions, SelectorSet } from "./index";
+import type { DetailsStep, Field, PreAction, RunOptions, SelectorSet } from "./index";
 import type { ContactsOptions, ShopifyOptions, TextOptions, UnblockerPolicy } from "./modes";
 import type { CssField, ImagesOptions, RemotePagination } from "./protocol";
 
@@ -58,6 +58,7 @@ export type Recipe = {
   options: RunOptions;
   cleaning?: Partial<CleanOptions> | false;
   unblocker?: Partial<UnblockerPolicy>;
+  preActions?: PreAction[];
   key?: string;
   requiresSession?: boolean;
   /** false: the user takes responsibility for ignoring robots.txt */

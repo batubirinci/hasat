@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { Cron } from "croner";
 import { SITE_DOWN, blockedAdvice, captureTimeoutMs, captureVerdict, failureReason, nextStep, pageBlocked, pageReason, rowReason, structuredNote, type Instance, type ReasonContext, type PageFacts, clean, type CleaningDrop, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
-import { BUDGET, chunkDocument, cutCell, cutRow, DOC_DEFAULT_MAX_CHARS, fit, fitDocumentRow, focusDocument, summarizeJsonLd, type Budget, type DocSection } from "./budget";
+import { BUDGET, chunkDocument, compactRows, cutCell, cutRow, DOC_DEFAULT_MAX_CHARS, fit, fitDocumentRow, focusDocument, summarizeJsonLd, type Budget, type DocSection } from "./budget";
 import { mcpKey, signedRoots, type Config } from "./config";
 import type { DirectBrowser } from "./direct_browser";
-import { diffRows } from "./diff";
+import { diffRows, summarizeDeltaFeed } from "./diff";
 import { exportDir, writeExport } from "./exportfile";
 import { FastEngine, wrapUntrustedContent } from "./fast_engine";
 import { runFastJsonJob, runFastShopifyJob, runFastTextJob } from "./fast_jobs";
@@ -114,7 +114,11 @@ async function useSession(d: Deps, url: string): Promise<() => Promise<void>> {
 
 /** The job for scrape args; source = the urls_from run's rows (the caller reads them). */
 export function toRemoteJob(a: ScrapeArgs, source?: Row[]): RemoteJob {
-  const job: RemoteJob = a.unblocker ? { ...jobOf(a, source), unblocker: a.unblocker } : jobOf(a, source);
+  if (a.pre_actions?.length && a.mode !== "list" && a.mode !== "details" && a.mode !== "text") {
+    throw new Error(`pre_actions are only supported for list, details and text modes (got "${a.mode}")`);
+  }
+  let job: RemoteJob = a.unblocker ? { ...jobOf(a, source), unblocker: a.unblocker } : jobOf(a, source);
+  if (a.pre_actions?.length) job = { ...job, preActions: a.pre_actions };
   return a.respect_robots === false ? { ...job, respectRobots: false } : job; // the extension follows robots.txt unless told not to
 }
 
@@ -645,10 +649,10 @@ async function startJob(
 type DocChunkOpts = { cursor?: number; section?: string };
 
 /** Waits up to wait_seconds for the run, then returns its view (the run continues in the background). */
-async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Budget = BUDGET, w?: View, chunkOpts?: DocChunkOpts) {
+async function waitView(d: Deps, s: Started, waitSeconds = 25, rows = 10, b: Budget = BUDGET, w?: View, chunkOpts?: DocChunkOpts, compact = false) {
   await within(s.done, waitSeconds);
   try {
-    return view(d, s.runId, 0, rows, b, w, chunkOpts, true);
+    return view(d, s.runId, 0, rows, b, w, chunkOpts, true, compact);
   } catch (e) {
     if (!w) throw e;
     throw new Error(`${errorText(e)} — the run ${s.runId} was started: get_run ${JSON.stringify({ run_id: s.runId })} with a fixed where, columns or sort reads it`);
@@ -743,7 +747,7 @@ const typeCounts = (t: Record<string, string>) => Object.values(t).reduce<Record
  * end to fit (next_offset then points at the first row left out) and a lone row over it is cut harder (row_cut); with b off
  * only the 1 MB page cap applies. w: where → sort → offset/limit → columns over the rows (matched counts those passing where; next_offset pages them).
  */
-function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET, w?: View, chunkOpts?: DocChunkOpts, compactDoc = false) {
+function view(d: Deps, runId: string, offset: number, limit: number, b: Budget = BUDGET, w?: View, chunkOpts?: DocChunkOpts, compactDoc = false, compact = false) {
   // ponytail: error, url, sink_errors, hint, join stats and failed-URL text are never cut — a run whose meta is still over the budget at 10 columns answers over it
   const r = d.store.getRun(runId);
   if (!r) throw new Error(`unknown run_id ${runId}`);
@@ -1002,7 +1006,22 @@ function view(d: Deps, runId: string, offset: number, limit: number, b: Budget =
       rows: [docRow],
     };
   }
-  return docMeta ? { ...v, ...docMeta } : v;
+  const out = docMeta ? { ...v, ...docMeta } : v;
+  if (compact && out.rows.length > 0 && !docMeta) {
+    const c = compactRows(out.rows, out.columns);
+    return {
+      ...out,
+      columns: c.columns,
+      rows: c.rows,
+      compact: {
+        constants: c.constants,
+        dropped_columns: c.dropped_columns,
+        numeric_summary: c.numeric_summary,
+        savings_pct: c.savings_pct,
+      },
+    };
+  }
+  return out;
 }
 
 /**
@@ -1222,7 +1241,7 @@ export async function scrape(d: Deps, given: unknown) {
     a.page_cursor !== undefined ? { pageCursor: a.page_cursor } : undefined,
   );
   const chunkOpts = a.cursor !== undefined || a.section !== undefined ? { cursor: a.cursor, section: a.section } : undefined;
-  const v = await waitView(d, started, a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a), chunkOpts);
+  const v = await waitView(d, started, a.wait_seconds, a.preview_rows, budgetOf(a), viewOf(a), chunkOpts, Boolean(a.compact));
   const dropped = job.mode === "list" && a.urls ? a.urls.length - new Set(a.urls).size : 0;
   const said = [
     ...warnings,
@@ -1261,7 +1280,7 @@ export async function getRun(d: Deps, raw: unknown) {
   const running = ending.get(a.run_id);
   if (running && a.wait_seconds) await within(running, a.wait_seconds);
   const chunkOpts = a.cursor !== undefined || a.section !== undefined ? { cursor: a.cursor, section: a.section } : undefined;
-  return view(d, a.run_id, a.offset, a.limit, budgetOf(a), viewOf(a), chunkOpts);
+  return view(d, a.run_id, a.offset, a.limit, budgetOf(a), viewOf(a), chunkOpts, false, Boolean(a.compact));
 }
 
 /** Writes a file into the exports dir, or (sink) delivers again to a sink named in config.json, e.g. after sink_errors. where / sort / columns: the view's rows instead (images_dir: where and sort only). */
@@ -1726,6 +1745,8 @@ export function diffRuns(d: Deps, raw: unknown) {
   // a misspelt key would otherwise diff as "nothing changed"
   if (all.length && !all.some((x) => x[key])) throw new Error(`no row has column "${key}"; columns: ${[...new Set(all.flatMap((x) => Object.keys(x)))].join(", ")}`);
   const r = diffRows(rowsA, rowsB, key);
+  const feed = summarizeDeltaFeed(r);
+  const priceByKey = new Map(feed.price_changes.map((p) => [p.key, p]));
   const b = budgetOf(a);
   const cells = b.cellChars ?? BUDGET.cellChars;
   // max_cell_chars not given and both runs are the same mode: a contacts run's data, or a text run's text, stays whole, as in get_run
@@ -1738,7 +1759,14 @@ export function diffRuns(d: Deps, raw: unknown) {
     return {
       added: lists.added.slice(0, n.added).map((x) => cutRow(x, chars, undefined, whole ?? undefined)),
       removed: lists.removed.slice(0, n.removed).map((x) => cutRow(x, chars, undefined, whole ?? undefined)),
-      changed: lists.changed.slice(0, n.changed).map((c) => ({ key: c.key, changes: Object.fromEntries(Object.entries(c.changes).map(([k, v]) => [k, { from: cut(v.from, k), to: cut(v.to, k) }])) })),
+      changed: lists.changed.slice(0, n.changed).map((c) => {
+        const pc = priceByKey.get(c.key);
+        return {
+          key: c.key,
+          changes: Object.fromEntries(Object.entries(c.changes).map(([k, v]) => [k, { from: cut(v.from, k), to: cut(v.to, k) }])),
+          ...(pc ? { price_delta: pc.price_delta, price_pct_change: pc.price_pct_change } : {}),
+        };
+      }),
     };
   };
   const res = {
@@ -1748,6 +1776,14 @@ export function diffRuns(d: Deps, raw: unknown) {
     counts: { added: r.added.length, removed: r.removed.length, changed: r.changed.length, unkeyed: r.unkeyed },
     columns_added: r.columns.added.length ? r.columns.added : undefined,
     columns_removed: r.columns.removed.length ? r.columns.removed : undefined,
+    ...(feed.price_changes.length
+      ? {
+          delta_feed: {
+            summary: feed.summary,
+            price_changes: feed.price_changes.slice(0, a.limit),
+          },
+        }
+      : {}),
     ...shown({ added: Infinity, removed: Infinity, changed: Infinity }),
     truncated: [r.added, r.removed, r.changed].some((l) => l.length > a.limit) || undefined,
     row_cut: undefined as true | undefined,
@@ -1864,12 +1900,15 @@ export async function readPage(d: Deps, raw: unknown): Promise<Record<string, un
       preview_rows: Math.min(maxItems, 50),
       ...(a.where ? { where: a.where } : {}),
       ...(a.columns ? { columns: a.columns } : {}),
+      ...(a.compact ? { compact: true } : {}),
+      ...(a.pre_actions?.length ? { pre_actions: a.pre_actions } : {}),
       browser: a.browser,
       use_session: a.use_session,
       respect_robots: a.respect_robots,
       robots_reason: a.robots_reason,
       timeout_seconds: a.timeout_seconds,
     });
+    const compactMeta = "compact" in scraped ? (scraped as { compact?: unknown }).compact : undefined;
     return {
       status: scraped.status === "completed" ? "ok" : scraped.status,
       url,
@@ -1879,6 +1918,7 @@ export async function readPage(d: Deps, raw: unknown): Promise<Record<string, un
       columns: scraped.columns,
       row_count: scraped.row_count,
       rows: scraped.rows,
+      ...(compactMeta ? { compact: compactMeta } : {}),
       preview_capped: { max_items: maxItems, max_pages: maxPages },
       persisted: true,
       run_id: scraped.run_id,

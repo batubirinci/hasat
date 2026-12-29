@@ -1,4 +1,4 @@
-import type { DetailsAction, DetailsStep, PaginationDelays, PaginationMethod, Row, RunOptions, SelectorSet } from "./index";
+import type { DetailsAction, DetailsStep, PaginationDelays, PaginationMethod, PreAction, Row, RunOptions, SelectorSet } from "./index";
 import type { PathField } from "./jsonpath";
 import type { PageFacts, Skipped } from "./verdict";
 import type { ContactsOptions, ShopifyOptions, UnblockerPolicy } from "./modes";
@@ -61,7 +61,7 @@ export type RemoteJob = (
   | { mode: "shopify"; url: string; shopify: ShopifyOptions; options: RunOptions }
   /** a Google Maps search URL: every place of its results feed (or one place URL), extracted from its place page */
   | { mode: "maps"; url: string; options: RunOptions }
-) & { unblocker?: Partial<UnblockerPolicy>; respectRobots?: boolean };
+) & { unblocker?: Partial<UnblockerPolicy>; respectRobots?: boolean; preActions?: PreAction[] };
 /**
  * One list found on a page by detect_lists, best first. item = item signature (stable across loads), container = its first css selector.
  * fields_rare = the leaves the auto fields left out; the extension names the 50 most frequent and counts the others in fields_rare_more.

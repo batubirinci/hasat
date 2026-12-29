@@ -594,3 +594,126 @@ export function summarizeJsonLd(jsonLd: unknown[] | undefined): StructuredSummar
   return undefined;
 }
 
+export type NumericSummary = {
+  count: number;
+  min: number;
+  max: number;
+  avg: number;
+  median: number;
+};
+
+export type CompactResult = {
+  columns: string[];
+  rows: Row[];
+  constants: Record<string, string | number | boolean>;
+  dropped_columns: string[];
+  numeric_summary: Record<string, NumericSummary>;
+  bytes_before: number;
+  bytes_after: number;
+  savings_pct: number;
+};
+
+const COMPACT_NOISE_COLS = new Set(["_fetched_at", "_note", "_duplicate_of"]);
+
+const isEmptyCell = (v: unknown): boolean => v === undefined || v === null || (typeof v === "string" && v.trim() === "");
+
+function numericValue(v: unknown): number | undefined {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string") {
+    const s = v.trim();
+    if (/^-?\d+(?:\.\d+)?$/.test(s)) {
+      const n = Number(s);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return undefined;
+}
+
+const round4 = (n: number) => Math.round(n * 10_000) / 10_000;
+
+/**
+ * Compresses tabular rows for agent context windows:
+ * - Drops empty columns and noisy fetch-time metadata (`_fetched_at`, `_note`, `_duplicate_of`)
+ * - Hoists columns whose non-empty value is identical across >= 2 rows into `constants`
+ * - Strips empty fields from each row object
+ * - Summarizes numeric columns (`price_amount`, `rating`, etc.) with count/min/max/avg/median
+ */
+export function compactRows(rows: Row[], columns: string[]): CompactResult {
+  const bytes_before = JSON.stringify(rows).length;
+  if (!rows.length) {
+    return { columns, rows, constants: {}, dropped_columns: [], numeric_summary: {}, bytes_before, bytes_after: bytes_before, savings_pct: 0 };
+  }
+
+  const allCols = columns.length ? columns : [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  const constants: Record<string, string | number | boolean> = {};
+  const dropped_columns: string[] = [];
+  const keptCols: string[] = [];
+  const numeric_summary: Record<string, NumericSummary> = {};
+
+  for (const col of allCols) {
+    if (COMPACT_NOISE_COLS.has(col)) {
+      dropped_columns.push(col);
+      continue;
+    }
+    const vals: (string | number | boolean)[] = [];
+    for (const r of rows) {
+      const v = r[col];
+      if (!isEmptyCell(v) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean")) {
+        vals.push(v);
+      }
+    }
+    if (vals.length === 0) {
+      dropped_columns.push(col);
+      continue;
+    }
+    // Summarize numeric columns even if constant or varying
+    const nums = vals.map(numericValue).filter((n): n is number => n !== undefined);
+    if (nums.length > 0 && nums.length / vals.length >= 0.8) {
+      nums.sort((a, b) => a - b);
+      const mid = Math.floor(nums.length / 2);
+      const median = nums.length % 2 === 1 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
+      const sum = nums.reduce((a, b) => a + b, 0);
+      numeric_summary[col] = {
+        count: nums.length,
+        min: round4(nums[0]),
+        max: round4(nums[nums.length - 1]),
+        avg: round4(sum / nums.length),
+        median: round4(median),
+      };
+    }
+    // Hoist constant columns when there are >= 2 rows and every row has the same value (or all non-empty match and cover >= 80% of rows)
+    if (rows.length >= 2 && vals.length === rows.length) {
+      const first = vals[0];
+      if (vals.every((v) => v === first)) {
+        constants[col] = first;
+        continue;
+      }
+    }
+    keptCols.push(col);
+  }
+
+  const outRows: Row[] = rows.map((r) => {
+    const o: Row = {};
+    for (const c of keptCols) {
+      const v = r[c];
+      if (!isEmptyCell(v)) o[c] = v;
+    }
+    return o;
+  });
+
+  const bytes_after = JSON.stringify(outRows).length;
+  const savings_pct = bytes_before > 0 ? Math.max(0, Math.round(((bytes_before - bytes_after) / bytes_before) * 1000) / 10) : 0;
+
+  return {
+    columns: keptCols,
+    rows: outRows,
+    constants,
+    dropped_columns,
+    numeric_summary,
+    bytes_before,
+    bytes_after,
+    savings_pct,
+  };
+}
+
+

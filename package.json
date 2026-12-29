@@ -13,6 +13,7 @@
     "test:e2e": "npm run build && vitest run -c vitest.e2e.config.ts",
     "test:parity": "npm run build && vitest run -c vitest.parity.config.ts",
     "eval:rubric": "vitest run daemon/test/rubric.test.ts",
+    "eval:replay": "vitest run daemon/test/replay.test.ts",
     "typecheck": "tsc -p extension/tsconfig.json && tsc -p daemon/tsconfig.json",
     "build": "npm run build -w @hasat/extension && npm run build -w @hasat/daemon",
     "setup": "npm run build && node daemon/dist/cli.mjs setup && npx playwright install chromium"

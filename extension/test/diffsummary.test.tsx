@@ -52,4 +52,38 @@ describe("diff summary", () => {
     await settle();
     expect(el.innerHTML).toBe("");
   });
+
+  it("renders colored delta badges for added, removed, price drop, and price increase", async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      new Response(
+        JSON.stringify(
+          url.endsWith("/list_runs")
+            ? { total: 2, runs: [run("b", "completed"), run("a", "completed")] }
+            : {
+                key: "title",
+                counts: { added: 1, removed: 1, changed: 2 },
+                added: [{ title: "Yeni Ürün" }],
+                removed: [{ title: "Silinen Ürün" }],
+                changed: [
+                  { key: "Ceket", changes: { price_amount: { from: "100", to: "80" } }, price_delta: -20, price_pct_change: -20 },
+                  { key: "Bot", changes: { price_amount: { from: "50", to: "65" } }, price_delta: 15, price_pct_change: 30 },
+                ],
+                delta_feed: {
+                  summary: { added: 1, removed: 1, changed: 2, price_drops: 1, price_increases: 1, avg_price_pct_change: 5 },
+                  price_changes: [
+                    { key: "Ceket", column: "price_amount", from: 100, to: 80, price_delta: -20, price_pct_change: -20, direction: "down" },
+                    { key: "Bot", column: "price_amount", from: 50, to: 65, price_delta: 15, price_pct_change: 30, direction: "up" },
+                  ],
+                },
+              },
+        ),
+      ),
+    );
+    const { el } = render(<DiffSummary run={run("b", "completed")} />);
+    await settle();
+    expect(el.querySelector('[data-badge="added"]')).toBeTruthy();
+    expect(el.querySelector('[data-badge="removed"]')).toBeTruthy();
+    expect(el.querySelector('[data-badge="price-down"]')?.textContent).toContain("-20%");
+    expect(el.querySelector('[data-badge="price-up"]')?.textContent).toContain("+30%");
+  });
 });

@@ -98,6 +98,7 @@ async function listFor(tabId: number, job: ListRun, gate: Gate, policy: Unblocke
   if (kind) throw new Error(`${job.url}: ${kind}`);
   if (gate.left?.category === "waf_challenge") throw new Error(blockedError(gate.left, policy, gate.waitedMs));
   if (gate.left) await clearBlockers(tabId, policy, signal, { turnstileMs: 0, pollMs: 5000, stepMs: 1000 }); // waited already: no second wait
+  if (job.preActions?.length) await send(tabId, { cmd: "preActions", actions: job.preActions });
   if (job.list) {
     const { list } = await send<{ list: ConcreteList | null }>(tabId, { cmd: "resolveList", list: job.list });
     if (!list) throw notFound(`the recipe's list was not found on ${job.url} — the page changed; pick the list again`);
@@ -162,7 +163,7 @@ export async function runMode(job: RemoteJob, emit: Emit, signal: AbortSignal, t
     const steps: DetailsStep[] = [...(job.steps ?? [])];
     if (job.fields?.length) steps.push({ kind: "elements", fields: cssFields(job.fields) });
     for (const action of job.actions) steps.push({ kind: "action", action });
-    await runDetails({ kind: "details", title: "", url: job.urls[0], urls: job.urls, steps, options: job.options, clean: false, unblocker: job.unblocker, respectRobots: respect }, emit, signal);
+    await runDetails({ kind: "details", title: "", url: job.urls[0], urls: job.urls, steps, options: job.options, clean: false, unblocker: job.unblocker, respectRobots: respect, ...(job.preActions?.length ? { preActions: job.preActions } : {}) }, emit, signal);
     return;
   }
   const policy = await unblockerPolicy(job.unblocker);
