@@ -1,4 +1,4 @@
-import type { ContactsOptions, DetailsStep, Field, RecipeList, Row, SelectorSet, UnblockerPolicy } from "@hasat/shared";
+import type { ContactsOptions, DetailsStep, Field, PreAction, RecipeList, Row, SelectorSet, UnblockerPolicy } from "@hasat/shared";
 import type { ConcreteList } from "./core/extract";
 
 export type PickKind = "list" | "button" | "field";
@@ -14,6 +14,7 @@ export type ContentMsg =
   | { cmd: "scrollBottom" }
   | { cmd: "netIdle" }
   | { cmd: "click"; target: SelectorSet }
+  | { cmd: "preActions"; actions: PreAction[] }
   | { cmd: "extractPage"; steps: DetailsStep[] }
   | { cmd: "pageInfo" }
   /** the page's embedded data (__NEXT_DATA__, RSC, JSON scripts, JSON-LD) as capture records */

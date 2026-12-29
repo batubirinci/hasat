@@ -85,10 +85,26 @@ const DEFAULT_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
 export class AdaptiveRouter {
   private readonly cache = new Map<string, CachedCapability>();
+  private readonly inflight = new Map<string, Promise<unknown>>();
   private readonly ttlMs: number;
 
   constructor(opts: { ttlMs?: number } = {}) {
     this.ttlMs = opts.ttlMs ?? DEFAULT_CACHE_TTL_MS;
+  }
+
+  /**
+   * Coalesces concurrent cold-start probes for the same `(origin, pathPattern)` cacheKey
+   * so N parallel requests share a single initial route discovery instead of escalating N times.
+   */
+  coalesceProbe<T>(url: string, probe: () => Promise<T>): Promise<T> {
+    const { cacheKey } = derivePathPattern(url);
+    const existing = this.inflight.get(cacheKey);
+    if (existing) return existing as Promise<T>;
+    const p = probe().finally(() => {
+      if (this.inflight.get(cacheKey) === p) this.inflight.delete(cacheKey);
+    });
+    this.inflight.set(cacheKey, p);
+    return p;
   }
 
   decide(req: RouteRequest): RouteDecision {

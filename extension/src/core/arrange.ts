@@ -20,3 +20,36 @@ export const columnsOf = (rows: Row[]): string[] => [...new Set(rows.flatMap((r)
 
 /** Rebuilds rows from `[sourceKey, newKey]` pairs: output key order = pair order, unlisted keys are dropped. */
 export const reshapeRows = (rows: Row[], map: [string, string][]): Row[] => rows.map((r) => Object.fromEntries(map.map(([from, to]) => [to, r[from] ?? ""])));
+
+/**
+ * Merges two or more columns into a new column joined by `separator` (skipping empty parts).
+ * Appends the merged column after the last selected source column; source columns are kept unless `dropSources` is true.
+ */
+export function mergeColumns(
+  columns: string[],
+  rows: Row[],
+  sourceCols: string[],
+  targetName: string,
+  separator = " ",
+  dropSources = false,
+): { columns: string[]; rows: Row[] } {
+  const sources = sourceCols.filter((c) => columns.includes(c));
+  const cleanTarget = targetName.trim();
+  if (sources.length < 2 || !cleanTarget) return { columns, rows };
+  const kept = dropSources ? columns.filter((c) => !sources.includes(c)) : [...columns];
+  let name = cleanTarget;
+  let n = 2;
+  while (kept.includes(name)) name = `${cleanTarget}_${n++}`;
+  const insertAtIdx = dropSources ? kept.length : Math.min(kept.length, Math.max(...sources.map((s) => kept.indexOf(s))) + 1);
+  const nextCols = insertAt(kept, insertAtIdx, name);
+  const nextRows = rows.map((r) => {
+    const merged = sources
+      .map((c) => String(r[c] ?? "").trim())
+      .filter(Boolean)
+      .join(separator);
+    const out: Row = {};
+    for (const c of nextCols) out[c] = c === name ? merged : (r[c] ?? "");
+    return out;
+  });
+  return { columns: nextCols, rows: nextRows };
+}

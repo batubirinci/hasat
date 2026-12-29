@@ -12,6 +12,7 @@ import { resolve, selectorSetFor } from "../core/selectors";
 import { addColumns, automaticExtract, pageMetadata, phones } from "../core/structured";
 import { PENDING_EVENT } from "../core/nethook";
 import { mainTextPage } from "../core/text";
+import { runPreActions } from "../core/preactions";
 import { signInWall, unblockPage, wafPage } from "../core/unblock";
 import { waitForContent } from "../core/wait";
 import type { ContentMsg, PickCancelled, Picked, PickKind } from "../messages";
@@ -153,6 +154,8 @@ async function handle(m: ContentMsg): Promise<unknown> {
       el.click();
       return { ok: true };
     }
+    case "preActions":
+      return runPreActions(document, m.actions);
     case "detectLists": {
       await waitForContent(document, 8000, 400, 2);
       return pageLists(document, m.item);

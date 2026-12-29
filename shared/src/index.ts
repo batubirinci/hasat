@@ -22,6 +22,11 @@ export type PaginationSpec = { method: PaginationMethod; next?: SelectorSet; max
 export type DetailsAction = "json_ld" | "page_metadata" | "phone" | "google_maps";
 /** text = the page's main text (mode "text"). */
 export type DetailsStep = { kind: "elements"; fields: Field[] } | { kind: "action"; action: DetailsAction } | { kind: "text"; options: TextOptions };
+/** Safe pre-extraction steps (max 3 per page; click targets matching DESTRUCTIVE are always refused). */
+export type PreAction =
+  | { kind: "click"; css: string }
+  | { kind: "wait_for"; css: string; timeoutMs?: number }
+  | { kind: "scroll_to"; css: string };
 
 import type { Cell } from "./cell";
 export type RunOptions = { concurrency: number; delayMs: number; jitterPct: number; timeoutMs: number; maxItems?: number };

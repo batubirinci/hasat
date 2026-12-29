@@ -283,7 +283,7 @@ export function buildServer(
 
   server.tool(
     "read",
-    "Auto-route doc/PDF/JSON/API or bounded list preview (max_items 20, max_pages 2; section/cursor; ephemeral unless persist: true).",
+    "Auto-route doc/PDF/JSON/API, query-focused sections (query), batch read (urls: 1-15), or bounded list preview (max_items 20, max_pages 2; section/cursor; ephemeral unless persist: true).",
     mcpReadShape,
     (a) => call("read", a),
   );
