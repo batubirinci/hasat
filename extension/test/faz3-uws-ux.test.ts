@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { imageFileName } from "@hasat/shared";
 import { mergeColumns } from "../src/core/arrange";
 import { formatImageFilename } from "../src/core/images";
 import { parseSitemapLocs } from "../src/ui/sidepanel/PageTool";
@@ -29,5 +30,10 @@ describe("Faz 3: UWS UX parity helpers", () => {
   it("formatImageFilename builds safe multi-column filenames preserving extension", () => {
     const row = { brand: "Trendyol Collection", name: "Vizon Blazer / XL" };
     expect(formatImageFilename("{brand}-{name}-{i}", row, 0, "https://cdn.test/img.webp?v=2")).toBe("Trendyol-Collection-Vizon-Blazer-XL-1.webp");
+  });
+
+  it("imageFileName supports {i} alias alongside {group} and {host}", () => {
+    const row = { url: "https://cdn.shop.test/hero-photo.png", page: "https://shop.test/catalog", group: "800x600", alt: "Hero" };
+    expect(imageFileName("{group}-{i}-{host}", row, 2)).toBe("800x600-2-shop.test.png");
   });
 });

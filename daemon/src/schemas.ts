@@ -458,6 +458,12 @@ export type ScrapeArgs = z.infer<typeof scrapeArgs>;
 export const HELP_TOPICS = ["modes", "recipes", "sinks", "filters", "join", "blockers", "pagination", "cli", "all"] as const;
 export type HelpTopic = (typeof HELP_TOPICS)[number];
 
+export const preAction = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("click"), css: z.string().min(1).max(300) }).strict(),
+  z.object({ kind: z.literal("wait_for"), css: z.string().min(1).max(300), timeoutMs: z.number().int().min(100).max(10_000).optional() }).strict(),
+  z.object({ kind: z.literal("scroll_to"), css: z.string().min(1).max(300) }).strict(),
+]);
+
 export const readShape = {
   url: httpUrl.optional(),
   urls: z.array(httpUrl).min(1).max(15).optional().describe("batch read 1-15 URLs sharing max_chars budget"),
@@ -473,6 +479,7 @@ export const readShape = {
   use: listUse.optional().describe("override auto list {item, candidate}"),
   where: z.string().min(1).max(1000).superRefine(parses(parseWhere)).optional(),
   columns: z.array(column).min(1).max(200).optional(),
+  pre_actions: z.array(preAction).min(1).max(3).optional().describe("up to 3 safe pre-extraction actions (click/wait_for/scroll_to)"),
   persist: z.boolean().optional().describe("persist run_id to SQLite (default false)"),
   browser: z.enum(["auto", "chrome", "headless"]).optional(),
   use_session: z.boolean().optional(),
@@ -730,6 +737,7 @@ export const mcpReadShape = {
   use: cAny(),
   where: cAny(),
   columns: cAny(),
+  pre_actions: cAny(),
   persist: cAny(),
   browser: cAny(),
   use_session: cAny(),

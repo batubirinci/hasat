@@ -251,9 +251,13 @@ const configuredLang = () => (configured ??= headlessLang());
  * Prefer CDP Emulation.setUserAgentOverride (see applyClientHints) over `--user-agent` so high-entropy Client Hints stay intact;
  * `userAgent` remains supported when explicitly passed.
  */
+const configuredExecutablePath = (): string | undefined =>
+  env("CHROMIUM_EXECUTABLE_PATH") || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
+
 export function launchOptions(cfg: Config, userAgent?: string, lang = configuredLang()) {
+  const executablePath = configuredExecutablePath();
   return {
-    channel: "chromium", // full Chromium in new headless mode: the headless shell cannot load extensions
+    ...(executablePath ? { executablePath } : { channel: "chromium" }), // full Chromium in new headless mode: the headless shell cannot load extensions
     headless: true,
     chromiumSandbox: true,
     args: [`--disable-extensions-except=${cfg.extensionDir}`, `--load-extension=${cfg.extensionDir}`, `--lang=${lang}`, `--accept-lang=${acceptLanguages(lang)}`, ...(userAgent ? [`--user-agent=${userAgent}`] : [])],
@@ -268,7 +272,9 @@ export function launchOptions(cfg: Config, userAgent?: string, lang = configured
  */
 export function directLaunchOptions(cfg: Pick<Config, "proxy">, lang = configuredLang()): LaunchOptions {
   const noSandbox = env("CHROMIUM_NO_SANDBOX") === "1";
+  const executablePath = configuredExecutablePath();
   return {
+    ...(executablePath ? { executablePath } : {}),
     headless: true,
     chromiumSandbox: !noSandbox,
     args: [

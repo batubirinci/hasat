@@ -81,7 +81,7 @@ export function imageFileName(template: string, row: Row, index: number, ext?: s
   } catch {
     // a malformed url or page leaves {name} / {host} empty
   }
-  const vars: Row = { ...row, index: String(index), name: file.replace(IMAGE_EXT, ""), host };
+  const vars: Row = { ...row, index: String(index), i: String(index), name: file.replace(IMAGE_EXT, ""), host };
   const base = template
     .replace(/\{(\w+)\}/g, (_, k: string) => cellText(vars[k]))
     .replace(/[^\w.-]+/g, "_")

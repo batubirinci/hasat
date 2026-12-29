@@ -176,6 +176,8 @@ export const en = {
   "images.needPermission": "Downloading needs the downloads permission.",
   "images.started": "{count} {count, download|downloads} started → Downloads/{folder}",
   "images.toTable": "Put in a table",
+  "images.hideSmall": "Hide icons & small images (< 300 px)",
+  "images.hideSmallHint": "Filters out tiny UI icons, badges and thumbnails",
 
   "run.start": "Run",
   "run.startCount": "Run · {count} {count, URL|URLs}",
