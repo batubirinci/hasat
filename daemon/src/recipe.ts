@@ -1,7 +1,7 @@
 import { Cron } from "croner";
 import { z } from "zod";
 import { DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type DetailsAction, type Recipe, type RemoteJob } from "@hasat/shared";
-import { aggregateSpec, contactsOptions, field as cssField, httpUrl, itemFilter, joinOptions, jsonPath, listPick, listUse, pathFields, renameReservedPatterns, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
+import { aggregateSpec, contactsOptions, field as cssField, httpUrl, itemFilter, joinOptions, jsonPath, listPick, listUse, pathFields, preAction, renameReservedPatterns, shopifyOptions, textOptions, unblockerOptions } from "./schemas";
 import { capped, jsonRequests, urlValues } from "./urls";
 import type { Row } from "@hasat/shared";
 
@@ -130,6 +130,7 @@ export const recipeObject = z.object({
     .optional()
     .describe("false keeps rows as scraped; an object cleans as clean: true, with the steps it names changed; default as scrape's clean"),
   unblocker: unblockerOptions.optional(),
+  preActions: z.array(preAction).min(1).max(3).optional().describe("list/details/text: up to 3 safe pre-extraction actions"),
   key: z.string().min(1).optional().describe("the column that identifies an item, for diff_runs (e.g. title_url)"),
   requiresSession: z.boolean().optional().describe("needs the user's logged-in Chrome"),
   respectRobots: z.boolean().optional().describe("false: do not follow robots.txt (the user takes responsibility, with robotsReason); default true"),
@@ -184,6 +185,7 @@ export const recipeSchema = recipeObject.superRefine((r, ctx) => {
     bad((e as Error).message);
   }
   if (r.mode !== "images" && r.sinks?.some((s) => typeof s === "object" && s.type === "images_dir")) bad("images_dir sinks need an images recipe");
+  if (r.preActions?.length && r.mode !== "list" && r.mode !== "details" && r.mode !== "text") bad("preActions are only supported for list, details and text recipes");
   if (r.schedule?.enabled && r.mode !== "join" && !r.start.urls?.length && !r.urlsFrom) bad("a scheduled recipe needs start.urls (urls given to run_recipe apply to that run only)");
 }).transform(({ use, ...r }) => ({ ...r, ...(use ? listPick({ ...r, use }) : {}), options: { ...DEFAULT_OPTIONS, ...(r.mode === "json" ? JSON_OPTIONS : {}), ...r.options } }));
 
@@ -192,7 +194,8 @@ export const JSON_OPTIONS = { concurrency: 4, delayMs: 250 };
 
 /** The job for one run of r; urls (run_recipe) replace start.urls; source = urlsFrom's rows (the caller reads them). */
 export function recipeToJob(r: Recipe, urls?: string[], source?: Row[], respectRobots?: boolean): RemoteJob {
-  const job: RemoteJob = r.unblocker ? { ...jobOf(r, urls, source), unblocker: r.unblocker } : jobOf(r, urls, source);
+  let job: RemoteJob = r.unblocker ? { ...jobOf(r, urls, source), unblocker: r.unblocker } : jobOf(r, urls, source);
+  if (r.preActions?.length) job = { ...job, preActions: r.preActions };
   return (respectRobots ?? r.respectRobots) === false ? { ...job, respectRobots: false } : job; // the extension follows robots.txt unless told not to
 }
 

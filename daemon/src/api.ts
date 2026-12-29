@@ -114,7 +114,11 @@ async function useSession(d: Deps, url: string): Promise<() => Promise<void>> {
 
 /** The job for scrape args; source = the urls_from run's rows (the caller reads them). */
 export function toRemoteJob(a: ScrapeArgs, source?: Row[]): RemoteJob {
-  const job: RemoteJob = a.unblocker ? { ...jobOf(a, source), unblocker: a.unblocker } : jobOf(a, source);
+  if (a.pre_actions?.length && a.mode !== "list" && a.mode !== "details" && a.mode !== "text") {
+    throw new Error(`pre_actions are only supported for list, details and text modes (got "${a.mode}")`);
+  }
+  let job: RemoteJob = a.unblocker ? { ...jobOf(a, source), unblocker: a.unblocker } : jobOf(a, source);
+  if (a.pre_actions?.length) job = { ...job, preActions: a.pre_actions };
   return a.respect_robots === false ? { ...job, respectRobots: false } : job; // the extension follows robots.txt unless told not to
 }
 

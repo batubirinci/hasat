@@ -23,8 +23,13 @@ export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Pr
   const policy = await unblockerPolicy(job.unblocker);
   job.list = { ...job.list, token: crypto.randomUUID() }; // the items this run's reads weigh for growth are its own (readList)
   let read1 = !!job.later;
+  let preRan = false;
   const read = async () => {
     await clearBlockers(job.tabId, policy, signal); // before every page: a banner may come with the next one
+    if (!preRan && job.preActions?.length) {
+      preRan = true;
+      await send(job.tabId, { cmd: "preActions", actions: job.preActions });
+    }
     // the first read is the first page as detect_lists showed it: the columns grow from the second on (from the first, past a run's first URL)
     const { rows, ...next } = await send<ListRead>(job.tabId, { cmd: "extractList", list: job.list, grow: read1 });
     read1 = true;

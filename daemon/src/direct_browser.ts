@@ -2587,6 +2587,11 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
             const structured = structuredNote(pageInfo.contentType, pageInfo.sniffed);
             if (structured) throw new Error(structured);
 
+            if (job.preActions?.length) {
+              const pre = await callContent<DirectPreActionReport>(s.page, opts.cfg.extensionDir, { cmd: "preActions", actions: job.preActions }, true);
+              if (pre.executed > 0) await s.page.waitForTimeout(150);
+            }
+
             const outRow: Row = { _url: url };
             let pageWords: number | undefined;
 
@@ -2778,6 +2783,11 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
           const structured = structuredNote(pageInfo.contentType, pageInfo.sniffed);
           if (structured) throw new Error(`${url}: ${structured}`);
           if ((pageInfo.httpStatus ?? 0) >= 400) throw new Error(`HTTP ${pageInfo.httpStatus}`);
+
+          if (job.preActions?.length) {
+            const pre = await callContent<DirectPreActionReport>(s.page, opts.cfg.extensionDir, { cmd: "preActions", actions: job.preActions }, true);
+            if (pre.executed > 0) await s.page.waitForTimeout(150);
+          }
 
           let found: ConcreteList;
           if (job.list) {

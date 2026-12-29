@@ -244,6 +244,12 @@ export const unblockerOptions = z
   .strict()
   .describe("per blocker category: handle, warn or error, over the extension's settings");
 
+export const preAction = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("click"), css: z.string().min(1).max(300) }).strict(),
+  z.object({ kind: z.literal("wait_for"), css: z.string().min(1).max(300), timeoutMs: z.number().int().min(100).max(10_000).optional() }).strict(),
+  z.object({ kind: z.literal("scroll_to"), css: z.string().min(1).max(300) }).strict(),
+]);
+
 export const detectShape = { url: httpUrl, browser, respect_robots: respectRobots, robots_reason: robotsReason, timeout_seconds: timeoutSeconds.describe("how long the page may take to load, in seconds (5–120, default 30)") };
 export const scrapeShape = {
   mode: z.enum(["list", "details", "api", "json", "contacts", "images", "text", "shopify", "maps", "join"]).default("list"),
@@ -336,6 +342,7 @@ export const scrapeShape = {
     .optional()
     .describe("images mode options, all off by default"),
   unblocker: unblockerOptions.optional(),
+  pre_actions: z.array(preAction).min(1).max(3).optional().describe("list/details/text: up to 3 safe pre-extraction actions (click/wait_for/scroll_to)"),
   max_items: z.number().int().positive().optional().describe("stop after about this many rows; details, text, contacts: the first N URLs; shopify: N products; maps: N places (default 500)"),
   max_urls: z.number().int().positive().optional().describe("json: GET only the first N URLs (try a url_template on 3 first); list: read only the first N urls; other modes ignore it"),
   retry_failed_from: z.string().uuid().optional().describe("re-run only the rows of this run that are not ok, as a new run merged back in order"),
@@ -458,12 +465,6 @@ export type ScrapeArgs = z.infer<typeof scrapeArgs>;
 export const HELP_TOPICS = ["modes", "recipes", "sinks", "filters", "join", "blockers", "pagination", "cli", "all"] as const;
 export type HelpTopic = (typeof HELP_TOPICS)[number];
 
-export const preAction = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("click"), css: z.string().min(1).max(300) }).strict(),
-  z.object({ kind: z.literal("wait_for"), css: z.string().min(1).max(300), timeoutMs: z.number().int().min(100).max(10_000).optional() }).strict(),
-  z.object({ kind: z.literal("scroll_to"), css: z.string().min(1).max(300) }).strict(),
-]);
-
 export const readShape = {
   url: httpUrl.optional(),
   urls: z.array(httpUrl).min(1).max(15).optional().describe("batch read 1-15 URLs sharing max_chars budget"),
@@ -571,6 +572,7 @@ export const mcpScrapeShape = {
     .passthrough()
     .optional(),
   unblocker: cAny(),
+  pre_actions: cAny(),
   max_items: cAny().describe("cap (URLs/products/places)"),
   max_urls: cAny().describe("json/list; other modes ignore it"),
   retry_failed_from: cAny().describe("merged in order"),
@@ -713,6 +715,7 @@ export const mcpSaveRecipeShape = {
   options: cAny(),
   cleaning: cAny().describe("an object cleans as clean: true"),
   unblocker: cAny(),
+  preActions: cAny(),
   key: cAny(),
   requiresSession: cAny(),
   respectRobots: cAny(),

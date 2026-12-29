@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { cellText, DEFAULT_OPTIONS, type DetailsStep, type Field } from "@hasat/shared";
+import { cellText, DEFAULT_OPTIONS, type DetailsStep, type Field, type PreAction } from "@hasat/shared";
 import { columnsOf } from "../../core/arrange";
 import { unique } from "../../core/fields";
 import { getRows, listTables, type TableMeta } from "../../db";
@@ -9,6 +9,7 @@ import { t } from "../i18n";
 import { Button, Card, Field as FieldRow, FileButton, Select, Toggle } from "../kit";
 import { Stepper, useStepper } from "../kit/Stepper";
 import { activeTab, cancelPick, errMsg, pick } from "../shared";
+import { PreActionsCard } from "./PreActionsCard";
 import { RunStep, type ToolProps } from "./RunStep";
 import type { RecipeDraft } from "../SaveRecipe";
 
@@ -85,6 +86,7 @@ export function PageTool({ run, onRun, onStop, onHome }: ToolProps) {
   const [concurrency, setConcurrency] = useState(DEFAULT_OPTIONS.concurrency);
   const [delayMs, setDelayMs] = useState(DEFAULT_OPTIONS.delayMs);
   const [clean, setClean] = useState(true);
+  const [preActions, setPreActions] = useState<PreAction[]>([]);
   const [hint, setHint] = useState("");
   const [pending, setPending] = useState<number | null>(null); // tab id of a pick in progress
   const [err, setErr] = useState("");
@@ -151,10 +153,10 @@ export function PageTool({ run, onRun, onStop, onHome }: ToolProps) {
   function start() {
     const host = URL.canParse(urls[0]) ? new URL(urls[0]).hostname : "";
     setStep(3);
-    onRun({ kind: "details", title: host ? `${t("tool.pages")} · ${host}` : t("tool.pages"), url: urls[0], urls, steps, options: { ...DEFAULT_OPTIONS, concurrency, delayMs }, clean });
+    onRun({ kind: "details", title: host ? `${t("tool.pages")} · ${host}` : t("tool.pages"), url: urls[0], urls, steps, options: { ...DEFAULT_OPTIONS, concurrency, delayMs }, clean, ...(preActions.length ? { preActions } : {}) });
   }
 
-  const draft = (): RecipeDraft => ({ mode: "details", start: { urls }, details: { steps }, options: { ...DEFAULT_OPTIONS, concurrency, delayMs }, ...(clean ? {} : { cleaning: false as const }) });
+  const draft = (): RecipeDraft => ({ mode: "details", start: { urls }, details: { steps }, options: { ...DEFAULT_OPTIONS, concurrency, delayMs }, ...(clean ? {} : { cleaning: false as const }), ...(preActions.length ? { preActions } : {}) });
   const error = err && (
     <p className="error" role="alert">
       {err}
@@ -217,6 +219,7 @@ export function PageTool({ run, onRun, onStop, onHome }: ToolProps) {
             )}
             {fields.length > 0 && <FieldChips items={fields} onChange={setFields} />}
           </Card>
+          <PreActionsCard actions={preActions} onChange={setPreActions} />
           <Card title={t("card.options")}>
             <FieldRow label={t("opt.parallel")}>
               <input className="input" type="number" min={1} max={10} value={concurrency} onChange={(e) => setConcurrency(Math.min(10, Math.max(1, Number(e.target.value) || 1)))} />
