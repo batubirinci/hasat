@@ -235,3 +235,37 @@ export function loadFileConfig(home: string): Pick<Config, "sinks" | "proxy" | "
     if (tooBroad(dir)) console.error(`hasat: export_dirs in ${file} lists ${dir} — too broad (/, the home folder or a folder above it would let export_run write anywhere below it), so it is ignored; list the folders exports belong in`);
   return { sinks: r.data.sinks, proxy: r.data.headless.proxy, exportDirs: r.data.export_dirs };
 }
+
+const SINK_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Validates and saves a named sink into `<home>/config.json` (mode 0600, atomic rename). Never echoes secrets in errors. */
+export function saveSinkConfig(home: string, name: string, def: SinkDef): Record<string, SinkDef> {
+  if (!SINK_NAME.test(name)) throw new Error("sink name must match [A-Za-z0-9_-]{1,64}");
+  const parsedSink = sinkDef.parse(def);
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const file = join(home, "config.json");
+  let base: Record<string, unknown> = {};
+  if (existsSync(file)) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) base = parsed as Record<string, unknown>;
+    } catch {
+      throw new Error(`${file}: not valid JSON`);
+    }
+  }
+  const existingSinks = base.sinks && typeof base.sinks === "object" && !Array.isArray(base.sinks) ? { ...(base.sinks as Record<string, unknown>) } : {};
+  existingSinks[name] = parsedSink;
+  const candidate = { ...base, sinks: existingSinks };
+  const checked = fileConfig.safeParse(candidate);
+  if (!checked.success) throw new Error(`${file}: ${checked.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+
+  const temp = `${file}.${process.pid}-${randomBytes(4).toString("hex")}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(candidate, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+  try {
+    renameSync(temp, file);
+    chmodSync(file, 0o600);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+  return checked.data.sinks;
+}

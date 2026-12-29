@@ -4,7 +4,7 @@ import { Cron } from "croner";
 import { SITE_DOWN, blockedAdvice, captureTimeoutMs, captureVerdict, failureReason, nextStep, pageBlocked, pageReason, rowReason, structuredNote, type Instance, type ReasonContext, type PageFacts, clean, type CleaningDrop, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, chunkDocument, compactRows, cutCell, cutRow, DOC_DEFAULT_MAX_CHARS, fit, fitDocumentRow, focusDocument, summarizeJsonLd, type Budget, type DocSection } from "./budget";
-import { mcpKey, signedRoots, type Config } from "./config";
+import { mcpKey, saveSinkConfig, signedRoots, sinkDef, type Config } from "./config";
 import type { DirectBrowser } from "./direct_browser";
 import { diffRows, summarizeDeltaFeed } from "./diff";
 import { exportDir, writeExport } from "./exportfile";
@@ -14,7 +14,7 @@ import { useMv3Headless } from "./headless";
 import type { Hub, HubConn, RunEvent } from "./hub";
 import { importLegacy } from "./legacy";
 import { JSON_OPTIONS, recipeSchema, recipeToJob } from "./recipe";
-import { DeliveredWithWarning, deliver, deliverAll, namedSink, slug, toImagesDir, type SinkTarget } from "./sinks";
+import { DeliveredWithWarning, deliver, deliverAll, namedSink, slug, testSink, toImagesDir, type SinkTarget } from "./sinks";
 import { pathTree, sitemapUrls } from "./sitemap";
 import { capped, jsonRequests, urlValues } from "./urls";
 import { captureArgs, detectArgs, diffArgs, discoverArgs, exportArgs, getRunArgs, importArgs, listPick, listRunsArgs, readArgs, recipeIdArgs, renameReservedIn, runIdArgs, runRecipeArgs, scrapeArgs, type ScrapeArgs } from "./schemas";
@@ -2124,5 +2124,33 @@ export const TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
   run_recipe: runRecipe,
 };
 
+function saveSinkApi(d: Deps, raw: unknown) {
+  const input = (raw ?? {}) as { name?: unknown; sink?: unknown };
+  if (typeof input.name !== "string" || !input.name.trim()) throw new Error("name is required");
+  const def = sinkDef.parse(input.sink);
+  const updated = saveSinkConfig(d.cfg.home, input.name.trim(), def);
+  d.cfg.sinks = updated;
+  return {
+    ok: true,
+    sinks: Object.entries(updated).map(([name, s]) => ({ name, type: s.type })),
+  };
+}
+
+async function testSinkApi(d: Deps, raw: unknown) {
+  const input = (raw ?? {}) as { name?: unknown; sink?: unknown };
+  let def;
+  if (typeof input.name === "string" && input.name.trim()) {
+    def = namedSink(d.cfg.sinks, input.name.trim());
+    if (!def) throw new Error(`no sink named "${input.name.trim()}" in ~/.hasat/config.json`);
+  } else {
+    def = sinkDef.parse(input.sink);
+  }
+  return testSink(def, { exportsDir: join(d.cfg.home, "exports") });
+}
+
 /** HTTP-only calls for the masa (not MCP tools). */
-export const PAGE_TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = { daemon_info: daemonInfo };
+export const PAGE_TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
+  daemon_info: daemonInfo,
+  save_sink: saveSinkApi,
+  test_sink: testSinkApi,
+};

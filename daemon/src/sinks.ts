@@ -3,9 +3,9 @@ import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { imageFileName, type Row, type SinkRef, cellText } from "@hasat/shared";
-import type { SinkDef } from "./config";
+import { sinkDef, type SinkDef } from "./config";
 import { OutsideError, writeExport, writeGuarded } from "./exportfile";
-import { fetchBody, privateHost } from "./sitemap";
+import { fetchBody, privateAddress, privateHost } from "./sitemap";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 
@@ -439,4 +439,103 @@ async function sheetsDelivery(def: { serviceAccountFile: string; spreadsheetId: 
   const done = `${t.rows.length} rows → sheet ${def.sheet}${notes.length ? ` (${notes.join("; ")})` : ""}`;
   if (warn.length) throw new DeliveredWithWarning(done); // the run's sink_errors (recipe, schedule), export_run's result
   return done;
+}
+
+export type SinkTestResult = { ok: boolean; detail: string; status?: number };
+
+/**
+ * Safely validates and tests a sink configuration.
+ * Webhook targets are strictly SSRF-guarded (private/loopback/link-local/metadata IPs blocked unless allowPrivate).
+ * Never leaks secrets or private keys in returned details.
+ */
+export async function testSink(
+  rawDef: SinkDef,
+  opts?: { exportsDir?: string; allowPrivate?: boolean; fetcher?: typeof fetch },
+): Promise<SinkTestResult> {
+  const parsed = sinkDef.safeParse(rawDef);
+  if (!parsed.success) {
+    return { ok: false, detail: parsed.error.issues.map((i) => `${i.path.join(".") || "sink"}: ${i.message}`).join("; ") };
+  }
+  const def = parsed.data;
+  const allowPrivate = opts?.allowPrivate === true;
+
+  switch (def.type) {
+    case "csv":
+    case "json":
+    case "jsonl":
+    case "xlsx":
+    case "sqlite":
+    case "images_dir": {
+      if (opts?.exportsDir) {
+        try {
+          exportsRoot(opts.exportsDir);
+        } catch (e) {
+          return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+        }
+      }
+      return { ok: true, detail: `${def.type} local export target ready` };
+    }
+    case "webhook": {
+      let u: URL;
+      try {
+        u = new URL(def.url);
+      } catch {
+        return { ok: false, detail: "invalid webhook URL" };
+      }
+      const host = u.hostname.replace(/^\[|\]$/g, "");
+      if (!allowPrivate) {
+        if (host.toLowerCase() === "localhost" || host.endsWith(".localhost")) {
+          return { ok: false, detail: `SSRF blocked: private host ${host} is not allowed` };
+        }
+        try {
+          if (await privateHost(host)) {
+            return { ok: false, detail: `SSRF blocked: private address for ${host} is not allowed` };
+          }
+        } catch {
+          // If DNS lookup fails for an IP literal, check privateAddress directly
+          if (privateAddress(host)) return { ok: false, detail: `SSRF blocked: private address ${host} is not allowed` };
+          return { ok: false, detail: `DNS lookup failed for ${host}` };
+        }
+      }
+      const body = JSON.stringify({ test: true, source: "hasat", timestamp: new Date().toISOString() });
+      const ts = String(Math.floor(Date.now() / 1000));
+      const headers: Record<string, string> = { "content-type": "application/json", "x-hasat-timestamp": ts };
+      if (def.secret) headers["x-hasat-signature"] = `sha256=${createHmac("sha256", def.secret).update(`${ts}.${body}`).digest("hex")}`;
+      try {
+        const doFetch = opts?.fetcher ?? fetch;
+        const r = await doFetch(def.url, { method: "POST", headers, body, redirect: "error", signal: AbortSignal.timeout(10_000) });
+        return { ok: r.ok, status: r.status, detail: r.ok ? `HTTP ${r.status} OK` : `HTTP ${r.status}` };
+      } catch (e) {
+        return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+      }
+    }
+    case "sheets": {
+      try {
+        const st = lstatSync(def.serviceAccountFile, { throwIfNoEntry: false });
+        if (!st || !st.isFile()) return { ok: false, detail: "service account file not found or not a regular file" };
+        let sa: Partial<ServiceAccount>;
+        try {
+          sa = JSON.parse(readFileSync(def.serviceAccountFile, "utf8")) as Partial<ServiceAccount>;
+        } catch {
+          return { ok: false, detail: "service account file is not valid JSON" };
+        }
+        if (!sa.client_email || !sa.private_key) return { ok: false, detail: "service account JSON missing client_email or private_key" };
+        return { ok: true, detail: `Google Sheets credentials valid (${def.sheet})` };
+      } catch (e) {
+        return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+      }
+    }
+    case "postgres": {
+      try {
+        const u = new URL(def.url);
+        const host = u.hostname.replace(/^\[|\]$/g, "");
+        if (!allowPrivate && host === "169.254.169.254") {
+          return { ok: false, detail: "SSRF blocked: metadata address is not allowed" };
+        }
+        return { ok: true, detail: `Postgres target validated (${def.table})` };
+      } catch {
+        return { ok: false, detail: "invalid postgres connection URL" };
+      }
+    }
+  }
 }
