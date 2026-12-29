@@ -1922,11 +1922,13 @@ export async function readPage(d: Deps, raw: unknown): Promise<Record<string, un
     let error = res.error;
     let lane: string = res.lane;
 
-    // Escalate cleanly to DirectBrowser when FastEngine detects zero-SSR SPA or browser-needed page
-    if (res.needsBrowser && d.directBrowser?.isEnabled() && a.browser !== "chrome") {
+    // Escalate cleanly to DirectBrowser when FastEngine detects zero-SSR SPA or pre_actions are requested
+    let preActionReport: { executed: number; skipped: { index: number; kind: string; reason: string }[] } | undefined;
+    if ((res.needsBrowser || a.pre_actions?.length) && d.directBrowser?.isEnabled() && a.browser !== "chrome") {
       const direct = await d.directBrowser.extractText(url, {
         respectRobots: a.respect_robots !== false,
         timeoutMs: loadMs(a),
+        ...(a.pre_actions?.length ? { preActions: a.pre_actions } : {}),
       });
       content = typeof direct.row.text === "string" ? direct.row.text : "";
       title = typeof direct.row.title === "string" ? direct.row.title : title;
@@ -1936,7 +1938,10 @@ export async function readPage(d: Deps, raw: unknown): Promise<Record<string, un
       next = typeof direct.row._next === "string" ? direct.row._next : undefined;
       warning = typeof direct.row._warning === "string" ? direct.row._warning : undefined;
       error = typeof direct.row._error === "string" ? direct.row._error : undefined;
+      preActionReport = direct.preActions;
       lane = "direct_browser";
+    } else if (a.pre_actions?.length) {
+      warnings.push("pre_actions require direct browser rendering; skipped on static HTTP lane");
     }
 
     if (status === "blocked" || status === "robots_disallowed" || status === "http_error" || status === "unsupported_format" || status === "error") {
@@ -2017,6 +2022,7 @@ export async function readPage(d: Deps, raw: unknown): Promise<Record<string, un
       ...(title ? { title } : {}),
       ...(finalUrl && finalUrl !== url ? { final_url: finalUrl } : {}),
       ...(structured ? { structured } : {}),
+      ...(preActionReport ? { pre_actions: preActionReport } : {}),
       ...(parsedJson !== undefined ? { data: parsedJson } : { content: outContent }),
       ...(focused
         ? {

@@ -286,14 +286,17 @@ export function ImagesTool({ run, onRun, onStop, onHome }: ToolProps) {
   const [page, setPage] = useState("");
   const [rows, setRows] = useState<Row[]>([]);
   const [off, setOff] = useState<Set<string>>(new Set()); // unchecked groups
+  const [hideSmall, setHideSmall] = useState(false);
   const [template, setTemplate] = useState("{index}-{name}");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
+  const visibleRows = hideSmall ? rows.filter((r) => cellText(r.size) !== "icon" && cellText(r.size) !== "small") : rows;
   const byGroup = new Map<string, Row[]>();
-  for (const r of rows) byGroup.set(cellText(r.group), [...(byGroup.get(cellText(r.group)) ?? []), r]);
+  for (const r of visibleRows) byGroup.set(cellText(r.group), [...(byGroup.get(cellText(r.group)) ?? []), r]);
   const groups = [...byGroup].sort((a, b) => b[1].length - a[1].length);
-  const chosen = rows.filter((r) => !off.has(cellText(r.group)));
+  const chosen = visibleRows.filter((r) => !off.has(cellText(r.group)));
+  const templatePresets = ["{index}-{name}", "{group}-{index}", "{alt}-{index}", "{host}-{index}"];
 
   async function scan() {
     setErr("");
@@ -346,6 +349,7 @@ export function ImagesTool({ run, onRun, onStop, onHome }: ToolProps) {
       {step === 2 && (
         <>
           <Card title={t("images.groups")} actions={<span className="muted">{t("images.chosen", { count: chosen.length })}</span>}>
+            <Toggle label={t("images.hideSmall")} hint={t("images.hideSmallHint")} checked={hideSmall} onChange={setHideSmall} />
             {groups.map(([g, items]) => (
               <label key={g} className="choice">
                 <input type="checkbox" checked={!off.has(g)} onChange={(e) => setOff((s) => (e.target.checked ? new Set([...s].filter((x) => x !== g)) : new Set([...s, g])))} />
@@ -365,6 +369,13 @@ export function ImagesTool({ run, onRun, onStop, onHome }: ToolProps) {
             <Field label={t("images.names")} hint={t("images.namesHint", { example: chosen[0] ? imageFileName(template, chosen[0], 1) : "—" })}>
               <input className="input mono" value={template} onChange={(e) => setTemplate(e.target.value)} />
             </Field>
+            <div className="row wrap" style={{ gap: "6px", marginBottom: "8px" }}>
+              {templatePresets.map((preset) => (
+                <Button key={preset} variant={template === preset ? "primary" : "ghost"} onClick={() => setTemplate(preset)}>
+                  {preset}
+                </Button>
+              ))}
+            </div>
             <Button icon="download" disabled={!chosen.length} onClick={() => void download()}>
               {t("images.download", { count: chosen.length })}
             </Button>

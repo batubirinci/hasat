@@ -36,6 +36,7 @@ import {
   type PageFacts,
   type PageInfo,
   type PathField,
+  type PreAction,
   type RareField,
   type RemoteJob,
   type RemotePagination,
@@ -1627,10 +1628,16 @@ export type DirectBrowserOptions = {
   htmlToMarkdown?: (html: string, url: string) => { markdown: string; title?: string };
 };
 
+export type DirectPreActionReport = {
+  executed: number;
+  skipped: { index: number; kind: string; reason: string }[];
+};
+
 export type DirectTextResult = {
   row: Row;
   pageInfo: PageInfo;
   timingMs: number;
+  preActions?: DirectPreActionReport;
 };
 
 export type DirectRunOptions = {
@@ -2239,6 +2246,7 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
       cookies?: SessionCookie[];
       signal?: AbortSignal;
       wrapUntrusted?: boolean;
+      preActions?: PreAction[];
     } = {},
   ): Promise<DirectTextResult> {
     const t0 = performance.now();
@@ -2263,6 +2271,18 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
           if (structured) {
             const row = pageRow({ _url: url, _error: structured }, "text", pageInfo, new Date().toISOString());
             return { row, pageInfo, timingMs: performance.now() - t0 };
+          }
+          let preActionsReport: DirectPreActionReport | undefined;
+          if (o.preActions?.length) {
+            preActionsReport = await callContent<DirectPreActionReport>(
+              s.page,
+              opts.cfg.extensionDir,
+              { cmd: "preActions", actions: o.preActions },
+              false,
+            );
+            if (preActionsReport.executed > 0) {
+              await s.page.waitForTimeout(150);
+            }
           }
           const extracted = await extractRenderedMarkdown(s.page, textOpts);
           let finalText = extracted.text;
@@ -2311,7 +2331,7 @@ export function createDirectBrowser(opts: DirectBrowserOptions) {
             row.text = wrapUntrustedContent(finalText, { url: pageInfo.finalUrl || url, contentType: pageInfo.contentType || "text/html" });
           }
           row._content_trust = "untrusted_web";
-          return { row, pageInfo: fullInfo, timingMs: performance.now() - t0 };
+          return { row, pageInfo: fullInfo, timingMs: performance.now() - t0, ...(preActionsReport ? { preActions: preActionsReport } : {}) };
         } finally {
           payloadCap.dispose();
         }

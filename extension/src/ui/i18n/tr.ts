@@ -177,6 +177,8 @@ export const tr: Record<Key, string> = {
   "images.needPermission": "İndirmek için indirme izni gerekiyor.",
   "images.started": "{count} indirme başladı → İndirilenler/{folder}",
   "images.toTable": "Tabloya al",
+  "images.hideSmall": "İkon ve küçük görselleri gizle (< 300 px)",
+  "images.hideSmallHint": "Küçük arayüz ikonlarını, rozetleri ve önizlemeleri eler",
 
   "run.start": "Çalıştır",
   "run.startCount": "Çalıştır · {count} adres",
