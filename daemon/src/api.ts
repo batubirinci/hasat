@@ -6,7 +6,7 @@ import { aggregate, joinRows, type JoinCounts } from "./combine";
 import { BUDGET, chunkDocument, compactRows, cutCell, cutRow, DOC_DEFAULT_MAX_CHARS, fit, fitDocumentRow, focusDocument, summarizeJsonLd, type Budget, type DocSection } from "./budget";
 import { mcpKey, signedRoots, type Config } from "./config";
 import type { DirectBrowser } from "./direct_browser";
-import { diffRows } from "./diff";
+import { diffRows, summarizeDeltaFeed } from "./diff";
 import { exportDir, writeExport } from "./exportfile";
 import { FastEngine, wrapUntrustedContent } from "./fast_engine";
 import { runFastJsonJob, runFastShopifyJob, runFastTextJob } from "./fast_jobs";
@@ -1745,6 +1745,8 @@ export function diffRuns(d: Deps, raw: unknown) {
   // a misspelt key would otherwise diff as "nothing changed"
   if (all.length && !all.some((x) => x[key])) throw new Error(`no row has column "${key}"; columns: ${[...new Set(all.flatMap((x) => Object.keys(x)))].join(", ")}`);
   const r = diffRows(rowsA, rowsB, key);
+  const feed = summarizeDeltaFeed(r);
+  const priceByKey = new Map(feed.price_changes.map((p) => [p.key, p]));
   const b = budgetOf(a);
   const cells = b.cellChars ?? BUDGET.cellChars;
   // max_cell_chars not given and both runs are the same mode: a contacts run's data, or a text run's text, stays whole, as in get_run
@@ -1757,7 +1759,14 @@ export function diffRuns(d: Deps, raw: unknown) {
     return {
       added: lists.added.slice(0, n.added).map((x) => cutRow(x, chars, undefined, whole ?? undefined)),
       removed: lists.removed.slice(0, n.removed).map((x) => cutRow(x, chars, undefined, whole ?? undefined)),
-      changed: lists.changed.slice(0, n.changed).map((c) => ({ key: c.key, changes: Object.fromEntries(Object.entries(c.changes).map(([k, v]) => [k, { from: cut(v.from, k), to: cut(v.to, k) }])) })),
+      changed: lists.changed.slice(0, n.changed).map((c) => {
+        const pc = priceByKey.get(c.key);
+        return {
+          key: c.key,
+          changes: Object.fromEntries(Object.entries(c.changes).map(([k, v]) => [k, { from: cut(v.from, k), to: cut(v.to, k) }])),
+          ...(pc ? { price_delta: pc.price_delta, price_pct_change: pc.price_pct_change } : {}),
+        };
+      }),
     };
   };
   const res = {
@@ -1767,6 +1776,14 @@ export function diffRuns(d: Deps, raw: unknown) {
     counts: { added: r.added.length, removed: r.removed.length, changed: r.changed.length, unkeyed: r.unkeyed },
     columns_added: r.columns.added.length ? r.columns.added : undefined,
     columns_removed: r.columns.removed.length ? r.columns.removed : undefined,
+    ...(feed.price_changes.length
+      ? {
+          delta_feed: {
+            summary: feed.summary,
+            price_changes: feed.price_changes.slice(0, a.limit),
+          },
+        }
+      : {}),
     ...shown({ added: Infinity, removed: Infinity, changed: Infinity }),
     truncated: [r.added, r.removed, r.changed].some((l) => l.length > a.limit) || undefined,
     row_cut: undefined as true | undefined,
