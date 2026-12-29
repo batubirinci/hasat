@@ -2059,6 +2059,7 @@ export async function readPage(d: Deps, raw: unknown): Promise<Record<string, un
     return {
       status: outStatus,
       content_trust: "untrusted_web" as const,
+      ...(res.cacheHit ? { cache_hit: true } : {}),
       ...(title ? { title } : {}),
       ...(finalUrl && finalUrl !== url ? { final_url: finalUrl } : {}),
       ...(structured ? { structured } : {}),
