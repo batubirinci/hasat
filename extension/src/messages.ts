@@ -36,7 +36,7 @@ export type ContentMsg =
 export type PageFacts = { shopify: boolean; list: { count: number; next: boolean } | null; words: number };
 
 export type PickedList = { type: "picked"; id: string; kind: "list"; list: ConcreteList; count: number; sample: Row[] };
-export type PickedButton = { type: "picked"; id: string; kind: "button"; selector: SelectorSet; text: string };
+export type PickedButton = { type: "picked"; id: string; kind: "button"; selector: SelectorSet; text: string; destructive?: boolean };
 export type PickedField = { type: "picked"; id: string; kind: "field"; fields: Field[] };
 export type PickCancelled = { type: "picked"; id: string; kind: PickKind; cancelled: true; error?: string };
 export type Picked = PickedList | PickedButton | PickedField;

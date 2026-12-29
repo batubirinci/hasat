@@ -405,6 +405,10 @@ export const tr: Record<Key, string> = {
   "preActions.cssPlaceholder": "ör. button.show-more",
   "preActions.timeoutMs": "Bekleme süresi (ms)",
   "preActions.add": "Ön Aksiyon Ekle",
+  "preActions.pick": "Sayfadan seç",
+  "preActions.pickHint": "Sayfadaki bir sekmeye ya da “Daha fazla göster” düğmesine tıklayın. Esc iptal eder.",
+  "preActions.picked": "Seçildi: {css}",
+  "preActions.destructiveBlocked": "Engellendi: yıkıcı aksiyonlar (Çıkış / Sign out / Log out / Sil) ön aksiyon olarak eklenemez.",
   "about.fonts": "Fraunces yazı tipi",
   "about.icons": "Tabler simgeleri",
 };

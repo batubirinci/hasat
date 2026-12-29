@@ -12,7 +12,7 @@ import { resolve, selectorSetFor } from "../core/selectors";
 import { addColumns, automaticExtract, pageMetadata, phones } from "../core/structured";
 import { PENDING_EVENT } from "../core/nethook";
 import { mainTextPage } from "../core/text";
-import { runPreActions } from "../core/preactions";
+import { isDestructiveElement, runPreActions } from "../core/preactions";
 import { signInWall, unblockPage, wafPage } from "../core/unblock";
 import { waitForContent } from "../core/wait";
 import type { ContentMsg, PickCancelled, Picked, PickKind } from "../messages";
@@ -44,7 +44,7 @@ function cancelCurrent() {
 function picked(kind: PickKind, id: string, el: Element): Picked | PickCancelled {
   if (kind === "button") {
     const b = clickableOf(el);
-    return { type: "picked", id, kind, selector: selectorSetFor(b, { button: true }), text: norm(b.textContent) };
+    return { type: "picked", id, kind, selector: selectorSetFor(b, { button: true }), text: norm(b.textContent), destructive: isDestructiveElement(b) };
   }
   if (kind === "field") return { type: "picked", id, kind, fields: fieldsForElement(el) };
   const l = findList(el);

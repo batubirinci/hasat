@@ -404,6 +404,10 @@ export const en = {
   "preActions.cssPlaceholder": "e.g. button.show-more",
   "preActions.timeoutMs": "Timeout (ms)",
   "preActions.add": "Add pre-action",
+  "preActions.pick": "Pick from page",
+  "preActions.pickHint": "Click a tab or “Show more” button on the page. Esc cancels.",
+  "preActions.picked": "Selected: {css}",
+  "preActions.destructiveBlocked": "Blocked: destructive action (Sign out / Log out / Delete) cannot be used as a pre-action.",
   "about.fonts": "Fraunces font",
   "about.icons": "Tabler Icons",
 } as const;

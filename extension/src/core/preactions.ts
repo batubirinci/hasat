@@ -10,7 +10,11 @@ export type PreActionReport = {
 
 const SPACED_DESTRUCTIVE = /\b(?:sign|log)\s+(?:out|off)\b/i;
 
-function isDestructiveElement(el: Element): boolean {
+export function isDestructiveLabel(text: string): boolean {
+  return DESTRUCTIVE.test(text) || SPACED_DESTRUCTIVE.test(text);
+}
+
+export function isDestructiveElement(el: Element): boolean {
   const parts = [
     norm(el.textContent),
     el.getAttribute("aria-label") ?? "",
@@ -18,7 +22,7 @@ function isDestructiveElement(el: Element): boolean {
     el.getAttribute("href") ?? "",
     el.getAttribute("name") ?? "",
   ].join(" ");
-  return DESTRUCTIVE.test(parts) || SPACED_DESTRUCTIVE.test(parts);
+  return isDestructiveLabel(parts);
 }
 
 /**
