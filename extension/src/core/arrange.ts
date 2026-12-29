@@ -53,3 +53,45 @@ export function mergeColumns(
   });
   return { columns: nextCols, rows: nextRows };
 }
+
+export type ColumnFilter = {
+  col: string;
+  nonEmpty?: boolean;
+  contains?: string;
+  min?: number;
+  max?: number;
+};
+
+function parseFilterNum(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw !== "string") return undefined;
+  const s = raw.trim();
+  if (!s) return undefined;
+  if (/^\D{0,3}-?[\d.,]+\D{0,4}$/.test(s)) {
+    const n = parseFloat(s.replace(/[^\d.-]/g, ""));
+    if (Number.isFinite(n)) return n;
+  }
+  return undefined;
+}
+
+/** Filters rows by column-level rules (non-empty, case-insensitive substring, and numeric min/max bounds). */
+export function applyColumnFilters(rows: Row[], filters: ColumnFilter[]): Row[] {
+  const active = filters.filter((f) => f.col && (f.nonEmpty || (f.contains && f.contains.trim() !== "") || f.min !== undefined || f.max !== undefined));
+  if (!active.length) return rows;
+  return rows.filter((row) =>
+    active.every((f) => {
+      const val = row[f.col];
+      const text = val === undefined || val === null ? "" : String(val).trim();
+      if (f.nonEmpty && text === "") return false;
+      if (f.contains && f.contains.trim() !== "" && !text.toLowerCase().includes(f.contains.trim().toLowerCase())) return false;
+      if (f.min !== undefined || f.max !== undefined) {
+        const num = parseFilterNum(val);
+        if (num === undefined) return false;
+        if (f.min !== undefined && num < f.min) return false;
+        if (f.max !== undefined && num > f.max) return false;
+      }
+      return true;
+    }),
+  );
+}
+

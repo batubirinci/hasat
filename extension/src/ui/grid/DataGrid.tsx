@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { cellText, type Row } from "@hasat/shared";
-import { insertAt, mergeColumns, moveItem } from "../../core/arrange";
+import { applyColumnFilters, insertAt, mergeColumns, moveItem, type ColumnFilter } from "../../core/arrange";
+import { formatImageFilename } from "../../core/images";
 import { InlineEdit } from "../edit";
 import { t } from "../i18n";
 import { Icon } from "../icons";
@@ -63,13 +64,19 @@ function Cell({ v, editing, onEdit, onSave, onCancel }: CellProps) {
 type Undo = { row: Row; index: number };
 
 /**
- * The masa's data grid (once the table page): sort (click a column), search, and with `edit` column drag / Alt+←/→, rename,
+ * The masa's data grid (once the table page): sort (click a column), search, column quick-filters, and with `edit` column drag / Alt+←/→, rename,
  * delete, cell edit (double-click or Enter), row reorder (drag the handle or ↑/↓ on it) and row delete with undo.
- * `actions` gets the rows as shown (searched and sorted), for export.
+ * `actions` gets the rows as shown (searched, filtered and sorted), for export.
  */
 export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { columns: string[]; rows: Row[]; edit?: GridEdit; readOnlyNote?: string; actions?: (shown: Row[]) => ReactNode }) {
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<{ col: string; dir: 1 | -1 } | null>(null);
+  const [filtering, setFiltering] = useState(false);
+  const [fCol, setFCol] = useState(columns[0] ?? "");
+  const [fNonEmpty, setFNonEmpty] = useState(false);
+  const [fContains, setFContains] = useState("");
+  const [fMin, setFMin] = useState("");
+  const [fMax, setFMax] = useState("");
   const [editing, setEditing] = useState<{ row: Row; col: string } | null>(null); // the row object itself, so it survives sort/search
   const [renaming, setRenaming] = useState<string | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null); // last deleted row only
@@ -78,6 +85,8 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
   const [dragRow, setDragRow] = useState<number | null>(null);
   const [overRow, setOverRow] = useState<number | null>(null);
   const [gallery, setGallery] = useState(false);
+  const [selectedImgs, setSelectedImgs] = useState<Set<string>>(() => new Set());
+  const [imgTemplate, setImgTemplate] = useState("{index}-{name}");
   const [merging, setMerging] = useState(false);
   const [mA, setMA] = useState("");
   const [mB, setMB] = useState("");
@@ -86,11 +95,25 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
   const scroller = useRef<HTMLDivElement>(null);
   const refocus = useRef<number | null>(null); // a row moved with ↑/↓: rows are keyed by index, so its handle is the one at the new index
 
+  const activeFilterCol = fCol && columns.includes(fCol) ? fCol : (columns[0] ?? "");
+  const colFilter: ColumnFilter = useMemo(
+    () => ({
+      col: activeFilterCol,
+      nonEmpty: fNonEmpty || undefined,
+      contains: fContains.trim() || undefined,
+      min: fMin.trim() !== "" && Number.isFinite(Number(fMin)) ? Number(fMin) : undefined,
+      max: fMax.trim() !== "" && Number.isFinite(Number(fMax)) ? Number(fMax) : undefined,
+    }),
+    [activeFilterCol, fNonEmpty, fContains, fMin, fMax],
+  );
+  const hasColFilter = Boolean(colFilter.nonEmpty || colFilter.contains || colFilter.min !== undefined || colFilter.max !== undefined);
+
   const shown = useMemo(() => {
     const ql = q.trim().toLowerCase();
-    const r = ql ? rows.filter((x) => columns.some((c) => cellText(x[c]).toLowerCase().includes(ql))) : rows;
-    return sort ? [...r].sort((a, b) => sort.dir * compare(cellText(a[sort.col]), cellText(b[sort.col]))) : r;
-  }, [rows, columns, q, sort]);
+    const afterSearch = ql ? rows.filter((x) => columns.some((c) => cellText(x[c]).toLowerCase().includes(ql))) : rows;
+    const afterCol = hasColFilter ? applyColumnFilters(afterSearch, [colFilter]) : afterSearch;
+    return sort ? [...afterCol].sort((a, b) => sort.dir * compare(cellText(a[sort.col]), cellText(b[sort.col]))) : afterCol;
+  }, [rows, columns, q, sort, hasColFilter, colFilter]);
   const v = useVirtualizer({ count: shown.length, getScrollElement: () => scroller.current, estimateSize: () => 34, overscan: 20 });
   useLayoutEffect(() => {
     const i = refocus.current;
@@ -106,7 +129,7 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
     setUndo(deleted);
     edit?.save(cols, data);
   }
-  const filtered = q.trim() !== "" || sort !== null;
+  const filtered = q.trim() !== "" || sort !== null || hasColFilter;
   const canReorder = !!edit && !filtered; // only then shown[i] === rows[i]
   function commitCell(row: Row, col: string, val: string) {
     setEditing(null);
@@ -132,6 +155,46 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
 
   const imgCol = useMemo(() => columns.find((c) => shown.some((r) => IMG.test(cellText(r[c])))), [columns, shown]);
   const labelCol = useMemo(() => columns.find((c) => c !== imgCol && !/url|href|image|src/i.test(c)) ?? columns.find((c) => c !== imgCol), [columns, imgCol]);
+  const galleryItems = useMemo(
+    () =>
+      imgCol
+        ? shown
+            .map((r, i) => ({ key: `${i}-${cellText(r[imgCol])}`, url: cellText(r[imgCol]), cap: labelCol ? cellText(r[labelCol]) : `#${i + 1}`, row: r, i }))
+            .filter((x) => IMG.test(x.url))
+        : [],
+    [shown, imgCol, labelCol],
+  );
+
+  function toggleImg(k: string) {
+    setSelectedImgs((prev) => {
+      const next = new Set(prev);
+      if (next.has(k)) next.delete(k);
+      else next.add(k);
+      return next;
+    });
+  }
+
+  async function downloadSelectedImages() {
+    const chosen = galleryItems.filter((x) => selectedImgs.has(x.key));
+    if (!chosen.length) return;
+    if (typeof chrome !== "undefined" && chrome.permissions?.request) {
+      await Promise.resolve(chrome.permissions.request({ permissions: ["downloads"] })).catch(() => false);
+    }
+    for (let idx = 0; idx < chosen.length; idx++) {
+      const item = chosen[idx];
+      const filename = formatImageFilename(imgTemplate.trim() || "{index}-{name}", item.row, idx, item.url);
+      if (typeof chrome !== "undefined" && chrome.downloads?.download) {
+        await Promise.resolve(chrome.downloads.download({ url: item.url, filename: `hasat/${filename}` })).catch(() => {});
+      }
+    }
+  }
+
+  function clearColFilter() {
+    setFNonEmpty(false);
+    setFContains("");
+    setFMin("");
+    setFMax("");
+  }
 
   function openMerge() {
     setMA(columns[0] ?? "");
@@ -168,6 +231,11 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
           </span>
         )}
         <span className="grow" />
+        {columns.length > 0 && (
+          <button type="button" className="btn btn-ghost" data-grid-filter-toggle onClick={() => setFiltering((f) => !f)}>
+            {t("grid.filter")}
+          </button>
+        )}
         {edit && columns.length >= 2 && (
           <button type="button" className="btn btn-ghost" onClick={() => (merging ? setMerging(false) : openMerge())}>
             {t("grid.merge")}
@@ -180,6 +248,29 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
         )}
         {actions?.(shown)}
       </div>
+      {filtering && columns.length > 0 && (
+        <div className="grid-toolbar" role="region" aria-label={t("grid.filter")}>
+          <select className="input" data-filter-col value={activeFilterCol} onChange={(e) => setFCol(e.target.value)}>
+            {columns.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12 }}>
+            <input type="checkbox" data-filter-nonempty checked={fNonEmpty} onChange={(e) => setFNonEmpty(e.target.checked)} />
+            {t("grid.filterNonEmpty")}
+          </label>
+          <input className="input" data-filter-contains placeholder={t("grid.filterContains")} value={fContains} onChange={(e) => setFContains(e.target.value)} />
+          <input className="input" type="number" style={{ width: "6em" }} data-filter-min placeholder={t("grid.filterMin")} value={fMin} onChange={(e) => setFMin(e.target.value)} />
+          <input className="input" type="number" style={{ width: "6em" }} data-filter-max placeholder={t("grid.filterMax")} value={fMax} onChange={(e) => setFMax(e.target.value)} />
+          {hasColFilter && (
+            <button type="button" className="btn btn-ghost" onClick={clearColFilter}>
+              {t("grid.filterClear")}
+            </button>
+          )}
+        </div>
+      )}
       {merging && edit && (
         <div className="grid-toolbar" role="region" aria-label={t("grid.merge")}>
           <select className="input" value={mA} onChange={(e) => setMA(e.target.value)}>
@@ -207,18 +298,54 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
         </div>
       )}
       {gallery && imgCol ? (
-        <div className="gallery-grid" role="region" aria-label={t("grid.gallery")} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 12, padding: 12 }}>
-          {shown
-            .map((r, i) => ({ url: cellText(r[imgCol]), cap: labelCol ? cellText(r[labelCol]) : `#${i + 1}`, i }))
-            .filter((x) => IMG.test(x.url))
-            .map((x) => (
-              <a key={`${x.i}-${x.url}`} href={x.url} target="_blank" rel="noreferrer" style={{ display: "flex", flexDirection: "column", gap: 6, padding: 8, border: "1px solid var(--border)", borderRadius: 8, textDecoration: "none", color: "inherit" }}>
-                <img src={x.url} alt={x.cap} loading="lazy" style={{ width: "100%", height: 140, objectFit: "cover", borderRadius: 6 }} />
-                <span style={{ fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={x.cap}>
-                  {x.cap}
-                </span>
-              </a>
-            ))}
+        <div role="region" aria-label={t("grid.gallery")}>
+          <div className="grid-toolbar">
+            <button type="button" className="btn btn-ghost" onClick={() => setSelectedImgs(new Set(galleryItems.map((x) => x.key)))}>
+              {t("grid.gallerySelectAll")}
+            </button>
+            <button type="button" className="btn btn-ghost" disabled={selectedImgs.size === 0} onClick={() => setSelectedImgs(new Set())}>
+              {t("grid.galleryClearSel")}
+            </button>
+            <input
+              className="input mono"
+              data-gallery-template
+              aria-label={t("grid.galleryTemplate")}
+              placeholder="{index}-{name}"
+              value={imgTemplate}
+              onChange={(e) => setImgTemplate(e.target.value)}
+            />
+            <button type="button" className="btn btn-primary" data-gallery-download disabled={selectedImgs.size === 0} onClick={() => void downloadSelectedImages()}>
+              {t("grid.galleryDownload", { count: galleryItems.filter((x) => selectedImgs.has(x.key)).length })}
+            </button>
+          </div>
+          <div className="gallery-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 12, padding: 12 }}>
+            {galleryItems.map((x) => {
+              const checked = selectedImgs.has(x.key);
+              return (
+                <div
+                  key={x.key}
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                    padding: 8,
+                    border: checked ? "2px solid var(--accent, #2563eb)" : "1px solid var(--border)",
+                    borderRadius: 8,
+                  }}
+                >
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer" }}>
+                    <input type="checkbox" data-gallery-check checked={checked} onChange={() => toggleImg(x.key)} />
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={x.cap}>
+                      {x.cap}
+                    </span>
+                  </label>
+                  <a href={x.url} target="_blank" rel="noreferrer" style={{ textDecoration: "none", color: "inherit" }}>
+                    <img src={x.url} alt={x.cap} loading="lazy" style={{ width: "100%", height: 140, objectFit: "cover", borderRadius: 6 }} />
+                  </a>
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : (
       <div className="tbl" ref={scroller} role="table" aria-rowcount={shown.length + 1} aria-colcount={columns.length + 1} tabIndex={-1}>
