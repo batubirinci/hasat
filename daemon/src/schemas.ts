@@ -362,6 +362,7 @@ export const scrapeShape = {
   cursor: z.number().int().min(0).optional(),
   page_cursor: z.number().int().min(1).optional().describe("1-based PDF page cursor"),
   section: z.string().min(1).max(300).optional(),
+  compact: z.boolean().optional().describe("strip empty/constant/noisy columns and add numeric_summary for agent token savings"),
   ...viewShape,
 };
 export const getRunShape = {
@@ -372,6 +373,7 @@ export const getRunShape = {
   max_response_chars: maxResponseChars,
   cursor: z.number().int().min(0).optional(),
   section: z.string().min(1).max(300).optional(),
+  compact: z.boolean().optional().describe("strip empty/constant/noisy columns and add numeric_summary for agent token savings"),
   wait_seconds: waitSeconds.describe("first wait up to this many seconds (max 240) for a running run to end (default 0)"),
   ...viewShape,
 };
@@ -480,6 +482,7 @@ export const readShape = {
   use: listUse.optional().describe("override auto list {item, candidate}"),
   where: z.string().min(1).max(1000).superRefine(parses(parseWhere)).optional(),
   columns: z.array(column).min(1).max(200).optional(),
+  compact: z.boolean().optional().describe("list intent: strip empty/constant columns and add numeric_summary"),
   pre_actions: z.array(preAction).min(1).max(3).optional().describe("up to 3 safe pre-extraction actions (click/wait_for/scroll_to)"),
   persist: z.boolean().optional().describe("persist run_id to SQLite (default false)"),
   browser: z.enum(["auto", "chrome", "headless"]).optional(),
@@ -592,6 +595,7 @@ export const mcpScrapeShape = {
   cursor: cAny(),
   page_cursor: cAny(),
   section: cAny(),
+  compact: cAny(),
   where: cAny(),
   columns: cAny(),
   sort: cAny().describe("plain numerals as numbers, then text, empty cells last"),
@@ -605,6 +609,7 @@ export const mcpGetRunShape = {
   max_response_chars: cMaxResponseChars,
   cursor: cAny(),
   section: cAny(),
+  compact: cAny(),
   wait_seconds: cAny(),
   ...cView,
 };
@@ -740,6 +745,7 @@ export const mcpReadShape = {
   use: cAny(),
   where: cAny(),
   columns: cAny(),
+  compact: cAny(),
   pre_actions: cAny(),
   persist: cAny(),
   browser: cAny(),
