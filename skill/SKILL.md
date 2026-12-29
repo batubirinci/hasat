@@ -9,7 +9,7 @@ Local web reader and scraper (HTTP/PDF/Markdown engine + lazy headless Chromium 
 
 ## Pick a tool or CLI command
 
-- **Single doc / PDF / JSON / quick list preview**: `read` (ephemeral by default; `section`/`cursor` chunking; `persist: true` for `run_id`) or `hasat read <url>` / `hasat fetch <url>`.
+- **Single doc / PDF / JSON / batch or query-focused read / quick list preview**: `read` (ephemeral by default; `query` for focused sections, `urls` for 1–15 URL batch read, `section`/`cursor` chunking, automatic JSON-LD `structured` summary; `persist: true` for `run_id`) or `hasat read <url>` / `hasat fetch <url>`.
 - **Lists**: `detect_lists` -> `scrape` (`mode: "list"`, pass `use: {item, candidate}`, never `container`; `pagination: {method: "auto"}`) -> `get_run` -> `export_run`, or `hasat list <url>`.
 - **SPA / embedded JSON**: `capture_api` (or `hasat api <url>`) -> run its `next_call`.
 - **Direct JSON / CSV / XML / RSS**: `scrape` `mode: "json"` (`json: {items_path?, url_template?}`, `urls_from`).

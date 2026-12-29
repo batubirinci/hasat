@@ -206,3 +206,25 @@ export function pickImages(images: FoundImage[], o: ImagesOptions = {}, seen = n
     .filter((i) => !seen.has(key(i.url)) && !!seen.add(key(i.url)))
     .map((i) => ((o.largestOnly || o.minWidth) && !i.width && i.declared ? { ...i, width: i.declared } : i));
 }
+
+/**
+ * Formats a safe downloaded image filename from a multi-column template such as `{brand}-{name}-{i}`.
+ * Preserves the image extension from `fallbackUrl` (defaulting to `.jpg`) and strips filesystem-unsafe characters.
+ */
+export function formatImageFilename(template: string, row: Row, index: number, fallbackUrl: string): string {
+  const extMatch = /\.([a-z0-9]{2,5})(?:[?#]|$)/i.exec(fallbackUrl);
+  const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : ".jpg";
+  const replaced = template.replace(/\{([^}]+)\}/g, (_m, k: string) => {
+    const key = k.trim();
+    if (key === "i" || key === "index") return String(index + 1);
+    return String(row[key] ?? "").trim();
+  });
+  const safe = replaced
+    .replace(/[/\\?%*:|"<>]/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "")
+    .slice(0, 120);
+  const base = safe || `image-${index + 1}`;
+  return /\.[a-z0-9]{2,5}$/i.test(base) ? base : `${base}${ext}`;
+}

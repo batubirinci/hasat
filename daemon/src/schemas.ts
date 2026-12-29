@@ -459,9 +459,11 @@ export const HELP_TOPICS = ["modes", "recipes", "sinks", "filters", "join", "blo
 export type HelpTopic = (typeof HELP_TOPICS)[number];
 
 export const readShape = {
-  url: httpUrl,
+  url: httpUrl.optional(),
+  urls: z.array(httpUrl).min(1).max(15).optional().describe("batch read 1-15 URLs sharing max_chars budget"),
   intent: z.enum(["auto", "doc", "list", "api", "data"]).optional().describe("auto|doc|list|api|data"),
   format: z.enum(["md", "json", "text"]).optional().describe("md|json|text"),
+  query: z.string().min(1).max(300).optional().describe("query-focused section extraction"),
   section: z.string().min(1).max(300).optional().describe("heading query"),
   cursor: z.number().int().min(0).optional().describe("next_cursor char offset"),
   page_cursor: z.number().int().min(1).optional().describe("PDF 1-based page cursor"),
@@ -478,7 +480,9 @@ export const readShape = {
   robots_reason: z.string().trim().min(3).max(300).optional(),
   timeout_seconds: z.number().int().min(5).max(120).optional(),
 };
-export const readArgs = z.object(readShape);
+export const readArgs = z.object(readShape).refine((a) => Boolean(a.url) !== Boolean(a.urls?.length), {
+  message: "provide either url or urls (not both)",
+});
 export type ReadArgs = z.infer<typeof readArgs>;
 
 export const helpShape = {
@@ -712,9 +716,11 @@ export const mcpSaveRecipeShape = {
 };
 
 export const mcpReadShape = {
-  url: z.string(),
+  url: z.string().optional(),
+  urls: cAny(),
   intent: cAny(),
   format: cAny(),
+  query: cAny(),
   section: cAny(),
   cursor: cAny(),
   page_cursor: cAny(),

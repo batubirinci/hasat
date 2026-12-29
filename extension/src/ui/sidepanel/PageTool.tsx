@@ -15,8 +15,42 @@ import type { RecipeDraft } from "../SaveRecipe";
 const URL_RE = /https?:\/\/[^\s"'<>,]+/g;
 export const parseUrls = (s: string) => [...new Set((s.match(URL_RE) ?? []).map((u) => u.replace(/[).,;:'"]+$/, "")))];
 
-/** The URL list of a tool's Seç step: one per line, or from a CSV / text file. */
+/** Extracts up to `max` HTTP(S) URLs from a sitemap XML body (`<loc>...</loc>`). */
+export function parseSitemapLocs(xml: string, max = 200): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const m of xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) {
+    const u = m[1].trim();
+    if (/^https?:\/\//i.test(u) && !seen.has(u)) {
+      seen.add(u);
+      out.push(u);
+      if (out.length >= max) break;
+    }
+  }
+  return out;
+}
+
+/** The URL list of a tool's Seç step: one per line, from a CSV / text file, or from /sitemap.xml. */
 export function UrlsCard({ text, setText, count, children }: { text: string; setText: (s: string) => void; count: number; children?: ReactNode }) {
+  const [smBusy, setSmBusy] = useState(false);
+  const [smErr, setSmErr] = useState("");
+  async function fromSitemap() {
+    setSmErr("");
+    setSmBusy(true);
+    try {
+      const at = await activeTab();
+      const origin = new URL(at.url!).origin;
+      const res = await fetch(`${origin}/sitemap.xml`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const locs = parseSitemapLocs(await res.text());
+      if (!locs.length) setSmErr(t("urls.sitemapEmpty"));
+      else setText(locs.join("\n"));
+    } catch (e) {
+      setSmErr(errMsg(e));
+    } finally {
+      setSmBusy(false);
+    }
+  }
   return (
     <Card title={t("urls.title")} actions={<span className="muted">{t("urls.count", { count })}</span>}>
       <textarea className="input mono" rows={5} aria-label={t("urls.title")} placeholder={t("urls.placeholder")} value={text} onChange={(e) => setText(e.target.value)} />
@@ -24,7 +58,15 @@ export function UrlsCard({ text, setText, count, children }: { text: string; set
         <FileButton accept=".csv,.txt" onFile={(f) => void f.text().then((s) => setText(parseUrls(s).join("\n")))}>
           {t("urls.file")}
         </FileButton>
+        <Button variant="ghost" disabled={smBusy} onClick={() => void fromSitemap()}>
+          {smBusy ? t("urls.sitemapLoading") : t("urls.sitemap")}
+        </Button>
       </div>
+      {smErr && (
+        <p className="error" role="alert">
+          {smErr}
+        </p>
+      )}
       {children}
     </Card>
   );

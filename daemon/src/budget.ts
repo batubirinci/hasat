@@ -350,3 +350,247 @@ export function fitDocumentRow(
     chunk,
   };
 }
+
+export type FocusedDocument = {
+  content: string;
+  query_matched: boolean;
+  matched_sections: string[];
+  omitted_sections: string[];
+  total_chars: number;
+  returned_chars: number;
+  truncated: boolean;
+};
+
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have", "has", "not", "but", "you", "your",
+  "bir", "ve", "ile", "için", "olan", "olarak", "gibi", "daha", "çok", "veya", "ama", "fakat", "ise", "bu", "şu",
+]);
+
+function queryTerms(q: string): string[] {
+  const raw = q
+    .toLocaleLowerCase("tr")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+  return [...new Set(raw)];
+}
+
+/**
+ * Query-focused Markdown extractor: scores heading sections (or paragraphs when headingless)
+ * by BM25-like term frequency + 3x heading match boost and packs the highest-scoring blocks
+ * in original document order within `maxChars`.
+ */
+export function focusDocument(content: string, query: string, maxChars = DOC_DEFAULT_MAX_CHARS): FocusedDocument {
+  const total_chars = content.length;
+  const terms = queryTerms(query);
+  if (!terms.length || !content.trim()) {
+    const cap = maxChars > 0 ? Math.min(total_chars, maxChars) : total_chars;
+    return {
+      content: content.slice(0, cap),
+      query_matched: false,
+      matched_sections: [],
+      omitted_sections: [],
+      total_chars,
+      returned_chars: cap,
+      truncated: cap < total_chars,
+    };
+  }
+
+  const sections = extractSections(content);
+  type Block = { id: number; label: string; text: string; start: number; score: number };
+  const blocks: Block[] = [];
+
+  if (sections.length >= 2) {
+    // Include preamble before first heading if non-empty
+    if (sections[0].start > 0) {
+      const pre = content.slice(0, sections[0].start).trim();
+      if (pre) blocks.push({ id: -1, label: "(intro)", text: pre, start: 0, score: 0 });
+    }
+    // Use leaf/non-overlapping heading spans so parent+child don't duplicate text
+    for (let i = 0; i < sections.length; i++) {
+      const s = sections[i];
+      const nextStart = i + 1 < sections.length ? sections[i + 1].start : content.length;
+      const text = content.slice(s.start, nextStart).trim();
+      if (text) blocks.push({ id: i, label: `${s.start}:${s.heading}`, text, start: s.start, score: 0 });
+    }
+  } else {
+    const paras = content.split(/\n{2,}/);
+    let offset = 0;
+    paras.forEach((p, i) => {
+      const t = p.trim();
+      if (t) blocks.push({ id: i, label: `p${i + 1}`, text: t, start: offset, score: 0 });
+      offset += p.length + 2;
+    });
+  }
+
+  // Inverse document frequency across blocks
+  const N = Math.max(1, blocks.length);
+  const lowerBlocks = blocks.map((b) => b.text.toLocaleLowerCase("tr"));
+  const lowerLabels = blocks.map((b) => b.label.toLocaleLowerCase("tr"));
+  const df = new Map<string, number>();
+  for (const term of terms) {
+    let count = 0;
+    for (let i = 0; i < blocks.length; i++) if (lowerBlocks[i].includes(term)) count++;
+    df.set(term, count);
+  }
+
+  const avgLen = blocks.reduce((acc, b) => acc + b.text.length, 0) / N || 1;
+  for (let i = 0; i < blocks.length; i++) {
+    const body = lowerBlocks[i];
+    const head = lowerLabels[i];
+    const lenNorm = 1 - 0.5 + 0.5 * (body.length / avgLen);
+    let score = 0;
+    for (const term of terms) {
+      const hits = body.split(term).length - 1;
+      if (!hits) continue;
+      const idf = Math.log(1 + (N - (df.get(term) ?? 0) + 0.5) / ((df.get(term) ?? 0) + 0.5));
+      const tf = (hits * 2.2) / (hits + 1.2 * lenNorm);
+      const headingBoost = head.includes(term) ? 3.0 : 1.0;
+      score += idf * tf * headingBoost;
+    }
+    blocks[i].score = score;
+  }
+
+  const ranked = blocks.filter((b) => b.score > 0).sort((a, b) => b.score - a.score || a.start - b.start);
+  if (!ranked.length) {
+    const cap = maxChars > 0 ? Math.min(total_chars, maxChars) : total_chars;
+    return {
+      content: content.slice(0, cap),
+      query_matched: false,
+      matched_sections: [],
+      omitted_sections: blocks.slice(0, 12).map((b) => b.label),
+      total_chars,
+      returned_chars: cap,
+      truncated: cap < total_chars,
+    };
+  }
+
+  const cap = maxChars > 0 ? maxChars : Infinity;
+  const picked: Block[] = [];
+  let used = 0;
+  for (const b of ranked) {
+    const piece = b.text.length > cap && picked.length === 0 ? b.text.slice(0, cap) : b.text;
+    const cost = piece.length + (picked.length ? 2 : 0);
+    if (used + cost > cap) continue;
+    picked.push({ ...b, text: piece });
+    used += cost;
+  }
+  picked.sort((a, b) => a.start - b.start);
+  const pickedIds = new Set(picked.map((b) => b.id));
+  const out = picked.map((b) => b.text).join("\n\n");
+  const omitted = blocks.filter((b) => !pickedIds.has(b.id) && b.id >= 0).slice(0, 12).map((b) => b.label);
+
+  return {
+    content: out,
+    query_matched: true,
+    matched_sections: picked.map((b) => b.label),
+    omitted_sections: omitted,
+    total_chars,
+    returned_chars: out.length,
+    truncated: omitted.length > 0 || out.length < total_chars,
+  };
+}
+
+export type StructuredSummary = {
+  type: string;
+  name?: string;
+  brand?: string;
+  sku?: string;
+  price?: string | number;
+  currency?: string;
+  availability?: string;
+  rating?: number;
+  review_count?: number;
+  author?: string;
+  date_published?: string;
+  date_modified?: string;
+  faq_count?: number;
+  faq_sample?: string[];
+};
+
+function flattenJsonLd(items: unknown[]): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  const visit = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const el of node) visit(el);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (Array.isArray(obj["@graph"])) {
+      for (const g of obj["@graph"]) visit(g);
+    }
+    if (obj["@type"]) out.push(obj);
+  };
+  for (const it of items) visit(it);
+  return out;
+}
+
+const strOf = (v: unknown): string | undefined => {
+  if (typeof v === "string" && v.trim()) return v.trim();
+  if (v && typeof v === "object" && !Array.isArray(v) && typeof (v as Record<string, unknown>).name === "string") {
+    return ((v as Record<string, unknown>).name as string).trim() || undefined;
+  }
+  return undefined;
+};
+
+const numOf = (v: unknown): number | undefined => {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim() && !Number.isNaN(Number(v))) return Number(v);
+  return undefined;
+};
+
+/** Extracts a compact, deduplicated structured metadata summary from parsed JSON-LD blocks. */
+export function summarizeJsonLd(jsonLd: unknown[] | undefined): StructuredSummary | undefined {
+  if (!jsonLd?.length) return undefined;
+  const nodes = flattenJsonLd(jsonLd);
+  const typeOf = (n: Record<string, unknown>) => {
+    const t = n["@type"];
+    return Array.isArray(t) ? String(t[0] ?? "") : String(t ?? "");
+  };
+
+  const product = nodes.find((n) => /^Product$/i.test(typeOf(n)));
+  if (product) {
+    const offersRaw = Array.isArray(product.offers) ? product.offers[0] : product.offers;
+    const offers = offersRaw && typeof offersRaw === "object" ? (offersRaw as Record<string, unknown>) : undefined;
+    const agg = product.aggregateRating && typeof product.aggregateRating === "object" ? (product.aggregateRating as Record<string, unknown>) : undefined;
+    const price = numOf(offers?.price ?? offers?.lowPrice) ?? strOf(offers?.price ?? offers?.lowPrice);
+    const currency = strOf(offers?.priceCurrency);
+    const avail = strOf(offers?.availability)?.replace(/^https?:\/\/schema\.org\//i, "");
+    return {
+      type: "Product",
+      ...(strOf(product.name) ? { name: strOf(product.name) } : {}),
+      ...(strOf(product.brand) ? { brand: strOf(product.brand) } : {}),
+      ...(strOf(product.sku) ? { sku: strOf(product.sku) } : {}),
+      ...(price !== undefined ? { price } : {}),
+      ...(currency ? { currency } : {}),
+      ...(avail ? { availability: avail } : {}),
+      ...(numOf(agg?.ratingValue) !== undefined ? { rating: numOf(agg?.ratingValue) } : {}),
+      ...(numOf(agg?.reviewCount ?? agg?.ratingCount) !== undefined ? { review_count: numOf(agg?.reviewCount ?? agg?.ratingCount) } : {}),
+    };
+  }
+
+  const article = nodes.find((n) => /^(Article|NewsArticle|BlogPosting|TechArticle)$/i.test(typeOf(n)));
+  if (article) {
+    const authorRaw = Array.isArray(article.author) ? article.author[0] : article.author;
+    return {
+      type: typeOf(article),
+      ...(strOf(article.headline ?? article.name) ? { name: strOf(article.headline ?? article.name) } : {}),
+      ...(strOf(authorRaw) ? { author: strOf(authorRaw) } : {}),
+      ...(strOf(article.datePublished) ? { date_published: strOf(article.datePublished) } : {}),
+      ...(strOf(article.dateModified) ? { date_modified: strOf(article.dateModified) } : {}),
+    };
+  }
+
+  const faq = nodes.find((n) => /^FAQPage$/i.test(typeOf(n)));
+  if (faq && Array.isArray(faq.mainEntity)) {
+    const qs = faq.mainEntity
+      .map((q) => (q && typeof q === "object" ? strOf((q as Record<string, unknown>).name) : undefined))
+      .filter((s): s is string => !!s);
+    if (qs.length) return { type: "FAQPage", faq_count: qs.length, faq_sample: qs.slice(0, 3) };
+  }
+
+  return undefined;
+}
+

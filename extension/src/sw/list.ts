@@ -36,7 +36,8 @@ export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Pr
   // rows are told apart by the columns the run started with: a page read again after its columns grew is the page already read
   const start = new Set(job.list.fields.map((f) => f.name));
   const key = job.list.auto ? (r: Row) => JSON.stringify(Object.keys(r).every((k) => start.has(k)) ? r : Object.fromEntries(Object.entries(r).filter(([k]) => start.has(k)))) : undefined;
-  return paginate(job.tabId, job.pagination, job.options, read, emit, signal, job.respectRobots ?? false, linked(job.list.fields), key);
+  const idMatcher = job.pagination.method === "scroll" ? scrollIdentified(job.list.fields) : linked(job.list.fields);
+  return paginate(job.tabId, job.pagination, job.options, read, emit, signal, job.respectRobots ?? false, idMatcher, key);
 }
 
 /**
@@ -51,6 +52,18 @@ export function linked(fields: Field[]): (r: Row, rows?: Row[]) => boolean {
     links.some((c) => {
       const v = cellText(r[c]);
       return real(v) && (rows.length < 2 || rows.some((x) => cellText(x[c]) !== v));
+    });
+}
+
+/** Identity matcher for scroll mode: recognizes href links plus unique data-id/id/sku columns on virtualized/recycled DOM lists. */
+export function scrollIdentified(fields: Field[]): (r: Row, rows?: Row[]) => boolean {
+  const byLink = linked(fields);
+  const idCols = fields.filter((f) => f.attr === "data-id" || f.attr === "id" || f.name === "id" || f.name === "sku").map((f) => f.name);
+  return (r, rows = []) =>
+    byLink(r, rows) ||
+    idCols.some((c) => {
+      const v = cellText(r[c]).trim();
+      return v !== "" && (rows.length < 2 || rows.some((x) => cellText(x[c]).trim() !== v));
     });
 }
 

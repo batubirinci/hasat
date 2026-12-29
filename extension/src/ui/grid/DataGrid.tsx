@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { cellText, type Row } from "@hasat/shared";
-import { insertAt, moveItem } from "../../core/arrange";
+import { insertAt, mergeColumns, moveItem } from "../../core/arrange";
 import { InlineEdit } from "../edit";
 import { t } from "../i18n";
 import { Icon } from "../icons";
@@ -77,6 +77,12 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
   const [overCol, setOverCol] = useState<string | null>(null);
   const [dragRow, setDragRow] = useState<number | null>(null);
   const [overRow, setOverRow] = useState<number | null>(null);
+  const [gallery, setGallery] = useState(false);
+  const [merging, setMerging] = useState(false);
+  const [mA, setMA] = useState("");
+  const [mB, setMB] = useState("");
+  const [mSep, setMSep] = useState(" ");
+  const [mName, setMName] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
   const refocus = useRef<number | null>(null); // a row moved with ↑/↓: rows are keyed by index, so its handle is the one at the new index
 
@@ -124,6 +130,23 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
   const moveCol = (c: string, to: number) => edit?.reorder(moveItem(columns, columns.indexOf(c), to));
   const sortBy = (c: string) => setSort((s) => (s?.col === c ? { col: c, dir: s.dir === 1 ? -1 : 1 } : { col: c, dir: 1 }));
 
+  const imgCol = useMemo(() => columns.find((c) => shown.some((r) => IMG.test(cellText(r[c])))), [columns, shown]);
+  const labelCol = useMemo(() => columns.find((c) => c !== imgCol && !/url|href|image|src/i.test(c)) ?? columns.find((c) => c !== imgCol), [columns, imgCol]);
+
+  function openMerge() {
+    setMA(columns[0] ?? "");
+    setMB(columns[1] ?? "");
+    setMSep(" ");
+    setMName(`${columns[0] ?? "col"}_${columns[1] ?? "2"}`);
+    setMerging(true);
+  }
+  function applyMerge() {
+    if (!mA || !mB || mA === mB || !mName.trim()) return;
+    const next = mergeColumns(columns, rows, [mA, mB], mName.trim(), mSep);
+    save(next.columns, next.rows);
+    setMerging(false);
+  }
+
   return (
     <div className="grid-wrap">
       <div className="grid-toolbar">
@@ -145,8 +168,59 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
           </span>
         )}
         <span className="grow" />
+        {edit && columns.length >= 2 && (
+          <button type="button" className="btn btn-ghost" onClick={() => (merging ? setMerging(false) : openMerge())}>
+            {t("grid.merge")}
+          </button>
+        )}
+        {imgCol && (
+          <button type="button" className="btn btn-ghost" onClick={() => setGallery((g) => !g)}>
+            {gallery ? t("grid.table") : t("grid.gallery")}
+          </button>
+        )}
         {actions?.(shown)}
       </div>
+      {merging && edit && (
+        <div className="grid-toolbar" role="region" aria-label={t("grid.merge")}>
+          <select className="input" value={mA} onChange={(e) => setMA(e.target.value)}>
+            {columns.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+          <input className="input" style={{ width: "4em" }} value={mSep} onChange={(e) => setMSep(e.target.value)} aria-label="Separator" />
+          <select className="input" value={mB} onChange={(e) => setMB(e.target.value)}>
+            {columns.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+          <input className="input" placeholder={t("grid.mergeName")} value={mName} onChange={(e) => setMName(e.target.value)} />
+          <button type="button" className="btn btn-primary" disabled={!mA || !mB || mA === mB || !mName.trim()} onClick={applyMerge}>
+            {t("grid.mergeApply")}
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => setMerging(false)}>
+            {t("common.cancel")}
+          </button>
+        </div>
+      )}
+      {gallery && imgCol ? (
+        <div className="gallery-grid" role="region" aria-label={t("grid.gallery")} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 12, padding: 12 }}>
+          {shown
+            .map((r, i) => ({ url: cellText(r[imgCol]), cap: labelCol ? cellText(r[labelCol]) : `#${i + 1}`, i }))
+            .filter((x) => IMG.test(x.url))
+            .map((x) => (
+              <a key={`${x.i}-${x.url}`} href={x.url} target="_blank" rel="noreferrer" style={{ display: "flex", flexDirection: "column", gap: 6, padding: 8, border: "1px solid var(--border)", borderRadius: 8, textDecoration: "none", color: "inherit" }}>
+                <img src={x.url} alt={x.cap} loading="lazy" style={{ width: "100%", height: 140, objectFit: "cover", borderRadius: 6 }} />
+                <span style={{ fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={x.cap}>
+                  {x.cap}
+                </span>
+              </a>
+            ))}
+        </div>
+      ) : (
       <div className="tbl" ref={scroller} role="table" aria-rowcount={shown.length + 1} aria-colcount={columns.length + 1} tabIndex={-1}>
         <div className="tr th" role="row" style={grid}>
           <div className="td" role="columnheader">
@@ -277,6 +351,7 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
           })}
         </div>
       </div>
+      )}
     </div>
   );
 }

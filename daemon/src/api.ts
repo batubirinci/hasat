@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Cron } from "croner";
 import { SITE_DOWN, blockedAdvice, captureTimeoutMs, captureVerdict, failureReason, nextStep, pageBlocked, pageReason, rowReason, structuredNote, type Instance, type ReasonContext, type PageFacts, clean, type CleaningDrop, isNoise, shapeGroups, DEFAULT_CONTACTS, DEFAULT_OPTIONS, DEFAULT_SHOPIFY, DEFAULT_TEXT, type CleanOptions, type DetailsAction, type CaptureResult, type Endpoint, type Recipe, type RemoteJob, type RemoteStatus, type Row, type SessionCookie, cellText, type Cell, type Aggregate, type Candidate, type JoinSpec, type RareField } from "@hasat/shared";
 import { aggregate, joinRows, type JoinCounts } from "./combine";
-import { BUDGET, chunkDocument, cutCell, cutRow, DOC_DEFAULT_MAX_CHARS, fit, fitDocumentRow, type Budget, type DocSection } from "./budget";
+import { BUDGET, chunkDocument, cutCell, cutRow, DOC_DEFAULT_MAX_CHARS, fit, fitDocumentRow, focusDocument, summarizeJsonLd, type Budget, type DocSection } from "./budget";
 import { mcpKey, signedRoots, type Config } from "./config";
 import type { DirectBrowser } from "./direct_browser";
 import { diffRows } from "./diff";
@@ -1773,8 +1773,55 @@ export function daemonInfo(d: Deps, _raw: unknown) {
  * Skips SQLite writes unless `persist: true`. Bounded auto-list preview caps max_items <= 50, max_pages <= 5,
  * and returns `other_candidates[]` so callers can override with `use: {item, candidate}`.
  */
-export async function readPage(d: Deps, raw: unknown) {
+export async function readPage(d: Deps, raw: unknown): Promise<Record<string, unknown>> {
   const a = readArgs.parse(raw);
+
+  // Batch read: 1-15 URLs sharing a single response budget in parallel (max 5 in flight)
+  if (a.urls?.length) {
+    const ownedEngine = !d.fastEngine;
+    const engine = d.fastEngine ?? new FastEngine();
+    const sharedDeps = ownedEngine ? { ...d, fastEngine: engine } : d;
+    const totalBudget = a.max_chars ?? DOC_DEFAULT_MAX_CHARS;
+    const perUrlCap = totalBudget === 0 ? 0 : Math.max(1200, Math.floor(totalBudget / a.urls.length));
+    const concurrency = Math.min(5, a.urls.length);
+    const items: Record<string, unknown>[] = new Array(a.urls.length);
+    let idx = 0;
+    try {
+      const worker = async () => {
+        while (idx < a.urls!.length) {
+          const i = idx++;
+          const u = a.urls![i];
+          try {
+            const one = await readPage(sharedDeps, {
+              ...a,
+              url: u,
+              urls: undefined,
+              max_chars: perUrlCap,
+            });
+            items[i] = { url: u, ...one };
+          } catch (e) {
+            items[i] = { url: u, status: "error", _error: e instanceof Error ? e.message : String(e) };
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: concurrency }, worker));
+    } finally {
+      if (ownedEngine) engine.close();
+    }
+    const okCount = items.filter((it) => it.status === "ok" || it.status === "partial").length;
+    const errCount = items.length - okCount;
+    return {
+      status: okCount > 0 ? (errCount > 0 ? "partial" : "ok") : "error",
+      batch: true,
+      count: items.length,
+      ok_count: okCount,
+      error_count: errCount,
+      per_url_max_chars: perUrlCap,
+      items,
+    };
+  }
+
+  const url = a.url!;
   const intent = a.use ? "list" : (a.intent ?? "auto");
   const persist = Boolean(a.persist);
   const warnings = noReason(a.respect_robots, a.robots_reason);
@@ -1782,7 +1829,7 @@ export async function readPage(d: Deps, raw: unknown) {
   // Bounded compound list preview (H_10 Counterexamples #1 & #2)
   if (intent === "list") {
     const det = await detectLists(d, {
-      url: a.url,
+      url,
       browser: a.browser,
       respect_robots: a.respect_robots,
       robots_reason: a.robots_reason,
@@ -1791,7 +1838,7 @@ export async function readPage(d: Deps, raw: unknown) {
     if (!det.candidates.length) {
       return {
         status: det.reason && det.reason !== "empty" ? "blocked" : "empty",
-        url: a.url,
+        url,
         intent: "list",
         rows: [] as Row[],
         other_candidates: [] as { item: string; candidate: number; count: number; fields: string[] }[],
@@ -1810,7 +1857,7 @@ export async function readPage(d: Deps, raw: unknown) {
     const maxPages = Math.min(a.max_pages ?? 2, 5);
     const scraped = await scrape(d, {
       mode: "list",
-      url: a.url,
+      url,
       use: chosenUse,
       pagination: { method: "auto", max_pages: maxPages },
       max_items: maxItems,
@@ -1825,7 +1872,7 @@ export async function readPage(d: Deps, raw: unknown) {
     });
     return {
       status: scraped.status === "completed" ? "ok" : scraped.status,
-      url: a.url,
+      url,
       intent: "list",
       used: chosenUse,
       other_candidates: otherCandidates,
@@ -1842,7 +1889,7 @@ export async function readPage(d: Deps, raw: unknown) {
 
   if (intent === "api") {
     return captureApi(d, {
-      url: a.url,
+      url,
       browser: a.browser,
       respect_robots: a.respect_robots,
       robots_reason: a.robots_reason,
@@ -1854,7 +1901,7 @@ export async function readPage(d: Deps, raw: unknown) {
   const ownedEngine = !d.fastEngine;
   const engine = d.fastEngine ?? new FastEngine();
   try {
-    const res = await engine.read(a.url, {
+    const res = await engine.read(url, {
       mode: intent === "data" ? "json" : "read",
       browser: a.browser === "chrome" ? "chrome" : "headless",
       useSession: a.use_session,
@@ -1877,7 +1924,7 @@ export async function readPage(d: Deps, raw: unknown) {
 
     // Escalate cleanly to DirectBrowser when FastEngine detects zero-SSR SPA or browser-needed page
     if (res.needsBrowser && d.directBrowser?.isEnabled() && a.browser !== "chrome") {
-      const direct = await d.directBrowser.extractText(a.url, {
+      const direct = await d.directBrowser.extractText(url, {
         respectRobots: a.respect_robots !== false,
         timeoutMs: loadMs(a),
       });
@@ -1895,7 +1942,7 @@ export async function readPage(d: Deps, raw: unknown) {
     if (status === "blocked" || status === "robots_disallowed" || status === "http_error" || status === "unsupported_format" || status === "error") {
       return {
         status,
-        url: a.url,
+        url,
         final_url: finalUrl,
         lane,
         _reason: reason,
@@ -1908,15 +1955,16 @@ export async function readPage(d: Deps, raw: unknown) {
     }
 
     const maxChars = a.max_chars ?? DOC_DEFAULT_MAX_CHARS;
-    const chunk = chunkDocument(content, { maxChars, cursor: a.cursor, section: a.section });
+    const focused = a.query ? focusDocument(content, a.query, maxChars) : undefined;
+    const chunk = focused ? undefined : chunkDocument(content, { maxChars, cursor: a.cursor, section: a.section });
 
     let runId: string | undefined;
     if (persist) {
       runId = randomUUID();
-      d.store.createRun(runId, lane, JSON.stringify({ mode: "read", url: a.url, ...robotsSpec(a.respect_robots, a.robots_reason) }));
+      d.store.createRun(runId, lane, JSON.stringify({ mode: "read", url, ...robotsSpec(a.respect_robots, a.robots_reason) }));
       d.store.addRows(runId, 0, [
         {
-          _url: a.url,
+          _url: url,
           _final_url: finalUrl,
           _fetched_at: new Date().toISOString(),
           _status: status === "ok" ? "ok" : status,
@@ -1929,7 +1977,9 @@ export async function readPage(d: Deps, raw: unknown) {
     }
 
     let parsedJson: unknown;
-    if (res.mediaKind === "json" && !chunk.truncated) {
+    const bodyText = focused ? focused.content : chunk!.content;
+    const bodyTruncated = focused ? focused.truncated : chunk!.truncated;
+    if (res.mediaKind === "json" && !bodyTruncated) {
       try {
         parsedJson = JSON.parse(res.rawBody ?? content);
       } catch {
@@ -1937,10 +1987,15 @@ export async function readPage(d: Deps, raw: unknown) {
       }
     }
 
-    const compactSections = chunk.truncated || chunk.section_not_found ? chunk.sections.slice(0, 12).map((sec) => `${sec.start}:${sec.heading}`) : [];
+    const structured = summarizeJsonLd(res.ssr?.jsonLd);
+    const compactSections = focused
+      ? focused.omitted_sections
+      : chunk!.truncated || chunk!.section_not_found
+        ? chunk!.sections.slice(0, 12).map((sec) => `${sec.start}:${sec.heading}`)
+        : [];
     const sourceTruncated = status === "partial" || Boolean(res.truncatedByByteCap) || Boolean(res.pdf?.truncatedByPageCap);
-    const outStatus = status === "empty" ? "empty" : sourceTruncated ? "partial" : chunk.status;
-    const outTruncated = chunk.truncated || sourceTruncated;
+    const outStatus = status === "empty" ? "empty" : sourceTruncated ? "partial" : focused ? (focused.truncated ? "partial" : "ok") : chunk!.status;
+    const outTruncated = bodyTruncated || sourceTruncated;
     const outWarning =
       warning ??
       (res.truncatedByByteCap
@@ -1952,24 +2007,34 @@ export async function readPage(d: Deps, raw: unknown) {
     const outContent =
       parsedJson !== undefined
         ? undefined
-        : wrapDefault && chunk.content
-          ? wrapUntrustedContent(chunk.content, { url: finalUrl || a.url, contentType })
-          : chunk.content;
+        : wrapDefault && bodyText
+          ? wrapUntrustedContent(bodyText, { url: finalUrl || url, contentType })
+          : bodyText;
 
     return {
       status: outStatus,
       content_trust: "untrusted_web" as const,
       ...(title ? { title } : {}),
-      ...(finalUrl && finalUrl !== a.url ? { final_url: finalUrl } : {}),
+      ...(finalUrl && finalUrl !== url ? { final_url: finalUrl } : {}),
+      ...(structured ? { structured } : {}),
       ...(parsedJson !== undefined ? { data: parsedJson } : { content: outContent }),
-      ...(outTruncated || a.cursor !== undefined || a.section !== undefined
+      ...(focused
         ? {
+            query: a.query,
+            query_matched: focused.query_matched,
+            matched_sections: focused.matched_sections,
             truncated: outTruncated,
-            total_chars: chunk.total_chars,
-            returned_range: chunk.returned_range,
-            next_cursor: chunk.next_cursor,
+            total_chars: focused.total_chars,
+            returned_chars: focused.returned_chars,
           }
-        : {}),
+        : outTruncated || a.cursor !== undefined || a.section !== undefined
+          ? {
+              truncated: outTruncated,
+              total_chars: chunk!.total_chars,
+              returned_range: chunk!.returned_range,
+              next_cursor: chunk!.next_cursor,
+            }
+          : {}),
       ...(res.pdf && (res.pdf.truncatedByPageCap || a.page_cursor !== undefined || res.pdf.ocrUsed)
         ? {
             pdf_pages: res.pdf.totalPages,
@@ -1981,8 +2046,8 @@ export async function readPage(d: Deps, raw: unknown) {
         : {}),
       ...(res.officeFormat ? { office_format: res.officeFormat } : {}),
       ...(compactSections.length ? { sections: compactSections } : {}),
-      ...(chunk.matched_section ? { matched_section: chunk.matched_section } : {}),
-      ...(chunk.section_not_found ? { section_not_found: true } : {}),
+      ...(chunk?.matched_section ? { matched_section: chunk.matched_section } : {}),
+      ...(chunk?.section_not_found ? { section_not_found: true } : {}),
       ...(runId ? { run_id: runId } : {}),
       ...(reason ? { _reason: reason } : {}),
       ...(next ? { _next: next } : {}),
