@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { cellText, type Row } from "@hasat/shared";
+import { cellProof, keepSources } from "../../core/cellSource";
 import { applyColumnFilters, insertAt, mergeColumns, moveItem, type ColumnFilter } from "../../core/arrange";
 import { formatImageFilename } from "../../core/images";
 import { InlineEdit } from "../edit";
@@ -24,8 +25,8 @@ export type GridEdit = {
   reorder(columns: string[]): void;
 };
 
-type CellProps = { v: string; editing: boolean; onEdit?: () => void; onSave: (v: string) => void; onCancel: () => void };
-function Cell({ v, editing, onEdit, onSave, onCancel }: CellProps) {
+type CellProps = { v: string; editing: boolean; onEdit?: () => void; onSave: (v: string) => void; onCancel: () => void; onSource: (opener:HTMLButtonElement)=>void };
+function Cell({ v, editing, onEdit, onSave, onCancel, onSource }: CellProps) {
   if (editing)
     return (
       <div className="td editing" role="cell">
@@ -41,10 +42,11 @@ function Cell({ v, editing, onEdit, onSave, onCancel }: CellProps) {
     onDoubleClick: onEdit,
     ...(onEdit ? { tabIndex: 0, onKeyDown: (e: KeyboardEvent) => e.key === "Enter" && e.target === e.currentTarget && onEdit() } : {}),
   };
+  const inspect = <button type="button" className="cell-source-button" aria-label={t("source.open")} title={t("source.open")} onClick={e=>onSource(e.currentTarget)}><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7v4m0-7v1"/></svg></button>;
   if (IMG.test(v))
     return (
       <div {...props}>
-        <img src={v} alt="" loading="lazy" />
+        {inspect}<img src={v} alt="" loading="lazy" />
         <a href={v} target="_blank" rel="noreferrer" onClick={link}>
           {v}
         </a>
@@ -53,12 +55,12 @@ function Cell({ v, editing, onEdit, onSave, onCancel }: CellProps) {
   if (/^https?:\/\//.test(v))
     return (
       <div {...props}>
-        <a href={v} target="_blank" rel="noreferrer" onClick={link}>
+        {inspect}<a href={v} target="_blank" rel="noreferrer" onClick={link}>
           {v}
         </a>
       </div>
     );
-  return <div {...props}>{v}</div>;
+  return <div {...props} onClick={e=>{if(!onEdit && e.target===e.currentTarget)e.currentTarget.querySelector("button")?.click();}}>{inspect}{v}</div>;
 }
 
 type Undo = { row: Row; index: number };
@@ -69,6 +71,10 @@ type Undo = { row: Row; index: number };
  * `actions` gets the rows as shown (searched, filtered and sorted), for export.
  */
 export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { columns: string[]; rows: Row[]; edit?: GridEdit; readOnlyNote?: string; actions?: (shown: Row[]) => ReactNode }) {
+  const [source,setSource]=useState<{row:Row;col:string}|null>(null);
+  const opener=useRef<HTMLButtonElement|null>(null), closeButton=useRef<HTMLButtonElement|null>(null);
+  const closeSource=()=>{setSource(null);opener.current?.focus();};
+  useLayoutEffect(()=>{if(source)closeButton.current?.focus();},[source]);
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<{ col: string; dir: 1 | -1 } | null>(null);
   const [filtering, setFiltering] = useState(false);
@@ -114,6 +120,9 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
     const afterCol = hasColFilter ? applyColumnFilters(afterSearch, [colFilter]) : afterSearch;
     return sort ? [...afterCol].sort((a, b) => sort.dir * compare(cellText(a[sort.col]), cellText(b[sort.col]))) : afterCol;
   }, [rows, columns, q, sort, hasColFilter, colFilter]);
+  const opened=source && !gallery && columns.includes(source.col) && shown.includes(source.row) ? source : null;
+  const sourceData=opened ? cellProof(opened.row,opened.col) : undefined;
+  useLayoutEffect(()=>{ if(source && !opened)setSource(null); },[source,opened]);
   const v = useVirtualizer({ count: shown.length, getScrollElement: () => scroller.current, estimateSize: () => 34, overscan: 20 });
   useLayoutEffect(() => {
     const i = refocus.current;
@@ -133,7 +142,7 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
   const canReorder = !!edit && !filtered; // only then shown[i] === rows[i]
   function commitCell(row: Row, col: string, val: string) {
     setEditing(null);
-    if (val !== (row[col] ?? "")) save(columns, rows.map((r) => (r === row ? { ...r, [col]: val } : r)));
+    if (val !== (row[col] ?? "")) save(columns, rows.map((r) => (r === row ? keepSources(r, { ...r, [col]: val }) : r)));
   }
   function removeRow(row: Row) {
     const index = rows.indexOf(row);
@@ -143,12 +152,12 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
     setRenaming(null);
     const n = raw.trim();
     if (!n || n === c || columns.includes(n)) return;
-    save(columns.map((x) => (x === c ? n : x)), rows.map((r) => Object.fromEntries(columns.map((k) => [k === c ? n : k, r[k] ?? ""]))));
+    save(columns.map((x) => (x === c ? n : x)), rows.map((r) => keepSources(r, Object.fromEntries(columns.map((k) => [k === c ? n : k, r[k] ?? ""])))));
   }
   function remove(c: string) {
     if (!confirm(t("grid.confirmDeleteCol", { name: c }))) return;
     const cols = columns.filter((x) => x !== c);
-    save(cols, rows.map((r) => Object.fromEntries(cols.map((k) => [k, r[k] ?? ""]))));
+    save(cols, rows.map((r) => keepSources(r, Object.fromEntries(cols.map((k) => [k, r[k] ?? ""])))));
   }
   const moveCol = (c: string, to: number) => edit?.reorder(moveItem(columns, columns.indexOf(c), to));
   const sortBy = (c: string) => setSort((s) => (s?.col === c ? { col: c, dir: s.dir === 1 ? -1 : 1 } : { col: c, dir: 1 }));
@@ -212,6 +221,10 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
 
   return (
     <div className="grid-wrap">
+      {opened && <section className="source-inspector" role="region" aria-label={t("source.title")} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();closeSource();}}}>
+        <div><strong>{t("source.title")}</strong> <span className="muted">{t("source.position",{ row:shown.indexOf(opened.row)+1, field:columns.indexOf(opened.col)+1 })}</span>{sourceData ? <p><span>{t(`source.${sourceData[2]}`)}: <b data-source-label>{sourceData[1]}</b></span> · <q data-source-quote>{cellText(opened.row[opened.col])}</q></p> : <p data-source-unavailable>{t("source.none")}</p>}</div>
+        <button ref={closeButton} type="button" className="btn btn-ghost" onClick={closeSource}>{t("source.close")}</button>
+      </section>}
       <div className="grid-toolbar">
         <label className="grid-search">
           <Icon name="search" />
@@ -469,6 +482,7 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
                     v={cellText(r[c])}
                     editing={editing?.row === r && editing.col === c}
                     onEdit={edit ? () => setEditing({ row: r, col: c }) : undefined}
+                    onSource={button=>{opener.current=button;setSource({row:r,col:c});}}
                     onSave={(val) => commitCell(r, c, val)}
                     onCancel={() => setEditing(null)}
                   />

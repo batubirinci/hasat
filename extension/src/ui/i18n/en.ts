@@ -1,6 +1,15 @@
 // English UI texts. tr.ts has exactly the same keys (a unit test checks it). Syntax: {name} = a value,
 // {name, one|other} = a plural form chosen for that number. Data (column names, rows, daemon errors) is never translated.
 export const en = {
+  "source.position": "Row {row} · Column {field}",
+  "source.open": "Inspect cell source",
+  "source.title": "Captured cell source",
+  "source.none": "No source evidence was captured for this cell.",
+  "source.close": "Close source",
+  "source.aria": "Accessible label",
+  "source.definition": "Adjacent definition label",
+  "source.column": "Column header",
+  "source.adjacent": "Adjacent label",
   "common.back": "Back",
   "common.next": "Next",
   "common.save": "Save",

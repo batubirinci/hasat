@@ -1,3 +1,4 @@
+import { keepSources } from "./cellSource";
 import type { Row } from "@hasat/shared";
 
 /** New array with the item at `from` moved so it ends up at index `to` (clamped). Bad indexes leave the order unchanged. */
@@ -19,7 +20,7 @@ export const insertAt = <T>(arr: T[], index: number, item: T): T[] => {
 export const columnsOf = (rows: Row[]): string[] => [...new Set(rows.flatMap((r) => Object.keys(r)))];
 
 /** Rebuilds rows from `[sourceKey, newKey]` pairs: output key order = pair order, unlisted keys are dropped. */
-export const reshapeRows = (rows: Row[], map: [string, string][]): Row[] => rows.map((r) => Object.fromEntries(map.map(([from, to]) => [to, r[from] ?? ""])));
+export const reshapeRows = (rows: Row[], map: [string, string][]): Row[] => rows.map((r) => keepSources(r, Object.fromEntries(map.map(([from, to]) => [to, r[from] ?? ""]))));
 
 /**
  * Merges two or more columns into a new column joined by `separator` (skipping empty parts).
@@ -49,7 +50,7 @@ export function mergeColumns(
       .join(separator);
     const out: Row = {};
     for (const c of nextCols) out[c] = c === name ? merged : (r[c] ?? "");
-    return out;
+    return keepSources(r,out);
   });
   return { columns: nextCols, rows: nextRows };
 }

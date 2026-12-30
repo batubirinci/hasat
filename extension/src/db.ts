@@ -1,3 +1,4 @@
+import { bindProof, rowProof, type RowProof } from "./core/cellSource";
 import type { Recipe, Row } from "@hasat/shared";
 
 export type TableStatus = "running" | "completed" | "partial" | "failed" | "cancelled";
@@ -84,7 +85,7 @@ async function writeRows(tableId: number, rows: Row[], startIdx: number, clear: 
     if (!g.result) return;
     const s = t.objectStore("rows");
     if (clear) s.delete(range(tableId));
-    rows.forEach((data, k) => s.put({ tableId, idx: startIdx + k, data }));
+    rows.forEach((data, k) => { const source=rowProof(data); s.put({ tableId, idx:startIdx+k, data, ...(source ? {source} : {}) }); });
   };
   return done;
 }
@@ -92,8 +93,8 @@ async function writeRows(tableId: number, rows: Row[], startIdx: number, clear: 
 export const addRows = (tableId: number, startIdx: number, rows: Row[]) => writeRows(tableId, rows, startIdx, false);
 
 export async function getRows(tableId: number): Promise<Row[]> {
-  const all = await run<{ data: Row }[]>("rows", "readonly", (s) => s.getAll(range(tableId)));
-  return all.map((r) => r.data);
+  const all = await run<{ data: Row; source?: RowProof }[]>("rows", "readonly", (s) => s.getAll(range(tableId)));
+  return all.map(({data,source})=>{ bindProof(data,source); return data; });
 }
 
 export const replaceRows = (tableId: number, rows: Row[]) => writeRows(tableId, rows, 0, true);

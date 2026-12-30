@@ -49,7 +49,7 @@ const defaults: CleanOptions = {
 };
 
 /** Columns starting with "_" (_url, _error) are bookkeeping and never removed. Named columns (o.keep) are not removed either; a column a rule does remove is listed in dropped. */
-export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; columns: string[]; dropped: CleaningDrop[] } {
+export function clean(input: Row[], o: CleanOptions = defaults, onOutput?: (input:Row, output:Row)=>void): { rows: Row[]; columns: string[]; dropped: CleaningDrop[] } {
   let columns = [...new Set(input.flatMap((r) => Object.keys(r)))];
   const rows = o.removeEmptyRows ? input.filter((r) => columns.some((c) => (r[c] ?? "") !== "")) : input;
   const n = rows.length;
@@ -150,6 +150,6 @@ export function clean(input: Row[], o: CleanOptions = defaults): { rows: Row[]; 
     const density = new Map(columns.map((c) => [c, filled(c)]));
     columns = [...columns].sort((a, b) => density.get(b)! - density.get(a)!);
   }
-  return { rows: rows.map((r) => Object.fromEntries(columns.map((c) => [c, val(r, c)]))), columns, dropped };
+  return { rows: rows.map((r) => { const out=Object.fromEntries(columns.map((c) => [c, val(r, c)])); onOutput?.(r,out); return out; }), columns, dropped };
 }
 clean.defaults = defaults;

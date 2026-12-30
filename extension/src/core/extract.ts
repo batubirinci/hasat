@@ -1,5 +1,6 @@
 import type { Field, ListSpec, Row } from "@hasat/shared";
 import { deepItemsOf, itemsOf } from "./detect";
+import { captureProof, type RowProof } from "./cellSource";
 import { readValue } from "./dom";
 import { growFields, growLeaves, type LaterRare } from "./fields";
 import { queryAll, resolve, signature } from "./selectors";
@@ -14,7 +15,7 @@ import { queryAll, resolve, signature } from "./selectors";
  */
 export type ConcreteList = ListSpec & { fields: Field[]; auto?: true; grown?: number; kinds?: Record<string, string[]>; declined?: string[]; rareLater?: LaterRare[]; token?: string; baseKinds?: Record<string, string[]> };
 /** A read of a list: its rows, and what the next read goes on with (the caller puts it on the list). */
-export type ListRead = { rows: Row[]; fields?: Field[]; grown?: number; kinds?: Record<string, string[]>; declined?: string[]; rareLater?: LaterRare[] };
+export type ListRead = { rows: Row[]; source?: RowProof[]; fields?: Field[]; grown?: number; kinds?: Record<string, string[]>; declined?: string[]; rareLater?: LaterRare[] };
 
 export function extractRow(root: Document | Element, fields: Field[]): Row {
   const row: Row = {};
@@ -99,12 +100,34 @@ export function locate(doc: Document, list: ListSpec): { container: Element; ite
  * its columns (growFields), a leaf that first shows on this page (growLeaves); the caller keeps what the read returns besides the rows
  * for the next read. Grown columns are left out of the rows of items that have nothing in them. Every field is resolved once.
  */
-export function readList(doc: Document, list: ConcreteList, grow = true): ListRead {
+export function readList(doc: Document, list: ConcreteList, grow = true, withSource = false): ListRead {
   if (!grow && !list.token) shared = new WeakSet();
   const weighed = list.token ? (weighedBy.get(list.token) ?? weighedBy.set(list.token, new WeakSet()).get(list.token)!) : shared;
   const items = locate(doc, list)?.items;
   if (!items) return { rows: [] };
-  if (!list.auto) return { rows: items.map((i) => extractRow(i, list.fields)) };
+  // This sidecar is requested only for panel DOM captures; never put it in row data or remote job schemas.
+  const sources: RowProof[] = [];
+  const record = (item:Element, row:Row, fields:Field[], elements:(Element|null)[]) => {
+    const proof: RowProof = [];
+    const positions = new Map(Object.keys(row).map((key,i)=>[key,i]));
+    for (let j=0; j<fields.length && proof.length<32; j++) {
+      const f=fields[j], pos=positions.get(f.name), value=row[f.name];
+      if(pos===undefined || typeof value!=="string")continue;
+      const source=captureProof(elements[j],item,value,f.attr,pos);
+      if(source)proof.push(source);
+    }
+    sources.push(proof);
+  };
+  if (!list.auto) {
+    if (!withSource) return { rows: items.map((i) => extractRow(i, list.fields)) };
+    const rows=items.map(item=>{
+      const row:Row={}, elements=list.fields.map(f=>f.selector ? resolve(item,f.selector) : item);
+      list.fields.forEach((f,j)=>{ row[f.name]=elements[j]?readValue(elements[j]!,f.attr):""; });
+      record(item,row,list.fields,elements);
+      return row;
+    });
+    return {rows,source:sources};
+  }
   const base = list.baseKinds;
   const raw = items.map((i) =>
     list.fields.map((f) => {
@@ -141,11 +164,13 @@ export function readList(doc: Document, list: ConcreteList, grow = true): ListRe
       row[f.name] = e ? readValue(e, f.attr) : "";
     });
     for (const f of grownFields) if (row[f.name] === "") delete row[f.name];
+    if(withSource) record(items[k],row,g.fields,read[k]);
     return row;
   });
   const rareLater = fresh ? tally(list.rareLater ?? [], rare, g.fields) : [];
   return {
     rows,
+    ...(withSource ? {source:sources} : {}),
     ...(g.fields.length > list.fields.length ? { fields: g.fields, grown: g.grown, ...(Object.keys(kinds).length ? { kinds } : {}) } : {}),
     ...(declined.size > (list.declined?.length ?? 0) ? { declined: [...declined] } : {}),
     ...(fresh && (rareLater.length || list.rareLater?.length) ? { rareLater } : {}),

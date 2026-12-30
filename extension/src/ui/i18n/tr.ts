@@ -2,6 +2,15 @@ import type { Key } from "./en";
 
 // Türkçe arayüz metinleri; anahtarlar en.ts ile birebir aynı. Türkçede sayıdan sonra çoğul eki gelmez: "3 satır".
 export const tr: Record<Key, string> = {
+  "source.position": "Satır {row} · Sütun {field}",
+  "source.open": "Hücre kaynağını incele",
+  "source.title": "Yakalanan hücre kaynağı",
+  "source.none": "Bu hücre için kaynak kanıtı yok.",
+  "source.close": "Kaynağı kapat",
+  "source.aria": "Erişilebilirlik etiketi",
+  "source.definition": "Bitişik tanım etiketi",
+  "source.column": "Sütun başlığı",
+  "source.adjacent": "Bitişik etiket",
   "common.back": "Geri",
   "common.next": "İleri",
   "common.save": "Kaydet",

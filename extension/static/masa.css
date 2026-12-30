@@ -1,3 +1,8 @@
+.source-inspector { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; padding:10px 14px; border:1px solid var(--border); border-radius:10px; }
+.source-inspector p { margin:.4em 0 0; overflow-wrap:anywhere; }
+.cell-source-button { background:transparent; color:inherit; border:0; cursor:pointer; min-width:24px; min-height:24px; margin-right:4px; }
+.cell-source-button:focus-visible { outline:2px solid currentColor; }
+@media(max-width:480px) { .source-inspector { flex-wrap:wrap; } }
 /* the Hasat masası (extension/src/ui/masa, ui/grid); tokens and kit in theme.css. Useful from 960px wide. */
 .page{display:flex;flex-direction:column;gap:14px;min-width:0}
 .back-link{align-self:flex-start;margin-left:-6px}
