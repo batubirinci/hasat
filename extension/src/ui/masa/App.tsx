@@ -8,6 +8,7 @@ import { Connections } from "./Connections";
 import { RecipePage } from "./RecipePage";
 import { Recipes } from "./Recipes";
 import { parseRoute, routeHash, sectionOf, type Route, type Section } from "./route";
+import { CatalogMatch } from "./CatalogMatch";
 import { RunList } from "./RunList";
 import { filterRuns, fromDaemon, fromPanel, mergeRuns, type DaemonRuns, type RunItem } from "./runs";
 import { RunView } from "./RunView";
@@ -116,6 +117,7 @@ function Search() {
 }
 
 function Page({ route }: { route: Route }) {
+  if (route.page === "catalog-match") return <CatalogMatch />;
   if (route.page === "run") return <RunView route={route} />;
   if (route.page === "recipes") return <Recipes />;
   if (route.page === "recipe") return <RecipePage key={route.id} id={route.id} />;
@@ -137,7 +139,7 @@ export function App() {
     else main.current?.focus(); // a new page: screen readers and keyboard start at its top
   }, [at]);
   return (
-    <div className={route.page === "run" ? "masa masa-run" : "masa"}>
+    <div className={route.page === "run" || route.page === "catalog-match" || route.page === "runs" ? "masa masa-run" : "masa"}>
       <header className="mh">
         <a className="brand" href={routeHash({ page: "runs" })}>
           <Logo size={28} />

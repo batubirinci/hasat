@@ -73,6 +73,7 @@ export function RunList() {
       <header className="page-head">
         <h1>{t("nav.runs")}</h1>
         <div className="actions">
+          <a className="btn btn-secondary" href={routeHash({page:"catalog-match"})}>{t("match.title")}</a>
           <Select<RunFilter["source"]>
             label={t("runs.colSource")}
             value={filter.source}

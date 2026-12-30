@@ -33,3 +33,14 @@ jobs:
           path: artifacts/cell-source/
           if-no-files-found: warn
           retention-days: 14
+      - name: Verify local catalog matching in real Chromium
+        if: ${{ !cancelled() && steps.built.outcome == 'success' }}
+        run: node extension/scripts/catalog-identity-frames.mjs
+      - name: Preserve catalog matching action evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasat-catalog-identity-frames
+          path: artifacts/catalog-identity/
+          if-no-files-found: error
+          retention-days: 14

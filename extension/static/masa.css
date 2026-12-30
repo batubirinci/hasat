@@ -129,3 +129,15 @@ details[open]>summary>.icon:last-child{transform:rotate(180deg)}
 .manual summary{cursor:pointer;font-weight:500;min-height:28px;display:flex;align-items:center;gap:6px}
 .manual[open]{display:flex;flex-direction:column;gap:8px}
 .sinks,.about-links{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+
+/* Local catalog comparison: keep row evidence in the card rather than expanding the page. */
+.match-page{max-width:850px;overflow-wrap:anywhere}
+.match-page header h1,.match-page h2{margin:0}
+.match-page header p{margin:.3em 0}
+.match-select{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:12px}
+.match-select label,.match-pair{display:flex;flex-direction:column;gap:6px;min-width:0}
+.match-select select{min-width:0;width:100%}
+.match-pair small{display:block;color:var(--text-2)}
+.match-page .actions,.masa-run .page-head .actions{flex-wrap:wrap}
+.match-pair summary{cursor:pointer;width:fit-content;color:var(--text-2)}
+.match-proof{margin:.35em 0;font-size:.9em}

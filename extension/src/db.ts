@@ -98,3 +98,15 @@ export async function getRows(tableId: number): Promise<Row[]> {
 }
 
 export const replaceRows = (tableId: number, rows: Row[]) => writeRows(tableId, rows, 0, true);
+
+/** A bounded, read-only snapshot: metadata and rows share the same IndexedDB transaction. */
+export async function readCatalogSnapshot(id:number,expected:number,limit:number):Promise<Row[]>{
+ if(!Number.isSafeInteger(expected)||expected<0||expected>limit)throw new RangeError("catalog-limit");
+ const tx=(await db()).transaction(["tables","rows"],"readonly");
+ const m=tx.objectStore("tables").get(id), r=tx.objectStore("rows").getAll(range(id),expected+1);
+ return new Promise((resolve,reject)=>{
+   tx.oncomplete=()=>m.result?.status==="completed"&&m.result.rowCount===expected&&r.result.length===expected
+     ?resolve(r.result.map((x:{data:Row})=>x.data)):reject(new Error("incomplete"));
+   tx.onabort=tx.onerror=()=>reject(tx.error??new Error("incomplete"));
+ });
+}

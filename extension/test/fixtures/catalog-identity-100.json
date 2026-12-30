@@ -1,0 +1,2067 @@
+[
+ {
+  "id": 1,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kupa 1",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000003"
+  },
+  "right": {
+   "Title": "Kupa 1",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000003"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 2,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kalıp 2",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000010"
+  },
+  "right": {
+   "Title": "Kalıp 2",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000010"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 3,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Çanta 3",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000027"
+  },
+  "right": {
+   "Title": "Çanta 3",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000027"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 4,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kalem 4",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000034"
+  },
+  "right": {
+   "Title": "Kalem 4",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000034"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 5,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kablo 5",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000041"
+  },
+  "right": {
+   "Title": "Kablo 5",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000041"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 6,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kupa 6",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000058"
+  },
+  "right": {
+   "Title": "Kupa 6",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000058"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 7,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kalıp 7",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000065"
+  },
+  "right": {
+   "Title": "Kalıp 7",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000065"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 8,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Çanta 8",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000072"
+  },
+  "right": {
+   "Title": "Çanta 8",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000072"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 9,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kalem 9",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000089"
+  },
+  "right": {
+   "Title": "Kalem 9",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000089"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 10,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kablo 10",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000096"
+  },
+  "right": {
+   "Title": "Kablo 10",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000096"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 11,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kupa 11",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000102"
+  },
+  "right": {
+   "Title": "Kupa 11",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000102"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 12,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kalıp 12",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000119"
+  },
+  "right": {
+   "Title": "Kalıp 12",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000119"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 13,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Çanta 13",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000126"
+  },
+  "right": {
+   "Title": "Çanta 13",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000126"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 14,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kalem 14",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000133"
+  },
+  "right": {
+   "Title": "Kalem 14",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000133"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 15,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kablo 15",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000140"
+  },
+  "right": {
+   "Title": "Kablo 15",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000140"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 16,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kupa 16",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000157"
+  },
+  "right": {
+   "Title": "Kupa 16",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000157"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 17,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kalıp 17",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000164"
+  },
+  "right": {
+   "Title": "Kalıp 17",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000164"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 18,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Çanta 18",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000171"
+  },
+  "right": {
+   "Title": "Çanta 18",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000171"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 19,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kalem 19",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000188"
+  },
+  "right": {
+   "Title": "Kalem 19",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000188"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 20,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kablo 20",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000195"
+  },
+  "right": {
+   "Title": "Kablo 20",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000195"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 21,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kupa 21",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000201"
+  },
+  "right": {
+   "Title": "Kupa 21",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000201"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 22,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kalıp 22",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000218"
+  },
+  "right": {
+   "Title": "Kalıp 22",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000218"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 23,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Çanta 23",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000225"
+  },
+  "right": {
+   "Title": "Çanta 23",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000225"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 24,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kalem 24",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000232"
+  },
+  "right": {
+   "Title": "Kalem 24",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000232"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 25,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kablo 25",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000249"
+  },
+  "right": {
+   "Title": "Kablo 25",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000249"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 26,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kupa 26",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000256"
+  },
+  "right": {
+   "Title": "Kupa 26",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000256"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 27,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kalıp 27",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000263"
+  },
+  "right": {
+   "Title": "Kalıp 27",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000263"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 28,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Çanta 28",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000270"
+  },
+  "right": {
+   "Title": "Çanta 28",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000270"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 29,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kalem 29",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000287"
+  },
+  "right": {
+   "Title": "Kalem 29",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000287"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 30,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kablo 30",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000294"
+  },
+  "right": {
+   "Title": "Kablo 30",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000294"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 31,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kupa 31",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000300"
+  },
+  "right": {
+   "Title": "Kupa 31",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000300"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 32,
+  "kind": "barcode",
+  "left": {
+   "Ürün Adı": "Kalıp 32",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "Barkod": "8694000000317"
+  },
+  "right": {
+   "Title": "Kalıp 32",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "GTIN": "08694000000317"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 33,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Çanta 33",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-33"
+  },
+  "right": {
+   "Title": "Çanta 33",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-33"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 34,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kalem 34",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-34"
+  },
+  "right": {
+   "Title": "Kalem 34",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-34"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 35,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kablo 35",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-35"
+  },
+  "right": {
+   "Title": "Kablo 35",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-35"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 36,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kupa 36",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-36"
+  },
+  "right": {
+   "Title": "Kupa 36",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-36"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 37,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kalıp 37",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-37"
+  },
+  "right": {
+   "Title": "Kalıp 37",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-37"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 38,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Çanta 38",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-38"
+  },
+  "right": {
+   "Title": "Çanta 38",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-38"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 39,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kalem 39",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-39"
+  },
+  "right": {
+   "Title": "Kalem 39",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-39"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 40,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kablo 40",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-40"
+  },
+  "right": {
+   "Title": "Kablo 40",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-40"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 41,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kupa 41",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-41"
+  },
+  "right": {
+   "Title": "Kupa 41",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-41"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 42,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kalıp 42",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-42"
+  },
+  "right": {
+   "Title": "Kalıp 42",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-42"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 43,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Çanta 43",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-43"
+  },
+  "right": {
+   "Title": "Çanta 43",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-43"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 44,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kalem 44",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-44"
+  },
+  "right": {
+   "Title": "Kalem 44",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-44"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 45,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kablo 45",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-45"
+  },
+  "right": {
+   "Title": "Kablo 45",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-45"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 46,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kupa 46",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-46"
+  },
+  "right": {
+   "Title": "Kupa 46",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-46"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 47,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kalıp 47",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-47"
+  },
+  "right": {
+   "Title": "Kalıp 47",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-47"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 48,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Çanta 48",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-48"
+  },
+  "right": {
+   "Title": "Çanta 48",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-48"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 49,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kalem 49",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-49"
+  },
+  "right": {
+   "Title": "Kalem 49",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-49"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 50,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kablo 50",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-50"
+  },
+  "right": {
+   "Title": "Kablo 50",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-50"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 51,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kupa 51",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-51"
+  },
+  "right": {
+   "Title": "Kupa 51",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-51"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 52,
+  "kind": "maker",
+  "left": {
+   "Ürün Adı": "Kalıp 52",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "MPN": "Ü-52"
+  },
+  "right": {
+   "Title": "Kalıp 52",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "Manufacturer part number": "Ü-52"
+  },
+  "same": true,
+  "eligible": true,
+  "variantTrap": false
+ },
+ {
+  "id": 53,
+  "kind": "same-name",
+  "left": {
+   "Ürün Adı": "Çanta 53",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Çanta 53",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 54,
+  "kind": "same-name",
+  "left": {
+   "Ürün Adı": "Kalem 54",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Kalem 54",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 55,
+  "kind": "same-name",
+  "left": {
+   "Ürün Adı": "Kablo 55",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Kablo 55",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 56,
+  "kind": "same-name",
+  "left": {
+   "Ürün Adı": "Kupa 56",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Kupa 56",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 57,
+  "kind": "same-name",
+  "left": {
+   "Ürün Adı": "Kalıp 57",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Kalıp 57",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 58,
+  "kind": "same-name",
+  "left": {
+   "Ürün Adı": "Çanta 58",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Çanta 58",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 59,
+  "kind": "same-name",
+  "left": {
+   "Ürün Adı": "Kalem 59",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Kalem 59",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 60,
+  "kind": "missing-variant",
+  "left": {
+   "Ürün Adı": "Kablo 60",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000591"
+  },
+  "right": {
+   "Title": "Kablo 60",
+   "Brand": "AY",
+   "Size": "M",
+   "EAN": "8694000000591"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 61,
+  "kind": "missing-variant",
+  "left": {
+   "Ürün Adı": "Kupa 61",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000607"
+  },
+  "right": {
+   "Title": "Kupa 61",
+   "Brand": "AY",
+   "Size": "M",
+   "EAN": "8694000000607"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 62,
+  "kind": "missing-variant",
+  "left": {
+   "Ürün Adı": "Kalıp 62",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000614"
+  },
+  "right": {
+   "Title": "Kalıp 62",
+   "Brand": "AY",
+   "Size": "M",
+   "EAN": "8694000000614"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 63,
+  "kind": "missing-variant",
+  "left": {
+   "Ürün Adı": "Çanta 63",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000621"
+  },
+  "right": {
+   "Title": "Çanta 63",
+   "Brand": "AY",
+   "Size": "M",
+   "EAN": "8694000000621"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 64,
+  "kind": "missing-variant",
+  "left": {
+   "Ürün Adı": "Kalem 64",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000638"
+  },
+  "right": {
+   "Title": "Kalem 64",
+   "Brand": "AY",
+   "Size": "M",
+   "EAN": "8694000000638"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 65,
+  "kind": "missing-variant",
+  "left": {
+   "Ürün Adı": "Kablo 65",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000645"
+  },
+  "right": {
+   "Title": "Kablo 65",
+   "Brand": "AY",
+   "Size": "M",
+   "EAN": "8694000000645"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 66,
+  "kind": "missing-variant",
+  "left": {
+   "Ürün Adı": "Kupa 66",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000652"
+  },
+  "right": {
+   "Title": "Kupa 66",
+   "Brand": "AY",
+   "Size": "M",
+   "EAN": "8694000000652"
+  },
+  "same": true,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 67,
+  "kind": "different",
+  "left": {
+   "Ürün Adı": "Kalıp 67",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Set 67",
+   "Brand": "X",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 68,
+  "kind": "different",
+  "left": {
+   "Ürün Adı": "Çanta 68",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Set 68",
+   "Brand": "X",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 69,
+  "kind": "different",
+  "left": {
+   "Ürün Adı": "Kalem 69",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Set 69",
+   "Brand": "X",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 70,
+  "kind": "different",
+  "left": {
+   "Ürün Adı": "Kablo 70",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Set 70",
+   "Brand": "X",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 71,
+  "kind": "different",
+  "left": {
+   "Ürün Adı": "Kupa 71",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Set 71",
+   "Brand": "X",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 72,
+  "kind": "different",
+  "left": {
+   "Ürün Adı": "Kalıp 72",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Set 72",
+   "Brand": "X",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 73,
+  "kind": "different",
+  "left": {
+   "Ürün Adı": "Çanta 73",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M"
+  },
+  "right": {
+   "Title": "Set 73",
+   "Brand": "X",
+   "Color": "mavi",
+   "Size": "M"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 74,
+  "kind": "clash",
+  "left": {
+   "Ürün Adı": "Kalem 74",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000737"
+  },
+  "right": {
+   "Title": "Kalem 74",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "EAN": "8694000004735"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 75,
+  "kind": "clash",
+  "left": {
+   "Ürün Adı": "Kablo 75",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000744"
+  },
+  "right": {
+   "Title": "Kablo 75",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "EAN": "8694000004742"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 76,
+  "kind": "clash",
+  "left": {
+   "Ürün Adı": "Kupa 76",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000751"
+  },
+  "right": {
+   "Title": "Kupa 76",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "EAN": "8694000004759"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 77,
+  "kind": "clash",
+  "left": {
+   "Ürün Adı": "Kalıp 77",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000768"
+  },
+  "right": {
+   "Title": "Kalıp 77",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "EAN": "8694000004766"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 78,
+  "kind": "clash",
+  "left": {
+   "Ürün Adı": "Çanta 78",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000775"
+  },
+  "right": {
+   "Title": "Çanta 78",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "EAN": "8694000004773"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 79,
+  "kind": "clash",
+  "left": {
+   "Ürün Adı": "Kalem 79",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000782"
+  },
+  "right": {
+   "Title": "Kalem 79",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "EAN": "8694000004780"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 80,
+  "kind": "clash",
+  "left": {
+   "Ürün Adı": "Kablo 80",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000799"
+  },
+  "right": {
+   "Title": "Kablo 80",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "M",
+   "EAN": "8694000004797"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": false
+ },
+ {
+  "id": 81,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kupa 81",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000805"
+  },
+  "right": {
+   "Title": "Kupa 81",
+   "Brand": "AY",
+   "Color": "Mor",
+   "Size": "M",
+   "EAN": "8694000000805"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 82,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kalıp 82",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000812"
+  },
+  "right": {
+   "Title": "Kalıp 82",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "XL",
+   "EAN": "8694000000812"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 83,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Çanta 83",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000829"
+  },
+  "right": {
+   "Title": "Çanta 83",
+   "Brand": "AY",
+   "Color": "Mor",
+   "Size": "M",
+   "EAN": "8694000000829"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 84,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kalem 84",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000836"
+  },
+  "right": {
+   "Title": "Kalem 84",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "XL",
+   "EAN": "8694000000836"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 85,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kablo 85",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000843"
+  },
+  "right": {
+   "Title": "Kablo 85",
+   "Brand": "AY",
+   "Color": "Mor",
+   "Size": "M",
+   "EAN": "8694000000843"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 86,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kupa 86",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000850"
+  },
+  "right": {
+   "Title": "Kupa 86",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "XL",
+   "EAN": "8694000000850"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 87,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kalıp 87",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000867"
+  },
+  "right": {
+   "Title": "Kalıp 87",
+   "Brand": "AY",
+   "Color": "Mor",
+   "Size": "M",
+   "EAN": "8694000000867"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 88,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Çanta 88",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000874"
+  },
+  "right": {
+   "Title": "Çanta 88",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "XL",
+   "EAN": "8694000000874"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 89,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kalem 89",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000881"
+  },
+  "right": {
+   "Title": "Kalem 89",
+   "Brand": "AY",
+   "Color": "Mor",
+   "Size": "M",
+   "EAN": "8694000000881"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 90,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kablo 90",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000898"
+  },
+  "right": {
+   "Title": "Kablo 90",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "XL",
+   "EAN": "8694000000898"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 91,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kupa 91",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000904"
+  },
+  "right": {
+   "Title": "Kupa 91",
+   "Brand": "AY",
+   "Color": "Mor",
+   "Size": "M",
+   "EAN": "8694000000904"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 92,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kalıp 92",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000911"
+  },
+  "right": {
+   "Title": "Kalıp 92",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "XL",
+   "EAN": "8694000000911"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 93,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Çanta 93",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000928"
+  },
+  "right": {
+   "Title": "Çanta 93",
+   "Brand": "AY",
+   "Color": "Mor",
+   "Size": "M",
+   "EAN": "8694000000928"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 94,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kalem 94",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000935"
+  },
+  "right": {
+   "Title": "Kalem 94",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "XL",
+   "EAN": "8694000000935"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 95,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kablo 95",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000942"
+  },
+  "right": {
+   "Title": "Kablo 95",
+   "Brand": "AY",
+   "Color": "Mor",
+   "Size": "M",
+   "EAN": "8694000000942"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 96,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kupa 96",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000959"
+  },
+  "right": {
+   "Title": "Kupa 96",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "XL",
+   "EAN": "8694000000959"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 97,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kalıp 97",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000966"
+  },
+  "right": {
+   "Title": "Kalıp 97",
+   "Brand": "AY",
+   "Color": "Mor",
+   "Size": "M",
+   "EAN": "8694000000966"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 98,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Çanta 98",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000973"
+  },
+  "right": {
+   "Title": "Çanta 98",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "XL",
+   "EAN": "8694000000973"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 99,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kalem 99",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000980"
+  },
+  "right": {
+   "Title": "Kalem 99",
+   "Brand": "AY",
+   "Color": "Mor",
+   "Size": "M",
+   "EAN": "8694000000980"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ },
+ {
+  "id": 100,
+  "kind": "variant",
+  "left": {
+   "Ürün Adı": "Kablo 100",
+   "Marka": "Ay",
+   "Renk": "Mavi",
+   "Beden": "M",
+   "EAN": "8694000000997"
+  },
+  "right": {
+   "Title": "Kablo 100",
+   "Brand": "AY",
+   "Color": "mavi",
+   "Size": "XL",
+   "EAN": "8694000000997"
+  },
+  "same": false,
+  "eligible": false,
+  "variantTrap": true
+ }
+]
