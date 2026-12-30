@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { SiteBudget } from "./SiteBudget";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Recipe, SinkRef } from "@hasat/shared";
 import type { TableStatus } from "../../db";
 import { daemonCall, useBridgeStatus } from "../daemon";
@@ -35,6 +36,9 @@ export function scheduleText(s: Recipe["schedule"]): string {
 export function Recipes() {
   const bridge = useBridgeStatus();
   const connected = bridge === "connected";
+  const [showBudget,setShowBudget]=useState(false);
+  const backToBudget=useRef(false);
+  useEffect(()=>{if(!showBudget&&backToBudget.current){document.getElementById("open-site-budget")?.focus();backToBudget.current=false;}},[showBudget]);
   const [recipes, setRecipes] = useState<RecipeSummary[] | null>(null);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
@@ -60,6 +64,7 @@ export function Recipes() {
     }
   }
 
+  if (connected && showBudget) return <SiteBudget recipes={recipes??[]} onClose={()=>{backToBudget.current=true;setShowBudget(false);void load();}}/>;
   if (bridge === null) return <p className="muted">{t("common.loading")}</p>;
   return (
     <div className="page">
@@ -67,6 +72,7 @@ export function Recipes() {
         <h1>{t("nav.recipes")}</h1>
         {connected && (
           <div className="actions">
+            <button id="open-site-budget" type="button" className="btn btn-ghost" onClick={()=>setShowBudget(true)}>{t("traffic.title")}</button>
             <FileButton accept=".json" onFile={(f) => void importFile(f)}>
               {t("recipes.import")}
             </FileButton>

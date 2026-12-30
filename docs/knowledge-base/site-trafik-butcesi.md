@@ -1,0 +1,23 @@
+# H05 · Tarifler için ortak site trafik bütçesi
+
+Masa → **Tarifler → Site trafik bütçesi**. Alan adını ve son 24 saatte izin verilen istek sayısını kaydet. Tarifleri seçip başlat. Aynı alan adındaki üç iş ayrı ayrı 100 değil, **birlikte 100** istek kullanır. Alan adı başına kural uygulanır; farklı bir alan adının kendi kotası vardır. Bütçeyi kaydetmek siteye erişim izni vermez.
+
+- **Kapsam:** Bu Hasat daemon'unda kayıtlı tarifler; elle çalıştırma, zamanlama ve yeniden deneme aynı kuralı kullanır. Ayar Chrome gezinmesini, bağımsız yan panel taramasını veya başka bilgisayardaki servisi sınırladığını iddia etmez.
+- **Önemli sınır:** Herhangi bir bütçe aktifken yalnız tarayıcısız JSON ve metin tarifleri çalışır. Tarayıcıya, oturuma, ölçülemeyen bir yola veya harici teslimata ihtiyaç duyan tariflerde servis istek göndermek yerine nedenini bildirir. Yerel sayfa açmayan, harici teslimsiz birleştirme ve yerel dosya çıktısı çalışabilir.
+- **Sayaç:** Kayan 24 saat. Port ve protokol kotayı yenilemez; tam alan adı anahtardır (alt alan adları ayrıdır). Robots.txt, aynı kaynaktaki izinli yönlendirmeler, tekrarlar ve fiziksel bağlantı denemeleri de sayılır. Rezervasyon kalıcı depoya istekten önce yazılır. Başarısız bağlantı veya o anda süreç kapanması konservatif olarak kotayı tüketebilir. Depolama hatası/saatin geri alınması istek göndermez.
+- **Güvenlik:** Site kuralları ve ağ denetimleri ayrıca geçerlidir. Bütçeli tariflerde harici kaynağa yönlendirme yapılmaz. Bir yol yasaksa, site kurallarını doğrulamak mümkün değilse veya minimum istek aralığı bu modda garanti edilemiyorsa kaynak okunmaz. Hiçbir izin ya da gizlilik tercihi otomatik yükseltilmez.
+- **Bekleme:** Hedef dolunca sonraki ağ çıkışı bekler, açık soket tutmaz; pencere dolduğunda yeniden hesaplanır. Masa sayım, neden, en erken zaman ve iptali gösterir. İş iptali kullanılmış hakkı silmez. Servis yeniden başlatıldığında eski iş otomatik sürmez; mevcut kurtarma davranışı korunur. Tekrar başlatılan yeni iş aynı sayaçtan devam eder. Sistem saatini geriye almak kotayı yenilemez. Uzun süre kapalı bir makinedeki ileri saat ayarı ile gerçekten geçen süre arasında bağımsız bir dış saat olmadan ayrım yapılamaz.
+- **Ayar:** Kullanım veya etkin iş varken kaydetme sayaçları sıfırlamaz. Aktif limit yükseltilemez. Son 24 saatte hiç istek kalmadığında, çalışan tarif yokken bütçe açıkça kaldırılabilir. Uygulama bunu otomatik yapmaz.
+
+## Tekrarlanabilir kanıt
+
+- Dondurulmuş atasal ağaç: `cb1875798d8503750457219a7c8c6bd208f73ecd`. Geçici ve izinli `127.0.0.1` ile `localhost` denekleri; aynı katalog, kişisel Chrome profili ve gerçek site kullanılmaz.
+- `extension/scripts/site-budget-baseline.mjs <derlenmiş-eski-repo>`: eski gerçek servis 3×34 kayıt + 1 robots isteği = 103 gönderir; bütçe ayar aracı yoktur.
+- `extension/scripts/site-budget-wire.mjs`: yeni gerçek servis 100'de bekler; süreç yeniden başlatılınca da 101 çıkmaz. Bağımsız kaynak çalışır, bekleyen iş iptal edilir.
+- `extension/scripts/site-budget-rules.mjs`: izinli sayfa pozitif kontrol; yasak hedef, yönlendirmesi ve zorlanmış tarayıcı yolu sıfır trafik.
+- `extension/scripts/site-budget-frames.mjs <derlenmiş-eski-repo>` ve `site-budget-verify.mjs`: gerçek derlenmiş eski ve yeni eklenti, yerel servis, temiz Chromium profili, TR/EN × dar/geniş × açık/koyu. Eylemlerin öncesi/sonrası, HTTP makbuzları, yeniden başlatma ve video birlikte doğrulanır. Gerçek CI çıktısı oluşmadan görsel kabul verilmez.
+
+### V2 doğrulama
+- Duvar saati kilit alındıktan sonra okunur; bekleyen süreç normal saat ilerleyişinde sahte geri-saat hatası üretmez. Gerçek geri-saat koşulu hâlâ kapalı davranır. Bağımsız 4 süreç × 500 randevusuz rezervasyon testi: her tekrar 2.000/2.000, toplam 5 tekrar 10.000/10.000; sonradan 2.001. çağrıya izin yok.
+- Durum okuması ardışık ve iptal edilebilir. Yavaş başarılı cevap da sayaç/iptal bilgisini getirir; değişiklikten önceki gecikmiş cevap yeni durumu ezemez. Sayfadan çıkmak salt okunur isteği iptal eder. Kesinleşmiş durum geri gelene kadar yeni işlem düğmeleri kapalı kalır. Başarısız okumayı sıfır kullanım saymaz.
+- Görsel kabul: gerçek Chromium'da önce düşük kontrast/gizlenme/örtülme/taşma negatif kontrolleri. 8 görünümde 120 eylem, her önce/sonra PNG'nin çözülmüş pikselleri değişmeli. Aktif metinlerde efektif kontrast ≥4.5:1, örnek noktaları ve tüm metin parçaları viewport içinde ve hit-test ile görünür; gerçekten devre dışı kontrol ayrıca işaretlenir. 24 videonun tüm kareleri decode edilmeli ve ölçülebilir hareket içermeli. Durağan videonun çok kareli olması yeterli değildir. Bu kapı gerçek CI ve bağımsız artefakt kontrolü olmadan geçmiş kabul edilmez.

@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { withRecipeBudget, SiteBudgetError } from "./site_budget";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Cron } from "croner";
@@ -570,7 +572,31 @@ async function startJob(
   const fastAllowed = Boolean(d.fastEngine) && process.env.HASAT_DISABLE_FAST_HTTP !== "1" && !mv3Forced && !chromeOnly && !wantSession && !job.unblocker;
   const directAllowed = Boolean(d.directBrowser?.isEnabled()) && !useMv3Headless() && !chromeOnly && !job.unblocker;
 
+  const metered=Boolean(o.recipeId) && d.store.traffic.active();
   const isTextJob = job.mode === "details" && Boolean(job.steps?.some((s) => s.kind === "text"));
+
+  // Saved and scheduled recipes share one local ledger. No automatic escalation to an
+  // uncontrolled browser, credentials, alternate TLS client, or third-party traffic.
+  if(metered){
+    if(!d.fastEngine || process.env.HASAT_DISABLE_FAST_HTTP==="1" || mv3Forced || browser==="chrome" ||
+      wantSession || job.unblocker || job.preActions?.length || job.respectRobots===false ||
+      (!isTextJob && job.mode!=="json"))throw Error("Site budget: this recipe needs an unmetered browser or an unsupported route. No request sent.");
+    const origins=new Set(("requests" in job?job.requests.map(x=>x.url):"urls" in job?job.urls:[]).map(u=>new URL(u).origin));
+    const checkRules=async(u:URL)=>{
+      const rules=await d.fastEngine!.robots.check(u.href,{respectRobots:true});
+      if(!rules.allowed)throw new SiteBudgetError("Site rules do not permit this request");
+      // A site-mandated minimum spacing across all clients cannot be verified here.
+      if(rules.crawlDelayMs)throw new SiteBudgetError("Site spacing rule cannot be guaranteed; no data request sent");
+    };
+    return startRun(d,"fast",(runId,on)=>{
+      const ac=new AbortController();stops.set(runId,()=>ac.abort());
+      void withRecipeBudget({traffic:d.store.traffic,runId,signal:ac.signal,origins,checkRules},()=>
+        job.mode==="json"
+          ?runFastJsonJob(job,d.fastEngine!,on,{signal:ac.signal})
+          :runFastTextJob(job as Extract<RemoteJob,{mode:"details"}>,d.fastEngine!,undefined,on,{signal:ac.signal})
+      ).finally(()=>stops.delete(runId));
+    },spec,o);
+  }
 
   if (fastAllowed && isTextJob) {
     return startRun(
@@ -1180,16 +1206,22 @@ async function retryFailed(
   };
   if (mode === "maps") {
     // its places, each opened with the google_maps step; still a Maps run (one at a time, its own options, columns and sinks)
-    const own = useRecipe ? undefined : fromSpec({ mode: "maps", url: (spec.url as string | undefined) ?? urls[0] });
-    const respect = a.respect_robots ?? (useRecipe ? useRecipe.respectRobots : own!.respect_robots);
-    const { maxItems: _all, ...options } = useRecipe?.options ?? optionsOf(own!); // the places to retry, not the first max_items
-    const job: RemoteJob = { mode: "details", urls, actions: [], steps: [{ kind: "action", action: "google_maps" }], options, ...(respect === false ? { respectRobots: false } : {}) };
-    const conn = await d.instance(a.browser ?? useRecipe?.browser ?? own?.browser ?? "auto");
-    const session = useRecipe ? a.use_session || useRecipe.requiresSession : own!.use_session;
-    const cleanup = session && conn.kind === "headless" ? await useSession(d, urls[0]) : undefined;
-    // the run's own args go with it: a retry of this retry is still the same Maps run (options, browser, session)
-    const specOut = { ...(own ? withoutView(own) : {}), mode: "maps", urls, retried_from: runId, ...(useRecipe ? { recipe: useRecipe.name } : {}), ...robotsSpec(job.respectRobots, a.robots_reason ?? (useRecipe ? ownReason(useRecipe) : (spec.robots_reason as string | undefined))) };
-    const started = await startWithSession(d, conn, job, specOut, { cleaning: defaultCleaning("maps", useRecipe?.cleaning), mergeFrom: runId, recipeId: useRecipe?.id, ...(useRecipe ? { after: (id: string) => deliverSinks(d, id, useRecipe) } : {}) }, cleanup);
+    if(useRecipe && d.store.traffic.active())throw new SiteBudgetError("Site budget: browser-only recipe retry is paused; no request sent");
+    const release=useRecipe ? d.store.traffic.enterLegacy() : ()=>{};
+    let started:Started;
+    try {
+      const own = useRecipe ? undefined : fromSpec({ mode: "maps", url: (spec.url as string | undefined) ?? urls[0] });
+      const respect = a.respect_robots ?? (useRecipe ? useRecipe.respectRobots : own!.respect_robots);
+      const { maxItems: _all, ...options } = useRecipe?.options ?? optionsOf(own!); // the places to retry, not the first max_items
+      const job: RemoteJob = { mode: "details", urls, actions: [], steps: [{ kind: "action", action: "google_maps" }], options, ...(respect === false ? { respectRobots: false } : {}) };
+      const conn = await d.instance(a.browser ?? useRecipe?.browser ?? own?.browser ?? "auto");
+      const session = useRecipe ? a.use_session || useRecipe.requiresSession : own!.use_session;
+      const cleanup = session && conn.kind === "headless" ? await useSession(d, urls[0]) : undefined;
+      // the run's own args go with it: a retry of this retry is still the same Maps run (options, browser, session)
+      const specOut = { ...(own ? withoutView(own) : {}), mode: "maps", urls, retried_from: runId, ...(useRecipe ? { recipe: useRecipe.name } : {}), ...robotsSpec(job.respectRobots, a.robots_reason ?? (useRecipe ? ownReason(useRecipe) : (spec.robots_reason as string | undefined))) };
+      started = await startWithSession(d, conn, job, specOut, { cleaning: defaultCleaning("maps", useRecipe?.cleaning), mergeFrom: runId, recipeId: useRecipe?.id, ...(useRecipe ? { after: (id: string) => deliverSinks(d, id, useRecipe) } : {}) }, cleanup);
+    }catch(e){release();throw e;}
+    void started.done.then(release,release);
     return waitView(d, started, wait.wait_seconds, wait.preview_rows, budget, view);
   }
   // a json url_template fan-out is retried from its failed rows: they hold the {column} values the template fills
@@ -1448,7 +1480,20 @@ export function importRecipe(d: Deps, raw: unknown) {
  * One run of r (run_recipe, the scheduler). A recipe that needs a session runs in the user's Chrome, or, when told to run
  * headless, with the user's cookies for the site (use_session: the user is asked).
  */
-export async function launchRecipe(d: Deps, r: Recipe, o: { urls?: string[]; source?: Row[]; browser?: Browser; useSession?: boolean; scheduled?: boolean; respectRobots?: boolean; robotsReason?: string; mergeFrom?: string; options?: Partial<Recipe["options"]> } = {}): Promise<Started> {
+type RecipeLaunchOptions = { urls?: string[]; source?: Row[]; browser?: Browser; useSession?: boolean; scheduled?: boolean; respectRobots?: boolean; robotsReason?: string; mergeFrom?: string; options?: Partial<Recipe["options"]> };
+export async function launchRecipe(d:Deps,r:Recipe,o:RecipeLaunchOptions={}):Promise<Started>{
+  // Takes the lock synchronously; a policy cannot be activated between engine selection and sending.
+  if(d.store.traffic.active()){
+    if(r.sinks?.some(ref=>typeof ref==="string" || ref.type==="images_dir"))
+      throw Error("Site budget: external or named destinations are unsupported; no request sent.");
+    return launchRecipeCore(d,r,o);
+  }
+  const release=d.store.traffic.enterLegacy();
+  try{
+    const started=await launchRecipeCore(d,r,o);void started.done.then(release,release);return started;
+  }catch(e){release();throw e;}
+}
+async function launchRecipeCore(d:Deps,r:Recipe,o:RecipeLaunchOptions):Promise<Started>{
   if (r.mode === "join") {
     if (o.urls) throw new Error("a join recipe opens no page — run_recipe takes no urls for it");
     // a source recipe still running (a fan-out late for its 06:30 join) is waited for, never replaced by its previous run
@@ -2150,7 +2195,19 @@ async function testSinkApi(d: Deps, raw: unknown) {
 }
 
 /** HTTP-only calls for the masa (not MCP tools). */
+/** Local authenticated Masa controls: deliberately not MCP tools. A budget never grants permission. */
+const budgetPolicyInput=z.object({host:z.string().min(1).max(253),limit:z.number().int().min(1).max(100_000),hours:z.literal(24)}).strict();
 export const PAGE_TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
+  site_budget_status: (d,raw)=>{z.object({}).strict().parse(raw);return {policies:d.store.traffic.status()};},
+  set_site_budget: (d,raw)=>{const p=budgetPolicyInput.parse(raw);return d.store.traffic.configure(p.host,p.limit,p.hours);},
+  remove_site_budget: (d,raw)=>{const {host}=z.object({host:z.string().min(1).max(253)}).strict().parse(raw);return d.store.traffic.retire(host);},
+  run_budgeted_recipe: async(d,raw)=>{
+    const a=z.object({id:z.string().min(1).max(100)}).strict().parse(raw);
+    if(!d.store.traffic.active())throw Error("Configure a site budget first");
+    const {recipe}=getRecipe(d,a);
+    if(recipe.browser==="chrome")throw Error("Site budget: this recipe requires Chrome; no request sent.");
+    const result=await launchRecipe(d,recipe,{browser:"headless"});return {run_id:result.runId};
+  },
   daemon_info: daemonInfo,
   save_sink: saveSinkApi,
   test_sink: testSinkApi,

@@ -26,3 +26,5 @@ Web sayfasından bir kez tablo çıkaracaksan **Chrome yan panelinden**, düzenl
 - [Tasarım ve faz belgeleri](../superpowers/) geçmiş kararları, [deney kayıtları](../../daemon/eval/results/) belirli örneklerdeki sonuçları saklar. Eski plan veya deney, güncel kodla çelişirse tarihini koruyup yeni kaynağa bak.
 
 **Bakım:** Kullanıcı akışı değişen bir PR'da ilgili satırı güncelle. Beklenen davranışın yanına kod/test bağlantısı; ölçüm varsa örneklem, sürüm ve sonucu koy. Yayımlandı denecekse ayrı bir dağıtım kanıtı ekle. Son içerik denetimi: [30 Aralık 2026 kaynak ağacı](https://github.com/batubirinci/hasat/tree/e5df4eca782b91bba2fd526bf02acc4b35f1d3f4).
+
+- [Kayıtlı tariflerde ortak site trafik bütçesi (H05)](site-trafik-butcesi.md)
