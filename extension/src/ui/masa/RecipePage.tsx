@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Recipe } from "@hasat/shared";
 import { daemonCall, useBridgeStatus } from "../daemon";
 import { dateTime, duration, num, t } from "../i18n";
@@ -6,6 +6,7 @@ import { Icon } from "../icons";
 import { Button, Card, Chip, EmptyState, Field, STATUS_TONE, Toggle } from "../kit";
 import { errMsg } from "../shared";
 import { DeleteButton, NeedDaemon, openRow, sinkNames } from "./common";
+import { Rehearsal } from "./Rehearsal";
 import { cronWords } from "./cron";
 import type { Diff } from "./DiffSummary";
 import { routeHash } from "./route";
@@ -41,6 +42,9 @@ export function RecipePage({ id }: { id: string }) {
   const [recipe, setRecipe] = useState<Recipe | null>(null);
   const [next, setNext] = useState<string[]>([]);
   const [runs, setRuns] = useState<DaemonRun[]>([]);
+  const [rehearsing, setRehearsing] = useState(false);
+  const returnFocus = useRef(false);
+  useEffect(()=>{if(!rehearsing&&returnFocus.current){document.getElementById("open-rehearsal")?.focus();returnFocus.current=false}},[rehearsing]);
   const [cron, setCron] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
@@ -120,6 +124,7 @@ export function RecipePage({ id }: { id: string }) {
         {err ? <EmptyState icon="warn" tone="danger" text={err} /> : <p className="muted">{t("common.loading")}</p>}
       </div>
     );
+  if(rehearsing) return <div className="page">{back}<Rehearsal key={recipe.id} recipe={recipe} close={()=>{returnFocus.current=true;setRehearsing(false)}}/></div>;
   const words = cron.trim() ? cronWords(cron) : null;
   const urls = recipe.start.urls ?? [];
   return (
@@ -134,6 +139,7 @@ export function RecipePage({ id }: { id: string }) {
           </p>
         </div>
         <div className="actions">
+          <Button id="open-rehearsal" onClick={()=>setRehearsing(true)}>{t("rehearsal.open")}</Button>
           <Button variant="primary" icon="refresh" disabled={busy || !urls.length} onClick={() => void runNow()}>
             {busy ? t("recipes.running") : t("recipes.runNow")}
           </Button>

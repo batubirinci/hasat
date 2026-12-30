@@ -1,0 +1,202 @@
+[
+  {
+    "id": "U01",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U02",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U03",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U04",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U05",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U06",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U07",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U08",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U09",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U10",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U11",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U12",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U13",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U14",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U15",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U16",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U17",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U18",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U19",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "U20",
+    "expectedStatus": "pass",
+    "reason": null
+  },
+  {
+    "id": "B01",
+    "expectedStatus": "warning",
+    "reason": "missing-field"
+  },
+  {
+    "id": "B02",
+    "expectedStatus": "warning",
+    "reason": "wrong-value"
+  },
+  {
+    "id": "B03",
+    "expectedStatus": "warning",
+    "reason": "ambiguous-field"
+  },
+  {
+    "id": "B04",
+    "expectedStatus": "warning",
+    "reason": "row-count"
+  },
+  {
+    "id": "B05",
+    "expectedStatus": "warning",
+    "reason": "wrong-value"
+  },
+  {
+    "id": "B06",
+    "expectedStatus": "warning",
+    "reason": "missing-container"
+  },
+  {
+    "id": "B07",
+    "expectedStatus": "warning",
+    "reason": "row-count"
+  },
+  {
+    "id": "B08",
+    "expectedStatus": "warning",
+    "reason": "ambiguous-container"
+  },
+  {
+    "id": "B09",
+    "expectedStatus": "warning",
+    "reason": "missing-field"
+  },
+  {
+    "id": "B10",
+    "expectedStatus": "warning",
+    "reason": "wrong-value"
+  },
+  {
+    "id": "B11",
+    "expectedStatus": "warning",
+    "reason": "wrong-value"
+  },
+  {
+    "id": "B12",
+    "expectedStatus": "warning",
+    "reason": "ambiguous-field"
+  },
+  {
+    "id": "B13",
+    "expectedStatus": "warning",
+    "reason": "row-count"
+  },
+  {
+    "id": "B14",
+    "expectedStatus": "warning",
+    "reason": "missing-field"
+  },
+  {
+    "id": "B15",
+    "expectedStatus": "warning",
+    "reason": "wrong-value"
+  },
+  {
+    "id": "B16",
+    "expectedStatus": "warning",
+    "reason": "ambiguous-container"
+  },
+  {
+    "id": "B17",
+    "expectedStatus": "warning",
+    "reason": "wrong-value"
+  },
+  {
+    "id": "B18",
+    "expectedStatus": "warning",
+    "reason": "missing-field"
+  },
+  {
+    "id": "B19",
+    "expectedStatus": "warning",
+    "reason": "row-count"
+  },
+  {
+    "id": "B20",
+    "expectedStatus": "warning",
+    "reason": "ambiguous-field"
+  }
+]
