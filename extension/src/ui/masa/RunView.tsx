@@ -129,7 +129,7 @@ function PanelRun({ id }: { id: number }) {
           {note}
         </p>
       )}
-      <DataGrid columns={columns} rows={rows} edit={edit} readOnlyNote={running ? t("grid.whileRunning") : undefined} actions={(shown) => <ExportMenu name={meta.name} columns={columns} rows={shown} verifyRecipient={()=>currentPanel(id,meta,rows)} recipientScope={meta.status==="completed"&&rows.length===meta.rowCount?"panel:"+id:undefined} />} />
+      <DataGrid columns={columns} rows={rows} edit={edit} readOnlyNote={running ? t("grid.whileRunning") : undefined} actions={(shown) => <ExportMenu name={meta.name} columns={columns} rows={shown} sampleSource={rows} verifyRecipient={()=>currentPanel(id,meta,rows)} recipientScope={meta.status==="completed"&&rows.length===meta.rowCount?"panel:"+id:undefined} />} />
     </div>
   );
 }
@@ -230,7 +230,7 @@ function DaemonRunView({ id }: { id: string }) {
         rows={rows}
         readOnlyNote={loading && tick === 0 ? t("run.loadingRows", { count: rows.length, total: info.row_count }) : t("grid.readOnlyDaemon")}
         actions={(shown) => exportReady
-          ? <ExportMenu name={name} columns={columns} rows={shown} verifyRecipient={()=>currentDaemon(id,info,rows)} recipientScope={info.status==="completed"?"daemon:"+id:undefined} />
+          ? <ExportMenu name={name} columns={columns} rows={shown} sampleSource={rows} verifyRecipient={()=>currentDaemon(id,info,rows)} recipientScope={info.status==="completed"?"daemon:"+id:undefined} />
           : <span className="muted">{loading
               ? t("export.waitForRows")
               : t("export.incompleteRows", { count: rows.length, total: info.row_count })}</span>}

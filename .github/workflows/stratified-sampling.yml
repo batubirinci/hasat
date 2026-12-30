@@ -1,0 +1,47 @@
+name: Stratified sampling
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  h06-sampling:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: mkdir -p artifacts/stratified-sampling && echo '{"status":"incomplete"}' > artifacts/stratified-sampling/manifest.json
+      - run: npm ci && npm run build && npm run typecheck
+      - run: npx --no-install vitest run extension/test/stratified*.test.* extension/test/recipient*.test.* extension/test/runview.test.tsx
+      - name: Pinned sandboxed Chromium and video codecs
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          npx --no-install playwright install --with-deps chromium
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
+      - name: Unmodified baseline and candidate, 8 views and independent output oracle
+        run: |
+          set -eu
+          base="$RUNNER_TEMP/hasat-h06-baseline"
+          git worktree add --detach "$base" 90bb1d4a7ce578af471fcd79dc22aae9d54cd59b
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$base/node_modules"
+          (cd "$base" && npm run build)
+          node --test extension/scripts/stratified-proof.test.mjs
+          node extension/scripts/stratified-wire.mjs
+          node extension/scripts/stratified-frames.mjs "$base"
+          head="$(git rev-parse HEAD)"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          test "$head" = "$GITHUB_SHA"
+          node extension/scripts/stratified-verify.mjs artifacts/stratified-sampling "$head" "$tree"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hasat-h06-sampling-evidence
+          path: artifacts/stratified-sampling
+          if-no-files-found: error
+          retention-days: 14
