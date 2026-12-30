@@ -1,0 +1,45 @@
+name: Local area selection
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  local-area:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: mkdir -p artifacts/geo-selection && echo '{"status":"incomplete"}' > artifacts/geo-selection/manifest.json
+      - run: npm ci && npm run build && npm run typecheck
+      - run: npx --no-install vitest run extension/test/geo*.test.* extension/test/export-menu-geometry.test.tsx extension/test/recipient*.test.* extension/test/stratified*.test.* extension/test/runview.test.tsx
+      - name: Pinned sandboxed Chromium and media decoders
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
+      - name: Compiled UI, offline action recordings, independent reference and negative controls
+        run: |
+          set -eu
+          base="$RUNNER_TEMP/hasat-h07-baseline"
+          git worktree add --detach "$base" 963fdd16a104c62e57b0a1acdfc584cbb88494f0
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$base/node_modules"
+          (cd "$base" && npm run build)
+          node --test extension/scripts/geo-proof.test.mjs
+          node extension/scripts/geo-frames.mjs "$base"
+          head="$(git rev-parse HEAD)"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          test "$head" = "$GITHUB_SHA"
+          node extension/scripts/geo-verify.mjs artifacts/geo-selection "$head" "$tree"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hasat-h07-local-area-evidence
+          path: artifacts/geo-selection
+          if-no-files-found: error
+          retention-days: 14

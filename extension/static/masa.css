@@ -46,8 +46,8 @@
 /* a <details>' own chevron (the summaries are flex, so Chrome draws no marker): it turns over when open */
 summary>.icon:last-child{flex:none;transition:transform .15s}
 details[open]>summary>.icon:last-child{transform:rotate(180deg)}
-.menu-list{position:absolute;right:0;top:calc(100% + 4px);z-index:5;display:flex;flex-direction:column;min-width:190px;padding:4px;background:var(--card);border:1px solid var(--border-strong);border-radius:10px;box-shadow:0 8px 24px rgb(0 0 0 / .14)}
-.menu-item{min-height:32px;padding:4px 10px;border:0;border-radius:6px;background:none;color:var(--text);text-align:left;cursor:pointer}
+.menu-list{position:absolute;right:0;top:calc(100% + 4px);z-index:5;display:flex;flex-direction:column;width:max-content;min-width:min(190px,calc(100vw - 16px));max-width:calc(100vw - 16px);padding:4px;background:var(--card);border:1px solid var(--border-strong);border-radius:10px;box-shadow:0 8px 24px rgb(0 0 0 / .14)}
+.menu-item{min-height:32px;padding:4px 10px;border:0;border-radius:6px;background:none;color:var(--text);text-align:left;cursor:pointer;overflow-wrap:anywhere}
 .menu-item:hover,.menu-item:focus-visible{background:var(--surface)}
 
 /* diff summary under a recipe run */
@@ -181,3 +181,9 @@ details[open]>summary>.icon:last-child{transform:rotate(180deg)}
 #site-budget .btn{max-width:100%;width:fit-content;white-space:normal}
 #site-budget h2,#site-budget details,#site-budget .site-budget-choice{overflow-wrap:anywhere}
 #site-budget .site-budget-choice{display:flex;align-items:center;gap:6px}
+
+.geo-dialog .geo-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}
+.geo-dialog .geo-pair select,.geo-dialog .geo-pair input{width:100%;min-width:0}
+.geo-dialog .geo-map{display:block;box-sizing:border-box;width:100%;border:1px solid currentColor;border-radius:8px;cursor:crosshair;touch-action:manipulation}
+.geo-map:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.geo-dialog summary{cursor:pointer}.geo-dialog .actions{flex-wrap:wrap}

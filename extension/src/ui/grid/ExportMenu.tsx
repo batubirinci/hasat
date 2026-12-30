@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import type { Row } from "@hasat/shared";
 import { toCSV, toJSON, toJSONL, toTSV } from "../../core/export";
 import { t } from "../i18n";
 import { allSampleColumns } from "../../core/stratifiedSample";
+import { geoEligible } from "../../core/geoSelection";
+import { GeoDialog } from "./GeoDialog";
 import { SampleDialog } from "./SampleDialog";
 import { RecipientDialog } from "./RecipientDialog";
 import { Icon } from "../icons";
@@ -11,14 +13,48 @@ import { download, errMsg } from "../shared";
 
 /** "Dışa aktar ▾": the rows as shown in CSV, Excel, JSON, JSONL or to the clipboard (TSV, pastes into a spreadsheet). A native <details>, so it opens with Enter/Space. */
 export function ExportMenu({ name, columns, rows, recipientScope, verifyRecipient, sampleSource }: { name: string; columns: string[]; rows: Row[]; recipientScope?: string; sampleSource?: Row[]; verifyRecipient?: ()=>Promise<boolean> }) {
+  const [geoOpen,setGeoOpen]=useState(false);
   const [sampleOpen,setSampleOpen]=useState(false);
   const canSample=!!recipientScope&&!!verifyRecipient&&!!sampleSource?.length&&sampleSource.length===rows.length&&columns.length>0;
-  const sampleCols=useMemo(()=>sampleOpen&&canSample?allSampleColumns(columns,sampleSource!):[],[sampleOpen,canSample,columns,sampleSource]);
-  useEffect(()=>{if(!canSample)setSampleOpen(false);},[canSample]);
+  const sampleCols=useMemo(()=>(sampleOpen||geoOpen)&&canSample?allSampleColumns(columns,sampleSource!):[],[sampleOpen,geoOpen,canSample,columns,sampleSource]);
+  useEffect(()=>{if(!canSample){setSampleOpen(false);setGeoOpen(false); }},[canSample]);
   const [recipientOpen,setRecipientOpen]=useState(false);
   const menu = useRef<HTMLDetailsElement>(null);
   const [open, setOpen] = useState(false);
+  const canGeo=useMemo(()=>canSample&&geoEligible(columns,sampleSource!),[canSample,columns,sampleSource]);
   const [note, setNote] = useState("");
+  // The toolbar wraps. Right-align by default, then keep the *whole* popup inside
+  // the viewport even when its control ends up near either edge (or is resized).
+  useLayoutEffect(() => {
+    const anchor = menu.current;
+    const panel = anchor?.querySelector<HTMLDivElement>(".menu-list");
+    if (!open || !anchor || !panel) return;
+    const place = () => {
+      if (!anchor.open) return;
+      const width = document.documentElement.clientWidth;
+      if (!width) return;
+      const inset = Math.min(8, width / 4);
+      const available = width - 2 * inset;
+      panel.style.minWidth = `${Math.min(190, available)}px`;
+      panel.style.maxWidth = `${available}px`;
+      const w = panel.getBoundingClientRect().width;
+      const right = anchor.getBoundingClientRect().right;
+      const left = Math.max(inset, Math.min(right - w, width - inset - w));
+      panel.style.right = `${right - w - left}px`;
+    };
+    place();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+    observer?.observe(anchor);
+    observer?.observe(panel);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => menu.current && !menu.current.contains(e.target as Node) && (menu.current.open = false);
@@ -79,6 +115,7 @@ export function ExportMenu({ name, columns, rows, recipientScope, verifyRecipien
         <div className="menu-list">
           {recipientScope && verifyRecipient && <button type="button" className="menu-item" onClick={()=>{if(menu.current)menu.current.open=false;setRecipientOpen(true);}}>{t("recipient.open")}</button>}
           {canSample && <button type="button" className="menu-item" onClick={()=>{if(menu.current)menu.current.open=false;setSampleOpen(true);}}>{t("sample.open")}</button>}
+          {canGeo && <button type="button" className="menu-item" onClick={()=>{if(menu.current)menu.current.open=false;setGeoOpen(true);}}>{t("geo.open")}</button>}
           {formats.map(([label, f]) => (
             <button key={label} type="button" className="menu-item" onClick={() => void run(f)}>
               {label}
@@ -86,6 +123,7 @@ export function ExportMenu({ name, columns, rows, recipientScope, verifyRecipien
           ))}
         </div>
       </details>
+      {geoOpen && canGeo && <GeoDialog key={recipientScope} columns={sampleCols} rows={sampleSource!} verify={verifyRecipient!} onClose={()=>{setGeoOpen(false);menu.current?.querySelector("summary")?.focus();}}/>}
       {sampleOpen && canSample && <SampleDialog key={recipientScope} scope={recipientScope!} columns={sampleCols} rows={sampleSource!} verify={verifyRecipient!} onClose={()=>{setSampleOpen(false);menu.current?.querySelector("summary")?.focus();}}/>}
       {recipientOpen && recipientScope && verifyRecipient && <RecipientDialog verifySource={verifyRecipient} key={recipientScope} scope={recipientScope} columns={columns} rows={rows} onClose={()=>{setRecipientOpen(false);menu.current?.querySelector("summary")?.focus();}}/>}
     </span>
