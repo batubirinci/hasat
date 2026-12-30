@@ -7,7 +7,7 @@ export const en = {
   "stock.number": "{n} (number)",
   "stock.select": "Choose a product",
   "stock.change": "Change product",
-  "stock.empty": "No verified product observations in the last 30 UTC days.",
+  "stock.empty": "No verified observations yet",
   "stock.error": "History could not be read completely. No figures shown.",
   "stock.retry": "Retry",
   "stock.day": "Day detail",

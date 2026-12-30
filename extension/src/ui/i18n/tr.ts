@@ -8,7 +8,7 @@ export const tr: Record<Key, string> = {
   "stock.number": "{n} (sayı)",
   "stock.select": "Ürün seç",
   "stock.change": "Ürünü değiştir",
-  "stock.empty": "Son 30 UTC gününde kaynağı doğrulanmış ürün gözlemi yok.",
+  "stock.empty": "Henüz doğrulanmış gözlem yok",
   "stock.error": "Geçmiş tam okunamadı. Sayılar gösterilmiyor.",
   "stock.retry": "Tekrar dene",
   "stock.day": "Gün ayrıntısı",
