@@ -1,3 +1,4 @@
+import { stockHistory } from "./stock_history";
 import { createTrafficLedger } from "./site_budget";
 import { createRequire } from "node:module";
 import { SITE_DOWN, type RareField, type Recipe, type Row, type StopReason } from "@hasat/shared";
@@ -99,6 +100,7 @@ export function openStore(file: string) {
 
   return {
     traffic: createTrafficLedger(db),
+    stockHistory: (id:string, product:string|number|null, now=Date.now()) => stockHistory(db,id,product,now),
     /** Call only once this daemon owns the port: then nothing else can be running, and anything still "running" was orphaned. */
     recoverOrphans() {
       db.prepare(

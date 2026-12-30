@@ -187,3 +187,8 @@ details[open]>summary>.icon:last-child{transform:rotate(180deg)}
 .geo-dialog .geo-map{display:block;box-sizing:border-box;width:100%;border:1px solid currentColor;border-radius:8px;cursor:crosshair;touch-action:manipulation}
 .geo-map:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 .geo-dialog summary{cursor:pointer}.geo-dialog .actions{flex-wrap:wrap}
+
+.stock-history {max-width:48rem; min-width:0; overflow-wrap:anywhere}
+.stock-history select {max-width:100%; min-width:0}
+.stock-calendar {display:grid;grid-template-columns:repeat(auto-fit,minmax(58px,1fr));gap:6px;max-width:34rem}
+.stock-calendar button {min-height:36px}

@@ -1,3 +1,4 @@
+import {stockSource} from "./stock_source";
 import { z } from "zod";
 import { withRecipeBudget, SiteBudgetError } from "./site_budget";
 import { createHash, randomUUID } from "node:crypto";
@@ -1509,7 +1510,8 @@ async function launchRecipeCore(d:Deps,r:Recipe,o:RecipeLaunchOptions):Promise<S
   const combine = combineOf(d, r.aggregate, r.join?.map(({ recipeId, ...j }) => ({ ...j, recipe_id: recipeId })));
   const browser = o.browser ?? r.browser ?? "auto";
   const effectiveBrowser: Browser = r.requiresSession && browser !== "headless" ? "chrome" : browser;
-  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(o.mergeFrom ? { retried_from: o.mergeFrom } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...robotsSpec(job.respectRobots, o.robotsReason ?? ownReason(r)), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }), ...pagesSpec(job) };
+  const evidenceSource = o.scheduled && !o.urls && !o.source && !o.options ? stockSource(r) : null;
+  const spec = { mode: r.mode, recipe: r.name, ...(o.scheduled ? { scheduled: true } : {}), ...(evidenceSource ? { stock_source: evidenceSource } : {}), ...(o.mergeFrom ? { retried_from: o.mergeFrom } : {}), ...(r.api?.fields?.length || r.json?.fields?.length || r.aggregate ? { picked: true } : {}), ...robotsSpec(job.respectRobots, o.robotsReason ?? ownReason(r)), ...(skipped ? { urls_skipped: skipped } : {}), ...("requests" in job ? { urls: job.requests.map((q) => q.url) } : "urls" in job ? { urls: job.urls } : { url: job.url }), ...pagesSpec(job) };
   return startJob(
     d,
     effectiveBrowser,
@@ -2203,6 +2205,7 @@ async function testSinkApi(d: Deps, raw: unknown) {
 /** Local authenticated Masa controls: deliberately not MCP tools. A budget never grants permission. */
 const budgetPolicyInput=z.object({host:z.string().min(1).max(253),limit:z.number().int().min(1).max(100_000),hours:z.literal(24)}).strict();
 export const PAGE_TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
+  stock_history: (d,raw)=>{const {id,product}=z.object({id:z.string().min(1).max(256),product:z.union([z.string().min(1).max(256),z.number().int().safe()]).optional()}).strict().parse(raw);return d.store.stockHistory(id,product??null);},
   site_budget_status: (d,raw)=>{z.object({}).strict().parse(raw);return {policies:d.store.traffic.status()};},
   set_site_budget: (d,raw)=>{const p=budgetPolicyInput.parse(raw);return d.store.traffic.configure(p.host,p.limit,p.hours);},
   remove_site_budget: (d,raw)=>{const {host}=z.object({host:z.string().min(1).max(253)}).strict().parse(raw);return d.store.traffic.retire(host);},

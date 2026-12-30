@@ -1,0 +1,6 @@
+import assert from "node:assert/strict";import fs from "node:fs/promises";import path from "node:path";import {tmpdir} from "node:os";import {DAY,id,product,reference,seed,digest} from "./stock-fixture.mjs";import {startFixtureService} from "./rehearsal-daemon.mjs";
+const home=await fs.mkdtemp(path.join(tmpdir(),"h08-wire-"));let d;
+try{d=await startFixtureService(home,process.cwd());const first=Math.floor(Date.now()/DAY)*DAY-29*DAY;await seed(d,home,first);const before=digest(home);
+ const choices=await d.api("stock_history",{id});assert.deepEqual(choices.products,[product,"B-200"]);const a=await d.api("stock_history",{id,product});assert.deepEqual(a.days.map(({date,state})=>({date,state})),reference(first));assert.deepEqual(a.summary,{in:16,out:9,unknown:5,observed:25});assert.equal(a.days[26].reason,"no-run");
+ const b=await d.api("stock_history",{id,product:"B-200"});assert.equal(b.summary.observed,0);assert.equal(b.summary.unknown,30);assert.equal(digest(home),before);
+ console.log(JSON.stringify({fixture:"synthetic",api:true,start:first,summary:a.summary,rate:100*a.summary.in/a.summary.observed,unknownOnly:b.summary,sourceBefore:before,sourceAfter:digest(home)}));}finally{await d?.close();await fs.rm(home,{force:true,recursive:true})}
