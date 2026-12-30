@@ -4,6 +4,8 @@ Open-source (MIT), local-first web scraper: a Chrome extension, a local daemon w
 
 No account, no limits, no telemetry. Runs started in the side panel are stored in your browser's IndexedDB; runs started over MCP or from recipes are stored in `~/.hasat` (SQLite).
 
+[Knowledge base / Bilgi tabanı](docs/knowledge-base/README.md) · product workflows, storage, verification and source map.
+
 ## Install
 
 Needs Node ≥ 22.13. The [Claude Code](https://claude.com/claude-code) CLI is optional: without it, setup prints the one command to run yourself.
