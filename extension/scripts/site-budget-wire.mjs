@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+import {mkdtemp,rm,mkdir,writeFile} from "node:fs/promises";
+import path from "node:path";
+import {tmpdir} from "node:os";
+import {budgetFixture,until,seedRecipes} from "./site-budget-fixture.mjs";
+import {startFixtureService} from "./rehearsal-daemon.mjs";
+const out=path.resolve(process.env.H05_EVIDENCE||"artifacts/site-budget");
+await mkdir(out,{recursive:true});
+const root=await mkdtemp(path.join(tmpdir(),"hasat-h05-wire-")),home=path.join(root,"db"),fixture=await budgetFixture();
+let d;const report={status:"incomplete",steps:[],requests:fixture.requests};
+const save=()=>writeFile(path.join(out,"wire.json"),JSON.stringify(report,null,2));
+const snap=(name,extra={})=>{report.steps.push({name,target:fixture.requests.filter(r=>r.host==="127.0.0.1").length,other:fixture.requests.filter(r=>r.host==="localhost").length,...extra});};
+try{
+  d=await startFixtureService(home,process.cwd());await seedRecipes(d.api,fixture);
+  await assert.rejects(d.api("set_site_budget",{host:"127.0.0.1",limit:0,hours:24}));snap("invalid-rejected");
+  await d.api("set_site_budget",{host:"127.0.0.1",limit:100,hours:24});
+  await d.api("set_site_budget",{host:"localhost",limit:8,hours:24});
+  const starts=await Promise.all(["r1","r2","r3"].map(id=>d.api("run_budgeted_recipe",{id})));
+  const get=async()=>(await d.api("site_budget_status")).policies[0];
+  await until(async()=>{const p=await get();return p.used===100&&p.waiting>0&&fixture.requests.length===100},"100 real requests plus waiting");
+  assert.equal(new Set(fixture.requests.filter(x=>x.path!=="/robots.txt").map(x=>x.path.split("/")[1])).size,3);
+  assert.equal(fixture.requests.filter(x=>x.path==="/robots.txt").length,1);
+  snap("three-running-recipes-at-cap",{starts:starts.length,wait:(await get()).waiting});
+  await d.close();d=undefined;d=await startFixtureService(home,process.cwd());
+  assert.equal((await get()).used,100);
+  const again=await d.api("run_budgeted_recipe",{id:"r1"});await until(async()=>(await get()).runIds.includes(again.run_id),"wait after restart");
+  snap("restart-still-blocked");assert.equal(fixture.requests.length,100);
+  const alt=await d.api("run_budgeted_recipe",{id:"r4"});await until(async()=>(await d.api("get_run",{run_id:alt.run_id})).status==="completed","other domain completed");
+  assert.deepEqual(fixture.requests.filter(x=>x.host==="localhost").map(x=>x.path),["/robots.txt","/r4/0"]);
+  await d.api("cancel_run",{run_id:again.run_id});await until(async()=>(await get()).waiting===0,"cancellation");
+  assert.equal(fixture.requests.filter(e=>e.host==="127.0.0.1").length,100);
+  snap("other-domain-completes-blocked-request-cancelled");report.status="passed";
+}finally{await save();await d?.close();await fixture.close();await rm(root,{recursive:true,force:true});}

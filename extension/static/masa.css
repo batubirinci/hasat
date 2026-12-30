@@ -172,3 +172,12 @@ details[open]>summary>.icon:last-child{transform:rotate(180deg)}
 .recipient-scroll table{border-collapse:collapse;width:100%}.recipient-scroll th,.recipient-scroll td{padding:5px 8px;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}
 .recipient-scroll thead{background:var(--surface)}.recipient-scroll tr{border-bottom:1px solid var(--border)}
 .recipient-pager{display:flex;gap:8px;align-items:center;justify-content:end}.recipient-body .actions{flex-wrap:wrap;justify-content:end}
+
+/* The quota disclosure is one compact entry on Recipes; only the dedicated view needs these rules. */
+#site-budget .site-budget-cards{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
+#site-budget .site-budget-form{display:grid;gap:8px}
+#site-budget .site-budget-form label{display:grid;gap:4px}
+#site-budget .site-budget-form .input{width:100%;max-width:100%;box-sizing:border-box}
+#site-budget .btn{max-width:100%;width:fit-content;white-space:normal}
+#site-budget h2,#site-budget details,#site-budget .site-budget-choice{overflow-wrap:anywhere}
+#site-budget .site-budget-choice{display:flex;align-items:center;gap:6px}

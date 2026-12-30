@@ -1,3 +1,4 @@
+import { recipeBudgetContext, BudgetCancelled, SiteBudgetError } from "./site_budget";
 import { isMarkdownContentType } from "@hasat/shared";
 import { lookup as dnsLookup } from "node:dns";
 import { Agent as HttpAgent, get as httpGet, type IncomingMessage } from "node:http";
@@ -383,18 +384,30 @@ async function requestOnce(
   allowPrivate: boolean,
   signal: AbortSignal,
   disableKeepAlive = false,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Promise<{ res: IncomingMessage; reusedSocket: boolean }> {
   // Always resolve and validate ALL IPs against BlockList BEFORE touching any socket or agent pool!
   const addrs = await resolveValidatedAddresses(u, allowPrivate);
   const usePool = !disableKeepAlive;
 
   const isHttps = u.protocol === "https:";
-  const execWithAddr = (
+  const execWithAddr = async (
     addr: ValidatedAddr,
     freshSocket: boolean,
     allowTlsSession = true,
-  ): Promise<{ res: IncomingMessage; reusedSocket: boolean; usedTlsSession: boolean }> =>
-    new Promise((resolve, reject) => {
+  ): Promise<{ res: IncomingMessage; reusedSocket: boolean; usedTlsSession: boolean }> => {
+    const meter=recipeBudgetContext();
+    if(meter) {
+      try{await meter.traffic.acquire(u,meter.runId,meter.signal);}
+      catch(error){
+        if(meter.signal.aborted)throw new BudgetCancelled("Budget wait cancelled");
+        throw new SiteBudgetError(error instanceof Error?error.message:"Site budget unavailable; no request sent");
+      }
+    }
+    // Wait happens before opening the socket. Network I/O still has its own deadline.
+    const ioSignal=meter ? AbortSignal.any([meter.signal, AbortSignal.timeout(timeoutMs)]) : signal;
+    ioSignal.throwIfAborted();
+    return new Promise((resolve, reject) => {
       const pinnedLookup = makePinnedLookup(addr);
       const agent = usePool && !freshSocket ? getPinnedAgent(u, addr) : false;
       const tlsKey = isHttps ? tlsSessionKeyFor(u, addr.address) : "";
@@ -407,14 +420,14 @@ async function requestOnce(
             u,
             {
               agent,
-              signal,
+              signal:ioSignal,
               lookup: pinnedLookup,
               headers,
               ...(cachedSession ? { session: cachedSession } : {}),
             },
             (res) => resolve({ res, reusedSocket, usedTlsSession: Boolean(cachedSession) }),
           )
-        : httpGet(u, { agent, signal, lookup: pinnedLookup, headers }, (res) =>
+        : httpGet(u, { agent, signal:ioSignal, lookup: pinnedLookup, headers }, (res) =>
             resolve({ res, reusedSocket, usedTlsSession: false }),
           );
       req.on("socket", (socket: Socket) => {
@@ -431,7 +444,7 @@ async function requestOnce(
       });
       req.on("error", (err) => {
         if (err instanceof FastHttpError) return reject(err);
-        if (signal.aborted || (err as NodeJS.ErrnoException)?.name === "AbortError" || (err as NodeJS.ErrnoException)?.name === "TimeoutError") {
+        if (ioSignal.aborted || (err as NodeJS.ErrnoException)?.name === "AbortError" || (err as NodeJS.ErrnoException)?.name === "TimeoutError") {
           return reject(new FastHttpError("timeout", u.href, `request timed out: ${u.href}`));
         }
         const wrapped = new FastHttpError("network", u.href, `${u.href}: ${err.message}`);
@@ -441,6 +454,7 @@ async function requestOnce(
         reject(wrapped);
       });
     });
+  };
 
   let lastErr: unknown;
   for (let i = 0; i < addrs.length; i++) {
@@ -779,11 +793,13 @@ export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Pr
     | { kind: "browser_tls"; res: BrowserTlsResponse };
 
   const runAttempt = async (acceptHeader: string): Promise<Omit<FastHttpResponse, "retriedFrom406" | "elapsedMs">> => {
-    const signal = AbortSignal.timeout(timeoutMs);
+    const meter=recipeBudgetContext();
+    const signal = meter?.signal ?? AbortSignal.timeout(timeoutMs);
     if (!/^https?:\/\//i.test(url)) {
       throw new FastHttpError("invalid_protocol", url, `${url}: not http(s)`);
     }
     const initialUrl = new URL(url);
+    if(meter?.origins && !meter.origins.has(initialUrl.origin)) throw new SiteBudgetError("Budgeted recipe: unlisted origin; no request sent");
     const visited = new Set<string>();
     const redirectChain: string[] = [];
     let currentUrl = initialUrl;
@@ -796,11 +812,12 @@ export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Pr
       }
       visited.add(href);
       if (opts.checkUrl) await opts.checkUrl(currentUrl);
+      if(meter && !meter.checkingRules)await meter.checkRules?.(currentUrl);
 
       const allowPriv = isLocalDevAllowedForHop(initialUrl.hostname, currentUrl.hostname, opts.allowPrivate);
       let hopResult: HopResult | undefined;
 
-      if (shouldUseBrowserTlsForHop(currentUrl, allowPriv, opts)) {
+      if (!meter && shouldUseBrowserTlsForHop(currentUrl, allowPriv, opts)) {
         const transport = opts.browserTlsTransport ?? getDefaultBrowserTlsTransport();
         const tlsHeaders = buildBrowserTlsHeaders(acceptHeader, opts);
         try {
@@ -846,7 +863,7 @@ export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Pr
           }
         }
 
-        const got = await requestOnce(currentUrl, reqHeaders, allowPriv, signal, opts.disableKeepAlive);
+        const got = await requestOnce(currentUrl, reqHeaders, allowPriv, signal, opts.disableKeepAlive, timeoutMs);
         hopResult = { kind: "node", res: got.res, reusedSocket: got.reusedSocket };
       }
 
@@ -869,6 +886,8 @@ export async function fastHttpFetch(url: string, opts: FastHttpOptions = {}): Pr
         if (!/^https?:$/i.test(nextUrl.protocol)) {
           throw new FastHttpError("invalid_protocol", nextUrl.href, `${nextUrl.href}: redirect to non-http(s)`);
         }
+        if (meter && nextUrl.origin !== currentUrl.origin) throw new SiteBudgetError("Budgeted recipe: cross-origin redirect not followed");
+        if (meter?.checkingRules) throw new SiteBudgetError("Budgeted recipe: redirected site rules cannot be verified");
         redirectChain.push(nextUrl.href);
         currentUrl = nextUrl;
         continue;

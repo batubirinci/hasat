@@ -40,13 +40,17 @@ export const daemonConnected = (): Promise<boolean> =>
   );
 
 /** Calls a daemon tool over its local HTTP API (extension pages are exempt from CORS through the host permission). */
-export async function daemonCall<T = unknown>(tool: string, args: object = {}): Promise<T> {
+export async function daemonCall<T = unknown>(tool: string, args: object = {}, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
   if (!(await daemonConnected())) throw new Error(t("err.noDaemon"));
+  signal?.throwIfAborted();
   const { daemonToken, daemonPort } = await chrome.storage.local.get(["daemonToken", "daemonPort"]);
+  signal?.throwIfAborted();
   const r = await fetch(`http://127.0.0.1:${Number(daemonPort) || DEFAULT_PORT}/api/${tool}`, {
     method: "POST",
     headers: { authorization: `Bearer ${daemonToken}`, "content-type": "application/json" },
     body: JSON.stringify(args),
+    ...(signal ? { signal } : {}),
   });
   const body = (await r.json().catch(() => ({}))) as T & { error?: string };
   if (!r.ok) throw new Error(body.error ?? `HTTP ${r.status}`);

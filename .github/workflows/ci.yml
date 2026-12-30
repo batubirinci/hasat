@@ -9,6 +9,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -42,5 +44,39 @@ jobs:
         with:
           name: hasat-catalog-identity-frames
           path: artifacts/catalog-identity/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: H05 site budget (real SQLite and loopback, compiled action frames)
+        if: ${{ !cancelled() && steps.built.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          set -eu
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
+          mkdir -p artifacts/site-budget
+          base="$RUNNER_TEMP/hasat-h05-frozen-base"
+          git worktree add --detach "$base" cb1875798d8503750457219a7c8c6bd208f73ecd
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$base/node_modules"
+          (cd "$base" && npm run build)
+          node extension/scripts/site-budget-baseline.mjs "$base"
+          node extension/scripts/site-budget-wire.mjs
+          node extension/scripts/site-budget-rules.mjs
+          node extension/scripts/site-budget-contention.mjs
+          node extension/scripts/site-budget-real-clock.mjs
+          node --test extension/scripts/site-budget-visual.test.mjs
+          node extension/scripts/site-budget-browser-negatives.mjs
+          node extension/scripts/site-budget-frames.mjs "$base"
+          node extension/scripts/site-budget-verify.mjs artifacts/site-budget
+      - name: Preserve H05 receipt counters, action pairs and video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasat-site-budget-frames
+          path: artifacts/site-budget/
           if-no-files-found: error
           retention-days: 14

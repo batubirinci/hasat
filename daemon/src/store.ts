@@ -1,3 +1,4 @@
+import { createTrafficLedger } from "./site_budget";
 import { createRequire } from "node:module";
 import { SITE_DOWN, type RareField, type Recipe, type Row, type StopReason } from "@hasat/shared";
 
@@ -97,6 +98,7 @@ export function openStore(file: string) {
     (db.prepare("SELECT data FROM rows WHERE run_id = ? ORDER BY idx LIMIT ? OFFSET ?").all(runId, limit, offset) as { data: string }[]).map((r) => JSON.parse(r.data));
 
   return {
+    traffic: createTrafficLedger(db),
     /** Call only once this daemon owns the port: then nothing else can be running, and anything still "running" was orphaned. */
     recoverOrphans() {
       db.prepare(

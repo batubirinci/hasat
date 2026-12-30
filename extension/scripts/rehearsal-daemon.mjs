@@ -9,7 +9,7 @@ export async function startFixtureService(home, repo) {
  await new Promise((ok,fail)=>probe.once("error",fail).listen(0,"127.0.0.1",ok));
  const port=probe.address().port;
  await new Promise(ok=>probe.close(ok));
- await fs.mkdir(home,{mode:0o700});
+ await fs.mkdir(home,{mode:0o700,recursive:true});
  const child=spawn(process.execPath,[path.join(repo,"daemon/dist/cli.mjs"),"daemon"],{cwd:repo,env:{...process.env,HASAT_HOME:home,HASAT_PORT:String(port)},stdio:"ignore"});
  const origin="http://127.0.0.1:"+port;
  async function close(){if(child.exitCode===null&&child.signalCode===null){const done=new Promise(ok=>child.once("exit",ok));child.kill("SIGTERM");await done}}

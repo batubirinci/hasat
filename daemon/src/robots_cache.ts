@@ -1,3 +1,4 @@
+import { asBudgetRulesProbe, BudgetCancelled, recipeBudgetContext, SiteBudgetError } from "./site_budget";
 import { isHtmlRobotsPayload, parseRobots, robotsDecision, robotsOriginKey, siteDown, type Reason, type RobotsRules } from "@hasat/shared";
 import { createRequire } from "node:module";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
@@ -205,6 +206,8 @@ export class RobotsCache {
       this.putCached(entry);
       return entry;
     } catch (err) {
+      if (recipeBudgetContext()?.signal.aborted) throw new BudgetCancelled("Budgeted recipe cancelled");
+      if (err instanceof SiteBudgetError) throw err;
       if (err instanceof FastHttpError && err.code === "ssrf_blocked") {
         throw err;
       }
@@ -231,6 +234,8 @@ export class RobotsCache {
         this.putCached(entry);
         return entry;
       } catch (rootErr) {
+        if (recipeBudgetContext()?.signal.aborted) throw new BudgetCancelled("Budgeted recipe cancelled");
+        if (rootErr instanceof SiteBudgetError) throw rootErr;
         const rootMsg = rootErr instanceof Error ? rootErr.message : String(rootErr);
         const rootTimedOut = rootErr instanceof FastHttpError && rootErr.code === "timeout";
         const downTtl = isTransientTimeout || rootTimedOut ? Math.min(this.errorTtlMs, TRANSIENT_TIMEOUT_ERROR_TTL_MS) : this.errorTtlMs;
@@ -277,10 +282,14 @@ export class RobotsCache {
       fromCache = false;
       let pending = this.inflight.get(origin);
       if (!pending) {
-        pending = this.fetchOriginEntry(origin).finally(() => this.inflight.delete(origin));
+        pending = asBudgetRulesProbe(()=>this.fetchOriginEntry(origin)).finally(() => this.inflight.delete(origin));
         this.inflight.set(origin, pending);
       }
-      entry = await pending;
+      try{entry=await pending;}catch(e){
+        // An independent requester may share the in-flight rules read; its job wasn't cancelled.
+        if(e instanceof BudgetCancelled && !recipeBudgetContext()?.signal.aborted)return this.check(url,opts);
+        throw e;
+      }
     }
 
     if (entry.status === "site_down") {
