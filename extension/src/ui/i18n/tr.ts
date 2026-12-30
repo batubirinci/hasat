@@ -303,6 +303,8 @@ export const tr: Record<Key, string> = {
   "grid.confirmDeleteCol": "“{name}” sütunu silinsin mi?",
   "grid.whileRunning": "Düzenleme, çalıştırma bitince açılır.",
   "grid.readOnlyDaemon": "Salt okunur — bu çalıştırma daemon'da tutuluyor.",
+  "export.waitForRows": "Tüm satırlar yüklendiğinde dışa aktarabilirsiniz.",
+  "export.incompleteRows": "Dışa aktarılamıyor: {total} satırdan {count} tanesi okundu. Tekrar denemek için bu çalıştırmayı yeniden açın.",
   "export.title": "Dışa aktar",
   "export.copy": "Panoya kopyala",
   "export.copied": "{count} satır kopyalandı",

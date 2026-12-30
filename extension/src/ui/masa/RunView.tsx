@@ -205,6 +205,8 @@ function DaemonRunView({ id }: { id: string }) {
     );
   const columns = columnsOf(rows);
   const name = fromDaemon(info).name;
+  // The grid may already show page one. Decide from the unfiltered page read, not the visible row count.
+  const exportReady = !loading && !err && rows.length === info.row_count;
   return (
     <div className="page">
       <Back />
@@ -226,7 +228,11 @@ function DaemonRunView({ id }: { id: string }) {
         columns={columns}
         rows={rows}
         readOnlyNote={loading && tick === 0 ? t("run.loadingRows", { count: rows.length, total: info.row_count }) : t("grid.readOnlyDaemon")}
-        actions={(shown) => <ExportMenu name={name} columns={columns} rows={shown} />}
+        actions={(shown) => exportReady
+          ? <ExportMenu name={name} columns={columns} rows={shown} />
+          : <span className="muted">{loading
+              ? t("export.waitForRows")
+              : t("export.incompleteRows", { count: rows.length, total: info.row_count })}</span>}
       />
       <DiffSummary run={info} />
     </div>
