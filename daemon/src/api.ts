@@ -1421,7 +1421,11 @@ function nextRuns(s: Recipe["schedule"], n: number): string[] {
   }
 }
 
-export function listRecipes(d: Deps, _raw: unknown) {
+export function listRecipes(d: Deps, raw: unknown) {
+  // The authenticated Masa roster asks for one bit, so an empty new installation
+  // remains uncluttered but the last saved budget is still manageable without recipes.
+  // The default public/MCP response is unchanged.
+  const includeBudget = (raw as { include_site_budget?: unknown } | null)?.include_site_budget === true;
   return {
     recipes: d.store.listRecipes().map((r) => {
       const last = d.store.recipeRuns(r.id, 1)[0];
@@ -1438,6 +1442,7 @@ export function listRecipes(d: Deps, _raw: unknown) {
         last_run: last && { run_id: last.id, status: last.status, row_count: last.row_count, started_at: new Date(last.started_at).toISOString() },
       };
     }),
+    ...(includeBudget ? { site_budget_active: d.store.traffic.active() } : {}),
   };
 }
 

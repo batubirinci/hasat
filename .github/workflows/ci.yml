@@ -52,6 +52,12 @@ jobs:
         timeout-minutes: 15
         run: |
           set -eu
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
           mkdir -p artifacts/site-budget
           base="$RUNNER_TEMP/hasat-h05-frozen-base"
           git worktree add --detach "$base" cb1875798d8503750457219a7c8c6bd208f73ecd

@@ -9,7 +9,7 @@ type Batch={id:string;name:string};
 type PollSession={
   action:boolean; refresh:boolean; reading?:AbortController; timer?:ReturnType<typeof setTimeout>; poll:()=>Promise<void>;
 };
-export function SiteBudget({recipes,onClose}:{recipes:RecipeSummary[];onClose:()=>void}){
+export function SiteBudget({recipes,onClose,onPolicyPresenceChange}:{recipes:RecipeSummary[];onClose:()=>void;onPolicyPresenceChange?:(present:boolean)=>void}){
   const [host,setHost]=useState(""),[limit,setLimit]=useState("100"),[policies,setPolicies]=useState<Policy[]>([]),[selected,setSelected]=useState<string[]>([]);
   const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [readState,setReadState]=useState<"loading"|"ready"|"unavailable">("loading");
@@ -23,7 +23,7 @@ export function SiteBudget({recipes,onClose}:{recipes:RecipeSummary[];onClose:()
       try{
         const {policies:next}=await daemonCall<{policies:Policy[]}>("site_budget_status",{},ctrl.signal);
         if(!Array.isArray(next))throw new Error("Invalid budget status");
-        if(session.current===state&&!ctrl.signal.aborted&&!state.action){setPolicies(next);setReadState("ready");}
+        if(session.current===state&&!ctrl.signal.aborted&&!state.action){setPolicies(next);setReadState("ready");onPolicyPresenceChange?.(next.length>0);}
       }catch{if(session.current===state&&!ctrl.signal.aborted&&!state.action)setReadState("unavailable");}
       finally{
         state.reading=undefined;
@@ -40,7 +40,7 @@ export function SiteBudget({recipes,onClose}:{recipes:RecipeSummary[];onClose:()
     }};
     session.current=state;void state.poll();
     return()=>{session.current=null;clearTimeout(state.timer);state.reading?.abort();};
-  },[]);
+  },[onPolicyPresenceChange]);
   const once=async(action:(live:()=>boolean)=>Promise<void>)=>{
     const state=session.current;if(!state||state.action||state.refresh||readState!=="ready")return;
     const live=()=>session.current===state;

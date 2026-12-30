@@ -1,6 +1,6 @@
 # H05 · Tarifler için ortak site trafik bütçesi
 
-Masa → **Tarifler → Site trafik bütçesi**. Alan adını ve son 24 saatte izin verilen istek sayısını kaydet. Tarifleri seçip başlat. Aynı alan adındaki üç iş ayrı ayrı 100 değil, **birlikte 100** istek kullanır. Alan adı başına kural uygulanır; farklı bir alan adının kendi kotası vardır. Bütçeyi kaydetmek siteye erişim izni vermez.
+Masa → **Tarifler → Site trafik bütçesi**. Henüz tarif ya da bütçe yoksa bu kontrol görünmez; son tarif silinse de kaydedilmiş bütçe yönetilebilir. Alan adını ve son 24 saatte izin verilen istek sayısını kaydet. Tarifleri seçip başlat. Aynı alan adındaki üç iş ayrı ayrı 100 değil, **birlikte 100** istek kullanır. Alan adı başına kural uygulanır; farklı bir alan adının kendi kotası vardır. Bütçeyi kaydetmek siteye erişim izni vermez.
 
 - **Kapsam:** Bu Hasat daemon'unda kayıtlı tarifler; elle çalıştırma, zamanlama ve yeniden deneme aynı kuralı kullanır. Ayar Chrome gezinmesini, bağımsız yan panel taramasını veya başka bilgisayardaki servisi sınırladığını iddia etmez.
 - **Önemli sınır:** Herhangi bir bütçe aktifken yalnız tarayıcısız JSON ve metin tarifleri çalışır. Tarayıcıya, oturuma, ölçülemeyen bir yola veya harici teslimata ihtiyaç duyan tariflerde servis istek göndermek yerine nedenini bildirir. Yerel sayfa açmayan, harici teslimsiz birleştirme ve yerel dosya çıktısı çalışabilir.

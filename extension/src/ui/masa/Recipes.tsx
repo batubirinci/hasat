@@ -37,20 +37,35 @@ export function Recipes() {
   const bridge = useBridgeStatus();
   const connected = bridge === "connected";
   const [showBudget,setShowBudget]=useState(false);
-  const backToBudget=useRef(false);
-  useEffect(()=>{if(!showBudget&&backToBudget.current){document.getElementById("open-site-budget")?.focus();backToBudget.current=false;}},[showBudget]);
+  const [hasBudget,setHasBudget]=useState(false);
+  const backToBudget=useRef(false),actions=useRef<HTMLDivElement>(null),loadVersion=useRef(0);
   const [recipes, setRecipes] = useState<RecipeSummary[] | null>(null);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
-  const load = useCallback(
-    () =>
-      daemonCall<{ recipes: RecipeSummary[] }>("list_recipes").then(
-        (r) => setRecipes(r.recipes),
-        (e: unknown) => setErr(errMsg(e)),
-      ),
-    [],
-  );
-  useEffect(() => void (connected && load()), [connected, load]);
+  const canOpenBudget=Boolean(recipes?.length)||hasBudget;
+  useEffect(()=>{
+    if(!showBudget&&backToBudget.current){
+      (document.getElementById("open-site-budget")??actions.current?.querySelector("button"))?.focus();
+      backToBudget.current=false;
+    }
+  },[showBudget,canOpenBudget]);
+  const load = useCallback(async () => {
+    const version=++loadVersion.current;
+    try{
+      const r=await daemonCall<{recipes:RecipeSummary[];site_budget_active?:boolean}>("list_recipes",{include_site_budget:true});
+      if(version!==loadVersion.current)return;
+      if(!Array.isArray(r.recipes))throw Error("Invalid recipe roster");
+      if(r.recipes.length===0&&r.site_budget_active===false&&document.activeElement?.id==="open-site-budget")backToBudget.current=true;
+      setRecipes(r.recipes);
+      // Unsupported older daemon or failed read is not an authoritative "no budget".
+      if(typeof r.site_budget_active==="boolean")setHasBudget(r.site_budget_active);
+      setErr("");
+    }catch(e){if(version===loadVersion.current)setErr(errMsg(e));}
+  },[]);
+  useEffect(()=>{
+    if(connected)void load();
+    return()=>{loadVersion.current++;};
+  },[connected,load]);
 
   async function importFile(f: File) {
     setErr("");
@@ -64,15 +79,15 @@ export function Recipes() {
     }
   }
 
-  if (connected && showBudget) return <SiteBudget recipes={recipes??[]} onClose={()=>{backToBudget.current=true;setShowBudget(false);void load();}}/>;
+  if (connected && showBudget) return <SiteBudget recipes={recipes??[]} onPolicyPresenceChange={setHasBudget} onClose={()=>{backToBudget.current=true;setShowBudget(false);void load();}}/>;
   if (bridge === null) return <p className="muted">{t("common.loading")}</p>;
   return (
     <div className="page">
       <header className="page-head">
         <h1>{t("nav.recipes")}</h1>
         {connected && (
-          <div className="actions">
-            <button id="open-site-budget" type="button" className="btn btn-ghost" onClick={()=>setShowBudget(true)}>{t("traffic.title")}</button>
+          <div className="actions" ref={actions}>
+            {canOpenBudget&&<button id="open-site-budget" type="button" className="btn btn-ghost" onClick={()=>setShowBudget(true)}>{t("traffic.title")}</button>}
             <FileButton accept=".json" onFile={(f) => void importFile(f)}>
               {t("recipes.import")}
             </FileButton>

@@ -4,7 +4,7 @@ import path, { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteJob, Row } from "@hasat/shared";
 import { exportRun, scrape, type Deps } from "../src/api";
-import { loadConfig, loadFileConfig, mcpKey, signRoots } from "../src/config";
+import { loadConfig, loadFileConfig, mcpKey, signRoots, signedRoots } from "../src/config";
 import { existingPart, tooBroad } from "../src/exportfile";
 import type { Hub, HubConn, RunEvent } from "../src/hub";
 import { openStore } from "../src/store";
@@ -66,20 +66,37 @@ describe.skipIf(process.platform !== "darwin")("macOS: other names of /, the hom
   });
 });
 
+// Only a test fixture. Always change the timestamp actually covered by the signature.
+const tamperTimestamp = (sig: ReturnType<typeof signRoots>) => ({ ...sig, client_roots_ts: sig.client_roots_ts - 1 });
+
 describe("a signature covers the whole export and expires", () => {
+  it("timestamp tamper fixture really changes the signed timestamp even after a 1ms tick", () => {
+    const ts = 1_700_000_000_000;
+    const a = { run_id: "synthetic-run", dir: "/tmp/synthetic-signed-root", format: "json" };
+    const sig = signRoots(KEY, [a.dir], undefined, a, ts);
+    vi.spyOn(Date, "now").mockReturnValue(ts + 1);
+    expect(signedRoots(KEY, sig, a)).toMatchObject({ roots: [a.dir] });
+    const altered = tamperTimestamp(sig);
+    expect(altered.client_roots_ts).not.toBe(sig.client_roots_ts);
+    expect(signedRoots(KEY, altered, a)).toBeUndefined();
+  });
+
   it("replayed with another format, file name or template, too old or from the future: the roots are ignored", async () => {
     const root = tmp("s61-root-");
     const d = deps();
     const run_id = await runOf(d);
     const signedFor = (args: Args, ts?: number) => signRoots(KEY, [root], undefined, { run_id, dir: root, format: "json", ...args }, ts);
     const call = (args: Args, sig: object) => exportRun(d, { run_id, dir: root, format: "json", ...args, ...sig });
+    const original = signedFor({});
+    const altered = tamperTimestamp(original);
+    expect(altered.client_roots_ts).not.toBe(original.client_roots_ts);
     for (const [args, sig] of [
       [{ format: "csv" }, signedFor({})], // signed for json
       [{ path: "b.json" }, signedFor({ path: "a.json" })],
       [{ template: "{index}" }, signedFor({})],
       [{}, signedFor({}, Date.now() - 61_000)],
       [{}, signedFor({}, Date.now() + 6_000)],
-      [{}, { ...signedFor({}), client_roots_ts: Date.now() - 1 }], // the time is signed too
+      [{}, altered], // the time is signed too
     ] as const)
       await expect(call(args, sig), JSON.stringify(args)).rejects.toThrow(/not inside an allowed export folder/);
     expect(readdirSync(root)).toEqual([]);
