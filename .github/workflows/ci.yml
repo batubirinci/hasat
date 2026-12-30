@@ -23,7 +23,7 @@ jobs:
       - name: Verify captured cell source in real Chromium (frames and recording)
         if: ${{ !cancelled() && steps.built.outcome == 'success' }}
         run: |
-          node --test extension/scripts/frame-evidence.test.mjs
+          node --test extension/scripts/frame-evidence.test.mjs extension/scripts/inspector-geometry.test.mjs
           node extension/scripts/cell-source-frames.mjs
       - name: Preserve action assertions, frames and video
         if: always()

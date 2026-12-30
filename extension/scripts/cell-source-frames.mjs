@@ -6,6 +6,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { chromium } from "playwright";
 import { finishRecordings, manifestFor } from "./frame-evidence.mjs";
+import { measureInspectorGeometry, assertInspectorGeometry } from "./inspector-geometry.mjs";
 const out=path.resolve(process.env.FRAME_DIR || "artifacts/cell-source");
 const ext=path.resolve("extension/dist"),records=[], t0=performance.now();
 await mkdir(out,{recursive:true});
@@ -27,32 +28,47 @@ async function frame(page,mode,name,assertion,check){
 const visible=async loc=>{await loc.waitFor({state:"visible",timeout:10000});assert.ok(await loc.isVisible())};
 // DOM visibility alone is not enough: the 960px shell previously cut every mobile source label out of the screenshot.
 async function inspectorOnscreen(section,hasSource,mobile){
- const geometry=await section.evaluate((el,hasSource)=>{
-  const targets=["strong",".muted","p","button",...(hasSource?["[data-source-label]","[data-source-quote]"]:["[data-source-unavailable]"])];
-  const rect=r=>({left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height});
-  const nodes=targets.map(selector=>{
-   const node=el.querySelector(selector);
-   return {selector,rects:node?[...node.getClientRects()].map(r=>({...rect(r),uncovered:node.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))})):[]};
-  });
-  const table=document.querySelector(".tbl"), root=document.scrollingElement;
-  return {viewport:{width:innerWidth,height:innerHeight},box:rect(el.getBoundingClientRect()),nodes,documentScrollX:scrollX,documentWidth:root.scrollWidth,tableWidth:table.clientWidth,tableScrollWidth:table.scrollWidth,tableScrollX:table.scrollLeft};
- },hasSource);
- const inView=r=>r.width>0&&r.height>0&&r.left>=-1&&r.top>=-1&&r.right<=geometry.viewport.width+1&&r.bottom<=geometry.viewport.height+1;
- assert.ok(inView(geometry.box),"inspector clipped: "+JSON.stringify(geometry));
- for(const node of geometry.nodes){
-  assert.ok(node.rects.length&&node.rects.every(r=>inView(r)&&r.uncovered),"inspector content clipped or occluded: "+JSON.stringify({node,geometry}));
- }
- if(mobile){
-  assert.ok(Math.abs(geometry.documentScrollX)<=1 && geometry.documentWidth<=geometry.viewport.width+1,"mobile document scrolls horizontally: "+JSON.stringify(geometry));
-  assert.ok(geometry.tableScrollWidth>geometry.tableWidth,"wide table must scroll inside itself, not the page");
- }
+ const geometry=await section.evaluate(measureInspectorGeometry,hasSource);
+ assertInspectorGeometry(geometry,mobile);
  return geometry;
 }
+// Native Chromium self-check, not an application action frame: prove generated
+// quotes pass and a partially covered real amount (even with its center clear)
+// or an amount outside the viewport is rejected by the exact same verifier.
+async function verifyGeometryContract(context){
+ const probe=await context.newPage();
+ try{
+  await probe.setViewportSize({width:360,height:260});
+  await probe.setContent('<meta charset="utf-8"><style>body{font:16px Arial;margin:16px}section{border:1px solid #444;padding:10px}p{margin:4px 0}.tbl{margin-top:8px;width:250px;overflow:auto}.tbl div{width:600px}q::before{content:open-quote}q::after{content:close-quote}</style><section><strong>Kaynak</strong> <span class="muted">Satır 1</span><p><b data-source-label>Current price</b> · <q data-source-quote>21 TL</q></p><button>Kapat</button></section><div class="tbl"><div>Wide table</div></div>');
+  const section=probe.locator("section"), quote=probe.locator("q");
+  const pseudo=await quote.evaluate(q=>[getComputedStyle(q,"::before").content,getComputedStyle(q,"::after").content]);
+  assert.ok(pseudo.every(v=>v!=="none"&&v!=="normal"&&v!==""),"generated quote glyphs missing");
+  const clear=await inspectorOnscreen(section,true,true);
+  const amount=clear.nodes.find(n=>n.selector==="[data-source-quote]").texts[0].rects[0];
+  await probe.evaluate(r=>{
+   const cover=document.createElement("div");cover.id="amount-cover";
+   Object.assign(cover.style,{position:"fixed",zIndex:"9999",background:"black",left:r.left+"px",top:r.top+"px",width:r.width*.34+"px",height:r.height+"px"});
+   document.body.append(cover);
+  },amount);
+  const covered=await section.evaluate(measureInspectorGeometry,true);
+  const realSamples=covered.nodes.find(n=>n.selector==="[data-source-quote]").texts[0].rects[0].uncovered;
+  assert.equal(realSamples[4],true,"test must leave center of amount unobstructed");
+  assert.ok(realSamples.includes(false),"test must actually occlude part of the amount");
+  assert.throws(()=>assertInspectorGeometry(covered,true),/clipped or occluded/);
+  await probe.locator("#amount-cover").evaluate(el=>el.remove());
+  await quote.evaluate(el=>{el.style.position="relative";el.style.left="360px"});
+  const clipped=await section.evaluate(measureInspectorGeometry,true);
+  assert.throws(()=>assertInspectorGeometry(clipped,true),/clipped or occluded/);
+  await writeFile(path.join(out,"geometry-contract.json"),JSON.stringify({status:"pass",scope:"native Chromium verifier fixture, separate from the 22 real extension actions",pseudo,clear,covered,clipped},null,2));
+ }finally{await probe.close()}
+}
+
 
 try {
  context=await chromium.launchPersistentContext("",{channel:"chromium",headless:true,chromiumSandbox:true,recordVideo:{dir:movies,size:{width:1280,height:850}},args:["--disable-extensions-except="+ext,"--load-extension="+ext]});
  const worker=context.serviceWorkers()[0]||await context.waitForEvent("serviceworker",{timeout:30000});
  const id=new URL(worker.url()).host;
+ await verifyGeometryContract(context);
  const fixture=await context.newPage();await fixture.goto(url);
  await worker.evaluate(()=>chrome.storage.local.set({lang:"tr",theme:"light"}));
  await frame(fixture,"capture","catalog","the real fixture tab displays ten source rows",async()=>assert.equal(await fixture.locator("tbody tr").count(),10));
@@ -118,7 +134,7 @@ try {
   const videos=await finishRecordings(context,pages,movies,out);
   if(!failure){
    assert.equal(videos.length,2,"both authentic action recordings are required");
-   const files=await manifestFor(out,["actions.json","capture.json",...records.map(r=>r.file),"contact-sheet.png",...videos]);
+   const files=await manifestFor(out,["actions.json","capture.json","geometry-contract.json",...records.map(r=>r.file),"contact-sheet.png",...videos]);
    await writeFile(path.join(out,"manifest.json"),JSON.stringify({status:"complete",scope:"real unpacked MV3; synthetic loopback catalog only",actionFrames:records.length,files},null,2));
   }
  }catch(e){
