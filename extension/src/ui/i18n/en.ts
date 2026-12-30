@@ -143,10 +143,10 @@ export const en = {
   "opt.parallel": "Parallel tabs",
   "opt.delay": "Delay between pages (ms)",
 
-  "list.intro": "Click one item of the list on the page — Hasat finds the whole list and its fields.",
+  "list.intro": "Select one item to find its list and fields.",
   "list.pick": "Select the list",
   "list.repick": "Select again",
-  "list.pickHint": "Hover the list on the page and click one item. Esc cancels.",
+  "list.pickHint": "Click a list item on the page. Esc cancels.",
   "list.counts": "{items} {items, item|items} · {fields} {fields, field|fields}",
   "list.pickNext": "Select the button on the page",
   "list.nextPicked": "Button: “{text}” — select again",
@@ -166,7 +166,7 @@ export const en = {
   "urls.placeholder": "One URL per line",
   "urls.file": "From a CSV or text file",
 
-  "pages.intro": "The same fields from many similar pages: give their addresses.",
+  "pages.intro": "Enter similar page URLs to extract matching fields.",
   "pages.fromRun": "From a previous run",
   "pages.chooseRun": "Choose a run…",
   "pages.urlColumn": "URL column",
@@ -178,7 +178,7 @@ export const en = {
   "pages.pick": "Select a field on this page",
   "pages.pickHint": "Click a field on this page (one of the pages you will extract). Esc cancels.",
 
-  "contacts.intro": "Emails and social profiles of pages and their sub-pages.",
+  "contacts.intro": "Emails and social profiles, including subpages.",
   "contacts.emails": "Emails",
   "contacts.emailsHint": "plain, mailto and obfuscated (“name [at] site [dot] com”)",
   "contacts.social": "Social profiles",
@@ -187,13 +187,13 @@ export const en = {
   "contacts.perPage": "Sub-pages per page",
   "contacts.sameDomain": "Stay on the same domain",
 
-  "text.intro": "The main text of pages, with word count and metadata.",
+  "text.intro": "Main text, word count and metadata.",
   "text.clean": "Clean text (whitespace, repeated lines)",
   "text.ads": "Remove ads and share / cookie blocks",
   "text.nav": "Remove navigation, header and footer",
   "text.meta": "Include page metadata",
 
-  "shopify.intro": "A Shopify store's products as an import-ready CSV.",
+  "shopify.intro": "Export products as import-ready CSV.",
   "shopify.url": "Store address",
   "shopify.detect": "Find the store",
   "shopify.notStore": "Not a Shopify store (no /meta.json or /products.json).",
@@ -207,13 +207,13 @@ export const en = {
   "shopify.maxRows": "Maximum products",
   "shopify.maxRowsHint": "each with all its variant and image rows",
 
-  "maps.intro": "Search Google Maps in this tab (for example “coffee in Berlin”), then continue.",
+  "maps.intro": "Search Google Maps in this tab, then continue.",
   "maps.how": "The results list is scrolled in this tab; each place is opened in a background tab.",
   "maps.notMaps": "Open Google Maps in this tab and search for places first.",
   "maps.max": "Maximum places",
   "maps.untitled": "places",
 
-  "images.intro": "Every image of the page, grouped by size: download them or put them in a table.",
+  "images.intro": "Images by size: download or export to a table.",
   "images.scan": "Scan this page",
   "images.rescan": "Scan again",
   "images.none": "No images found on this page.",
@@ -261,7 +261,7 @@ export const en = {
 
   "recipes.needDaemon": "Recipes need the daemon: it stores them and runs their schedules.",
   "recipes.import": "Import",
-  "recipes.empty": "No recipes yet — use “Make a recipe” after a run.",
+  "recipes.empty": "No recipes. After a run, choose “Make a recipe”.",
   "recipes.urlsAtRun": "addresses given at run time",
   "recipes.schedule": "Schedule",
   "recipes.runNow": "Run now",
@@ -373,7 +373,7 @@ export const en = {
   "runs.allStatuses": "All statuses",
   "runs.more": "Load more ({count} left)",
   "runs.noDaemon": "Daemon runs (MCP, recipes, schedules) show here once the daemon is paired:",
-  "runs.empty": "No runs yet — start one from the side panel.",
+  "runs.empty": "No runs. Start one in the side panel.",
   "runs.noMatch": "No runs match these filters.",
 
   "masa.nav": "Masa sections",

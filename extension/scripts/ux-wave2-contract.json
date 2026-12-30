@@ -1,0 +1,19 @@
+{
+  "base": "b822cf1d573eebc1602b4196780e22fe45d128ab",
+  "items": {
+    "list.intro": ["Bir öğe seçin; Hasat listeyi ve alanlarını bulur.", "Select one item to find its list and fields."],
+    "list.pickHint": ["Sayfadaki bir liste öğesine tıklayın. Esc: iptal.", "Click a list item on the page. Esc cancels."],
+    "pages.intro": ["Benzer sayfaların adreslerini girip aynı alanları çıkarın.", "Enter similar page URLs to extract matching fields."],
+    "contacts.intro": ["Alt sayfalar dahil: e-posta ve sosyal profiller.", "Emails and social profiles, including subpages."],
+    "text.intro": ["Ana metin, kelime sayısı ve sayfa bilgileri.", "Main text, word count and metadata."],
+    "shopify.intro": ["Mağaza ürünlerinden içe aktarmaya hazır CSV oluşturun.", "Export products as import-ready CSV."],
+    "maps.intro": ["Bu sekmede Google Maps’te arama yapıp ilerleyin.", "Search Google Maps in this tab, then continue."],
+    "images.intro": ["Boyuta göre gruplanan görselleri indirin veya tabloya aktarın.", "Images by size: download or export to a table."],
+    "recipes.empty": ["Tarif yok. Çalıştırma bitince “Tarif yap”ı seçin.", "No recipes. After a run, choose “Make a recipe”."],
+    "runs.empty": ["Çalıştırma yok. Yan panelden başlatın.", "No runs. Start one in the side panel."]
+  },
+  "layouts": [
+    {"theme": "dark", "panelWidth": 390, "masaWidth": 1024, "height": 844},
+    {"theme": "light", "panelWidth": 520, "masaWidth": 1280, "height": 840}
+  ]
+}

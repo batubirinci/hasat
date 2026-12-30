@@ -15,6 +15,10 @@ Web sayfasından bir kez tablo çıkaracaksan **Chrome yan panelinden**, düzenl
 
 **Bileşenler:** [Chrome eklentisi](../../extension/) kullanıcının seçim ve görünümünü, [daemon](../../daemon/src/) yerel API, MCP, okuma ve saklamayı, [shared](../../shared/src/) ortak veri tipleri ve kuralları taşır. [Ajan rehberi](../../skill/SKILL.md) aracı nasıl çağıracağını anlatır; ayrı bir veri deposu değildir. “Yerel” demek “ağsız” demek değildir: kaynak siteler ve etkinleştirilen dış teslim hedefleri ağ kullanabilir.
 
+## Ekran metinleri
+
+[İki dilde ekran metni ölçümü](./ekran-metinleri.md): başlangıç ekranlarında hangi talimatın gerekli olduğu ve değişikliğin gerçek eklentide nasıl karşılaştırıldığı.
+
 ## Doğru yorumlama
 
 - **Önizleme, tamamlanmış çıktı değildir.** Masa'nın daemon koşusu görünümünde, sayfalar hâlâ yükleniyorsa, hata varsa veya yüklenen satır sayısı bildirilen toplamdan farklıysa dışa aktarma açılmaz. Bu, yarım dosyayı tam dosya sanmayı önler; kaynak sayfadaki her değerin doğru olduğunu garanti etmez. [Düzeltme #16](https://github.com/batubirinci/hasat/pull/16) · [regresyon testleri](../../extension/test/runview.test.tsx)
