@@ -36,7 +36,7 @@ export function drawSample(rows:Row[],opts:Options):Sample{
 export function allSampleColumns(declared:string[],rows:Row[]):string[]{
  const keys=new Set(declared);for(const r of rows)for(const k of Object.keys(r))keys.add(k);return [...keys];
 }
-export function sampleCSV(cols:string[],rows:Row[],d:Sample){
+export function sampleCSV(cols:string[],rows:Row[],d:Pick<Sample,"indices">){
  // The common CSV writer already protects values; dynamic source headers also need guarding.
  const guard=(s:string)=>/^(?:[\t\r]|\s*[=+@-])/.test(s)?"'"+s:s;
  const protect=(v:Row[string])=>typeof v==="string"&&!/^-?\d+(?:[.,]\d+)?$/.test(v)?guard(v):v;

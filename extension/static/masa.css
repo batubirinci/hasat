@@ -181,3 +181,9 @@ details[open]>summary>.icon:last-child{transform:rotate(180deg)}
 #site-budget .btn{max-width:100%;width:fit-content;white-space:normal}
 #site-budget h2,#site-budget details,#site-budget .site-budget-choice{overflow-wrap:anywhere}
 #site-budget .site-budget-choice{display:flex;align-items:center;gap:6px}
+
+.geo-dialog .geo-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}
+.geo-dialog .geo-pair select,.geo-dialog .geo-pair input{width:100%;min-width:0}
+.geo-dialog .geo-map{display:block;box-sizing:border-box;width:100%;border:1px solid currentColor;border-radius:8px;cursor:crosshair;touch-action:manipulation}
+.geo-map:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.geo-dialog summary{cursor:pointer}.geo-dialog .actions{flex-wrap:wrap}
