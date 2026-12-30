@@ -302,6 +302,8 @@ export const en = {
   "grid.confirmDeleteCol": "Delete column “{name}”?",
   "grid.whileRunning": "Editing is available once the run finishes.",
   "grid.readOnlyDaemon": "Read only — this run is kept by the daemon.",
+  "export.waitForRows": "Export will be available when all rows have loaded.",
+  "export.incompleteRows": "Export unavailable: {count} of {total} rows read. Reopen this run to retry.",
   "export.title": "Export",
   "export.copy": "Copy to clipboard",
   "export.copied": "Copied {count} {count, row|rows}",

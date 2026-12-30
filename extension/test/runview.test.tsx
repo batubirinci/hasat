@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { DEFAULT_OPTIONS } from "@hasat/shared";
 import { addRows, createTable, getRows, getTable } from "../src/db";
 import { setLang } from "../src/ui/i18n";
+import * as browserFiles from "../src/ui/shared";
 import { RunView } from "../src/ui/masa/RunView";
 import { byText, click, key, render } from "./render";
 
@@ -130,5 +131,47 @@ describe("run view — daemon run", () => {
     await until(() => el.textContent?.includes("Bunun için daemon gerekli") ?? false);
     expect(el.querySelector('a[href="#/connections"]')).not.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Masa daemon export pagination", () => {
+  it.each(["complete", "failed", "short"] as const)("never saves a 500-row prefix as a full CSV (tail: %s)", async (tail) => {
+    const rows = Array.from({ length: 501 }, (_, i) => ({ seq: i, value: "data-" + i }));
+    const summary = { run_id: UUID, status: "completed", row_count: rows.length, started_at: "2026-12-28T00:00:00Z", mode: "list" };
+    let resolveTail!: (response: Response) => void;
+    const second = new Promise<Response>((resolve) => { resolveTail = resolve; });
+    const offsets: number[] = [];
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (!url.endsWith("/get_run")) return body({ runs: [] });
+      const { offset } = JSON.parse(String(init.body));
+      offsets.push(offset);
+      return offset === 0 ? body({ ...summary, rows: rows.slice(0, 500), next_offset: 500 }) : second;
+    });
+
+    // Stub only the browser's file-save boundary; use the real RunView, DataGrid and CSV encoder.
+    const save = vi.spyOn(browserFiles, "download").mockImplementation(() => {});
+    try {
+      const { el } = render(<RunView route={{ page: "run", source: "daemon", id: UUID }} />);
+      await until(() => offsets.includes(500) && !!el.querySelector(".tr:not(.th)"));
+      const tryCSV = () => {
+        const button = byText(el, "button", "CSV");
+        if (button) click(button);
+      };
+      tryCSV();
+      expect(save.mock.calls.length, "file saved while the last page was pending").toBe(0);
+      await act(async () => resolveTail(tail === "failed"
+        ? new Response(JSON.stringify({error: "fixture read failure"}), {status: 503})
+        : body({ ...summary, rows: tail === "short" ? [] : rows.slice(500), next_offset: null })));
+      tryCSV();
+      if (tail === "complete") {
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(save.mock.calls[0][1]).toBe("\uFEFFseq,value\r\n" + rows.map(r => r.seq + "," + r.value).join("\r\n"));
+      } else {
+        expect(save).not.toHaveBeenCalled();
+      }
+      expect(offsets).toEqual([0, 500]);
+    } finally {
+      save.mockRestore();
+    }
   });
 });
