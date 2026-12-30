@@ -1,4 +1,5 @@
 import { cellText } from "@hasat/shared";
+import { transferProof } from "../core/cellSource";
 import { columnsOf } from "../core/arrange";
 import { clean } from "../core/clean";
 import { addRows, createTable, getRows, replaceRows, updateTable, type TableStatus } from "../db";
@@ -18,6 +19,7 @@ export async function runJob(job: Job, post: (m: JobProgress) => void, signal: A
   onTable?.(tableId);
   let count = 0;
   const emit: Emit = {
+    ...(job.kind==="list" ? {captureSources:true} : {}),
     async rows(rows, startIdx) {
       await addRows(tableId, startIdx, rows); // committed before progress is reported: a crash keeps them
       count += rows.length;
@@ -43,7 +45,7 @@ export async function runJob(job: Job, post: (m: JobProgress) => void, signal: A
       status = "failed";
       error = cellText(raw[0]._error);
     }
-    const out = job.clean ? clean(raw, { ...clean.defaults, keep: new Set(picked(job)) }) : { rows: raw, columns: columnsOf(raw) };
+    const out = job.clean ? clean(raw, { ...clean.defaults, keep: new Set(picked(job)) }, transferProof) : { rows: raw, columns: columnsOf(raw) };
     await replaceRows(tableId, out.rows);
     const ms = Date.now() - t0;
     await updateTable(tableId, { columns: out.columns, rowCount: out.rows.length, status, ms });

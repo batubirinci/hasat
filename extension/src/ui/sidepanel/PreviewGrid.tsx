@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { cellText, type Row } from "@hasat/shared";
+import { keepSources } from "../../core/cellSource";
 import { moveItem, reshapeRows } from "../../core/arrange";
 import { FieldChips, InlineEdit } from "../edit";
 import { t } from "../i18n";
@@ -31,7 +32,7 @@ export function PreviewGrid<C extends Col>({ cols, rows, limit = 5, onCols, onRo
 
   function save(i: number, col: Col, v: string) {
     setEdit(null);
-    if (onRows && v !== (rows[i][col.from] ?? "")) onRows((all) => all.map((r, k) => (k === i ? { ...r, [col.from]: v } : r)));
+    if (onRows && v !== (rows[i][col.from] ?? "")) onRows((all) => all.map((r, k) => (k === i ? keepSources(r,{ ...r, [col.from]: v }) : r)));
   }
 
   return (

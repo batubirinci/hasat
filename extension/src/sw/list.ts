@@ -1,4 +1,5 @@
 import { cellText, DEFAULT_DELAYS, type Field, type PaginationSpec, type Row, type RunOptions, type StopReason } from "@hasat/shared";
+import { bindProof } from "../core/cellSource";
 import type { ListRead } from "../core/extract";
 import { countPending, PENDING_EVENT } from "../core/nethook";
 import { sleep } from "../core/pool";
@@ -31,7 +32,8 @@ export async function runList(job: ListJob, emit: Emit, signal: AbortSignal): Pr
       await send(job.tabId, { cmd: "preActions", actions: job.preActions });
     }
     // the first read is the first page as detect_lists showed it: the columns grow from the second on (from the first, past a run's first URL)
-    const { rows, ...next } = await send<ListRead>(job.tabId, { cmd: "extractList", list: job.list, grow: read1 });
+    const { rows, source, ...next } = await send<ListRead>(job.tabId, { cmd: "extractList", list: job.list, grow: read1, ...(emit.captureSources ? {withSource:true} : {}) });
+    if(emit.captureSources && source?.length === rows.length) rows.forEach((r,i)=>bindProof(r,source[i]));
     read1 = true;
     // an automatic list grew (a series went on, a leaf first showed): the next page reads those columns too; declined and the
     // rareLater tally (the leaves of later pages that are no column) go along, and the tally is on job.list when the run ends

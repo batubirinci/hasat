@@ -137,7 +137,7 @@ export function App() {
     else main.current?.focus(); // a new page: screen readers and keyboard start at its top
   }, [at]);
   return (
-    <div className="masa">
+    <div className={route.page === "run" ? "masa masa-run" : "masa"}>
       <header className="mh">
         <a className="brand" href={routeHash({ page: "runs" })}>
           <Logo size={28} />

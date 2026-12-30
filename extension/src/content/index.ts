@@ -125,7 +125,7 @@ async function handle(m: ContentMsg): Promise<unknown> {
       return { ok: true };
     case "extractList":
       if (m.list.fields !== "auto") checkCss(m.list.fields);
-      return readList(document, m.list, m.grow);
+      return readList(document, m.list, m.grow, m.withSource === true);
     case "listKinds":
       return { kinds: columnKinds(document, m.list) };
     case "scrollBottom": {

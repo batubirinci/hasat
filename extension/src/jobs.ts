@@ -11,6 +11,6 @@ export type DetailsJob = { kind: "details"; title: string; url: string; urls: st
 export type ModeJob = { kind: "mode"; title: string; url: string; job: RemoteJob; clean: boolean; tabId?: number };
 export type Job = ListJob | DetailsJob | ModeJob;
 
-export type Emit = { rows(rows: Row[], startIdx: number): Promise<void>; progress(done: number, total?: number, message?: string): void };
+export type Emit = { captureSources?: true; rows(rows: Row[], startIdx: number): Promise<void>; progress(done: number, total?: number, message?: string): void };
 export type JobProgress = { progress: true; count: number; done?: number; total?: number; message?: string };
 export type JobResult = { finished: true; tableId: number; status: TableStatus; count: number; ms: number; error: string };

@@ -17,5 +17,19 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run build
+        id: built
       - run: npm test
       - run: npm run typecheck
+      - name: Verify captured cell source in real Chromium (frames and recording)
+        if: ${{ !cancelled() && steps.built.outcome == 'success' }}
+        run: |
+          node --test extension/scripts/frame-evidence.test.mjs extension/scripts/inspector-geometry.test.mjs
+          node extension/scripts/cell-source-frames.mjs
+      - name: Preserve action assertions, frames and video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasat-cell-source-frames
+          path: artifacts/cell-source/
+          if-no-files-found: warn
+          retention-days: 14

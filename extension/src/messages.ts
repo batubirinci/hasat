@@ -8,7 +8,7 @@ export type ContentMsg =
   | { cmd: "pickBestList" }
   | { cmd: "cancelPick" }
   /** grow: an automatic list may add the columns a series needs (readList); a run's first read leaves it false */
-  | { cmd: "extractList"; list: ConcreteList; grow?: boolean }
+  | { cmd: "extractList"; list: ConcreteList; grow?: boolean; withSource?: boolean }
   /** the kinds of the elements each column of the list reads on the page (a list over several URLs: its first page's) */
   | { cmd: "listKinds"; list: ConcreteList }
   | { cmd: "scrollBottom" }
