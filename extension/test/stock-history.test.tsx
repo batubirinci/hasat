@@ -16,7 +16,7 @@ it("selects a product without exposing stale history; five unknown days are excl
  setLang("en");const days=Array.from({length:30},(_,i)=>({date:"2026-12-"+String(i+1).padStart(2,"0"),state:i<16?"in":i<25?"out":"unknown",reason:i<25?"observed":"no-run"}));vi.spyOn(bridge,"useBridgeStatus").mockReturnValue("connected");
  const call=vi.spyOn(bridge,"daemonCall").mockImplementation(async(name,args)=>{
  if(name==="get_recipe")return {recipe:{id:"a",name:"A",key:"sku",start:{urls:[]},mode:"list"}};if(name==="list_runs")return {runs:[]};
- if(name==="stock_history")return {products:["A"],days:"product" in args?days:[],summary:{in:16,out:9,unknown:5,observed:25}};throw Error("unexpected");
+ if(name==="stock_history")return {products:["A"],days:"product" in (args??{})?days:[],summary:{in:16,out:9,unknown:5,observed:25}};throw Error("unexpected");
  });
  const x=render(<RecipePage id="a"/>);await flush();const btn=(s:string)=>byText(x.el,"button",s);click(btn("Stock history"));await flush();const pick=x.el.querySelector("select")!;act(()=>{pick.value='"A"';pick.dispatchEvent(new Event("change",{bubbles:true}));});click(btn("30-day timeline"));await flush();
  expect(x.el.querySelectorAll("[data-stock-day]")).toHaveLength(30);click(x.el.querySelector("#stock-day-26"));expect(x.el.querySelector("#stock-reason")?.textContent).toEqual("No completed scheduled observation.");
