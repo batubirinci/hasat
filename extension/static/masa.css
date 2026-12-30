@@ -141,3 +141,20 @@ details[open]>summary>.icon:last-child{transform:rotate(180deg)}
 .match-page .actions,.masa-run .page-head .actions{flex-wrap:wrap}
 .match-pair summary{cursor:pointer;width:fit-content;color:var(--text-2)}
 .match-proof{margin:.35em 0;font-size:.9em}
+
+/* Keep private sample details off the primary path, and long fixture values inside the card. */
+.rehearsal { max-width: 56rem; }
+.rehearsal h2 { outline-offset: 3px; }
+.rehearsal details { min-width: 0; max-width: 100%; }
+.rehearsal summary { cursor: pointer; }
+.rehearsal code, .rehearsal li, .rehearsal [role="status"] { overflow-wrap: anywhere; }
+.rehearsal .actions:has(details) { align-items: baseline; flex-wrap: wrap; }
+@media (max-width: 959px) {
+  .masa.masa-recipe { min-width: 0; }
+  .masa-recipe .mh { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+  .masa-recipe .msearch { min-width: 0; }
+  .masa-recipe .mmain { padding: 14px 12px 24px; }
+  .masa-recipe .recipe-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+  .masa-recipe .card { min-width: 0; }
+  .masa-recipe .list-scroll { max-width: 100%; }
+}

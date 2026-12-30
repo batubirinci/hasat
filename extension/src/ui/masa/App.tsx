@@ -139,7 +139,7 @@ export function App() {
     else main.current?.focus(); // a new page: screen readers and keyboard start at its top
   }, [at]);
   return (
-    <div className={route.page === "run" || route.page === "catalog-match" || route.page === "runs" ? "masa masa-run" : "masa"}>
+    <div className={route.page === "run" || route.page === "catalog-match" || route.page === "runs" ? "masa masa-run" : section === "recipes" ? "masa masa-recipe" : "masa"}>
       <header className="mh">
         <a className="brand" href={routeHash({ page: "runs" })}>
           <Logo size={28} />

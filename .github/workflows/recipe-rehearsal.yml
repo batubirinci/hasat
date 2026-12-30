@@ -1,0 +1,33 @@
+name: Recipe rehearsal
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  h03-offline-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: mkdir -p artifacts/recipe-rehearsal && echo '{"status":"incomplete"}' > artifacts/recipe-rehearsal/manifest.json
+      - run: npm ci && npm run build && npm run typecheck
+      - run: npx --no-install vitest run extension/test/rehearsal*.test.* extension/test/recipes.test.tsx
+      - run: node --test extension/scripts/rehearsal-isolation.test.mjs
+      - name: Pinned sandboxed Chromium and full video decoding
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          npx --no-install playwright install --with-deps chromium
+          command -v ffprobe || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - run: node extension/scripts/rehearsal-frames.mjs
+      - name: Verify evidence, correctness and absence of network requests
+        run: node extension/scripts/rehearsal-verify.mjs artifacts/recipe-rehearsal
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hasat-h03-offline-rehearsal
+          path: artifacts/recipe-rehearsal/
+          if-no-files-found: error
+          retention-days: 14
