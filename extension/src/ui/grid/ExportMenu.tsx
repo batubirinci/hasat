@@ -3,11 +3,13 @@ import * as XLSX from "xlsx";
 import type { Row } from "@hasat/shared";
 import { toCSV, toJSON, toJSONL, toTSV } from "../../core/export";
 import { t } from "../i18n";
+import { RecipientDialog } from "./RecipientDialog";
 import { Icon } from "../icons";
 import { download, errMsg } from "../shared";
 
 /** "Dışa aktar ▾": the rows as shown in CSV, Excel, JSON, JSONL or to the clipboard (TSV, pastes into a spreadsheet). A native <details>, so it opens with Enter/Space. */
-export function ExportMenu({ name, columns, rows }: { name: string; columns: string[]; rows: Row[] }) {
+export function ExportMenu({ name, columns, rows, recipientScope, verifyRecipient }: { name: string; columns: string[]; rows: Row[]; recipientScope?: string; verifyRecipient?: ()=>Promise<boolean> }) {
+  const [recipientOpen,setRecipientOpen]=useState(false);
   const menu = useRef<HTMLDetailsElement>(null);
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
@@ -69,6 +71,7 @@ export function ExportMenu({ name, columns, rows }: { name: string; columns: str
           <Icon name="download" /> {t("export.title")} <Icon name="chevron" size={14} />
         </summary>
         <div className="menu-list">
+          {recipientScope && verifyRecipient && <button type="button" className="menu-item" onClick={()=>{if(menu.current)menu.current.open=false;setRecipientOpen(true);}}>{t("recipient.open")}</button>}
           {formats.map(([label, f]) => (
             <button key={label} type="button" className="menu-item" onClick={() => void run(f)}>
               {label}
@@ -76,6 +79,7 @@ export function ExportMenu({ name, columns, rows }: { name: string; columns: str
           ))}
         </div>
       </details>
+      {recipientOpen && recipientScope && verifyRecipient && <RecipientDialog verifySource={verifyRecipient} key={recipientScope} scope={recipientScope} columns={columns} rows={rows} onClose={()=>{setRecipientOpen(false);menu.current?.querySelector("summary")?.focus();}}/>}
     </span>
   );
 }

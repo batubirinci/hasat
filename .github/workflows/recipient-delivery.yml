@@ -1,0 +1,31 @@
+name: Recipient delivery
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  h04-recipient-delivery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: mkdir -p artifacts/recipient-delivery && echo '{"status":"incomplete"}' > artifacts/recipient-delivery/manifest.json
+      - run: npm ci && npm run build && npm run typecheck
+      - run: npx --no-install vitest run extension/test/recipient*.test.* extension/test/runview.test.tsx
+      - name: Pinned sandboxed Chromium and real video decoder
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          npx --no-install playwright install --with-deps chromium
+          command -v ffprobe || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - run: node extension/scripts/recipient-frames.mjs
+      - run: node extension/scripts/recipient-verify.mjs artifacts/recipient-delivery
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hasat-h04-recipient-delivery
+          path: artifacts/recipient-delivery/
+          if-no-files-found: error
+          retention-days: 14
