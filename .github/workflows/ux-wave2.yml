@@ -1,0 +1,47 @@
+name: UX wave 2
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  ux2-real-frames:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Start evidence and pin the genuine before checkout
+        run: |
+          mkdir -p artifacts/ux-wave2
+          printf '{"status":"incomplete"}\n' > artifacts/ux-wave2/manifest.json
+          base="$(node -p 'require("./extension/scripts/ux-wave2-contract.json").base')"
+          git merge-base --is-ancestor "$base" HEAD
+          git worktree add --detach "$RUNNER_TEMP/hasat-ux2-before" "$base"
+          printf 'UX2_BASELINE_CHECKOUT=%s/hasat-ux2-before\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - run: npm ci
+      - name: Both actual extensions and daemons
+        run: |
+          (cd "$UX2_BASELINE_CHECKOUT" && npm ci --prefer-offline && npm run build)
+          npm run build
+      - run: node --test extension/scripts/ux-wave2-metrics.test.mjs
+      - run: npx --no-install vitest run extension/test/ux-wave2.test.tsx
+      - name: Sandboxed pinned Chromium and recording tools
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          npx --no-install playwright install --with-deps chromium
+          command -v ffprobe || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Matched real UI, keyboard and denial actions, recordings, genuine paired local daemon
+        run: |
+          node extension/scripts/ux-wave2-frames.mjs
+          node -e 'const x=require("./artifacts/ux-wave2/manifest.json");if(x.status!=="complete"||x.comparison.length!==40||x.recordings.length!==16||x.layout.length!==8||x.negativeControls.length!==3||!x.layout.every(r=>r.focusChecks.length===7&&r.headers.length===7))process.exit(1)'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hasat-ux2-real-before-after
+          path: artifacts/ux-wave2/
+          if-no-files-found: error
+          retention-days: 14

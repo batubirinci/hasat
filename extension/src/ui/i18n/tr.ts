@@ -144,10 +144,10 @@ export const tr: Record<Key, string> = {
   "opt.parallel": "Paralel sekme",
   "opt.delay": "Sayfalar arası bekleme (ms)",
 
-  "list.intro": "Sayfadaki listeden bir öğeye tıklayın — Hasat listenin tamamını ve alanlarını bulur.",
+  "list.intro": "Bir öğe seçin; Hasat listeyi ve alanlarını bulur.",
   "list.pick": "Listeyi seç",
   "list.repick": "Yeniden seç",
-  "list.pickHint": "Fareyi sayfadaki listenin üzerine getirip bir öğeye tıklayın. Esc iptal eder.",
+  "list.pickHint": "Sayfadaki bir liste öğesine tıklayın. Esc: iptal.",
   "list.counts": "{items} öğe · {fields} alan",
   "list.pickNext": "Sayfadaki düğmeyi seç",
   "list.nextPicked": "Düğme: “{text}” — yeniden seç",
@@ -167,7 +167,7 @@ export const tr: Record<Key, string> = {
   "urls.placeholder": "Her satıra bir adres",
   "urls.file": "CSV ya da metin dosyasından",
 
-  "pages.intro": "Birbirine benzeyen birçok sayfadan aynı alanlar: adreslerini verin.",
+  "pages.intro": "Benzer sayfaların adreslerini girip aynı alanları çıkarın.",
   "pages.fromRun": "Önceki bir çalıştırmadan",
   "pages.chooseRun": "Bir çalıştırma seçin…",
   "pages.urlColumn": "Adres sütunu",
@@ -179,7 +179,7 @@ export const tr: Record<Key, string> = {
   "pages.pick": "Bu sayfadan bir alan seç",
   "pages.pickHint": "Bu sayfada bir alana tıklayın (çıkaracağınız sayfalardan biri olmalı). Esc iptal eder.",
 
-  "contacts.intro": "Sayfaların ve alt sayfalarının e-postaları ve sosyal medya profilleri.",
+  "contacts.intro": "Alt sayfalar dahil: e-posta ve sosyal profiller.",
   "contacts.emails": "E-postalar",
   "contacts.emailsHint": "düz, mailto ve gizlenmiş (“ad [at] site [dot] com”)",
   "contacts.social": "Sosyal medya profilleri",
@@ -188,13 +188,13 @@ export const tr: Record<Key, string> = {
   "contacts.perPage": "Sayfa başına alt sayfa",
   "contacts.sameDomain": "Aynı alan adında kal",
 
-  "text.intro": "Sayfaların ana metni, kelime sayısı ve sayfa bilgileriyle.",
+  "text.intro": "Ana metin, kelime sayısı ve sayfa bilgileri.",
   "text.clean": "Metni temizle (boşluklar, yinelenen satırlar)",
   "text.ads": "Reklamları ve paylaşım / çerez bloklarını çıkar",
   "text.nav": "Menüyü, üst ve alt bilgiyi çıkar",
   "text.meta": "Sayfa bilgilerini ekle",
 
-  "shopify.intro": "Bir Shopify mağazasının ürünleri, içe aktarmaya hazır CSV olarak.",
+  "shopify.intro": "Mağaza ürünlerinden içe aktarmaya hazır CSV oluşturun.",
   "shopify.url": "Mağaza adresi",
   "shopify.detect": "Mağazayı bul",
   "shopify.notStore": "Bu bir Shopify mağazası değil (/meta.json ya da /products.json yok).",
@@ -208,13 +208,13 @@ export const tr: Record<Key, string> = {
   "shopify.maxRows": "En fazla ürün",
   "shopify.maxRowsHint": "her biri tüm varyant ve görsel satırlarıyla",
 
-  "maps.intro": "Bu sekmede Google Maps'te arama yapın (örneğin “Kadıköy kahve”), sonra devam edin.",
+  "maps.intro": "Bu sekmede Google Maps’te arama yapıp ilerleyin.",
   "maps.how": "Sonuç listesi bu sekmede kaydırılır; her yer arka plandaki bir sekmede açılır.",
   "maps.notMaps": "Önce bu sekmede Google Maps'i açıp yer arayın.",
   "maps.max": "En fazla yer",
   "maps.untitled": "yerler",
 
-  "images.intro": "Sayfadaki tüm görseller, boyutlarına göre gruplanmış: indirin ya da tabloya alın.",
+  "images.intro": "Boyuta göre gruplanan görselleri indirin veya tabloya aktarın.",
   "images.scan": "Bu sayfayı tara",
   "images.rescan": "Yeniden tara",
   "images.none": "Bu sayfada görsel bulunamadı.",
@@ -262,7 +262,7 @@ export const tr: Record<Key, string> = {
 
   "recipes.needDaemon": "Tarifler için daemon gerekli: tarifleri o saklar ve zamanı gelince çalıştırır.",
   "recipes.import": "İçe aktar",
-  "recipes.empty": "Henüz tarif yok — bir çalıştırmadan sonra “Tarif yap”ı kullanın.",
+  "recipes.empty": "Tarif yok. Çalıştırma bitince “Tarif yap”ı seçin.",
   "recipes.urlsAtRun": "adresler çalıştırma sırasında verilir",
   "recipes.schedule": "Zamanlama",
   "recipes.runNow": "Şimdi çalıştır",
@@ -374,7 +374,7 @@ export const tr: Record<Key, string> = {
   "runs.allStatuses": "Tüm durumlar",
   "runs.more": "Daha fazla yükle ({count} kaldı)",
   "runs.noDaemon": "Daemon çalıştırmaları (MCP, tarifler, zamanlamalar) daemon eşleştirilince burada görünür:",
-  "runs.empty": "Henüz çalıştırma yok — yan panelden bir tane başlatın.",
+  "runs.empty": "Çalıştırma yok. Yan panelden başlatın.",
   "runs.noMatch": "Bu filtrelere uyan çalıştırma yok.",
 
   "masa.nav": "Masa bölümleri",

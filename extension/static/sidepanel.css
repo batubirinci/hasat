@@ -27,7 +27,8 @@ html,body{min-width:0}
 .outcome{display:flex;align-items:center;justify-content:center;gap:8px;color:var(--tone);font-size:15px}
 .outcome h3{color:var(--text);font-size:15px}
 .preview{display:flex;flex-direction:column;gap:8px;min-width:0}
-.preview .chips{max-height:92px;overflow-y:auto;padding:2px 2px 2px 0;align-content:flex-start}
+/* Three whole 30px chip rows, two 6px gaps and 4px padding; more rows stay scrollable. */
+.preview .chips{max-height:106px;overflow-y:auto;padding:2px 2px 2px 0;align-content:flex-start}
 .preview-scroll{overflow:auto;max-height:240px;border:1px solid var(--border);border-radius:8px}
 .preview table{border-collapse:collapse;font-size:12px;width:max-content;min-width:100%}
 .preview th{position:sticky;top:0;background:var(--surface);text-align:left;font-weight:500}

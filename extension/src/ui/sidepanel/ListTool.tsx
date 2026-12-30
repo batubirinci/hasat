@@ -112,7 +112,7 @@ export function ListTool({ run, onRun, onStop, onHome, autoSelect }: ToolProps) 
 
   const picking = (
     <>
-      {hint && (
+      {hint && step !== 1 && (
         <p className="muted" role="status">
           {hint}
         </p>
@@ -134,7 +134,7 @@ export function ListTool({ run, onRun, onStop, onHome, autoSelect }: ToolProps) 
     <Stepper title={t("tool.list")} step={step} running={running} onBack={back}>
       {step === 1 && (
         <Card>
-          <p>{t("list.intro")}</p>
+          {hint ? <p className="muted" role="status">{hint}</p> : <p>{t("list.intro")}</p>}
           <Button variant="primary" icon="pick" disabled={pending !== null} onClick={() => void selectList()}>
             {list ? t("list.repick") : t("list.pick")}
           </Button>
