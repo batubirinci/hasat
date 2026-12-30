@@ -235,17 +235,14 @@ export function CatalogMatch() {
                         <div data-check-fields>
                           {t("match.checkFields")}{" "}
                           {[a, b].map((k, i) => {
-                            const run = opts.find((o) => o.key === k);
+                            const run = opts.find((o) => o.key === k),
+                              label = `${i ? "B" : "A"}${(i ? p.b : p.a) + 1} `;
                             return run ? (
                               <a key={k} href={routeHash(run.route)} target="_blank" rel="noreferrer">
-                                {i ? "B" : "A"}
-                                {(i ? p.b : p.a) + 1}{" "}
+                                {label}
                               </a>
                             ) : (
-                              <span key={k}>
-                                {i ? "B" : "A"}
-                                {(i ? p.b : p.a) + 1}{" "}
-                              </span>
+                              <span key={k}>{label}</span>
                             );
                           })}
                         </div>
@@ -253,7 +250,7 @@ export function CatalogMatch() {
 
                       {[l, r].map((x, i) => (
                         <div key={i} className="match-proof" data-proof={i ? "B" : "A"}>
-                          <b>{i ? "B" : "A"}:</b> {evidenceText(x) || x.raw.title || t("match.unknown")}
+                          {`${i ? "B" : "A"}: ${evidenceText(x) || x.raw.title || t("match.unknown")}`}
                         </div>
                       ))}
                     </details>

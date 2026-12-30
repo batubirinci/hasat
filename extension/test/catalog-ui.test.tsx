@@ -109,4 +109,56 @@ test("comparison evidence is user-revealable, not repeated as default explanator
   click(detail.querySelector("summary"));
   expect(detail.open).toBe(true);
   expect(detail.textContent).toContain("K-1");
+  // Regression for the actual Chromium H02 RED: an isolated ':' in an
+  // inline bold tag had 3 failed right-edge hit points. A coherent block
+  // keeps the whole original evidence line inside a single hit target.
+  for (const side of ["A", "B"]) {
+    const proof = detail.querySelector('[data-proof="' + side + '"]')!;
+    expect(proof.textContent).toBe(side + ": brand: Ay · mpn: K-1");
+    expect(proof.childNodes).toHaveLength(1);
+    expect(proof.firstChild!.nodeType).toBe(Node.TEXT_NODE);
+  }
+});
+
+test("unmatched source-field evidence keeps complete link labels and independent destinations", async () => {
+  const ids: number[] = [];
+  for (const option of ["X", "Y"]) {
+    const id = await createTable({
+      name: "Option-" + option,
+      url: "",
+      kind: "list",
+      status: "completed",
+      columns: ["title", "specification"],
+      createdAt: 10 + ids.length,
+      rowCount: 1,
+    });
+    ids.push(id);
+    await addRows(id, 0, [{ title: "Sample", specification: option }]);
+  }
+  location.hash = "#/catalog-match";
+  const { el } = render(<App />);
+  await wait();
+  for (const [i, id] of ids.entries()) {
+    const s = el.querySelectorAll("select")[i];
+    act(() => {
+      s.value = "p" + id;
+      s.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  click(byText(el, "button", "Karşılaştır"));
+  await wait();
+  const pair = el.querySelector('[data-pair="0:0"]')!;
+  click(pair.querySelector("summary"));
+  const warning = pair.querySelector("[data-check-fields]")!;
+  expect(warning.textContent).toContain("Alanlar farklı");
+  const links = [...warning.querySelectorAll("a")];
+  expect(links).toHaveLength(2);
+  for (const [i, a] of links.entries()) {
+    expect(a.textContent?.trim()).toBe(i ? "B1" : "A1");
+    expect(a.hash).toBe("#/runs/panel/" + ids[i]);
+    expect(a.target).toBe("_blank");
+    expect(a.rel).toBe("noreferrer");
+    expect(a.childNodes).toHaveLength(1);
+    expect(a.firstChild!.nodeType).toBe(Node.TEXT_NODE);
+  }
 });
