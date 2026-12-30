@@ -1,0 +1,23 @@
+# Hasat bilgi tabanı
+
+Web sayfasından bir kez tablo çıkaracaksan **Chrome yan panelinden**, düzenli tekrar edecek bir işi kuracaksan **tariflerden**, bir ajana sayfa veya belge okutacaksan **yerel MCP aracından** başla. Üçü de Hasat; başlangıç noktaları ve veriyi sakladıkları yer farklı.
+
+## Hangi soru için nereye bakılır?
+
+| İş | Ne yapar? | Kaynak |
+| --- | --- | --- |
+| İlk kurulum | Node ≥22.13 ile kurulur; geliştirici modunda derlenmiş eklenti klasörü yüklenir. Manifest Chrome 120+ ve MV3 belirtir. | [Kurulum](../../README.md#install), [manifest](../../extension/static/manifest.json) |
+| Listeden tablo | Panelde listeyi seç, alanları önizle ve sonucu al. Sonuç tarayıcı profilindeki IndexedDB'dedir. | [Yan panel](../../extension/src/ui/sidepanel), [tarayıcı deposu](../../extension/src/db.ts) |
+| Belgeyi okumak | Ajan, MCP üzerinden web belgesi, PDF veya desteklenen Office dosyasını okuyabilir. Taranmış PDF için yerel OCR desteği makineye bağlıdır. | [Araç rehberi](../../skill/SKILL.md), [PDF OCR](../../daemon/src/pdf_ocr.ts), [Office okuyucu](../../daemon/src/office_extract.ts) |
+| Tekrarlayan işleri izlemek | Tarif, elle veya zamanlanarak çalışır; koşular karşılaştırılabilir. MCP ve tarif koşularının deposu yerel SQLite'tır (varsayılan `~/.hasat`). Zamanlayıcı yerel servis çalışırken aktiftir. | [Tarif ekranı](../../extension/src/ui/masa/Recipes.tsx), [zamanlayıcı](../../daemon/src/scheduler.ts), [depo](../../daemon/src/store.ts), [fark](../../daemon/src/diff.ts) |
+| Sonucu teslim etmek | Masa'da tabloyu incele ve dosya al; tarifle dosya, webhook, Sheets veya PostgreSQL gibi hedeflere gönderim ayrı bir akıştır. | [Masa](../../extension/src/ui/masa/RunView.tsx), [dışa aktarma](../../extension/src/ui/grid/ExportMenu.tsx), [teslim hedefleri](../../daemon/src/sinks.ts) |
+
+**Bileşenler:** [Chrome eklentisi](../../extension/) kullanıcının seçim ve görünümünü, [daemon](../../daemon/src/) yerel API, MCP, okuma ve saklamayı, [shared](../../shared/src/) ortak veri tipleri ve kuralları taşır. [Ajan rehberi](../../skill/SKILL.md) aracı nasıl çağıracağını anlatır; ayrı bir veri deposu değildir. “Yerel” demek “ağsız” demek değildir: kaynak siteler ve etkinleştirilen dış teslim hedefleri ağ kullanabilir.
+
+## Doğru yorumlama
+
+- **Önizleme, tamamlanmış çıktı değildir.** Masa'nın daemon koşusu görünümünde, sayfalar hâlâ yükleniyorsa, hata varsa veya yüklenen satır sayısı bildirilen toplamdan farklıysa dışa aktarma açılmaz. Bu, yarım dosyayı tam dosya sanmayı önler; kaynak sayfadaki her değerin doğru olduğunu garanti etmez. [Düzeltme #16](https://github.com/batubirinci/hasat/pull/16) · [regresyon testleri](../../extension/test/runview.test.tsx)
+- **Kod, test ve dağıtım farklı kanıtlardır.** [CI tanımı](../../.github/workflows/ci.yml) kurulum, derleme, test ve tip denetimini gösterir. [Bu sürümün CI koşusu](https://github.com/batubirinci/hasat/actions/runs/52708077323) kaynak sürümünün kontrolüdür; mağaza yayını veya tüm gerçek sitelerde başarı anlamına gelmez.
+- [Tasarım ve faz belgeleri](../superpowers/) geçmiş kararları, [deney kayıtları](../../daemon/eval/results/) belirli örneklerdeki sonuçları saklar. Eski plan veya deney, güncel kodla çelişirse tarihini koruyup yeni kaynağa bak.
+
+**Bakım:** Kullanıcı akışı değişen bir PR'da ilgili satırı güncelle. Beklenen davranışın yanına kod/test bağlantısı; ölçüm varsa örneklem, sürüm ve sonucu koy. Yayımlandı denecekse ayrı bir dağıtım kanıtı ekle. Son içerik denetimi: [30 Aralık 2026 kaynak ağacı](https://github.com/batubirinci/hasat/tree/e5df4eca782b91bba2fd526bf02acc4b35f1d3f4).
