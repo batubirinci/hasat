@@ -1,0 +1,45 @@
+name: Local product stock history
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  stock-history:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: mkdir -p artifacts/stock-history && echo '{"status":"incomplete"}' > artifacts/stock-history/manifest.json
+      - run: npm ci && npm run build && npm run typecheck
+      - run: npx --no-install vitest run daemon/test/stock-history.test.ts extension/test/stock-history.test.tsx
+      - run: node --test extension/scripts/stock-proof.test.mjs && node extension/scripts/stock-wire.mjs
+      - name: Install pinned sandboxed Chromium and media decoders
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
+      - name: Record real before/after user actions and independently decode them
+        run: |
+          set -eu
+          base="$RUNNER_TEMP/hasat-h08-baseline"
+          git worktree add --detach "$base" a5878c777c3bbc9d4639f2c51f511a73c5544042
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$base/node_modules"
+          (cd "$base" && npm run build)
+          node extension/scripts/stock-frames.mjs "$base"
+          commit="$(git rev-parse HEAD)"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          test "$commit" = "$GITHUB_SHA"
+          node extension/scripts/stock-verify.mjs artifacts/stock-history "$commit" "$tree"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hasat-h08-stock-history-evidence
+          path: artifacts/stock-history
+          if-no-files-found: error
+          retention-days: 14

@@ -6,6 +6,7 @@ import { Icon } from "../icons";
 import { Button, Card, Chip, EmptyState, Field, STATUS_TONE, Toggle } from "../kit";
 import { errMsg } from "../shared";
 import { DeleteButton, NeedDaemon, openRow, sinkNames } from "./common";
+import {StockHistory} from "./StockHistory";
 import { Rehearsal } from "./Rehearsal";
 import { cronWords } from "./cron";
 import type { Diff } from "./DiffSummary";
@@ -42,6 +43,9 @@ export function RecipePage({ id }: { id: string }) {
   const [recipe, setRecipe] = useState<Recipe | null>(null);
   const [next, setNext] = useState<string[]>([]);
   const [runs, setRuns] = useState<DaemonRun[]>([]);
+  const [stockOpen,setStockOpen]=useState(false);
+  const stockReturn=useRef(false);
+  useEffect(()=>{if(!stockOpen&&stockReturn.current){document.getElementById("open-stock")?.focus();stockReturn.current=false;}},[stockOpen]);
   const [rehearsing, setRehearsing] = useState(false);
   const returnFocus = useRef(false);
   useEffect(()=>{if(!rehearsing&&returnFocus.current){document.getElementById("open-rehearsal")?.focus();returnFocus.current=false}},[rehearsing]);
@@ -124,6 +128,7 @@ export function RecipePage({ id }: { id: string }) {
         {err ? <EmptyState icon="warn" tone="danger" text={err} /> : <p className="muted">{t("common.loading")}</p>}
       </div>
     );
+  if(stockOpen) return <div className="page">{back}<StockHistory key={id} id={id} close={()=>{stockReturn.current=true;setStockOpen(false)}}/></div>;
   if(rehearsing) return <div className="page">{back}<Rehearsal key={recipe.id} recipe={recipe} close={()=>{returnFocus.current=true;setRehearsing(false)}}/></div>;
   const words = cron.trim() ? cronWords(cron) : null;
   const urls = recipe.start.urls ?? [];
@@ -195,6 +200,7 @@ export function RecipePage({ id }: { id: string }) {
       </div>
       <section className="page">
         <h2>{t("recipes.history")}</h2>
+        {recipe.key && <div><Button id="open-stock" onClick={()=>setStockOpen(true)}>{t("stock.open")}</Button></div>}
         {runs.length === 0 ? (
           <p className="muted">{t("recipes.noRuns")}</p>
         ) : (
