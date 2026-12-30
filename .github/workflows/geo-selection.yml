@@ -16,7 +16,7 @@ jobs:
           cache: npm
       - run: mkdir -p artifacts/geo-selection && echo '{"status":"incomplete"}' > artifacts/geo-selection/manifest.json
       - run: npm ci && npm run build && npm run typecheck
-      - run: npx --no-install vitest run extension/test/geo*.test.* extension/test/recipient*.test.* extension/test/stratified*.test.* extension/test/runview.test.tsx
+      - run: npx --no-install vitest run extension/test/geo*.test.* extension/test/export-menu-geometry.test.tsx extension/test/recipient*.test.* extension/test/stratified*.test.* extension/test/runview.test.tsx
       - name: Pinned sandboxed Chromium and media decoders
         run: |
           npx --no-install playwright install --with-deps chromium
@@ -30,6 +30,7 @@ jobs:
           git worktree add --detach "$base" 963fdd16a104c62e57b0a1acdfc584cbb88494f0
           ln -s "$GITHUB_WORKSPACE/node_modules" "$base/node_modules"
           (cd "$base" && npm run build)
+          node --test extension/scripts/geo-proof.test.mjs
           node extension/scripts/geo-frames.mjs "$base"
           head="$(git rev-parse HEAD)"
           tree="$(git rev-parse 'HEAD^{tree}')"

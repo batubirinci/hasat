@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import type { Row } from "@hasat/shared";
 import { toCSV, toJSON, toJSONL, toTSV } from "../../core/export";
@@ -23,6 +23,38 @@ export function ExportMenu({ name, columns, rows, recipientScope, verifyRecipien
   const [open, setOpen] = useState(false);
   const canGeo=useMemo(()=>canSample&&geoEligible(columns,sampleSource!),[canSample,columns,sampleSource]);
   const [note, setNote] = useState("");
+  // The toolbar wraps. Right-align by default, then keep the *whole* popup inside
+  // the viewport even when its control ends up near either edge (or is resized).
+  useLayoutEffect(() => {
+    const anchor = menu.current;
+    const panel = anchor?.querySelector<HTMLDivElement>(".menu-list");
+    if (!open || !anchor || !panel) return;
+    const place = () => {
+      if (!anchor.open) return;
+      const width = document.documentElement.clientWidth;
+      if (!width) return;
+      const inset = Math.min(8, width / 4);
+      const available = width - 2 * inset;
+      panel.style.minWidth = `${Math.min(190, available)}px`;
+      panel.style.maxWidth = `${available}px`;
+      const w = panel.getBoundingClientRect().width;
+      const right = anchor.getBoundingClientRect().right;
+      const left = Math.max(inset, Math.min(right - w, width - inset - w));
+      panel.style.right = `${right - w - left}px`;
+    };
+    place();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+    observer?.observe(anchor);
+    observer?.observe(panel);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => menu.current && !menu.current.contains(e.target as Node) && (menu.current.open = false);
