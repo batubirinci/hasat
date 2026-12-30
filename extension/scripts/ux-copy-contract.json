@@ -1,0 +1,225 @@
+{
+  "base": "591a28fed5f15f529d4a837ee23a30974cdd0645",
+  "items": [
+    {
+      "screen": "02-home",
+      "locale": "tr",
+      "key": "home.noRuns",
+      "before": "Henüz çalıştırma yok. Başlamak için bir araç seçin.",
+      "after": "Henüz çalıştırma yok. Araç seçin.",
+      "oldWords": 8,
+      "newWords": 5
+    },
+    {
+      "screen": "03-preview",
+      "locale": "tr",
+      "key": "chips.hint",
+      "before": "Sütunu sürükleyerek (ya da ←/→ ile) taşıyın. Adı değiştirmek için çift tıklayın ya da kaleme basın.",
+      "after": "Taşı: sürükle veya ←/→. Adlandır: çift tık veya kalem.",
+      "oldWords": 16,
+      "newWords": 9
+    },
+    {
+      "screen": "03-preview",
+      "locale": "tr",
+      "key": "paging.none.hint",
+      "before": "yalnızca şu an görünen öğeler",
+      "after": "Yalnızca görünen öğeler",
+      "oldWords": 5,
+      "newWords": 3
+    },
+    {
+      "screen": "03-preview",
+      "locale": "tr",
+      "key": "paging.scroll.hint",
+      "before": "daha fazla öğe yüklemek için aşağı kaydırır",
+      "after": "Kaydırdıkça öğe yükler",
+      "oldWords": 7,
+      "newWords": 3
+    },
+    {
+      "screen": "03-preview",
+      "locale": "tr",
+      "key": "paging.navigate.hint",
+      "before": "sonraki sayfa bağlantısına tıklayıp o sayfaya geçer",
+      "after": "Sonraki bağlantıyı açar",
+      "oldWords": 7,
+      "newWords": 3
+    },
+    {
+      "screen": "03-preview",
+      "locale": "tr",
+      "key": "paging.click_button.hint",
+      "before": "aynı sayfadaki “Daha fazla” düğmesine tıklar",
+      "after": "Aynı sayfada yükler",
+      "oldWords": 6,
+      "newWords": 3
+    },
+    {
+      "screen": "03-preview",
+      "locale": "tr",
+      "key": "preActions.hint",
+      "before": "Çıkarımdan önce güvenli adımlar (ör. sekme aç, Daha fazla göster tıkla). Yıkıcı aksiyonlar engellenir.",
+      "after": "Çıkarımdan önce çalışır. Yıkıcı aksiyonlar engellenir.",
+      "oldWords": 14,
+      "newWords": 6
+    },
+    {
+      "screen": "04-run",
+      "locale": "tr",
+      "key": "run.editHint",
+      "before": "Buradaki değişiklikler çalıştırmaya kaydedilir.",
+      "after": "Düzenlemeler çalıştırmaya kaydedilir.",
+      "oldWords": 4,
+      "newWords": 3
+    },
+    {
+      "screen": "02-home",
+      "locale": "en",
+      "key": "home.noRuns",
+      "before": "No runs yet. Pick a tool to start.",
+      "after": "No runs yet. Choose a tool.",
+      "oldWords": 8,
+      "newWords": 6
+    },
+    {
+      "screen": "03-preview",
+      "locale": "en",
+      "key": "chips.hint",
+      "before": "Drag a column (or ←/→) to reorder it; double-click or the pencil renames it.",
+      "after": "Move: drag or ←/→. Rename: double-click or use the pencil.",
+      "oldWords": 14,
+      "newWords": 10
+    },
+    {
+      "screen": "03-preview",
+      "locale": "en",
+      "key": "paging.none.hint",
+      "before": "only the items visible now",
+      "after": "Visible items only",
+      "oldWords": 5,
+      "newWords": 3
+    },
+    {
+      "screen": "03-preview",
+      "locale": "en",
+      "key": "paging.scroll.hint",
+      "before": "scrolls down to load more items",
+      "after": "Scrolls to load items",
+      "oldWords": 6,
+      "newWords": 4
+    },
+    {
+      "screen": "03-preview",
+      "locale": "en",
+      "key": "paging.navigate.hint",
+      "before": "clicks a next-page link and follows it",
+      "after": "Follows the next link",
+      "oldWords": 7,
+      "newWords": 4
+    },
+    {
+      "screen": "03-preview",
+      "locale": "en",
+      "key": "paging.click_button.hint",
+      "before": "clicks a “Load more” button on the same page",
+      "after": "Loads on this page",
+      "oldWords": 9,
+      "newWords": 4
+    },
+    {
+      "screen": "03-preview",
+      "locale": "en",
+      "key": "preActions.hint",
+      "before": "Safe steps before reading (e.g. open tab, click Show more). Destructive actions are blocked.",
+      "after": "Run before extraction. Destructive actions are blocked.",
+      "oldWords": 15,
+      "newWords": 7
+    },
+    {
+      "screen": "04-run",
+      "locale": "en",
+      "key": "run.editHint",
+      "before": "Changes here are saved to the run.",
+      "after": "Edits update this run.",
+      "oldWords": 7,
+      "newWords": 4
+    }
+  ],
+  "locked": {
+    "tr": {
+      "images.needPermission": "İndirmek için indirme izni gerekiyor.",
+      "run.notSaved": "Kaydedilmedi: {error}",
+      "grid.confirmDeleteCol": "“{name}” sütunu silinsin mi?",
+      "recipes.confirmDelete": "Gerçekten sil",
+      "preActions.destructiveBlocked": "Engellendi: yıkıcı aksiyonlar (Çıkış / Sign out / Log out / Sil) ön aksiyon olarak eklenemez.",
+      "export.incompleteRows": "Dışa aktarılamıyor: {total} satırdan {count} tanesi okundu. Tekrar denemek için bu çalıştırmayı yeniden açın.",
+      "daemon.unauthorized": "Anahtar reddedildi ya da daemon güvenilir değil",
+      "conn.sinkSecretNote": "Gizli anahtarlar tariflere asla yazılmaz; yalnızca yerel ~/.hasat/config.json (0600) dosyasına kaydedilir.",
+      "settings.solverHow": "reCAPTCHA v2, hCaptcha ve Turnstile'ı kendi 2Captcha ya da CapSolver hesabınızla çözer. Çözülen her captcha sağlayıcı tarafından ücretlendirilir (1.000 başına yaklaşık 1–3 $); bir çalıştırmada en fazla {max} tane çözülür. Anahtar bu tarayıcıda kalır ve yalnızca sağlayıcıya gider — daemon'a, tariflere ya da kayıtlara asla.",
+      "settings.robotsHow": "Sitenin robots.txt dosyasının yasakladığı sayfalar, panelin URL listesi araçlarında (ayrıntı, metin, iletişim, görseller) açılmaz; baktığınız sekmedeki çalıştırma denetlenmez. Ajanlar her çalıştırmada kendisi seçer (respect_robots).",
+      "common.cancel": "Vazgeç",
+      "common.delete": "Sil",
+      "chips.rename": "{name} adını değiştir",
+      "chips.remove": "{name} sütununu kaldır",
+      "grid.whileRunning": "Düzenleme, çalıştırma bitince açılır.",
+      "grid.readOnlyDaemon": "Salt okunur — bu çalıştırma daemon'da tutuluyor.",
+      "page.go.list": "Listeyi çıkar",
+      "run.start": "Çalıştır",
+      "run.openInMasa": "Masada aç",
+      "recipe.make": "Tarif yap",
+      "run.again": "Ayarları değiştir",
+      "run.done": "Bitti",
+      "run.firstRows": "İlk satırlar",
+      "status.completed": "Tamamlandı"
+    },
+    "en": {
+      "images.needPermission": "Downloading needs the downloads permission.",
+      "run.notSaved": "Not saved: {error}",
+      "grid.confirmDeleteCol": "Delete column “{name}”?",
+      "recipes.confirmDelete": "Really delete",
+      "preActions.destructiveBlocked": "Blocked: destructive action (Sign out / Log out / Delete) cannot be used as a pre-action.",
+      "export.incompleteRows": "Export unavailable: {count} of {total} rows read. Reopen this run to retry.",
+      "daemon.unauthorized": "Token rejected or daemon not trusted",
+      "conn.sinkSecretNote": "Secrets are stored only in local ~/.hasat/config.json (0600) — never in recipes.",
+      "settings.solverHow": "Solves reCAPTCHA v2, hCaptcha and Turnstile with your own 2Captcha or CapSolver account. Every solved captcha is billed by the provider (roughly $1–3 per 1,000); at most {max} are solved per run. The key stays in this browser and goes only to the provider — never to the daemon, recipes or logs.",
+      "settings.robotsHow": "Pages a site's robots.txt disallows are not opened by the panel's URL-list tools (details, text, contacts, images); a run on the tab you are looking at is not checked. Agents decide per run (respect_robots).",
+      "common.cancel": "Cancel",
+      "common.delete": "Delete",
+      "chips.rename": "Rename {name}",
+      "chips.remove": "Remove {name}",
+      "grid.whileRunning": "Editing is available once the run finishes.",
+      "grid.readOnlyDaemon": "Read only — this run is kept by the daemon.",
+      "page.go.list": "Extract the list",
+      "run.start": "Run",
+      "run.openInMasa": "Open in masa",
+      "recipe.make": "Make a recipe",
+      "run.again": "Change settings",
+      "run.done": "Done",
+      "run.firstRows": "First rows",
+      "status.completed": "Completed"
+    }
+  },
+  "viewports": [
+    {
+      "width": 520,
+      "height": 840,
+      "theme": "light"
+    },
+    {
+      "width": 390,
+      "height": 844,
+      "theme": "dark"
+    }
+  ],
+  "stages": [
+    "02-home",
+    "03-preview",
+    "04-run"
+  ],
+  "gate": {
+    "maxSetupRatio": 0.65,
+    "primaryFramesPerRevision": 12,
+    "recordingsPerRevision": 4
+  }
+}
