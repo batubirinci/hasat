@@ -58,7 +58,7 @@ export const tr: Record<Key, string> = {
   "home.tools": "Araçlar",
   "home.recent": "Son çalıştırmalar",
   "home.allRuns": "Tümü",
-  "home.noRuns": "Henüz çalıştırma yok. Başlamak için bir araç seçin.",
+  "home.noRuns": "Henüz çalıştırma yok. Araç seçin.",
   "home.rows": "{count} satır",
 
   "page.title": "Bu sayfada",
@@ -89,7 +89,7 @@ export const tr: Record<Key, string> = {
   "card.paging": "Sayfalama",
   "card.options": "Seçenekler",
 
-  "chips.hint": "Sütunu sürükleyerek (ya da ←/→ ile) taşıyın. Adı değiştirmek için çift tıklayın ya da kaleme basın.",
+  "chips.hint": "Taşı: sürükle veya ←/→. Adlandır: çift tık veya kalem.",
   "chips.rename": "{name} adını değiştir",
   "chips.remove": "{name} sütununu kaldır",
 
@@ -114,13 +114,13 @@ export const tr: Record<Key, string> = {
   "list.nextHint": "Sayfadaki “Sonraki sayfa” ya da “Daha fazla yükle” düğmesine tıklayın. Esc iptal eder.",
 
   "paging.none": "Tek sayfa",
-  "paging.none.hint": "yalnızca şu an görünen öğeler",
+  "paging.none.hint": "Yalnızca görünen öğeler",
   "paging.scroll": "Otomatik kaydırma",
-  "paging.scroll.hint": "daha fazla öğe yüklemek için aşağı kaydırır",
+  "paging.scroll.hint": "Kaydırdıkça öğe yükler",
   "paging.navigate": "Sonraki sayfa",
-  "paging.navigate.hint": "sonraki sayfa bağlantısına tıklayıp o sayfaya geçer",
+  "paging.navigate.hint": "Sonraki bağlantıyı açar",
   "paging.click_button": "Daha fazla yükle",
-  "paging.click_button.hint": "aynı sayfadaki “Daha fazla” düğmesine tıklar",
+  "paging.click_button.hint": "Aynı sayfada yükler",
 
   "urls.title": "Adresler",
   "urls.count": "{count} adres",
@@ -199,7 +199,7 @@ export const tr: Record<Key, string> = {
   "run.stop": "Durdur",
   "run.openInMasa": "Masada aç",
   "run.firstRows": "İlk satırlar",
-  "run.editHint": "Buradaki değişiklikler çalıştırmaya kaydedilir.",
+  "run.editHint": "Düzenlemeler çalıştırmaya kaydedilir.",
   "run.notSaved": "Kaydedilmedi: {error}",
   "run.again": "Ayarları değiştir",
   "run.done": "Bitti",
@@ -423,7 +423,7 @@ export const tr: Record<Key, string> = {
   "grid.galleryTemplate": "Dosya adı şablonu",
   "grid.galleryDownload": "Seçilileri indir ({count})",
   "preActions.title": "Ön aksiyonlar",
-  "preActions.hint": "Çıkarımdan önce güvenli adımlar (ör. sekme aç, Daha fazla göster tıkla). Yıkıcı aksiyonlar engellenir.",
+  "preActions.hint": "Çıkarımdan önce çalışır. Yıkıcı aksiyonlar engellenir.",
   "preActions.count": "{count} / {max}",
   "preActions.stepKind": "Aksiyon",
   "preActions.kind.click": "Tıkla",

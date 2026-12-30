@@ -1,0 +1,54 @@
+name: ux-copy
+on:
+  push:
+  pull_request:
+jobs:
+  ux-copy-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      UX_FRAME_DIR: artifacts/ux-copy
+    steps:
+      - name: Export baseline checkout path for subsequent steps
+        run: printf 'UX_BASELINE_CHECKOUT=%s/hasat-ux-before\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Initialize mandatory evidence directory
+        run: |
+          mkdir -p "$UX_FRAME_DIR"
+          printf '{"status":"incomplete"}\n' > "$UX_FRAME_DIR/manifest.json"
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Ensure actual recordings are decodable
+        run: command -v ffprobe || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Verify exact frozen baseline source
+        run: |
+          test "${UX_BASELINE_CHECKOUT:?missing baseline checkout path}" = "$RUNNER_TEMP/hasat-ux-before"
+          base="$(node -p 'require("./extension/scripts/ux-copy-contract.json").base')"
+          git merge-base --is-ancestor "$base" HEAD
+          git worktree add --detach "$UX_BASELINE_CHECKOUT" "$base"
+          test "$(git -C "$UX_BASELINE_CHECKOUT" rev-parse HEAD)" = "$base"
+      - name: Build actual before and after extensions
+        run: |
+          (cd "$UX_BASELINE_CHECKOUT" && npm ci --prefer-offline && npm run build -w @hasat/extension)
+          npm run build -w @hasat/extension
+      - name: Assert comparison and geometry controls
+        run: node --test extension/scripts/ux-copy-metrics.test.mjs
+      - name: Run real before/after MV3 actions and mandatory frames plus recordings
+        run: |
+          node extension/scripts/ux-copy-frames.mjs
+          node -e 'const a=require("./artifacts/ux-copy/manifest.json");if(a.status!=="complete"||a.steps.length!==24||a.recordings.length!==8)process.exit(1)'
+      - name: Upload evidence even on a failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasat-ux-copy-before-after
+          path: artifacts/ux-copy/
+          if-no-files-found: error
+          retention-days: 14

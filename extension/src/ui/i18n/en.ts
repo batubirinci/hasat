@@ -57,7 +57,7 @@ export const en = {
   "home.tools": "Tools",
   "home.recent": "Recent runs",
   "home.allRuns": "All",
-  "home.noRuns": "No runs yet. Pick a tool to start.",
+  "home.noRuns": "No runs yet. Choose a tool.",
   "home.rows": "{count} {count, row|rows}",
 
   "page.title": "On this page",
@@ -88,7 +88,7 @@ export const en = {
   "card.paging": "Pages",
   "card.options": "Options",
 
-  "chips.hint": "Drag a column (or ←/→) to reorder it; double-click or the pencil renames it.",
+  "chips.hint": "Move: drag or ←/→. Rename: double-click or use the pencil.",
   "chips.rename": "Rename {name}",
   "chips.remove": "Remove {name}",
 
@@ -113,13 +113,13 @@ export const en = {
   "list.nextHint": "Click the next-page or load-more button on the page. Esc cancels.",
 
   "paging.none": "Single page",
-  "paging.none.hint": "only the items visible now",
+  "paging.none.hint": "Visible items only",
   "paging.scroll": "Auto-scroll",
-  "paging.scroll.hint": "scrolls down to load more items",
+  "paging.scroll.hint": "Scrolls to load items",
   "paging.navigate": "Next page",
-  "paging.navigate.hint": "clicks a next-page link and follows it",
+  "paging.navigate.hint": "Follows the next link",
   "paging.click_button": "Load more",
-  "paging.click_button.hint": "clicks a “Load more” button on the same page",
+  "paging.click_button.hint": "Loads on this page",
 
   "urls.title": "Addresses",
   "urls.count": "{count} {count, URL|URLs}",
@@ -198,7 +198,7 @@ export const en = {
   "run.stop": "Stop",
   "run.openInMasa": "Open in masa",
   "run.firstRows": "First rows",
-  "run.editHint": "Changes here are saved to the run.",
+  "run.editHint": "Edits update this run.",
   "run.notSaved": "Not saved: {error}",
   "run.again": "Change settings",
   "run.done": "Done",
@@ -422,7 +422,7 @@ export const en = {
   "grid.galleryTemplate": "Filename template",
   "grid.galleryDownload": "Download selected ({count})",
   "preActions.title": "Pre-extraction actions",
-  "preActions.hint": "Safe steps before reading (e.g. open tab, click Show more). Destructive actions are blocked.",
+  "preActions.hint": "Run before extraction. Destructive actions are blocked.",
   "preActions.count": "{count} / {max}",
   "preActions.stepKind": "Action",
   "preActions.kind.click": "Click",
