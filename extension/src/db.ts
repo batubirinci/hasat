@@ -110,3 +110,15 @@ export async function readCatalogSnapshot(id:number,expected:number,limit:number
    tx.onabort=tx.onerror=()=>reject(tx.error??new Error("incomplete"));
  });
 }
+
+/** Last-moment delivery witness: schema, identity, status and rows from ONE readonly IDB transaction. */
+export async function readRecipientSnapshot(id:number,count:number):Promise<{meta:TableMeta;rows:Row[]}|null>{
+ if(!Number.isSafeInteger(count)||count<0||count>=0xffffffff)return null;
+ const tx=(await db()).transaction(["tables","rows"],"readonly"),m=tx.objectStore("tables").get(id),
+   r=tx.objectStore("rows").getAll(range(id),count+1);
+ return new Promise((resolve,reject)=>{
+   tx.oncomplete=()=>resolve(m.result?.status==="completed"&&m.result.rowCount===count&&r.result.length===count
+      ? {meta:m.result,rows:r.result.map((x:{data:Row})=>x.data)}:null);
+   tx.onabort=tx.onerror=()=>reject(Error("recipient_unavailable"));
+ });
+}
