@@ -72,9 +72,9 @@ type Undo = { row: Row; index: number };
  */
 export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { columns: string[]; rows: Row[]; edit?: GridEdit; readOnlyNote?: string; actions?: (shown: Row[]) => ReactNode }) {
   const [source,setSource]=useState<{row:Row;col:string}|null>(null);
-  const opener=useRef<HTMLButtonElement|null>(null), closeButton=useRef<HTMLButtonElement|null>(null);
+  const opener=useRef<HTMLButtonElement|null>(null), closeButton=useRef<HTMLButtonElement|null>(null), inspector=useRef<HTMLElement|null>(null);
   const closeSource=()=>{setSource(null);opener.current?.focus();};
-  useLayoutEffect(()=>{if(source)closeButton.current?.focus();},[source]);
+  useLayoutEffect(()=>{if(source){closeButton.current?.focus({preventScroll:true});inspector.current?.scrollIntoView?.({block:"nearest",inline:"nearest"});}},[source]);
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<{ col: string; dir: 1 | -1 } | null>(null);
   const [filtering, setFiltering] = useState(false);
@@ -221,7 +221,7 @@ export function DataGrid({ columns, rows, edit, readOnlyNote, actions }: { colum
 
   return (
     <div className="grid-wrap">
-      {opened && <section className="source-inspector" role="region" aria-label={t("source.title")} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();closeSource();}}}>
+      {opened && <section ref={inspector} className="source-inspector" role="region" aria-label={t("source.title")} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();closeSource();}}}>
         <div><strong>{t("source.title")}</strong> <span className="muted">{t("source.position",{ row:shown.indexOf(opened.row)+1, field:columns.indexOf(opened.col)+1 })}</span>{sourceData ? <p><span>{t(`source.${sourceData[2]}`)}: <b data-source-label>{sourceData[1]}</b></span> · <q data-source-quote>{cellText(opened.row[opened.col])}</q></p> : <p data-source-unavailable>{t("source.none")}</p>}</div>
         <button ref={closeButton} type="button" className="btn btn-ghost" onClick={closeSource}>{t("source.close")}</button>
       </section>}

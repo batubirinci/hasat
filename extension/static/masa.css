@@ -1,8 +1,10 @@
 .source-inspector { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; padding:10px 14px; border:1px solid var(--border); border-radius:10px; }
+.source-inspector { min-width:0; scroll-margin-block-start:96px; }
+.source-inspector > div { min-width:0; overflow-wrap:anywhere; }
 .source-inspector p { margin:.4em 0 0; overflow-wrap:anywhere; }
 .cell-source-button { background:transparent; color:inherit; border:0; cursor:pointer; min-width:24px; min-height:24px; margin-right:4px; }
 .cell-source-button:focus-visible { outline:2px solid currentColor; }
-@media(max-width:480px) { .source-inspector { flex-wrap:wrap; } }
+@media(max-width:480px) { .source-inspector { flex-direction:column; align-items:stretch; gap:8px; } .source-inspector > button { align-self:flex-end; } }
 /* the Hasat masası (extension/src/ui/masa, ui/grid); tokens and kit in theme.css. Useful from 960px wide. */
 .page{display:flex;flex-direction:column;gap:14px;min-width:0}
 .back-link{align-self:flex-start;margin-left:-6px}
@@ -101,6 +103,15 @@ details[open]>summary>.icon:last-child{transform:rotate(180deg)}
   .mnav{padding:14px 8px}
   .mnav a{justify-content:center;padding:6px}
   .mnav a span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+}
+
+/* Source inspection is reachable on a narrow run view: the table, not the page, owns horizontal overflow. */
+@media (max-width:959px){
+  .masa.masa-run{min-width:0}
+  .masa-run .mh{flex-wrap:wrap;gap:8px;padding:8px 12px}
+  .masa-run .msearch{min-width:0}
+  .masa-run .mmain{padding:14px 12px 24px}
+  .masa-run .grid-wrap,.masa-run .tbl{min-width:0;max-width:100%}
 }
 
 /* a recipe */

@@ -5,23 +5,50 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { chromium } from "playwright";
+import { finishRecordings, manifestFor } from "./frame-evidence.mjs";
 const out=path.resolve(process.env.FRAME_DIR || "artifacts/cell-source");
 const ext=path.resolve("extension/dist"),records=[], t0=performance.now();
 await mkdir(out,{recursive:true});
+// In a reused local output directory, never let an earlier success manifest attest to this run.
+await writeFile(path.join(out,"manifest.json"),JSON.stringify({status:"incomplete",actionFrames:0},null,2));
 const html='<meta charset=utf-8><title>Seramik kataloğu</title><h1>Seramik kataloğu</h1><table><thead><tr><th>Current price</th><th>Old price</th><th>Member price</th><th>Other</th></tr></thead><tbody>'+Array.from({length:10},(_,i)=>
  '<tr><td>'+(21+i)+' TL</td><td>'+(41+i)+' TL</td><td>'+(11+i)+' TL</td><td>Unlabelled '+(i+1)+'</td></tr>').join("")+"</tbody></table>";
 const server=createServer((req,res)=>{if(req.url!=="/catalog"){res.writeHead(404);return res.end()} res.writeHead(200,{"Content-Type":"text/html;charset=utf-8"});res.end(html)});
 await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
 const url="http://127.0.0.1:"+server.address().port+"/catalog";
-let context, active, panelForVideo; const movies=await mkdtemp(path.join(tmpdir(),"hasat-h01-video-"));
+let context, active, panelForVideo, masaForVideo, failure; const movies=await mkdtemp(path.join(tmpdir(),"hasat-h01-video-"));
 const log=async()=>writeFile(path.join(out,"actions.json"),JSON.stringify({scope:"real unpacked MV3; synthetic loopback catalog only",records},null,2));
 async function frame(page,mode,name,assertion,check){
- await check();
+ const geometry=await check();
  const file=mode+"-"+String(records.length+1).padStart(2,"0")+"-"+name+".png";
  await page.screenshot({path:path.join(out,file),animations:"disabled"});
- records.push({mode,action:name,assertion,status:"pass",elapsedMs:Math.round(performance.now()-t0),timestamp:new Date().toISOString(),file});await log();
+ records.push({mode,action:name,assertion,status:"pass",elapsedMs:Math.round(performance.now()-t0),timestamp:new Date().toISOString(),file,...(geometry?{geometry}:{})});await log();
 }
 const visible=async loc=>{await loc.waitFor({state:"visible",timeout:10000});assert.ok(await loc.isVisible())};
+// DOM visibility alone is not enough: the 960px shell previously cut every mobile source label out of the screenshot.
+async function inspectorOnscreen(section,hasSource,mobile){
+ const geometry=await section.evaluate((el,hasSource)=>{
+  const targets=["strong",".muted","p","button",...(hasSource?["[data-source-label]","[data-source-quote]"]:["[data-source-unavailable]"])];
+  const rect=r=>({left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height});
+  const nodes=targets.map(selector=>{
+   const node=el.querySelector(selector);
+   return {selector,rects:node?[...node.getClientRects()].map(r=>({...rect(r),uncovered:node.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))})):[]};
+  });
+  const table=document.querySelector(".tbl"), root=document.scrollingElement;
+  return {viewport:{width:innerWidth,height:innerHeight},box:rect(el.getBoundingClientRect()),nodes,documentScrollX:scrollX,documentWidth:root.scrollWidth,tableWidth:table.clientWidth,tableScrollWidth:table.scrollWidth,tableScrollX:table.scrollLeft};
+ },hasSource);
+ const inView=r=>r.width>0&&r.height>0&&r.left>=-1&&r.top>=-1&&r.right<=geometry.viewport.width+1&&r.bottom<=geometry.viewport.height+1;
+ assert.ok(inView(geometry.box),"inspector clipped: "+JSON.stringify(geometry));
+ for(const node of geometry.nodes){
+  assert.ok(node.rects.length&&node.rects.every(r=>inView(r)&&r.uncovered),"inspector content clipped or occluded: "+JSON.stringify({node,geometry}));
+ }
+ if(mobile){
+  assert.ok(Math.abs(geometry.documentScrollX)<=1 && geometry.documentWidth<=geometry.viewport.width+1,"mobile document scrolls horizontally: "+JSON.stringify(geometry));
+  assert.ok(geometry.tableScrollWidth>geometry.tableWidth,"wide table must scroll inside itself, not the page");
+ }
+ return geometry;
+}
+
 try {
  context=await chromium.launchPersistentContext("",{channel:"chromium",headless:true,chromiumSandbox:true,recordVideo:{dir:movies,size:{width:1280,height:850}},args:["--disable-extensions-except="+ext,"--load-extension="+ext]});
  const worker=context.serviceWorkers()[0]||await context.waitForEvent("serviceworker",{timeout:30000});
@@ -43,7 +70,7 @@ try {
  const show=panel.getByRole("button",{name:"Masada aç"});
  await frame(panel,"capture","run","actual Start click yields Completed and 10 result rows",async()=>{await visible(show);assert.equal(await panel.locator(".outcome h3").innerText(),"Tamamlandı");assert.equal(await panel.locator(".stats .stat b").first().innerText(),"10");});
  await writeFile(path.join(out,"capture.json"),JSON.stringify({userAction:"Çalıştır",rowCount:10,status:"completed",fixture:"synthetic loopback",entry:"real sidepanel.html in inactive tab"},null,2));
- const [page]=await Promise.all([context.waitForEvent("page"),show.click()]); active=page;
+ const [page]=await Promise.all([context.waitForEvent("page"),show.click()]); masaForVideo=active=page;
  await page.waitForURL(/masa\.html#\/runs\/panel\/[0-9]+$/);
  const section=page.getByRole("region",{name:"Yakalanan hücre kaynağı"});
  const target=v=>page.locator('.tr[aria-rowindex="2"] [role="cell"]').filter({hasText:new RegExp("^"+v+"$")}).getByRole("button",{name:"Hücre kaynağını incele"});
@@ -54,16 +81,16 @@ try {
    await target("21 TL").focus();
    await frame(page,mode,"focus","keyboard focus is on exact current price source button",async()=>assert.equal(await target("21 TL").evaluate(e=>e===document.activeElement),true));
    await target("21 TL").press("Enter");
-   await frame(page,mode,"open-current","keyboard opens source, exact label and quote, focus on Close",async()=>{await visible(section);assert.equal(await section.locator("[data-source-label]").innerText(),"Current price");assert.equal(await section.locator("q").innerText(),"21 TL");assert.ok(await section.getByRole("button").evaluate(e=>e===document.activeElement))});
+   await frame(page,mode,"open-current","keyboard opens source, exact label and quote, focus on Close",async()=>{await visible(section);assert.equal(await section.locator("[data-source-label]").innerText(),"Current price");assert.equal(await section.locator("q").innerText(),"21 TL");assert.ok(await section.getByRole("button").evaluate(e=>e===document.activeElement));return inspectorOnscreen(section,true,mode==="mobile-dark")});
    await page.keyboard.press("Escape");
    await frame(page,mode,"close","Escape closes panel and returns focus to cell",async()=>{await section.waitFor({state:"detached"});assert.ok(await target("21 TL").evaluate(e=>e===document.activeElement))});
    for(const [v,label] of [["41 TL","Old price"],["11 TL","Member price"]]){
-    await target(v).click();await frame(page,mode,label.replace(" ","-").toLowerCase(),"button opens that source and not the current-price source",async()=>{await visible(section);assert.equal(await section.locator("[data-source-label]").innerText(),label);assert.equal(await section.locator("q").innerText(),v)});
+    await target(v).click();await frame(page,mode,label.replace(" ","-").toLowerCase(),"button opens that source and not the current-price source",async()=>{await visible(section);assert.equal(await section.locator("[data-source-label]").innerText(),label);assert.equal(await section.locator("q").innerText(),v);return inspectorOnscreen(section,true,mode==="mobile-dark")});
     await section.getByRole("button").click();
    }
-   await target("Unlabelled 1").click();await frame(page,mode,"missing","unsupported source honestly unavailable; no quote",async()=>{await visible(section.locator("[data-source-unavailable]"));assert.equal(await section.locator("q").count(),0)});
+   await target("Unlabelled 1").click();await frame(page,mode,"missing","unsupported source honestly unavailable; no quote",async()=>{await visible(section.locator("[data-source-unavailable]"));assert.equal(await section.locator("q").count(),0);return inspectorOnscreen(section,false,mode==="mobile-dark")});
    await section.getByRole("button").click();
-   await frame(page,mode,"closed","source closed, grid available",async()=>{await section.waitFor({state:"detached"});await visible(target("Unlabelled 1"))});
+   await frame(page,mode,"closed","source closed, grid available",async()=>{await section.waitFor({state:"detached"});await visible(target("Unlabelled 1"));if(mode==="mobile-dark")assert.equal(await page.evaluate(()=>Math.abs(scrollX)<=1&&document.scrollingElement.scrollWidth<=innerWidth+1),true)});
  }
  // Double-click still edits cell text; the exact unedited sibling keeps source when the change commits.
  await page.setViewportSize({width:1280,height:820});
@@ -80,13 +107,24 @@ try {
  await sheet.setContent('<meta charset=utf-8><style>body{font:15px system-ui;background:#111;color:white;display:grid;grid-template-columns:1fr 1fr;gap:12px}figure{margin:0;padding:8px;background:#202020}figcaption{margin:0 0 6px}img{width:100%;height:270px;object-fit:contain}</style>'+frames.join(""));
  await sheet.locator("img").evaluateAll(images=>Promise.all(images.map(i=>i.decode())));
  await sheet.screenshot({path:path.join(out,"contact-sheet.png"),fullPage:true});
- console.log("PASS: "+records.length+" asserted screenshots, real local Chrome extension");
+ assert.equal(records.length,22,"all expected action frames are required");
 } catch(e){
+ failure=e;
  records.push({status:"failed",reason:String(e),elapsedMs:Math.round(performance.now()-t0),timestamp:new Date().toISOString()});await log();
  if(active)await active.screenshot({path:path.join(out,"failure.png")}).catch(()=>{});
- throw e;
 } finally {
- const video=active?.video(), captureVideo=panelForVideo?.video();await context?.close();
- try {if(video)await video.saveAs(path.join(out,"masa-actions.webm"));if(captureVideo)await captureVideo.saveAs(path.join(out,"capture-actions.webm"));}
- finally {await rm(movies,{recursive:true,force:true});await new Promise(done=>server.close(done));}
+ try {
+  const pages=[["capture-actions.webm",panelForVideo],["masa-actions.webm",masaForVideo]].filter(([,page])=>page);
+  const videos=await finishRecordings(context,pages,movies,out);
+  if(!failure){
+   assert.equal(videos.length,2,"both authentic action recordings are required");
+   const files=await manifestFor(out,["actions.json","capture.json",...records.map(r=>r.file),"contact-sheet.png",...videos]);
+   await writeFile(path.join(out,"manifest.json"),JSON.stringify({status:"complete",scope:"real unpacked MV3; synthetic loopback catalog only",actionFrames:records.length,files},null,2));
+  }
+ }catch(e){
+  records.push({status:"failed",reason:String(e),elapsedMs:Math.round(performance.now()-t0),timestamp:new Date().toISOString()});await log();
+  failure??=e;
+ }finally{await rm(movies,{recursive:true,force:true});await new Promise(done=>server.close(done));}
 }
+if(failure)throw failure;
+console.log("PASS: "+records.length+" asserted screenshots, two finalized action recordings, real local Chrome extension");
