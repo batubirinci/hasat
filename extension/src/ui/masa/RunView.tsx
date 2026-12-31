@@ -1,7 +1,9 @@
+import {coherentPairedRead} from "../workspace-peer";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Row } from "@hasat/shared";
 import { columnsOf } from "../../core/arrange";
-import { deleteTable, getRows, getTable, replaceRows, updateTable, type TableMeta } from "../../db";
+import {onWorkspaceChange} from "../../workspace-events";
+import { deleteTable, readPanelView, replaceRows, updateTable, type TableMeta } from "../../db";
 import { daemonCall, useBridgeStatus } from "../daemon";
 import { DataGrid, type GridEdit } from "../grid/DataGrid";
 import { ExportMenu } from "../grid/ExportMenu";
@@ -50,17 +52,13 @@ function PanelRun({ id }: { id: number }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [note, setNote] = useState("");
   const queue = useRef(Promise.resolve()); // one write at a time, in order
-  const load = useCallback(async () => {
-    try {
-      const m = await getTable(id);
-      setMeta(m ?? null);
-      if (m) setRows(await getRows(id));
-    } catch (e) {
-      setNote(errMsg(e));
-      setMeta(null);
-    }
-  }, [id]);
-  useEffect(() => void load(), [load]);
+  const generation=useRef(0);
+  const load=useCallback(async()=>{
+    const n=++generation.current;
+    try{const v=await readPanelView(id);if(n===generation.current){setMeta(v.meta??null);setRows(v.rows);setNote("");}}
+    catch(e){if(n===generation.current){setMeta(null);setRows([]);setNote(errMsg(e));}}
+  },[id]);
+  useEffect(()=>{void load();const stop=onWorkspaceChange(()=>{setMeta(undefined);setRows([]);void load();});return ()=>{generation.current++;stop();};},[load]);
   const running = meta?.status === "running";
   useEffect(() => {
     if (!running) return;
@@ -84,8 +82,8 @@ function PanelRun({ id }: { id: number }) {
       try {
         await f();
       } catch (e) {
-        setNote(t("run.notSaved", { error: errMsg(e) }));
         await load();
+        setNote(t("run.notSaved", { error: errMsg(e) }));
       }
     }));
   const edit: GridEdit | undefined = running
@@ -146,18 +144,30 @@ function DaemonRunView({ id }: { id: string }) {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [tick, setTick] = useState(0);
+  const epoch=useRef<string|null>(null),revisionTick=useRef(0);
   const have = useRef<Row[]>([]); // the rows read so far, for a refresh to append to
+  const activeRead=useRef<AbortController|null>(null);
+  useEffect(()=>onWorkspaceChange(()=>{
+    revisionTick.current++;activeRead.current?.abort();epoch.current=null;have.current=[];setRows([]);setInfo(null);setErr("");setTick(n=>n+1);
+  }),[]);
   useEffect(() => {
+    // Do not start reads before the bridge confirms a connection. A retired view's
+    // IDB/identity waits must not initiate HTTP reads once another view connects.
     if (!connected) return;
-    let alive = true;
+    const controller=new AbortController(),signal=controller.signal;
+    activeRead.current=controller;
+    const generation=revisionTick.current;
+    const current=()=>!signal.aborted&&generation===revisionTick.current;
     void (async () => {
       setLoading(true);
       try {
         let from = tick === 0 ? 0 : have.current.length;
         let all = have.current.slice(0, from);
         for (let offset: number | null = from; offset !== null; ) {
-          const page: DaemonRunPage = await daemonCall<DaemonRunPage>("get_run", { run_id: id, offset, limit: 500, max_cell_chars: 0, max_response_chars: 0 }); // whole rows: the budget is for agents
-          if (!alive) return;
+          const {revision,value:page}=await coherentPairedRead((_,__,call)=>call<DaemonRunPage>("get_run", { run_id: id, offset, limit: 500, max_cell_chars: 0, max_response_chars: 0 }),undefined,signal); // whole rows: the budget is for agents
+          if (!current()) return;
+          if(epoch.current!==null&&epoch.current!==revision)throw Error("workspace:pending");
+          epoch.current=revision;
           if (offset === from) {
             setInfo(page);
             if (from > 0 && page.status !== "running") {
@@ -173,13 +183,14 @@ function DaemonRunView({ id }: { id: string }) {
         setRows(all);
         setErr("");
       } catch (e) {
-        if (alive) setErr(errMsg(e));
+        if(current()){if(e instanceof Error&&e.message==="workspace:pending"){epoch.current=null;have.current=[];setRows([]);setInfo(null);}setErr(errMsg(e));}
       } finally {
-        if (alive) setLoading(false);
+        if (current()) setLoading(false);
       }
     })();
     return () => {
-      alive = false;
+      controller.abort();
+      if(activeRead.current===controller)activeRead.current=null;
     };
   }, [id, connected, tick]);
   const running = info?.status === "running";
@@ -206,6 +217,7 @@ function DaemonRunView({ id }: { id: string }) {
     );
   const columns = columnsOf(rows);
   const name = fromDaemon(info).name;
+  const shownEpoch=epoch.current; // the immutable source of this grid, not a ref fetched later on click
   // The grid may already show page one. Decide from the unfiltered page read, not the visible row count.
   const exportReady = !loading && !err && rows.length === info.row_count;
   return (
@@ -230,12 +242,12 @@ function DaemonRunView({ id }: { id: string }) {
         rows={rows}
         readOnlyNote={loading && tick === 0 ? t("run.loadingRows", { count: rows.length, total: info.row_count }) : t("grid.readOnlyDaemon")}
         actions={(shown) => exportReady
-          ? <ExportMenu name={name} columns={columns} rows={shown} sampleSource={rows} verifyRecipient={()=>currentDaemon(id,info,rows)} recipientScope={info.status==="completed"?"daemon:"+id:undefined} />
+          ? <ExportMenu name={name} columns={columns} rows={shown} sampleSource={rows} verifyRecipient={()=>coherentPairedRead((rev,_,call)=>rev===shownEpoch?currentDaemon(id,info,rows,call):Promise.resolve(false)).then(r=>r.value,()=>false)} recipientScope={info.status==="completed"?"daemon:"+id:undefined} />
           : <span className="muted">{loading
               ? t("export.waitForRows")
               : t("export.incompleteRows", { count: rows.length, total: info.row_count })}</span>}
       />
-      <DiffSummary run={info} />
+      <DiffSummary run={info} revision={shownEpoch??undefined} />
     </div>
   );
 }

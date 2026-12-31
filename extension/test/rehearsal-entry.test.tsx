@@ -1,3 +1,6 @@
+import "./workspace-stable-peer-fixture";
+import {settleWorkspace} from "./settle-workspace";
+import "fake-indexeddb/auto";
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import { setLang } from "../src/ui/i18n";
@@ -11,7 +14,7 @@ it("offers an offline rehearsal on the selected actual recipe without running it
  const api=vi.fn(async(url:string)=>new Response(JSON.stringify(url.endsWith("/get_recipe")?{recipe:scenario(0).recipe}:{runs:[]})));
  vi.stubGlobal("fetch",api);
  try {const {el,unmount}=render(<RecipePage id="r01"/>);
- await act(()=>new Promise(r=>setTimeout(r,50)));
+ await settleWorkspace();
  expect(el.querySelector("h1")?.textContent).toBe("Katalog 01");
  expect([...el.querySelectorAll("button")].some(b=>b.textContent==="Prova")).toBe(true);
  expect(api.mock.calls.some(([u])=>u.endsWith("/run_recipe"))).toBe(false);

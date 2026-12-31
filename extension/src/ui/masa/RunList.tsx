@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import {coherentPairedRead} from "../workspace-peer";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { onWorkspaceChange } from "../../workspace-events";
 import { listTables, type TableStatus } from "../../db";
-import { daemonCall, useBridgeStatus } from "../daemon";
+import { useBridgeStatus } from "../daemon";
 import { dateTime, duration, num, t } from "../i18n";
 import { Button, Chip, EmptyState, Select, STATUS_TONE } from "../kit";
-import { errMsg } from "../shared";
 import { openRow } from "./common";
 import { routeHash } from "./route";
 import { filterRuns, fromDaemon, fromPanel, mergeRuns, SOURCES, type DaemonRun, type DaemonRuns, type RunFilter, type RunItem } from "./runs";
@@ -19,54 +20,43 @@ const STATUSES: TableStatus[] = ["running", "completed", "partial", "failed", "c
 export function RunList() {
   const bridge = useBridgeStatus();
   const connected = bridge === "connected";
-  const [panel, setPanel] = useState<RunItem[] | null>(null);
-  const [daemon, setDaemon] = useState<RunItem[]>([]); // kept when the daemon drops for a moment
-  const [total, setTotal] = useState(0);
-  const [filter, setFilter] = useState<RunFilter>({ source: "all", status: "all" });
-  const [err, setErr] = useState("");
-
-  const loadPanel = useCallback(() => listTables().then((ts) => setPanel(ts.map((m) => fromPanel({ ...m, id: m.id! }))), (e: unknown) => setErr(errMsg(e))), []);
-  /**
-   * A page of daemon runs from offset, merged in by key: a run that started since the last page shifts the pages by one,
-   * and the merge drops the run it repeats. Resolves with the page's run ids (none when it failed).
-   */
-  const loadDaemon = useCallback(async (offset: number): Promise<Set<string>> => {
-    try {
-      const r = await daemonCall<DaemonRuns>("list_runs", { offset, limit: PAGE });
-      setTotal(r.total ?? offset + r.runs.length);
-      setDaemon((d) => mergeRuns(d, r.runs.map(fromDaemon)));
-      setErr("");
-      return new Set(r.runs.map((x) => x.run_id));
-    } catch (e) {
-      setErr(errMsg(e));
-      return new Set();
-    }
-  }, []);
-  /** The first page again, and the running runs beyond it one by one. */
-  const refreshDaemon = useCallback(
-    async (running: string[]) => {
-      const seen = await loadDaemon(0);
-      const rest = await Promise.all(running.filter((id) => !seen.has(id)).map((run_id) => daemonCall<DaemonRun>("get_run", { run_id, limit: 1 }).then(fromDaemon, () => null)));
-      setDaemon((d) => mergeRuns(d, rest.filter((r) => r !== null)));
-    },
-    [loadDaemon],
-  );
-  useEffect(() => void loadPanel(), [loadPanel]);
-  useEffect(() => void (connected && loadDaemon(0)), [connected, loadDaemon]);
-
-  const all = mergeRuns(panel ?? [], daemon);
-  const running = daemon
-    .filter((r) => r.status === "running")
-    .map((r) => r.key.slice(1))
-    .join(" "); // a string: the timer below restarts only when the set changes
-  useEffect(() => {
-    const i = setInterval(() => {
-      void loadPanel();
-      if (running && connected) void refreshDaemon(running.split(" "));
-    }, 2000);
-    return () => clearInterval(i);
-  }, [running, connected, loadPanel, refreshDaemon]);
-
+  const bridgeRef=useRef(bridge),lastBridge=useRef(bridge);bridgeRef.current=bridge;
+  type Snapshot={revision:string,panel:RunItem[],daemon:RunItem[],total:number};
+  const [snapshot,setSnapshot]=useState<Snapshot|null>(null),cache=useRef<Snapshot|null>(null);
+  const [filter,setFilter]=useState<RunFilter>({source:"all",status:"all"});
+  const [err,setErr]=useState(false),gen=useRef(0),busy=useRef(false);
+  const read=useCallback(async(mode:"initial"|"poll"|"more"|"invalidate")=>{
+    if(mode==="poll"&&busy.current)return;
+    const n=++gen.current;busy.current=true;
+    if(mode==="invalidate"){cache.current=null;setSnapshot(null);setErr(false);}
+    try{
+      const {revision,value}=await coherentPairedRead(async (rev,available,call)=>{
+        const prev=cache.current?.revision===rev?cache.current:null;
+        const running=(prev?.daemon??[]).filter(x=>x.status==="running").map(x=>x.key.slice(1));
+        const getDaemon=async()=>{
+          if(!available||(mode==="poll"&&prev&&!running.length))return {daemon:prev?.daemon??[],total:prev?.total??0};
+          const offset=mode==="more"&&prev?prev.daemon.length:0;
+          const r=await call<DaemonRuns>("list_runs",{offset,limit:PAGE});
+          const seen=new Set(r.runs.map(x=>x.run_id));
+          const rest=mode==="poll"?await Promise.all(running.filter(id=>!seen.has(id)).map(run_id=>
+            call<DaemonRun>("get_run",{run_id,limit:1}).then(fromDaemon))):[];
+          return {daemon:mergeRuns(mode==="initial"?[]:prev?.daemon??[],r.runs.map(fromDaemon),rest),total:r.total??offset+r.runs.length};
+        };
+        const [ts,d]=await Promise.all([listTables(),getDaemon()]);
+        return {panel:ts.map(m=>fromPanel({...m,id:m.id!})),...d};
+      },()=>bridgeRef.current);
+      if(gen.current===n){const next={revision,...value};cache.current=next;setSnapshot(next);setErr(false);}
+    }catch{if(gen.current===n){cache.current=null;setSnapshot(null);setErr(true);}}
+    finally{if(gen.current===n)busy.current=false;}
+  },[]);
+  useEffect(()=>{
+    void read("initial");
+    const stop=onWorkspaceChange(()=>void read("invalidate")),i=setInterval(()=>void read("poll"),2000);
+    return ()=>{stop();clearInterval(i);gen.current++;busy.current=false;};
+  },[read]);
+  useEffect(()=>{const prev=lastBridge.current;lastBridge.current=bridge;if(prev!==null&&prev!==bridge)void read("initial");},[bridge,read]);
+  const panel=snapshot?.panel??null,daemon=snapshot?.daemon??[],total=snapshot?.total??0;
+  const all=mergeRuns(panel??[],daemon);
   const shown = filterRuns(all, filter);
   return (
     <div className="page">
@@ -90,7 +80,7 @@ export function RunList() {
       </header>
       {err && (
         <p className="error" role="alert">
-          {err}
+          {t("workspace.pendingView")}
         </p>
       )}
       {bridge !== null && !connected && (
@@ -104,7 +94,7 @@ export function RunList() {
           )}
         </p>
       )}
-      {panel === null ? (
+      {err ? null : panel === null ? (
         <p className="muted">{t("common.loading")}</p>
       ) : all.length === 0 ? (
         <EmptyState icon="runs" text={t("runs.empty")} />
@@ -149,7 +139,7 @@ export function RunList() {
         </div>
       )}
       {connected && daemon.length < total && (
-        <Button onClick={() => void loadDaemon(daemon.length)}>{t("runs.more", { count: total - daemon.length })}</Button>
+        <Button onClick={() => void read("more")}>{t("runs.more", { count: total - daemon.length })}</Button>
       )}
     </div>
   );

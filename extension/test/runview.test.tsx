@@ -1,3 +1,5 @@
+import "./workspace-stable-peer-fixture";
+import {settleWorkspace} from "./settle-workspace";
 import "fake-indexeddb/auto";
 import { act } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -93,7 +95,7 @@ describe("run view — daemon run", () => {
   });
 
   it("while running, a refresh reads only the rows after those it has (a failed one says so until the next works); when the run ends, it is read once more from the start", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({toFake:["setTimeout","clearTimeout","setInterval","clearInterval","Date"]});
     try {
       const summary = { run_id: UUID, status: "running", source: "mcp", row_count: 2, started_at: new Date().toISOString(), mode: "list", url: "https://shop.test/" };
       const answers: (() => Response)[] = [
@@ -105,7 +107,7 @@ describe("run view — daemon run", () => {
       ];
       fetchMock.mockImplementation(async (url: string) => (url.endsWith("/get_run") ? answers.shift()!() : body({ runs: [] })));
       const { el } = render(<RunView route={{ page: "run", source: "daemon", id: UUID }} />);
-      const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      const wait = async (ms: number) => {await act(() => vi.advanceTimersByTimeAsync(ms));await settleWorkspace();};
       const cellsOf = () => [...el.querySelectorAll(".tr:not(.th)")].map((r) => r.querySelectorAll(".td")[1]?.textContent);
       await wait(50);
       expect(cellsOf()).toEqual(["1", "2"]);
@@ -162,6 +164,7 @@ describe("Masa daemon export pagination", () => {
       await act(async () => resolveTail(tail === "failed"
         ? new Response(JSON.stringify({error: "fixture read failure"}), {status: 503})
         : body({ ...summary, rows: tail === "short" ? [] : rows.slice(500), next_offset: null })));
+      await settleWorkspace();
       tryCSV();
       if (tail === "complete") {
         expect(save).toHaveBeenCalledTimes(1);

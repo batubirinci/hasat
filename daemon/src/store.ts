@@ -1,3 +1,4 @@
+import {generationFor,workspaceTransfer} from "./workspace_transfer";
 import { stockHistory } from "./stock_history";
 import { createTrafficLedger } from "./site_budget";
 import { createRequire } from "node:module";
@@ -101,6 +102,8 @@ export function openStore(file: string) {
   return {
     traffic: createTrafficLedger(db),
     stockHistory: (id:string, product:string|number|null, now=Date.now()) => stockHistory(db,id,product,now),
+    workspaceGeneration: () => generationFor(db),
+    workspaceTransfer: (raw:unknown) => workspaceTransfer(db,raw,id=>places.delete(id)),
     /** Call only once this daemon owns the port: then nothing else can be running, and anything still "running" was orphaned. */
     recoverOrphans() {
       db.prepare(

@@ -51,3 +51,5 @@ export * from "./status";
 export * from "./verdict";
 export * from "./reason";
 export type { ProductKey, StockHistory, StockState, StockReason } from "./stock-history";
+
+export * from "./workspace-policy";

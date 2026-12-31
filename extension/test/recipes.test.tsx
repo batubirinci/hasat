@@ -1,3 +1,6 @@
+import "./workspace-stable-peer-fixture";
+import {settleWorkspace} from "./settle-workspace";
+import "fake-indexeddb/auto";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPTIONS } from "@hasat/shared";
@@ -12,7 +15,7 @@ let bridge = "connected";
 const fetchMock = vi.fn();
 vi.stubGlobal("chrome", { runtime: { sendMessage: async () => ({ status: bridge }) }, storage: { local: { get: async () => ({ daemonToken: "ab".repeat(32) }) } } });
 vi.stubGlobal("fetch", fetchMock);
-const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
+const settle = settleWorkspace;
 const calls = (tool: string) => fetchMock.mock.calls.filter(([u]) => String(u).endsWith(`/${tool}`)).map(([, i]) => JSON.parse(String((i as RequestInit).body)));
 const type = (input: Element | null, v: string) =>
   act(() => {
@@ -131,7 +134,7 @@ describe("a recipe page", () => {
   });
 
   it("a load that works again (after the daemon came back) clears the error of the one before", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({toFake:["setTimeout","clearTimeout","setInterval","clearInterval","Date"]});
     try {
       let fail = true;
       fetchMock.mockImplementation(async (url: string) => {
@@ -140,7 +143,7 @@ describe("a recipe page", () => {
         return new Response(JSON.stringify({ runs: [] }));
       });
       const { el } = render(<RecipePage id="rcp_1" />);
-      const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      const wait = async (ms: number) => {await act(() => vi.advanceTimersByTimeAsync(ms));await settleWorkspace();};
       await wait(50);
       expect(el.textContent).toContain("gone");
       bridge = "connecting";
@@ -157,7 +160,7 @@ describe("a recipe page", () => {
 
 describe("Sil", () => {
   it("disarms after 5 s and when it loses focus", () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({toFake:["setTimeout","clearTimeout","setInterval","clearInterval","Date"]});
     try {
       const onDelete = vi.fn();
       const { el } = render(<DeleteButton onDelete={onDelete} />);

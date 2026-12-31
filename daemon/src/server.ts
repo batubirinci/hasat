@@ -113,6 +113,11 @@ export function startServer(d: Deps, onShutdown: () => void): Promise<{ close():
       // own keys only: "constructor" and friends must not reach Object's
       const tool = Object.hasOwn(TOOLS, m[1]) ? TOOLS[m[1]] : Object.hasOwn(PAGE_TOOLS, m[1]) ? PAGE_TOOLS[m[1]] : undefined;
       if (!tool) return json(res, 404, { error: `unknown tool ${m[1]}` });
+      // Non-secret instance of the actual responding paired DB, not an access credential.
+      if (["workspace_transfer","list_runs","get_run","list_recipes","get_recipe","diff_runs"].includes(m[1]) && d.store.workspaceGeneration) {
+        res.setHeader("X-Hasat-Workspace-Generation", d.store.workspaceGeneration());
+        res.setHeader("Access-Control-Expose-Headers", "X-Hasat-Workspace-Generation");
+      }
       if (idle) armIdle(); // a call (the masa's, an agent's) is use: the wait starts again
       calls++;
       try {

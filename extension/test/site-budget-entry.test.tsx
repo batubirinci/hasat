@@ -1,12 +1,15 @@
+import "./workspace-stable-peer-fixture";
+import {settleWorkspace} from "./settle-workspace";
+import "fake-indexeddb/auto";
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setLang, t } from "../src/ui/i18n";
 import { Recipes } from "../src/ui/masa/Recipes";
 import { click, render, byText } from "./render";
 
-beforeEach(()=>{vi.useFakeTimers();});
+beforeEach(()=>{vi.useFakeTimers({toFake:["setTimeout","clearTimeout","setInterval","clearInterval","Date"]});});
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();});
-const tick=(ms=1)=>act(async()=>{await vi.advanceTimersByTimeAsync(ms);});
+const tick=async(ms=1)=>{await act(async()=>{await vi.advanceTimersByTimeAsync(ms);});await settleWorkspace();};
 const entry=(el:HTMLElement)=>el.querySelector("#open-site-budget");
 const importButton=(el:HTMLElement)=>byText(el,"button",t("recipes.import"));
 function fixture(options:{hasBudget?:boolean;recipes?:boolean;statusFail?:boolean;legacy?:boolean}={}){

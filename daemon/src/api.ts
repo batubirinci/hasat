@@ -2205,6 +2205,7 @@ async function testSinkApi(d: Deps, raw: unknown) {
 /** Local authenticated Masa controls: deliberately not MCP tools. A budget never grants permission. */
 const budgetPolicyInput=z.object({host:z.string().min(1).max(253),limit:z.number().int().min(1).max(100_000),hours:z.literal(24)}).strict();
 export const PAGE_TOOLS: Record<string, (d: Deps, raw: unknown) => unknown> = {
+  workspace_transfer: (d,raw)=>d.store.workspaceTransfer(raw),
   stock_history: (d,raw)=>{const {id,product}=z.object({id:z.string().min(1).max(256),product:z.union([z.string().min(1).max(256),z.number().int().safe()]).optional()}).strict().parse(raw);return d.store.stockHistory(id,product??null);},
   site_budget_status: (d,raw)=>{z.object({}).strict().parse(raw);return {policies:d.store.traffic.status()};},
   set_site_budget: (d,raw)=>{const p=budgetPolicyInput.parse(raw);return d.store.traffic.configure(p.host,p.limit,p.hours);},

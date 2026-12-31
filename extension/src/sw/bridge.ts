@@ -8,6 +8,9 @@ export type BridgeStatus = "unpaired" | "connecting" | "connected" | "unauthoriz
 
 let ws: WebSocket | null = null;
 let status: BridgeStatus = "unpaired";
+let connectionEpoch:string|undefined;
+/** Ephemeral UI invalidation witness only; not a token, DB identity or authentication input. */
+export const bridgeEpoch=()=>status==="connected"?connectionEpoch:undefined;
 let backoff = 1000;
 const runs = new Map<string, AbortController>();
 // session storage, not just `status`: the keep-alive alarm restarts the worker, which would otherwise retry a rejected token
@@ -121,6 +124,7 @@ export async function connectBridge(): Promise<void> {
     } else if (m.type === "welcome") {
       if (expected && m.mac === expected) {
         trusted = true;
+        connectionEpoch=crypto.randomUUID();
         status = "connected";
         backoff = 1000;
       } else {

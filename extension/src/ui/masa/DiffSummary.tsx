@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Row } from "@hasat/shared";
+import {coherentPairedRead} from "../workspace-peer";
 import { daemonCall } from "../daemon";
 import { t } from "../i18n";
 import { Icon } from "../icons";
@@ -37,30 +38,32 @@ const badgeStyle = (bg: string, fg: string) => ({
  * diff_runs between a completed recipe run and the recipe's completed run before it, looked for a page of the recipe's
  * runs at a time (up to 1000 back); null when there is none (or no key column).
  */
-export async function diffWithPrevious(run: { run_id: string; recipe_id?: string; status: string }, limit = LIMIT): Promise<Diff | null> {
+export async function diffWithPrevious(run: { run_id: string; recipe_id?: string; status: string }, limit = LIMIT,read=daemonCall): Promise<Diff | null> {
   if (!run.recipe_id || run.status !== "completed") return null;
   const runs = new Map<string, DaemonRun>(); // by id: a run started meanwhile shifts the pages, repeating one
   let prev: DaemonRun | undefined;
   for (let page = 0; page < PAGES && !prev; page++) {
-    const r = await daemonCall<DaemonRuns>("list_runs", { recipe_id: run.recipe_id, offset: page * PAGE, limit: PAGE });
+    const r = await read<DaemonRuns>("list_runs", { recipe_id: run.recipe_id, offset: page * PAGE, limit: PAGE });
     for (const x of r.runs) if (!runs.has(x.run_id)) runs.set(x.run_id, x);
     prev = previousCompleted([...runs.values()], run.run_id);
     if (r.runs.length < PAGE) break;
   }
   // a recipe without a key column has no diff: diff_runs says so, and that is not an error worth showing; whole values: the budget is for agents
-  return prev ? daemonCall<Diff>("diff_runs", { run_a: prev.run_id, run_b: run.run_id, limit, max_cell_chars: 0, max_response_chars: 0 }).catch(() => null) : null;
+  return prev ? read<Diff>("diff_runs", { run_a: prev.run_id, run_b: run.run_id, limit, max_cell_chars: 0, max_response_chars: 0 }).catch(() => null) : null;
 }
 
 /** Under a recipe run's grid: "+3 yeni · −1 kalkan · 4 değişti" since the previous completed run, opening into the lists. */
-export function DiffSummary({ run }: { run: { run_id: string; recipe_id?: string; status: string } }) {
+export function DiffSummary({run,revision}:{revision?:string;run: { run_id: string; recipe_id?: string; status: string } }) {
   const [diff, setDiff] = useState<Diff | null>(null);
   useEffect(() => {
     let alive = true;
-    diffWithPrevious(run).then((d) => alive && setDiff(d), () => {});
+    setDiff(null);
+    const request=revision?coherentPairedRead((rev,_,read)=>rev===revision?diffWithPrevious(run,LIMIT,read):Promise.resolve(null)).then(x=>x.value):diffWithPrevious(run);
+    request.then((d) => alive && setDiff(d), () => {});
     return () => {
       alive = false;
     };
-  }, [run.run_id, run.status]); // the run object is a new one on every refresh
+  }, [run.run_id, run.status,revision]); // the run object is a new one on every refresh
   if (!diff) return null;
   const label = (r: Row) => r[diff.key] || Object.values(r).find(Boolean) || "—";
   const priceByKey = new Map((diff.delta_feed?.price_changes ?? []).map((p) => [p.key, p]));

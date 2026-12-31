@@ -6,7 +6,7 @@ import type { DaemonRunPage } from "./RunView";
 import type { RunItem } from "./runs";
 
 /** Completed runs only; discard the whole comparison if a page or advertised row count changes. */
-export async function readCatalog(item: RunItem, cancelled: () => boolean = () => false): Promise<Row[]> {
+export async function readCatalog(item: RunItem, cancelled: () => boolean = () => false,read=daemonCall): Promise<Row[]> {
   const rt = item.route;
   if (rt.page !== "run" || item.status !== "completed") throw new Error("incomplete");
   if (item.rows > MAX_CATALOG) throw new RangeError("catalog-limit");
@@ -15,7 +15,7 @@ export async function readCatalog(item: RunItem, cancelled: () => boolean = () =
   for (;;) {
     if (cancelled()) throw new Error("cancelled");
     const offset = rows.length;
-    const page = await daemonCall<DaemonRunPage>("get_run", {
+    const page = await read<DaemonRunPage>("get_run", {
       run_id: rt.id,
       offset,
       limit: 500,

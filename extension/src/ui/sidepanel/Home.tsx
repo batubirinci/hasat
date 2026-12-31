@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { shopifyInfo, type ShopInfo } from "../../core/shopify";
-import { listTables, type TableMeta } from "../../db";
+import { usePanelIndex } from "../usePanelIndex";
+import { type TableMeta } from "../../db";
 import type { PageFacts } from "../../messages";
 import { t } from "../i18n";
 import { Icon, type IconName } from "../icons";
@@ -136,7 +137,7 @@ export function ToolGrid({ onOpen }: { onOpen: (tool: ToolId) => void }) {
   );
 }
 
-export function RecentRuns({ runs }: { runs: TableMeta[] | null }) {
+export function RecentRuns({runs,unavailable=false}:{runs:TableMeta[]|null;unavailable?:boolean}) {
   return (
     <Card
       title={t("home.recent")}
@@ -146,7 +147,7 @@ export function RecentRuns({ runs }: { runs: TableMeta[] | null }) {
         </Button>
       }
     >
-      {runs === null ? (
+      {unavailable ? <p className="error" role="alert">{t("workspace.pendingView")}</p> : runs === null ? (
         <p className="muted">{t("common.loading")}</p>
       ) : runs.length === 0 ? (
         <p className="muted">{t("home.noRuns")}</p>
@@ -170,17 +171,13 @@ export function RecentRuns({ runs }: { runs: TableMeta[] | null }) {
 /** The panel's home: what this page offers, the seven tools, the last three runs. */
 export function Home({ onOpen, onQuickOpen }: { onOpen: (tool: ToolId) => void; onQuickOpen?: (tool: ToolId) => void }) {
   const suggestion = useSuggestion();
-  const [runs, setRuns] = useState<TableMeta[] | null>(null);
-  useEffect(() => {
-    listTables()
-      .then((all) => setRuns(all.sort((a, b) => b.createdAt - a.createdAt).slice(0, 3)))
-      .catch(() => setRuns([]));
-  }, []);
+  const {tables,unavailable}=usePanelIndex();
+  const runs=tables?[...tables].sort((a,b)=>b.createdAt-a.createdAt).slice(0,3):null;
   return (
     <>
       <ThisPage suggestion={suggestion} onOpen={onOpen} onQuickOpen={onQuickOpen} />
       <ToolGrid onOpen={onOpen} />
-      <RecentRuns runs={runs} />
+      <RecentRuns runs={runs} unavailable={unavailable} />
     </>
   );
 }

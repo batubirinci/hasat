@@ -1,10 +1,13 @@
+import {coherentPairedRead} from "../workspace-peer";
+import {WorkspaceTransfer} from "./WorkspaceTransfer";
 import { SiteBudget } from "./SiteBudget";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Recipe, SinkRef } from "@hasat/shared";
-import type { TableStatus } from "../../db";
+import {onWorkspaceChange} from "../../workspace-events";
+import {type TableStatus } from "../../db";
 import { daemonCall, useBridgeStatus } from "../daemon";
 import { dateTime, t } from "../i18n";
-import { Chip, EmptyState, FileButton, STATUS_TONE } from "../kit";
+import { Button, Chip, EmptyState, FileButton, STATUS_TONE } from "../kit";
 import { errMsg } from "../shared";
 import { NeedDaemon, openRow, sinkNames } from "./common";
 import { cronWords } from "./cron";
@@ -36,12 +39,16 @@ export function scheduleText(s: Recipe["schedule"]): string {
 export function Recipes() {
   const bridge = useBridgeStatus();
   const connected = bridge === "connected";
+  // The authenticated RPC still checks the bridge itself; begin the local fence read while its initial status resolves.
+  const readable=bridge===null||connected;
   const [showBudget,setShowBudget]=useState(false);
   const [hasBudget,setHasBudget]=useState(false);
   const backToBudget=useRef(false),actions=useRef<HTMLDivElement>(null),loadVersion=useRef(0);
   const [recipes, setRecipes] = useState<RecipeSummary[] | null>(null);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
+  const [showTransfer,setShowTransfer]=useState(false), returnTransfer=useRef(false);
+  useEffect(()=>{if(!showTransfer&&returnTransfer.current){document.getElementById("open-workspace")?.focus();returnTransfer.current=false;}},[showTransfer]);
   const canOpenBudget=Boolean(recipes?.length)||hasBudget;
   useEffect(()=>{
     if(!showBudget&&backToBudget.current){
@@ -52,7 +59,7 @@ export function Recipes() {
   const load = useCallback(async () => {
     const version=++loadVersion.current;
     try{
-      const r=await daemonCall<{recipes:RecipeSummary[];site_budget_active?:boolean}>("list_recipes",{include_site_budget:true});
+      const {value:r}=await coherentPairedRead((_,__,call)=>call<{recipes:RecipeSummary[];site_budget_active?:boolean}>("list_recipes",{include_site_budget:true}));
       if(version!==loadVersion.current)return;
       if(!Array.isArray(r.recipes))throw Error("Invalid recipe roster");
       if(r.recipes.length===0&&r.site_budget_active===false&&document.activeElement?.id==="open-site-budget")backToBudget.current=true;
@@ -60,12 +67,14 @@ export function Recipes() {
       // Unsupported older daemon or failed read is not an authoritative "no budget".
       if(typeof r.site_budget_active==="boolean")setHasBudget(r.site_budget_active);
       setErr("");
-    }catch(e){if(version===loadVersion.current)setErr(errMsg(e));}
+    }catch(e){if(version===loadVersion.current){setRecipes(null);if(e instanceof Error&&e.message==="workspace:pending")setHasBudget(false);setErr(errMsg(e));}}
   },[]);
   useEffect(()=>{
-    if(connected)void load();
-    return()=>{loadVersion.current++;};
-  },[connected,load]);
+    if(!readable)return;
+    const refresh=()=>{setRecipes(null);setHasBudget(false);void load();};
+    const stop=onWorkspaceChange(refresh);void load();
+    return()=>{stop();loadVersion.current++;};
+  },[readable,load]);
 
   async function importFile(f: File) {
     setErr("");
@@ -79,6 +88,7 @@ export function Recipes() {
     }
   }
 
+  if (connected && showTransfer) return <WorkspaceTransfer recipes={recipes??[]} onClose={()=>{returnTransfer.current=true;setShowTransfer(false);void load();}}/>;
   if (connected && showBudget) return <SiteBudget recipes={recipes??[]} onPolicyPresenceChange={setHasBudget} onClose={()=>{backToBudget.current=true;setShowBudget(false);void load();}}/>;
   if (bridge === null) return <p className="muted">{t("common.loading")}</p>;
   return (
@@ -106,7 +116,7 @@ export function Recipes() {
       )}
       {!connected ? (
         <NeedDaemon text={t("recipes.needDaemon")} />
-      ) : recipes === null ? (
+      ) : err && recipes===null ? null : recipes === null ? (
         <p className="muted">{t("common.loading")}</p>
       ) : recipes.length === 0 ? (
         <EmptyState icon="recipe" text={t("recipes.empty")} />
@@ -149,6 +159,7 @@ export function Recipes() {
           </table>
         </div>
       )}
+      {connected && recipes !== null && <div className="actions"><Button id="open-workspace" variant="ghost" icon="upload" onClick={()=>setShowTransfer(true)}>{t("workspace.title")}</Button></div>}
     </div>
   );
 }
