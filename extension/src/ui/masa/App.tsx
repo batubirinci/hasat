@@ -10,6 +10,7 @@ import { Connections } from "./Connections";
 import { RecipePage } from "./RecipePage";
 import { Recipes } from "./Recipes";
 import { parseRoute, routeHash, sectionOf, type Route, type Section } from "./route";
+import { PdfCompare } from "./PdfCompare";
 import { CatalogMatch } from "./CatalogMatch";
 import { RunList } from "./RunList";
 import { filterRuns, fromDaemon, fromPanel, mergeRuns, type DaemonRuns, type RunItem } from "./runs";
@@ -132,6 +133,7 @@ function Search({bridge}:{bridge:ReturnType<typeof useBridgeStatus>}) {
 }
 
 function Page({ route }: { route: Route }) {
+  if (route.page === "pdf") return <PdfCompare />;
   if (route.page === "catalog-match") return <CatalogMatch />;
   if (route.page === "run") return <RunView route={route} />;
   if (route.page === "recipes" || route.page === "workspace") return <Recipes key={route.page} workspace={route.page === "workspace"}/>;
@@ -152,14 +154,14 @@ export function App() {
   useEffect(() => {
     if(previous.current!==undefined&&previous.current!==at){
       // Enter: the transfer heading is the focus target. Return: restore the visible navigation entry.
-      const target=at==="#/workspace"?document.getElementById("ws-title"):
+      const target=at==="#/pdf"?document.getElementById("pdf-title"):previous.current==="#/pdf"&&at==="#/runs"?document.getElementById("open-pdf"):at==="#/workspace"?document.getElementById("ws-title"):
         previous.current==="#/workspace"&&at==="#/recipes"?document.getElementById("open-workspace"):null;
       (target??main.current)?.focus();
     }
     previous.current=at;
   }, [at]);
   return (
-    <div className={route.page === "run" || route.page === "catalog-match" || route.page === "runs" ? "masa masa-run" : (section === "recipes" || section === "workspace") ? "masa masa-recipe" : "masa"}>
+    <div className={route.page === "pdf" || route.page === "run" || route.page === "catalog-match" || route.page === "runs" ? "masa masa-run" : (section === "recipes" || section === "workspace") ? "masa masa-recipe" : "masa"}>
       <header className="mh">
         <a className="brand" href={routeHash({ page: "runs" })}>
           <Logo size={28} />
@@ -168,6 +170,7 @@ export function App() {
           </span>
         </a>
         <Search bridge={rawBridge}/>
+        <a className="btn" id="open-pdf" href={routeHash({page:"pdf"})} title={t("pdf.title")} aria-label={t("pdf.title")} aria-current={route.page==="pdf"?"page":undefined}>{t("nav.pdf")}</a>
         <a className="mh-daemon" href={routeHash({ page: "connections" })} title={t(`daemon.${bridge}`)}>
           <StatusDot tone={DOT[bridge]} label={t(`daemon.${bridge}`)} />
           <span>{t("masa.daemon")}</span>
