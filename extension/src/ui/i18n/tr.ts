@@ -3,6 +3,9 @@ import type { Key } from "./en";
 // Türkçe arayüz metinleri; anahtarlar en.ts ile birebir aynı. Türkçede sayıdan sonra çoğul eki gelmez: "3 satır".
 export const tr: Record<Key, string> = {
   "workspace.title": "Çalışma alanını taşı",
+  "workspace.nav": "Aktarım",
+  "workspace.needDaemon": "Aktarım için yerel hizmete bağlanın.",
+  "workspace.recipeError": "Tarifler okunamadı.",
   "workspace.scope": "Yalnızca açık katalog verisi. Oturum, zamanlama ve gönderim hedefleri taşınmaz.",
   "workspace.panels": "Panel koşuları ({n})",
   "workspace.panelError": "Panel kayıtları okunamadı.",

@@ -7,7 +7,7 @@ import {onWorkspaceChange} from "../../workspace-events";
 import {type TableStatus } from "../../db";
 import { daemonCall, useBridgeStatus } from "../daemon";
 import { dateTime, t } from "../i18n";
-import { Button, Chip, EmptyState, FileButton, STATUS_TONE } from "../kit";
+import { Chip, EmptyState, FileButton, STATUS_TONE } from "../kit";
 import { errMsg } from "../shared";
 import { NeedDaemon, openRow, sinkNames } from "./common";
 import { cronWords } from "./cron";
@@ -36,7 +36,7 @@ export function scheduleText(s: Recipe["schedule"]): string {
 }
 
 /** Tarifler: the daemon's recipes with schedule in words, next run, last run and sinks; Import. */
-export function Recipes() {
+export function Recipes({workspace=false}:{workspace?:boolean}={}) {
   const bridge = useBridgeStatus();
   const connected = bridge === "connected";
   // The authenticated RPC still checks the bridge itself; begin the local fence read while its initial status resolves.
@@ -47,8 +47,6 @@ export function Recipes() {
   const [recipes, setRecipes] = useState<RecipeSummary[] | null>(null);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
-  const [showTransfer,setShowTransfer]=useState(false), returnTransfer=useRef(false);
-  useEffect(()=>{if(!showTransfer&&returnTransfer.current){document.getElementById("open-workspace")?.focus();returnTransfer.current=false;}},[showTransfer]);
   const canOpenBudget=Boolean(recipes?.length)||hasBudget;
   useEffect(()=>{
     if(!showBudget&&backToBudget.current){
@@ -88,7 +86,10 @@ export function Recipes() {
     }
   }
 
-  if (connected && showTransfer) return <WorkspaceTransfer recipes={recipes??[]} onClose={()=>{returnTransfer.current=true;setShowTransfer(false);void load();}}/>;
+  // Transfer serves both stores, independently of whether this recipe roster is empty.
+  // Keep the form alive during publication invalidation; unknown rosters are not described as empty.
+  if (workspace && connected) return <WorkspaceTransfer recipes={recipes??[]} recipeState={recipes!==null?"ready":err?"unavailable":"loading"} onClose={()=>{location.hash=routeHash({page:"recipes"});}}/>;
+  if (workspace && bridge!==null) return <div className="page"><header className="page-head"><h1>{t("workspace.title")}</h1></header><NeedDaemon text={t("workspace.needDaemon")}/></div>;
   if (connected && showBudget) return <SiteBudget recipes={recipes??[]} onPolicyPresenceChange={setHasBudget} onClose={()=>{backToBudget.current=true;setShowBudget(false);void load();}}/>;
   if (bridge === null) return <p className="muted">{t("common.loading")}</p>;
   return (
@@ -159,7 +160,6 @@ export function Recipes() {
           </table>
         </div>
       )}
-      {connected && recipes !== null && <div className="actions"><Button id="open-workspace" variant="ghost" icon="upload" onClick={()=>setShowTransfer(true)}>{t("workspace.title")}</Button></div>}
     </div>
   );
 }

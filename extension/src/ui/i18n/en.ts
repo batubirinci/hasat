@@ -2,6 +2,9 @@
 // {name, one|other} = a plural form chosen for that number. Data (column names, rows, daemon errors) is never translated.
 export const en = {
   "workspace.title": "Transfer workspace",
+  "workspace.nav": "Transfer",
+  "workspace.needDaemon": "Pair the local service to transfer.",
+  "workspace.recipeError": "Recipes unavailable.",
   "workspace.scope": "Public catalog data only. No sessions, schedules or destinations.",
   "workspace.panels": "Panel runs ({n})",
   "workspace.panelError": "Panel records unavailable.",

@@ -33,7 +33,8 @@ try{for(const v of VIEWS){
  const key=(el)=>el.press("Enter");
  async function chooseFile(s){const fc=p.waitForEvent("filechooser");await key(choose);await(await fc).setFiles({name:"workspace.json",mimeType:"application/json",buffer:Buffer.from(s)});}
  if(kind==="base"){await action("open-recipe",recipe,()=>key(recipe),recipeHead);assert.equal(await open.count(),0);q.absent=true;}
- else{await action("open-transfer",open,()=>key(open),title);
+ else{await open.waitFor();assert.equal(await open.evaluate(e=>e.closest(".mnav")!==null&&!e.closest(".mmain")),true);assert.equal(await open.getAttribute("href"),"#/workspace");assert.equal(await open.getAttribute("title"),T["workspace.title"]);
+ await action("open-transfer",open,async()=>{await key(open);await p.waitForFunction(()=>location.hash==="#/workspace"&&document.activeElement?.id==="ws-title")},title);assert.equal(await open.getAttribute("aria-current"),"page");
  if(kind==="source"){
  const allLabel=p.locator("label:has(> #ws-all)");await action("select-recipes",allLabel,()=>all.press("Space"),allLabel);assert.equal(await p.locator(".workspace-picks input:checked").count(),7);
  const toggle=$("#ws-panel-open"),panelAll=$("#ws-panel-all"),panLabel=p.locator("label:has(> #ws-panel-all)");
@@ -50,7 +51,7 @@ try{for(const v of VIEWS){
  await action("reimport",choose,async()=>{await chooseFile(packageText);await waitResult(T["workspace.existing"]);assert.equal(await imp.count(),0)},result);q.reimport=await lastReply("preview").json();q.afterReimport=state(home);await panelState("panelReimport",panelData);
  await action("conflict",choose,async()=>{await chooseFile(conflictFile(packageText));await waitResult(T["workspace.collision"]);assert.equal(await imp.count(),0)},result);q.collision=await lastReply("preview").json();q.afterConflict=state(home);await panelState("panelConflict",panelData);
  await action("reject",choose,async()=>{await chooseFile(packageText.slice(0,-10));await waitResult(T["workspace.rejected"]);assert.equal(await imp.count(),0)},result);q.badStatus=lastReply("preview").status();q.afterReject=state(home);await panelState("panelReject",panelData);
- await action("close",$("#ws-close"),()=>key($("#ws-close")),open);
+ await action("close",$("#ws-close"),async()=>{await key($("#ws-close"));await p.waitForFunction(()=>location.hash==="#/recipes"&&document.activeElement?.id==="open-workspace")},open);assert.equal(await title.count(),0);
  await action("open-recipe",recipe,()=>key(recipe),recipeHead);
  const first=p.locator('a[href="#/runs/daemon/'+runId(1)+'"]');await first.waitFor();q.linked=await p.locator('a[href^="#/runs/daemon/"]').evaluateAll(es=>es.map(e=>e.getAttribute("href").split("/").at(-1)));
  const firstCell=p.locator('[role=cell][title="SKU-1"]');await action("open-run",first,()=>key(first),firstCell);q.visibleRows=await p.locator('[role=cell][title^="SKU-"]').evaluateAll(es=>es.map(e=>e.getAttribute("title")));

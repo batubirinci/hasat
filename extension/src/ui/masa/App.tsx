@@ -19,6 +19,7 @@ import { Settings } from "./Settings";
 const NAV: { section: Section; icon: IconName }[] = [
   { section: "runs", icon: "runs" },
   { section: "recipes", icon: "recipe" },
+  { section: "workspace", icon: "upload" },
   { section: "connections", icon: "plug" },
   { section: "settings", icon: "settings" },
 ];
@@ -133,7 +134,7 @@ function Search({bridge}:{bridge:ReturnType<typeof useBridgeStatus>}) {
 function Page({ route }: { route: Route }) {
   if (route.page === "catalog-match") return <CatalogMatch />;
   if (route.page === "run") return <RunView route={route} />;
-  if (route.page === "recipes") return <Recipes />;
+  if (route.page === "recipes" || route.page === "workspace") return <Recipes key={route.page} workspace={route.page === "workspace"}/>;
   if (route.page === "recipe") return <RecipePage key={route.id} id={route.id} />;
   if (route.page === "connections") return <Connections />;
   if (route.page === "settings") return <Settings />;
@@ -146,14 +147,19 @@ export function App() {
   const section = sectionOf(route);
   const rawBridge=useBridgeStatus(),bridge=rawBridge??"unpaired";
   const main = useRef<HTMLElement>(null);
-  const first = useRef(true);
+  const previous = useRef<string>();
   const at = routeHash(route);
   useEffect(() => {
-    if (first.current) first.current = false;
-    else main.current?.focus(); // a new page: screen readers and keyboard start at its top
+    if(previous.current!==undefined&&previous.current!==at){
+      // Enter: the transfer heading is the focus target. Return: restore the visible navigation entry.
+      const target=at==="#/workspace"?document.getElementById("ws-title"):
+        previous.current==="#/workspace"&&at==="#/recipes"?document.getElementById("open-workspace"):null;
+      (target??main.current)?.focus();
+    }
+    previous.current=at;
   }, [at]);
   return (
-    <div className={route.page === "run" || route.page === "catalog-match" || route.page === "runs" ? "masa masa-run" : section === "recipes" ? "masa masa-recipe" : "masa"}>
+    <div className={route.page === "run" || route.page === "catalog-match" || route.page === "runs" ? "masa masa-run" : (section === "recipes" || section === "workspace") ? "masa masa-recipe" : "masa"}>
       <header className="mh">
         <a className="brand" href={routeHash({ page: "runs" })}>
           <Logo size={28} />
@@ -168,10 +174,10 @@ export function App() {
         </a>
       </header>
       <nav className="mnav" aria-label={t("masa.nav")}>
-        {NAV.map((n) => (
-          <a key={n.section} href={routeHash({ page: n.section })} aria-current={section === n.section ? "page" : undefined} title={t(`nav.${n.section}`)}>
+        {NAV.filter(n=>n.section!=="workspace" || rawBridge==="connected" || section==="workspace").map((n) => (
+          <a key={n.section} id={n.section==="workspace"?"open-workspace":undefined} href={routeHash({ page: n.section })} aria-current={section === n.section ? "page" : undefined} title={n.section==="workspace"?t("workspace.title"):t(`nav.${n.section}`)}>
             <Icon name={n.icon} />
-            <span>{t(`nav.${n.section}`)}</span>
+            <span>{n.section==="workspace"?t("workspace.nav"):t(`nav.${n.section}`)}</span>
           </a>
         ))}
       </nav>

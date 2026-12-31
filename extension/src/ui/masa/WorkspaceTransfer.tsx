@@ -12,7 +12,7 @@ type Review={digest:string,items:{field:string,value:string}[]};
 type Summary={generation:string,review?:Review,recipes:number,runs:number,rows:number,newRecipes:number,newRuns:number,conflicts:number,conflictIds?:string[],newPanels?:number};
 /** A local file picker only. A second explicit click commits a previewed, collision-free package. */
 const validPeer=(x:unknown):x is string=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(x);
-export function WorkspaceTransfer({recipes,onClose}:{recipes:{id:string,name:string}[];onClose:()=>void}){
+export function WorkspaceTransfer({recipes,onClose,recipeState="ready"}:{recipes:{id:string,name:string}[];onClose:()=>void;recipeState?:"ready"|"loading"|"unavailable"}){
  const [selected,setSelected]=useState<string[]>([]),[history,setHistory]=useState(true);
  const [panelList,setPanelList]=useState<TableMeta[]>([]),[panelIds,setPanelIds]=useState<number[]>([]),[panelUnavailable,setPanelUnavailable]=useState(false);
  useEffect(()=>{let live=true;listTables().then(rows=>{if(live)setPanelList(rows.filter(m=>m.status==="completed"&&typeof m.id==="number"));},()=>{if(live)setPanelUnavailable(true)});return()=>{live=false}},[]);
@@ -48,6 +48,7 @@ export function WorkspaceTransfer({recipes,onClose}:{recipes:{id:string,name:str
  return <section className="page" aria-labelledby="ws-title">
   <header className="page-head"><h1 id="ws-title" ref={head} tabIndex={-1}>{t("workspace.title")}</h1></header>
   <p>{t("workspace.scope")}</p>
+  {recipeState!=="ready"&&<p role={recipeState==="unavailable"?"alert":"status"}>{t(recipeState==="unavailable"?"workspace.recipeError":"common.loading")}</p>}
   {recipes.length>0&&<fieldset disabled={busy} className="workspace-picks"><legend>{t("nav.recipes")}</legend>
     <label><input id="ws-all" type="checkbox" checked={selected.length===recipes.length&&recipes.length<=50} disabled={recipes.length>50} onChange={e=>{reset();setSelected(e.target.checked?recipes.map(r=>r.id):[]);}}/>{t("workspace.all")}</label>
     {recipes.map(r=><label key={r.id}><input type="checkbox" checked={selected.includes(r.id)} disabled={!selected.includes(r.id)&&selected.length>=50} onChange={e=>{reset();setSelected(e.target.checked?[...selected,r.id]:selected.filter(i=>i!==r.id));}}/>{r.name}</label>)}
