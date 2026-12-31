@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";import fs from "node:fs/promises";import path from "node:path";import {createHash} from "node:crypto";
-import {executeWorker} from "./pdf-worker-run.mjs";import {corpus,pdf,scores} from "./pdf-fixture.mjs";
+import {verifyClauseLimit} from "./pdf-clause-limit.mjs";import {executeWorker} from "./pdf-worker-run.mjs";import {corpus,pdf,scores} from "./pdf-fixture.mjs";
 const out=path.resolve(process.argv[2]||"artifacts/pdf-clauses");await fs.mkdir(out,{recursive:true});
 const bin=path.resolve("extension/dist/pdf-worker.js"),hash=x=>createHash("sha256").update(x).digest("hex");
 const run=(a,b)=>executeWorker(bin,a,b);let correct=0,falsePositive=0;const cases=[],controls=[];
@@ -44,5 +44,6 @@ for(const split of [1,2,3]){
  // Independent pdftotext confirmed missing visible words: this is a *real* change, not a pagination control.
 const long="Read the complete catalog carefully before placing any orders. Keep it near. Remember the delivery address. Ask before an exchange.";
 const cropped=await run(pdf([[long]]),pdf([{width:950,lines:[long]}]));assert.equal(cropped.type,"result");assert.notEqual(cropped.before[0].lines[0].text,cropped.after[0].lines[0].text);assert.ok(cropped.changes.length>0);extra.push({test:"physical-crop-is-not-reflow",changes:cropped.changes.length});
-await fs.writeFile(path.join(out,"contract.json"),JSON.stringify({correct,total:20,falsePositive,cases,controls,extra},null,2));
+const clauseLimits=await verifyClauseLimit(bin);
+await fs.writeFile(path.join(out,"contract.json"),JSON.stringify({correct,total:20,falsePositive,cases,controls,extra,clauseLimits},null,2));
 assert.ok(correct>=18);assert.equal(falsePositive,0);console.log(JSON.stringify({correct,total:20,falsePositive,shiftOnly:10,controls:controls.length}));

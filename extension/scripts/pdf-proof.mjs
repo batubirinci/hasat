@@ -37,7 +37,7 @@ export async function verify(dir,manifest,head,tree){
   }
   const video=r.view+".webm";assert.equal(r.video.file,video);const measured=measureFilm(path.join(dir,video),w,h);assertMovingFilm(measured);assert.deepEqual(measured,r.video.measure);artifacts.push(video);
  }
- const contract=JSON.parse(await fs.readFile(path.join(dir,"contract.json"),"utf8"));assert.equal(contract.cases.length,10);assert.ok(contract.correct>=18);assert.equal(contract.falsePositive,0);assert.ok(contract.cases.every(c=>c.shiftCount===0));assert.equal(contract.controls.length,5);assert.equal(contract.extra.length,19);assert.equal(contract.extra.filter(x=>x.test==="scan-continuation").length,6);
+ const contract=JSON.parse(await fs.readFile(path.join(dir,"contract.json"),"utf8"));assert.equal(contract.cases.length,10);assert.ok(contract.correct>=18);assert.equal(contract.falsePositive,0);assert.ok(contract.cases.every(c=>c.shiftCount===0));assert.deepEqual(contract.clauseLimits.map(x=>[x.name,x.actual,x.reason,x.physicalPagesEach]),[["2000 equality","result",null,67],["2001 equality","error","limit",67],["2000 vs 2001","error","limit",67],["2001 vs 2000","error","limit",67]]);assert.equal(contract.controls.length,5);assert.equal(contract.extra.length,19);assert.equal(contract.extra.filter(x=>x.test==="scan-continuation").length,6);
  artifacts.push("contract.json","baseline-build.txt");for(let i=1;i<=10;i++)for(const n of ["old","new","shift"])artifacts.push("case-"+i+"-"+n+".pdf");
  assert.deepEqual(manifest.files,await manifestFor(dir,artifacts.sort()));return {views:manifest.views.length,pairs:VIEWS.length*ACTIONS.length,png:VIEWS.length*ACTIONS.length*2,films:VIEWS.length,frames:manifest.views.reduce((n,x)=>n+x.video.measure.decoded,0)};
 }

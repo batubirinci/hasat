@@ -18,6 +18,7 @@ function clauses(pages:PdfPage[]):Clause[]{
    // An explicit section spans line wraps and physical page boundaries.
    // Without a number a clear paragraph break, not a page break, starts a unit.
    if(!at||key||(!at.key&&l.newBlock&&(i>0||/[.!?;:]\s*$/u.test(at.parts.at(-1)?.text??"")))){
+    if(out.length>=2000)throw Error("limit");
     at={key,parts:[]};out.push(at);
    }
    const part=at.parts.at(-1);
@@ -25,7 +26,7 @@ function clauses(pages:PdfPage[]):Clause[]{
    else at.parts.push({page:page.number,start:i,end:i+1,text:l.text});
   }
  }
- if(out.length>2000)throw Error("limit");return out;
+ return out;
 }
 function groups(a:Clause[],key:(c:Clause)=>string|null){
  const m=new Map<string,number[]>();
@@ -61,12 +62,14 @@ function cancelReflow(single:Clause[],pieces:Clause[],usedSingle:Set<number>,use
 const words=(s:string)=>new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu)??[]);
 const similarity=(a:Set<string>,b:Set<string>)=>{let n=0;for(const w of a)if(b.has(w))n++;return 2*n/(a.size+b.size||1);};
 export function compareClauses(before:PdfPage[],after:PdfPage[]):Comparison{
+ // Validate both documents before an equal-text or unreadable-page shortcut.
+ const a=clauses(before),b=clauses(after);
  // A missing page can continue a clause on either side, so its scope cannot be recovered safely.
  const unreadable=before.concat(after).filter(p=>p.uncertain).length;
  if(unreadable)return {changes:[],uncertain:unreadable};
  const stream=(pages:PdfPage[])=>trimSpace(pages.flatMap(p=>p.lines.filter(l=>!l.folio).map(l=>l.text)).join(" "));
  if(stream(before)===stream(after))return {changes:[],uncertain:0};
- const a=clauses(before),b=clauses(after),usedA=new Set<number>(),usedB=new Set<number>();
+ const usedA=new Set<number>(),usedB=new Set<number>();
  const changes:Change[]=[];let uncertain=0;
  const ga=groups(a,quote),gb=groups(b,quote);
  for(const [q,ai] of ga){const bi=gb.get(q)??[];for(let k=0;k<Math.min(ai.length,bi.length);k++){usedA.add(ai[k]);usedB.add(bi[k]);}}
