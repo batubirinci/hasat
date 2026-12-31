@@ -1,0 +1,61 @@
+name: Local PDF clause comparison
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  pdf-clauses:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build and test the candidate from its own lock
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/pdf-clauses
+          echo '{"status":"incomplete"}' > artifacts/pdf-clauses/manifest.json
+          npm ci
+          for pkg in shared extension daemon; do test "$(realpath "node_modules/@hasat/$pkg")" = "$PWD/$pkg"; done
+          npm run build
+          npm run typecheck
+          npx --no-install vitest run extension/test/pdf-clauses.test.ts extension/test/pdf-compare-ui.test.tsx extension/test/masaapp.test.tsx
+          node extension/scripts/pdf-contract.mjs
+      - name: Build H09 independently from its exact checkout and dependency lock
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/h10-independent-h09"
+          git worktree add --detach "$base" 851bc43aca46b692ecfb8c023e3ffe4162cef098
+          test "$(git -C "$base" rev-parse 'HEAD^{tree}')" = 58993029322e95153db4f2f7a9a932a04b22d8a1
+          find extension/dist daemon/dist -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/h10-candidate.sha256"
+          (
+            cd "$base"
+            npm ci --prefer-offline --no-audit --no-fund
+            for pkg in shared extension daemon; do test "$(realpath "node_modules/@hasat/$pkg")" = "$base/$pkg"; done
+            npm run build
+            git diff --exit-code
+            for f in extension/dist/masa.js extension/dist/sw.js daemon/dist/cli.mjs; do test -s "$f"; test "$(realpath "$f")" = "$base/$f"; done
+            sha256sum extension/dist/masa.js extension/dist/sw.js daemon/dist/cli.mjs
+          ) > artifacts/pdf-clauses/baseline-build.txt 2>&1
+          sha256sum --check --status "$RUNNER_TEMP/h10-candidate.sha256"
+      - name: Install pinned sandboxed browser and decoders
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          command -v ffmpeg && command -v ffprobe || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Capture user actions and verify actual changing pixels and moving films
+        run: |
+          set -euo pipefail
+          node extension/scripts/pdf-frames.mjs "$RUNNER_TEMP/h10-independent-h09"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node extension/scripts/pdf-verify.mjs artifacts/pdf-clauses "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hasat-h10-local-pdf-comparison
+          path: artifacts/pdf-clauses
+          if-no-files-found: error
+          retention-days: 14
