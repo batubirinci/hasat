@@ -1,16 +1,17 @@
-/** The masa's pages, addressed by the URL hash: #/runs, #/runs/panel/12, #/runs/daemon/<uuid>, #/recipes, #/recipes/<id>, #/connections, #/settings. */
+/** The masa's pages, addressed by the URL hash: #/runs, #/runs/panel/12, #/runs/daemon/<uuid>, #/recipes, #/recipes/<id>, #/workspace, #/connections, #/settings. */
 export type Route =
   | { page: "runs" }
   | { page: "catalog-match" }
   | { page: "run"; source: "panel"; id: number }
   | { page: "run"; source: "daemon"; id: string }
   | { page: "recipes" }
+  | { page: "workspace" }
   | { page: "recipe"; id: string }
   | { page: "connections" }
   | { page: "settings" };
 
-/** The four nav sections; a run belongs to Çalıştırmalar, a recipe page to Tarifler. */
-export type Section = "runs" | "recipes" | "connections" | "settings";
+/** The nav sections; a run belongs to Çalıştırmalar, a recipe page to Tarifler. */
+export type Section = "runs" | "recipes" | "workspace" | "connections" | "settings";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RECIPE_ID = /^[A-Za-z0-9_-]{1,100}$/; // the daemon's recipe id rule
@@ -18,6 +19,7 @@ const RECIPE_ID = /^[A-Za-z0-9_-]{1,100}$/; // the daemon's recipe id rule
 /** The route of a hash; anything unknown is the runs list. */
 export function parseRoute(hash: string): Route {
   const [a, b, c, ...rest] = hash.replace(/^#\/?/, "").split("/");
+  if (a === "workspace" && b === undefined) return { page:"workspace" };
   if (a === "catalog-match" && b === undefined) return { page:"catalog-match" };
   if (a === "runs" && b === "panel" && /^[1-9]\d{0,15}$/.test(c ?? "") && !rest.length) return { page: "run", source: "panel", id: Number(c) };
   if (a === "runs" && b === "daemon" && UUID.test(c ?? "") && !rest.length) return { page: "run", source: "daemon", id: c.toLowerCase() };

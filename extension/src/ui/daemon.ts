@@ -1,3 +1,4 @@
+import {observeBridgeEpoch} from "../workspace-events";
 import { useEffect, useState } from "react";
 import { DEFAULT_PORT, type Recipe } from "@hasat/shared";
 import type { BridgeStatus } from "../sw/bridge";
@@ -8,7 +9,7 @@ const listeners = new Set<(s: BridgeStatus) => void>();
 let timer: ReturnType<typeof setInterval> | undefined;
 const poll = () =>
   chrome.runtime.sendMessage({ type: "bridgeStatus" }).then(
-    (r: { status?: BridgeStatus } | undefined) => listeners.forEach((f) => f(r?.status ?? "unpaired")),
+    (r: {status?:BridgeStatus;epoch?:string}|undefined)=>{if(r?.status==="connected")observeBridgeEpoch(r.epoch);listeners.forEach(f=>f(r?.status??"unpaired"));},
     () => listeners.forEach((f) => f("unpaired")),
   );
 
@@ -53,11 +54,20 @@ export async function daemonCall<T = unknown>(tool: string, args: object = {}, s
     ...(signal ? { signal } : {}),
   });
   const body = (await r.json().catch(() => ({}))) as T & { error?: string };
-  if (!r.ok) throw new Error(body.error ?? `HTTP ${r.status}`);
-  return body;
+  const stamp=r.headers?.get?.("X-Hasat-Workspace-Generation")??null;
+  if (!r.ok) throw tagReply(new Error(body.error ?? `HTTP ${r.status}`),stamp);
+  return tagReply(body,stamp);
 }
 
 /** "Save as recipe" without a daemon: a .recipe.json download (import it in Recipes later). */
 export function downloadRecipe(r: Recipe): void {
   download(`${r.name.replace(/[^\w.-]+/g, "_") || "recipe"}.recipe.json`, JSON.stringify(r, null, 2), "application/json");
 }
+
+/** Out-of-band provenance, scoped to this response object. Never add fields to payloads,
+ * serialize the binding into workspace files, or use it to authorize a request. */
+const responsePeers=new WeakMap<object,string>();
+function tagReply<T>(result:T,header:string|null):T{
+ if(result!==null&&typeof result==="object"&&header)responsePeers.set(result,header);return result;
+}
+export function responsePeer(value:unknown){return value!==null&&typeof value==="object"?responsePeers.get(value):undefined;}

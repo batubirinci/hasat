@@ -1,3 +1,4 @@
+import "./workspace-stable-peer-fixture";
 import "fake-indexeddb/auto";
 import {act} from "react";import {beforeEach,expect,it,vi} from "vitest";
 import {addRows,createTable,replaceRows,updateTable} from "../src/db";

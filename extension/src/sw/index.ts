@@ -2,7 +2,7 @@ import { columnsOf } from "../core/arrange";
 import { getRows, listTables, updateTable } from "../db";
 import type { Job, JobResult } from "../jobs";
 import type { NetRecord } from "../core/netapi";
-import { bridgeStatus, connectBridge, pairFromPage, reconnectBridge } from "./bridge";
+import { bridgeEpoch,bridgeStatus, connectBridge, fromOurPage,pairFromPage, reconnectBridge } from "./bridge";
 import { clearStaleCaptures, recordNet } from "./capture";
 import { cookieAnswer } from "./cookies";
 import { runJob } from "./job";
@@ -63,7 +63,7 @@ chrome.runtime.onMessage.addListener((m: { type?: string; tableId?: number; rec?
   if (m?.type === "net" && m.rec) return void recordNet(sender.tab?.id, m.rec);
   // only the confirmation window may answer (content scripts message the worker too)
   if (m?.type === "cookieAnswer") return void (sender.url?.startsWith(chrome.runtime.getURL("confirm.html")) && cookieAnswer(String(m.id), m.allow === true));
-  if (m?.type === "bridgeStatus") return void reply({ status: bridgeStatus() });
+  if (m?.type === "bridgeStatus") return void reply({ status: bridgeStatus(), ...(fromOurPage(sender)?{epoch:bridgeEpoch()}:{}) });
   if (m?.type === "pairNative") {
     void pairFromPage(sender).then((ok) => reply({ ok }));
     return true; // the reply comes later

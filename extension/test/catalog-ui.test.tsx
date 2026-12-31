@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto";
+import {settleWorkspace} from "./settle-workspace";
 import { act } from "react";
 import type { Row } from "@hasat/shared";
 import { beforeAll, test, expect, vi } from "vitest";
@@ -11,7 +12,7 @@ vi.stubGlobal("chrome", {
   storage: { local: { get: async () => ({}) } },
 });
 let ida: number, idb: number, short: number;
-const wait = () => act(() => new Promise((r) => setTimeout(r, 25)));
+const wait = settleWorkspace;
 const sample: Row[] = [
   { name: "Kupa", mpn: "K-1", brand: "Ay" },
   { name: "Kalem", brand: "Ay" },

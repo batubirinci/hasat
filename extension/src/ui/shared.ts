@@ -4,7 +4,7 @@ import { t } from "./i18n";
 import { routeHash, type Route } from "./masa/route";
 
 export const IMG = /^https?:\/\/\S+\.(?:png|jpe?g|webp|gif|avif|svg)(?:[?#]\S*)?$/i;
-export const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+export const errMsg = (e: unknown) => e instanceof Error && e.message==="workspace:pending" ? t("workspace.pendingView") : (e instanceof Error ? e.message : String(e));
 
 /** Saves text as a file (a temporary object URL on a clicked link). */
 export function download(name: string, data: string, type: string): void {

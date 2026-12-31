@@ -1,0 +1,64 @@
+name: Local workspace transfer
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  workspace-transfer:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: mkdir -p artifacts/workspace-transfer && echo '{"status":"incomplete"}' > artifacts/workspace-transfer/manifest.json
+      - run: npm ci && npm run build && npm run typecheck
+      - run: npx --no-install vitest run daemon/test/workspace-transfer.test.ts daemon/test/workspace-two-store.test.ts extension/test/workspace-transfer.test.tsx extension/test/workspace-coordinator.test.ts extension/test/workspace-coordinator-sqlite.test.ts
+      - run: node --test extension/scripts/workspace-proof.test.mjs && node extension/scripts/workspace-wire.mjs
+      - name: Install pinned sandboxed Chromium and media decoders
+        run: |
+          npx --no-install playwright install --with-deps chromium
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
+      - name: Record real before/after user actions and independently decode them
+        run: |
+          set -euo pipefail
+          node extension/scripts/workspace-coordinator-crash.mjs
+          base="$RUNNER_TEMP/hasat-h09-baseline"
+          git worktree add --detach "$base" 08bccde13d5d97cb8bb514b1003510cba5fd20db
+          test "$(git -C "$base" rev-parse 'HEAD^{tree}')" = 024fbd16b6b9c64d361fe4cc92a2936afe3e8681
+          find extension/dist daemon/dist -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/h09-candidate-built.sha256"
+          (
+            cd "$base"
+            # Install from H08's own lock and workspace links. Sharing node_modules
+            # can silently compile the candidate's @hasat/shared in the baseline.
+            npm ci --prefer-offline --no-audit --no-fund
+            for pkg in shared extension daemon; do
+              test "$(realpath "node_modules/@hasat/$pkg")" = "$base/$pkg"
+            done
+            npm run build
+            git diff --exit-code -- shared extension/src daemon/src package-lock.json
+            for f in extension/dist/masa.js extension/dist/sw.js daemon/dist/cli.mjs; do
+              test -s "$f"
+              test "$(realpath "$f")" = "$base/$f"
+            done
+            sha256sum extension/dist/masa.js extension/dist/sw.js daemon/dist/cli.mjs
+          ) > artifacts/workspace-transfer/baseline-build.txt 2>&1
+          cat artifacts/workspace-transfer/baseline-build.txt
+          sha256sum --check --status "$RUNNER_TEMP/h09-candidate-built.sha256"
+          node extension/scripts/workspace-frames.mjs "$base"
+          commit="$(git rev-parse HEAD)"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          test "$commit" = "$GITHUB_SHA"
+          node extension/scripts/workspace-verify.mjs artifacts/workspace-transfer "$commit" "$tree"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hasat-h09-workspace-transfer-evidence
+          path: artifacts/workspace-transfer
+          if-no-files-found: error
+          retention-days: 14

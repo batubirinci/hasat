@@ -1,5 +1,8 @@
+import {coherentPairedRead} from "../workspace-peer";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Recipe } from "@hasat/shared";
+import {onWorkspaceChange} from "../../workspace-events";
+
 import { daemonCall, useBridgeStatus } from "../daemon";
 import { dateTime, duration, num, t } from "../i18n";
 import { Icon } from "../icons";
@@ -19,20 +22,21 @@ const HISTORY = 20;
  * "+3 yeni · −1 kalkan" for each completed run against the completed one before it in the same list (recipes with a key
  * column only); once per load of the list. The oldest shown runs, whose partner is beyond it, go without.
  */
-function useDiffs(runs: DaemonRun[], key?: string): Record<string, string> {
+function useDiffs(runs: DaemonRun[],key?:string,revision?:string): Record<string, string> {
   const [diffs, setDiffs] = useState<Record<string, string>>({});
   useEffect(() => {
-    if (!key) return;
+    setDiffs({});
+    if (!key||!revision) return;
     let alive = true;
     for (const r of runs) {
       const prev = r.status === "completed" && previousCompleted(runs, r.run_id);
       if (prev)
-        daemonCall<Diff>("diff_runs", { run_a: prev.run_id, run_b: r.run_id, limit: 1 }).then((d) => alive && setDiffs((x) => ({ ...x, [r.run_id]: diffSummary(d.counts) })), () => {});
+        coherentPairedRead((rev,_,call)=>{if(rev!==revision)throw Error("workspace:pending");return call<Diff>("diff_runs",{run_a:prev.run_id,run_b:r.run_id,limit:1});}).then(({value:d}) => alive && setDiffs((x) => ({ ...x, [r.run_id]: diffSummary(d.counts) })), () => {});
     }
     return () => {
       alive = false;
     };
-  }, [runs, key]);
+  }, [runs,key,revision]);
   return diffs;
 }
 
@@ -40,6 +44,8 @@ function useDiffs(runs: DaemonRun[], key?: string): Record<string, string> {
 export function RecipePage({ id }: { id: string }) {
   const bridge = useBridgeStatus();
   const connected = bridge === "connected";
+  // The authenticated RPC still checks the bridge itself; begin the local fence read while its initial status resolves.
+  const readable=bridge===null||connected;
   const [recipe, setRecipe] = useState<Recipe | null>(null);
   const [next, setNext] = useState<string[]>([]);
   const [runs, setRuns] = useState<DaemonRun[]>([]);
@@ -53,24 +59,29 @@ export function RecipePage({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
-  const diffs = useDiffs(runs, recipe?.key);
+  const [revision,setRevision]=useState<string>();
+  const diffs = useDiffs(runs,recipe?.key,revision);
 
+  const readGeneration=useRef(0);
   const load = useCallback(async () => {
+    const generation=++readGeneration.current;
     try {
-      const [r, h] = await Promise.all([
-        daemonCall<{ recipe: Recipe; next_runs?: string[] }>("get_recipe", { id }),
-        daemonCall<DaemonRuns>("list_runs", { recipe_id: id, limit: HISTORY }),
-      ]);
-      setRecipe(r.recipe);
+      const {value:[r,h],revision:published} = await coherentPairedRead((_,__,call)=>Promise.all([
+        call<{ recipe: Recipe; next_runs?: string[] }>("get_recipe", { id }),
+        call<DaemonRuns>("list_runs", { recipe_id: id, limit: HISTORY }),
+      ]));
+      if(readGeneration.current!==generation)return;
+      setRevision(published);setRecipe(r.recipe);
       setNext(r.next_runs ?? []);
       setCron(r.recipe.schedule?.cron ?? "");
       setRuns(h.runs);
       setErr("");
     } catch (e) {
-      setErr(errMsg(e));
+      if(readGeneration.current===generation){setRecipe(null);setRuns([]);setErr(errMsg(e));}
     }
   }, [id]);
-  useEffect(() => void (connected && load()), [connected, load]);
+  useEffect(()=>{if(!readable)return;const refresh=()=>{setRecipe(null);setRuns([]);void load();};
+    const stop=onWorkspaceChange(refresh);void load();return ()=>{stop();readGeneration.current++;};},[readable,load]);
 
   async function act(f: () => Promise<string | void>) {
     setBusy(true);

@@ -19,12 +19,12 @@ export async function currentPanel(id:number,original:TableMeta,rows:Row[]):Prom
   return !!live&&live.meta.id===id&&live.meta.createdAt===original.createdAt&&live.meta.status==="completed"&&
     same(live.meta.columns,original.columns)&&same(live.rows,rows);
 }
-export async function currentDaemon(id:string,original:DaemonRunPage,rows:Row[]):Promise<boolean>{
+export async function currentDaemon(id:string,original:DaemonRunPage,rows:Row[],read=daemonCall):Promise<boolean>{
   // A completed daemon run has immutable rows through its public API. Validate the full paged read;
   // in particular don't trust page one's count or use field/filter values as request parameters.
   if(original.status!=="completed"||original.run_id!==id||original.row_count!==rows.length)return false;
   for(let offset=0;;){
-    const p=await daemonCall<DaemonRunPage>("get_run",{run_id:id,offset,limit:500,max_cell_chars:0,max_response_chars:0});
+    const p=await read<DaemonRunPage>("get_run",{run_id:id,offset,limit:500,max_cell_chars:0,max_response_chars:0});
     if(p.run_id!==id||p.status!=="completed"||p.started_at!==original.started_at||p.finished_at!==original.finished_at||
       p.mode!==original.mode||p.source!==original.source||p.recipe_id!==original.recipe_id||p.row_count!==rows.length||
       !Array.isArray(p.rows)||p.rows.length>500||offset+p.rows.length>rows.length)return false;

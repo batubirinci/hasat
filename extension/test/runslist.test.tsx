@@ -1,3 +1,5 @@
+import "./workspace-stable-peer-fixture";
+import {settleWorkspace} from "./settle-workspace";
 import "fake-indexeddb/auto";
 import { act } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +12,7 @@ let bridge = "connected";
 const fetchMock = vi.fn();
 vi.stubGlobal("chrome", { runtime: { sendMessage: async () => ({ status: bridge }) }, storage: { local: { get: async () => ({ daemonToken: "ab".repeat(32) }) } } });
 vi.stubGlobal("fetch", fetchMock);
-const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
+const settle = settleWorkspace;
 const daemonLinks = (el: HTMLElement) => [...el.querySelectorAll<HTMLAnchorElement>('tbody a[href^="#/runs/daemon/"]')].map((a) => a.getAttribute("href"));
 const names = (el: HTMLElement) => [...el.querySelectorAll("tbody .list-name")].map((td) => td.textContent);
 const choose = (sel: Element, v: string) =>

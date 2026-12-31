@@ -1,8 +1,9 @@
+import {onWorkspaceChange} from "../../workspace-events";
 import { useEffect, useRef, useState } from "react";
 import type { Row } from "@hasat/shared";
 import { reshapeRows } from "../../core/arrange";
 import { toCSV } from "../../core/export";
-import { getRows, getTable, replaceRows, updateTable, type TableStatus } from "../../db";
+import { getRows, readPanelView, replaceRows, updateTable, type TableStatus } from "../../db";
 import type { Job, JobProgress, JobResult } from "../../jobs";
 import { duration, num, t } from "../i18n";
 import { Icon, type IconName } from "../icons";
@@ -70,19 +71,14 @@ function FirstRows({ id }: { id: number }) {
   const [name, setName] = useState("data");
   const [note, setNote] = useState("");
   const queue = useRef(Promise.resolve());
-  useEffect(() => {
-    void (async () => {
-      try {
-        const [m, r] = await Promise.all([getTable(id), getRows(id)]);
-        setCols(m?.columns.length ? m.columns : [...new Set(r.flatMap((x) => Object.keys(x)))]);
-        if (m) setName(m.name);
-        setRows(r.slice(0, FIRST));
-      } catch (e) {
-        setNote(errMsg(e));
-        setRows([]);
-      }
-    })();
-  }, [id]);
+  useEffect(()=>{
+    let gen=0;const load=async()=>{const n=++gen;setRows(null);
+      try{const {meta:m,rows:r}=await readPanelView(id);if(n!==gen)return;
+        setCols(m?.columns.length?m.columns:[...new Set(r.flatMap(x=>Object.keys(x)))]);if(m)setName(m.name);setRows(r.slice(0,FIRST));setNote("");
+      }catch(e){if(n===gen){setNote(errMsg(e));setRows([]);}}
+    };
+    const stop=onWorkspaceChange(()=>void load());void load();return ()=>{gen++;stop();};
+  },[id]);
 
   const save = (nextCols: string[], apply: (rows: Row[]) => Row[]) =>
     (queue.current = queue.current.then(async () => {

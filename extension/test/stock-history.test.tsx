@@ -1,10 +1,13 @@
+import "./workspace-stable-peer-fixture";
+import {settleWorkspace} from "./settle-workspace";
+import "fake-indexeddb/auto";
 import {act} from "react";
 import {expect,it,vi} from "vitest";
 import {RecipePage} from "../src/ui/masa/RecipePage";
 import * as bridge from "../src/ui/daemon";
 import {setLang} from "../src/ui/i18n";
 import {render,byText,click} from "./render";
-const flush=()=>act(async()=>{});
+const flush=settleWorkspace;
 it("opens history for a keyed recipe and distinguishes a read failure from missing observations",async()=>{
  setLang("en");vi.spyOn(bridge,"useBridgeStatus").mockReturnValue("connected");vi.spyOn(bridge,"daemonCall").mockImplementation(async(name)=>{
  if(name==="get_recipe")return {recipe:{id:"a",name:"A",key:"sku",start:{urls:[]},mode:"list"}};

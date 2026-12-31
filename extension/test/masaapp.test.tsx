@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto";
+import {settleWorkspace} from "./settle-workspace";
 import { act } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTable } from "../src/db";
@@ -10,7 +11,7 @@ vi.stubGlobal("chrome", {
   runtime: { sendMessage: async () => ({ status: "unpaired" }), getManifest: () => ({ version: "1.0.0" }) },
   storage: { local: { get: async () => ({}), set: async () => {} } },
 });
-const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
+const settle = settleWorkspace;
 const go = (hash: string) =>
   act(() => {
     location.hash = hash;

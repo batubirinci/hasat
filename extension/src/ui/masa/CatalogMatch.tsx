@@ -1,8 +1,10 @@
+import {coherentPairedRead} from "../workspace-peer";
 import { useEffect, useRef, useState } from "react";
 import { matchCatalogs, decisionRows, pairId, evidenceText, type Comparison, type Decisions } from "../../core/catalogIdentity";
 import { toCSV } from "../../core/export";
-import { listTables } from "../../db";
-import { daemonCall, useBridgeStatus } from "../daemon";
+import {onWorkspaceChange} from "../../workspace-events";
+import {listTables } from "../../db";
+import { useBridgeStatus } from "../daemon";
 import { t } from "../i18n";
 import { Button } from "../kit";
 import { download } from "../shared";
@@ -31,48 +33,35 @@ export function CatalogMatch() {
     [result, setResult] = useState(false),
     [shown, setShown] = useState(batch);
   const statusRef = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    let live = true;
-    void listTables().then(
-      (m) => {
-        if (live) setPanel(m.map((v) => fromPanel({ ...v, id: v.id! })));
-      },
-      () => {
-        if (live) setPanelErr(true);
-      },
-    );
-    return () => {
-      live = false;
-      version.current++;
-    };
-  }, []);
-  async function more(at: number, token: number) {
+  const published=useRef(""),bridgeRef=useRef(bridge),lastBridge=useRef(bridge);bridgeRef.current=bridge;
+  const [known,setKnown]=useState(false);
+  async function more(at:number,token:number){
     setNetBusy(true);
-    try {
-      const x = await daemonCall<DaemonRuns>("list_runs", { limit: 50, offset: at });
-      if (epoch.current !== token) return;
-      setDaemon((prev) => mergeRuns(at ? prev : [], x.runs.map(fromDaemon)));
-      setOffset(at + x.runs.length);
-      setTotal(x.runs.length ? (x.total ?? at + x.runs.length) : at);
-      setDaemonErr(false);
-    } catch {
-      if (epoch.current === token) setDaemonErr(true);
-    } finally {
-      if (epoch.current === token) setNetBusy(false);
-    }
+    try{
+      const {revision,value}=await coherentPairedRead(async (revision,connected,call)=>{
+        if(at&&revision!==published.current)throw Error("workspace:pending");
+        const [ts,x]=await Promise.all([listTables(),connected
+          ?call<DaemonRuns>("list_runs",{limit:50,offset:at}):Promise.resolve({runs:[],total:0})]);
+        return {ts,x};
+      },()=>bridgeRef.current);
+      if(epoch.current!==token)return;
+      const {ts,x}=value;published.current=revision;
+      setPanel(ts.map(v=>fromPanel({...v,id:v.id!})));setDaemon(prev=>mergeRuns(at?prev:[],x.runs.map(fromDaemon)));
+      setOffset(at+x.runs.length);setTotal(x.runs.length?(x.total??at+x.runs.length):at);
+      setPanelErr(false);setDaemonErr(false);setKnown(true);
+    }catch{
+      if(epoch.current===token){setPanel([]);setDaemon([]);setKnown(false);setPanelErr(true);setDaemonErr(true);clear();}
+    }finally{if(epoch.current===token)setNetBusy(false);}
   }
-  useEffect(() => {
-    const n = ++epoch.current;
-    setDaemon([]);
-    setOffset(0);
-    setTotal(0);
-    setNetBusy(false);
-    setDaemonErr(false);
-    if (bridge === "connected") void more(0, n);
-    return () => {
-      epoch.current++;
-    };
-  }, [bridge]);
+  useEffect(()=>{
+    const restart=()=>{const token=++epoch.current;setKnown(false);setPanel([]);setDaemon([]);setOffset(0);setTotal(0);
+      setPanelErr(false);setDaemonErr(false);setA("");setB("");clear();void more(0,token);};
+    const stop=onWorkspaceChange(restart,false);restart();
+    return ()=>{stop();epoch.current++;version.current++;};
+  },[]);
+  useEffect(()=>{const prev=lastBridge.current;lastBridge.current=bridge;if(prev!==null&&prev!==bridge){version.current++;setKnown(false);clear();void more(0,++epoch.current);}},[bridge]);
+  useEffect(()=>{if(!panelErr&&!daemonErr)return;const retry=()=>void more(0,++epoch.current);
+    window.addEventListener("focus",retry);return ()=>window.removeEventListener("focus",retry);},[panelErr,daemonErr,bridge]);
   useEffect(() => {
     if (cmp) statusRef.current?.focus();
   }, [cmp, result]);
@@ -98,10 +87,10 @@ export function CatalogMatch() {
     setBusy(true);
     const cancel = () => token !== version.current;
     try {
-      const [x, y] = await Promise.all([readCatalog(l, cancel), readCatalog(r, cancel)]);
+      const {value:[x,y]}=await coherentPairedRead(async(rev,_,call)=>{if(rev!==published.current)throw Error("workspace:pending");return Promise.all([readCatalog(l,cancel,call),readCatalog(r,cancel,call)]);},()=>bridgeRef.current);
       if (!cancel()) setCmp(matchCatalogs(x, y));
     } catch (e) {
-      if (!cancel()) setErr(t(e instanceof RangeError ? "match.limit" : "match.incomplete"));
+      if (!cancel()) setErr(t(e instanceof Error && e.message==="workspace:pending"?"workspace.pendingView":e instanceof RangeError?"match.limit":"match.incomplete"));
     } finally {
       if (!cancel()) setBusy(false);
     }
@@ -148,7 +137,7 @@ export function CatalogMatch() {
         <h1>{t("match.title")}</h1>
         <p className="muted">{t("match.scope")}</p>
       </header>
-      {!cmp ? (
+      {(panelErr||daemonErr)?<p role="alert">{t("workspace.pendingView")}</p>:!known?<p>{t("common.loading")}</p>:!cmp ? (
         <>
           <div className="match-select">
             {select(t("match.a"), a, setA)}

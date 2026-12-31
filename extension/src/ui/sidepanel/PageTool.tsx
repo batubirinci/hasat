@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { cellText, DEFAULT_OPTIONS, type DetailsStep, type Field, type PreAction } from "@hasat/shared";
 import { columnsOf } from "../../core/arrange";
 import { unique } from "../../core/fields";
-import { getRows, listTables, type TableMeta } from "../../db";
+import { usePanelIndex } from "../usePanelIndex";
+import { getRows } from "../../db";
 import type { PickedField } from "../../messages";
 import { FieldChips } from "../edit";
 import { t } from "../i18n";
@@ -83,7 +84,8 @@ export function PageTool({ run, onRun, onStop, onHome }: ToolProps) {
   const running = !!run?.running;
   const [step, setStep, back] = useStepper(onHome, running);
   const [text, setText] = useState("");
-  const [tables, setTables] = useState<TableMeta[]>([]);
+  const index=usePanelIndex();
+  const tables=(index.tables??[]).filter(x=>x.rowCount>0).sort((a,b)=>b.createdAt-a.createdAt);
   const [source, setSource] = useState<{ id: number; columns: string[] } | null>(null);
   const [auto, setAuto] = useState(true);
   const [meta, setMeta] = useState(false);
@@ -99,12 +101,6 @@ export function PageTool({ run, onRun, onStop, onHome }: ToolProps) {
   const pendingRef = useRef<number | null>(null);
   pendingRef.current = pending;
   useEffect(() => () => void (pendingRef.current !== null && cancelPick(pendingRef.current)), []); // leaving the tool must not leave the overlay on the page
-
-  useEffect(() => {
-    listTables()
-      .then((all) => setTables(all.filter((x) => x.rowCount > 0).sort((a, b) => b.createdAt - a.createdAt)))
-      .catch(() => {});
-  }, []);
 
   const urls = parseUrls(text);
 
@@ -175,6 +171,7 @@ export function PageTool({ run, onRun, onStop, onHome }: ToolProps) {
         <>
           <p className="muted">{t("pages.intro")}</p>
           <UrlsCard text={text} setText={setText} count={urls.length}>
+            {index.unavailable && <p role="alert">{t("workspace.pendingView")}</p>}
             {tables.length > 0 && (
               <FieldRow label={t("pages.fromRun")}>
                 <Select
@@ -184,7 +181,7 @@ export function PageTool({ run, onRun, onStop, onHome }: ToolProps) {
                 />
               </FieldRow>
             )}
-            {source && source.columns.length > 1 && (
+            {index.tables && source && source.columns.length > 1 && (
               <FieldRow label={t("pages.urlColumn")}>
                 <select key={source.id} className="input" defaultValue="" onChange={(e) => e.target.value && void useColumn(source.id, e.target.value)}>
                   <option value="">{t("pages.chooseColumn")}</option>
@@ -194,7 +191,7 @@ export function PageTool({ run, onRun, onStop, onHome }: ToolProps) {
                 </select>
               </FieldRow>
             )}
-            {source && source.columns.length === 0 && <p className="error">{t("pages.noUrlColumn")}</p>}
+            {index.tables && source && source.columns.length === 0 && <p className="error">{t("pages.noUrlColumn")}</p>}
           </UrlsCard>
           {error}
           <div className="actions">
