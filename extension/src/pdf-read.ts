@@ -1,6 +1,9 @@
 import {getDocument, OPS, type TextItem} from "unpdf/pdfjs";
 import type {PdfPage,PdfLine} from "./pdf-clauses";
 export const PDF_MAX_BYTES=12*1024*1024;
+export class NoText extends Error {
+ constructor(readonly pages:number[]){super("noText");}
+}
 const imageOps=new Set<number>([OPS.paintImageXObject,OPS.paintInlineImageXObject,OPS.paintImageXObjectRepeat,OPS.paintImageMaskXObject,OPS.paintSolidColorImageMask]);
 const folio=/^(?:page|sayfa)\s+\d+(?:\s*(?:\/|of)\s*\d+)?$|^[-–]?\s*\d+\s*[-–]?$/iu;
 export async function readPdf(bytes:Uint8Array):Promise<PdfPage[]> {
@@ -35,7 +38,7 @@ export async function readPdf(bytes:Uint8Array):Promise<PdfPage[]> {
    if(!lines.some(l=>!l.folio)&&ops.fnArray.some(n=>n===OPS.constructPath))uncertain=true;
    pages.push({number,lines,uncertain});page.cleanup();
   }
-  if(!pages.some(p=>p.lines.some(l=>!l.folio)&&!p.uncertain))throw Error("noText");
+  if(!pages.some(p=>p.lines.some(l=>!l.folio)&&!p.uncertain))throw new NoText(pages.map(p=>p.number));
   return pages;
  }finally{await task.destroy();}
 }

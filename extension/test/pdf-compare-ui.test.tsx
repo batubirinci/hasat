@@ -31,3 +31,16 @@ it("cancel or close invalidates slow file reads and stale worker messages",async
 it("rejects over-limit input before byte reading or worker creation",()=>{
  const {el}=render(<PdfCompare/>),read=vi.fn(async()=>bytes);choose(el,"after","big.pdf",read,12*1024*1024+1);choose(el,"before","old.pdf",read);click(el.querySelector("#pdf-compare"));expect(el.querySelector("#pdf-status")?.textContent).toMatch(/limits/);expect(read).not.toHaveBeenCalled();expect(LocalWorker.seen).toHaveLength(0);
 });
+
+it("names the physical pages when a scan prevents comparison; never says no text changes",async()=>{
+ const {el}=render(<PdfCompare/>);
+ choose(el,"before","old.pdf");choose(el,"after","new.pdf");click(el.querySelector("#pdf-compare"));await flush();
+ const req=LocalWorker.seen[0];act(()=>req.onmessage?.({data:{type:"result",before:[{number:2,lines:[],uncertain:true}],after:[{number:4,lines:[],uncertain:true}],changes:[],uncertain:2}}));
+ expect(el.querySelector("#pdf-status")?.textContent).toContain("paused");
+ expect(el.querySelector("#pdf-unreadable")?.textContent).toContain("Previous PDF · Pages 2");expect(el.querySelector("#pdf-unreadable")?.textContent).toContain("New PDF · Pages 4");
+ expect(el.querySelector(".pdf-list")).toBeNull();expect(el.textContent).not.toContain("No text changes");
+ choose(el,"after","scan.pdf");click(el.querySelector("#pdf-compare"));await flush();
+ act(()=>LocalWorker.seen[1].onmessage?.({data:{type:"error",reason:"noText",side:"after",pages:[1,2]}}));
+ expect(el.querySelector('[role="alert"]')?.textContent).toContain("OCR");expect(el.querySelector("#pdf-unreadable")?.textContent).toBe("New PDF · Pages 1, 2");
+ click(el.querySelector("#pdf-cancel"));expect(el.querySelector("#pdf-unreadable")).toBeNull();expect(el.querySelector("#pdf-status")).toBeNull();
+});

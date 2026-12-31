@@ -1,7 +1,7 @@
 // Real sandboxed MV3 browser. No mock API, network, upload, real documents or persistent personal profile.
 import fs from "node:fs/promises";import path from "node:path";import {tmpdir} from "node:os";import {execFileSync} from "node:child_process";import {createHash} from "node:crypto";import assert from "node:assert/strict";
 import {chromium} from "playwright";import {BASE,TREE,VIEWS,FOCUS,shot} from "./pdf-proof.mjs";import {manifestFor,finishRecordings} from "./frame-evidence.mjs";import {measureFilm,assertMovingFilm} from "./site-budget-visual.mjs";import {paintInput} from "./ux-wave2-visibility.mjs";
-import {corpus} from "./pdf-fixture.mjs";
+import {corpus,pdf} from "./pdf-fixture.mjs";
 const base=path.resolve(process.argv[2]),repo=process.cwd(),dir=path.resolve("artifacts/pdf-clauses"),scratch=await fs.mkdtemp(path.join(tmpdir(),"hasat-pdf-"));
 const sha=(repo,rev)=>execFileSync("git",["-C",repo,"rev-parse",rev],{encoding:"utf8"}).trim();
 assert.equal(sha(base,"HEAD"),BASE);assert.equal(sha(base,"HEAD^{tree}"),TREE);
@@ -30,8 +30,10 @@ try{for(const view of VIEWS){
     return right-left>1&&bottom-top>1&&owner.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2));}))pieces.push(n.textContent.trim());
   }return pieces.join(" ");
  });
- const mainText=(await $("main").innerText()).trim(),navText=(await $("nav").innerText()).trim(),stats={viewportWords:words(visibleViewport),visibleViewport,mainText,mainWords:words(mainText),navWords:words(navText),headerWords:words(await $(".mh").innerText()),toolLinks:await nav.count()};
- if(mode==="baseline"){r.baseline=stats;assert.equal(stats.toolLinks,0);await ctx.close();ctx=null;continue;}r.initial=stats;
+ const navRoster=await $("nav a").evaluateAll(es=>es.map(e=>({text:e.textContent,href:e.getAttribute("href"),title:e.title,current:e.getAttribute("aria-current"),name:e.getAttribute("aria-label")})));
+ const file=view+"-"+mode+"-runs.png";await p.screenshot({path:path.join(dir,file)});files.push(file);
+ const mainText=(await $("main").innerText()).trim(),navText=(await $("nav").innerText()).trim(),stats={file,navRoster,navText,viewportWords:words(visibleViewport),visibleViewport,mainText,mainWords:words(mainText),navWords:words(navText),headerWords:words(await $(".mh").innerText()),toolLinks:await nav.count()};
+ if(mode==="baseline"){r.baseline=stats;assert.equal(stats.toolLinks,0);await ctx.close();ctx=null;continue;}r.initial=stats;r.viewportDelta=r.initial.viewportWords-r.baseline.viewportWords;
  async function snap(label,edge,loc){
   await loc.waitFor();await loc.evaluate(e=>e.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));await p.mouse.move(0,0);await p.evaluate(async()=>{await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
   const geometry=await loc.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,overflow:document.scrollingElement.scrollWidth-innerWidth,hits:[.2,.5,.8].flatMap(y=>[.2,.5,.8].map(x=>e.contains(document.elementFromPoint(r.x+r.width*x,r.y+r.height*y))))};});
@@ -61,9 +63,15 @@ try{for(const view of VIEWS){
  await action("bad-file",next,()=>choose("after","broken.pdf",Buffer.from("Not a PDF")),id("pdf-name-after"));
  await action("deny",run,async()=>{await key(run);await p.locator("#pdf-status[role=alert]").waitFor();},status);r.denial=await status.innerText();assert.equal(await row.count(),0);
  await action("clear-denial",clear,()=>key(clear),prev);r.cancelCleared=(await run.isEnabled())===false&&(await status.count())===0;
+ await action("scan-before",prev,()=>choose("before","edition-before.pdf",old),id("pdf-name-before"));
+ const mixed=pdf([{lines:["Article 1. Store all records locally."]},{lines:[],image:true}]);
+ await action("scan-after",next,()=>choose("after","mixed-scan.pdf",mixed),id("pdf-name-after"));
+ await action("pause-ocr",run,async()=>{await key(run);await id("pdf-unreadable").waitFor();},status);
+ r.partial={status:await status.innerText(),pages:await id("pdf-unreadable").innerText(),definite:await $(".pdf-list li").count()};
+ await action("reset-ocr",clear,()=>key(clear),prev);assert.equal(await id("pdf-unreadable").count(),0);
  await action("close",id("pdf-close"),()=>key(id("pdf-close")),nav);assert.equal(await title.count(),0);
  assert.deepEqual(r.network,[]);assert.equal(r.downloads,0);r.unchanged=hash(old)===beforeHash&&hash(now)===afterHash;
- await p.waitForTimeout(300);const file=view+".webm";await finishRecordings(ctx,[[file,p]],vids,dir);ctx=null;const measure=measureFilm(path.join(dir,file),w,h);assertMovingFilm(measure);r.video={file,measure};files.push(file);await save();
+ await p.waitForTimeout(300);const film=view+".webm";await finishRecordings(ctx,[[film,p]],vids,dir);ctx=null;const measure=measureFilm(path.join(dir,film),w,h);assertMovingFilm(measure);r.video={file:film,measure};files.push(film);await save();
  }}
  m.files=await manifestFor(dir,files.sort());m.status="complete";await save();
-}finally{if(ctx)await ctx.close();await fs.rm(scratch,{force:true,recursive:true});}
+}catch(e){m.failure=String(e);await save();throw e;}finally{if(ctx)await ctx.close();await fs.rm(scratch,{force:true,recursive:true});}

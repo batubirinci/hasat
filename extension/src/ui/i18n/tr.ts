@@ -13,6 +13,8 @@ export const tr: Record<Key, string> = {
   "pdf.page": "Sayfa {n}",
   "pdf.source": "Kaynağa git",
   "pdf.absent": "Bu sürümde yok",
+  "pdf.incomplete": "Karşılaştırma durdu: her sayfada güvenilir metin yok.",
+  "pdf.pages": "Sayfalar {ns}",
   "pdf.reading": "Cihazda okunuyor…",
   "pdf.invalid": "PDF okunamadı veya şifreli.",
   "pdf.noText": "Güvenilir metin yok. OCR doğrulanmadı.",

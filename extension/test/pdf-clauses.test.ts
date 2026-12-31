@@ -18,3 +18,25 @@ it("does not invent which duplicate article changed",()=>{
  const r=compareClauses([p(1,["1. Copper blue.","1. Copper green."])],[p(1,["1. Copper pink.","1. Copper gold."])]);
  expect(r.changes).toEqual([]);expect(r.uncertain).toBeGreaterThan(0);
 });
+
+it("a paragraph split across physical pages remains the same entire passage, even beside a separate edit",()=>{
+ const one="Read the complete catalog carefully before placing any orders.",two="Keep it near.";
+ for(const changed of [false,true]){
+  const old=[p(1,[one+" "+two,"Article 8. Fees: 20."])];
+  const next=[p(1,[one]),p(2,[two,"Article 8. Fees: "+(changed?"21.":"20.")])];
+  const r=compareClauses(old,next);
+  expect(r.uncertain).toBe(0);expect(r.changes.map(c=>c.kind)).toEqual(changed?["edited"]:[]);
+  if(changed)expect(r.changes[0].before?.key).toBe("8");
+  const reverse=compareClauses(next,old);expect(reverse.uncertain).toBe(0);expect(reverse.changes.length).toBe(r.changes.length);
+ }
+});
+
+it("never compares fragments when a scanned page interrupts or may change the scope (all positions, either direction)",()=>{
+ const full=[p(1,["Article 1. Scope begins."]),p(2,["Conditions apply to all items."]),p(3,["Article 2. Store locally."])];
+ for(const index of [0,1,2]){
+  const cut=full.map((v,i)=>i===index?p(v.number,[],true):v);
+  for(const [old,next] of [[full,cut],[cut,full]]){
+   const r=compareClauses(old,next);expect(r.changes).toEqual([]);expect(r.uncertain).toBeGreaterThan(0);
+  }
+ }
+});

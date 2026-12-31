@@ -12,6 +12,8 @@ export const en = {
   "pdf.page": "Page {n}",
   "pdf.source": "View source",
   "pdf.absent": "Not present",
+  "pdf.incomplete": "Comparison paused: not all pages have reliable text.",
+  "pdf.pages": "Pages {ns}",
   "pdf.reading": "Reading locally…",
   "pdf.invalid": "PDF unreadable or password-protected.",
   "pdf.noText": "No reliable text layer. OCR not verified.",

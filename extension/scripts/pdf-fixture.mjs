@@ -9,7 +9,7 @@ export function pdf(pages){
   const arr=Array.isArray(page)?page:page.lines;
   const body=arr.map((s,i)=>"BT /F1 12 Tf 1 0 0 1 56 "+(740-i*25)+" Tm ("+escape(s)+") Tj ET").join("\n")
    +(page.image?"\nq 20 0 0 20 20 20 cm /Im0 Do Q":"") + (page.folio?"\nBT /F1 9 Tf 1 0 0 1 220 30 Tm (Page "+ids.length+") Tj ET":"");
-  objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 810] /Resources << /Font << /F1 3 0 R >>"+(page.image?" /XObject << /Im0 "+(id+2)+" 0 R >>":"")+" >> /Contents "+(id+1)+" 0 R >>");
+  objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "+(page.width??595)+" 810] /Resources << /Font << /F1 3 0 R >>"+(page.image?" /XObject << /Im0 "+(id+2)+" 0 R >>":"")+" >> /Contents "+(id+1)+" 0 R >>");
   objects.push("<< /Length "+Buffer.byteLength(body,"latin1")+" >>\nstream\n"+body+"\nendstream");
   if(page.image)objects.push("<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n0\nendstream");
  }

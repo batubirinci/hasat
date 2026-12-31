@@ -31,13 +31,46 @@ function groups(a:Clause[],key:(c:Clause)=>string|null){
  const m=new Map<string,number[]>();
  a.forEach((c,i)=>{const k=key(c);if(k!==null){const xs=m.get(k);if(xs)xs.push(i);else m.set(k,[i]);}});return m;
 }
+// Exact text can be split over several physical paragraphs/pages by a new layout.
+// Only one-to-many / many-to-one *unique* consecutive unnumbered passages qualify;
+// no edit, order or character-based fuzzy join is inferred from physical adjacency.
+function cancelReflow(single:Clause[],pieces:Clause[],usedSingle:Set<number>,usedPieces:Set<number>){
+ const counts=groups(single,quote),texts=pieces.map(quote),starts=new Map<string,number[]>();
+ for(let j=0;j<pieces.length;j++)if(!pieces[j].key&&!usedPieces.has(j)){
+  const first=texts[j].split(" ",1)[0],found=starts.get(first);if(found)found.push(j);else starts.set(first,[j]);
+ }
+ let checked=0;
+ for(let i=0;i<single.length;i++){
+  if(usedSingle.has(i)||single[i].key)continue;
+  const target=quote(single[i]);if(counts.get(target)?.length!==1)continue;
+  const matches:{start:number;end:number}[]=[];
+  for(const j of starts.get(target.split(" ",1)[0])??[]){
+   let chars=0;
+   for(let k=j;k<pieces.length&&k<j+32;k++){
+    if(++checked>200000)throw Error("limit");
+    if(pieces[k].key||usedPieces.has(k))break;
+    if(k>j){if(target[chars]!==" ")break;chars++;}
+    const part=texts[k];if(!target.startsWith(part,chars))break;chars+=part.length;
+    if(chars===target.length){if(k>j)matches.push({start:j,end:k});break;}
+   }
+   if(matches.length>1)break;
+  }
+  if(matches.length===1){usedSingle.add(i);for(let k=matches[0].start;k<=matches[0].end;k++)usedPieces.add(k);}
+ }
+}
 const words=(s:string)=>new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu)??[]);
 const similarity=(a:Set<string>,b:Set<string>)=>{let n=0;for(const w of a)if(b.has(w))n++;return 2*n/(a.size+b.size||1);};
 export function compareClauses(before:PdfPage[],after:PdfPage[]):Comparison{
+ // A missing page can continue a clause on either side, so its scope cannot be recovered safely.
+ const unreadable=before.concat(after).filter(p=>p.uncertain).length;
+ if(unreadable)return {changes:[],uncertain:unreadable};
+ const stream=(pages:PdfPage[])=>trimSpace(pages.flatMap(p=>p.lines.filter(l=>!l.folio).map(l=>l.text)).join(" "));
+ if(stream(before)===stream(after))return {changes:[],uncertain:0};
  const a=clauses(before),b=clauses(after),usedA=new Set<number>(),usedB=new Set<number>();
- const changes:Change[]=[];let uncertain=before.concat(after).filter(p=>p.uncertain).length;
+ const changes:Change[]=[];let uncertain=0;
  const ga=groups(a,quote),gb=groups(b,quote);
  for(const [q,ai] of ga){const bi=gb.get(q)??[];for(let k=0;k<Math.min(ai.length,bi.length);k++){usedA.add(ai[k]);usedB.add(bi[k]);}}
+ cancelReflow(a,b,usedA,usedB);cancelReflow(b,a,usedB,usedA);
  const ak=groups(a,c=>c.key),bk=groups(b,c=>c.key);
  for(const k of new Set([...ak.keys(),...bk.keys()])){
   const ix=ak.get(k)??[],jx=bk.get(k)??[];
@@ -57,9 +90,8 @@ export function compareClauses(before:PdfPage[],after:PdfPage[]):Comparison{
   const y=best.index;if(bb[y][0]?.index!==x||best.score-(ba[x][1]?.score??0)<.12||best.score-(bb[y][1]?.score??0)<.12)continue;
   usedA.add(ai[x]);usedB.add(bi[y]);changes.push({kind:"edited",before:a[ai[x]],after:b[bi[y]]});
  }
- const unknownA=before.some(p=>p.uncertain),unknownB=after.some(p=>p.uncertain);
  const danglingA=ai.some(i=>!usedA.has(i)),danglingB=bi.some(j=>!usedB.has(j));
- a.forEach((c,i)=>{if(usedA.has(i))return;if(unknownB||(!c.key&&danglingB))uncertain++;else changes.push({kind:"removed",before:c,after:null});});
- b.forEach((c,j)=>{if(usedB.has(j))return;if(unknownA||(!c.key&&danglingA))uncertain++;else changes.push({kind:"added",before:null,after:c});});
+ a.forEach((c,i)=>{if(usedA.has(i))return;if(!c.key&&danglingB)uncertain++;else changes.push({kind:"removed",before:c,after:null});});
+ b.forEach((c,j)=>{if(usedB.has(j))return;if(!c.key&&danglingA)uncertain++;else changes.push({kind:"added",before:null,after:c});});
  return {changes,uncertain};
 }
